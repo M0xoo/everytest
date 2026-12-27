@@ -1,0 +1,715 @@
+// Runs in an isolated world of every document: finds elements the way a person would describe
+// them, and waits for conditions by watching the page instead of polling it from outside.
+(() => {
+  if (globalThis.__proov) return;
+
+  const normalize = (text) => (text ?? '').replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
+  class Invalid extends Error {}
+
+  // --- text patterns: a string, or { regex, flags } ---
+
+  const toRegex = (pattern) => new RegExp(pattern.regex, pattern.flags.replace(/[gy]/g, ''));
+  const isRegex = (pattern) => typeof pattern === 'object' && pattern !== null && 'regex' in pattern;
+
+  /** Matches as locators do: case-insensitive substring unless `exact`. */
+  function textMatcher(pattern, exact) {
+    if (isRegex(pattern)) {
+      const regex = toRegex(pattern);
+      return (text) => regex.test(normalize(text));
+    }
+    const wanted = normalize(String(pattern));
+    if (exact) return (text) => normalize(text) === wanted;
+    const lower = wanted.toLowerCase();
+    return (text) => normalize(text).toLowerCase().includes(lower);
+  }
+
+  // --- the element tree, through open shadow roots ---
+
+  const childrenOf = (node) => (node.shadowRoot ? [...node.shadowRoot.children, ...node.children] : node.children);
+  const parentOf = (element) => element.assignedSlot ?? element.parentElement ?? element.getRootNode().host ?? null;
+
+  function* descendants(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      yield node;
+      if (node.shadowRoot) yield* descendants(node.shadowRoot);
+    }
+  }
+
+  function queryCss(root, css) {
+    const found = [];
+    const visit = (scope) => {
+      try {
+        found.push(...scope.querySelectorAll(css));
+      } catch {
+        throw new Invalid(`"${css}" is not a valid CSS selector`);
+      }
+      const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.shadowRoot) visit(node.shadowRoot);
+    };
+    visit(root);
+    return found;
+  }
+
+  const SILENT = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'HEAD', 'TEMPLATE']);
+
+  function textOf(element) {
+    if (element instanceof HTMLInputElement && ['submit', 'button', 'reset'].includes(element.type)) return element.value;
+    if (!element.shadowRoot) return element.textContent;
+    return [...element.shadowRoot.childNodes, ...element.childNodes]
+      .map((node) => (node.nodeType === Node.TEXT_NODE ? node.data : node.nodeType === Node.ELEMENT_NODE ? textOf(node) : ''))
+      .join('');
+  }
+
+  /** The innermost elements whose text matches. */
+  function queryText(root, matches) {
+    const found = [];
+    const visit = (element) => {
+      if (SILENT.has(element.nodeName)) return false;
+      let inside = false;
+      for (const child of childrenOf(element)) inside = visit(child) || inside;
+      if (inside) return true;
+      if (!matches(textOf(element))) return false;
+      found.push(element);
+      return true;
+    };
+    for (const child of root instanceof Document ? [root.documentElement] : childrenOf(root)) visit(child);
+    return found.sort(documentOrder);
+  }
+
+  const documentOrder = (a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+
+  // --- accessibility: roles and names ---
+
+  const INPUT_ROLES = {
+    button: 'button', checkbox: 'checkbox', image: 'button', number: 'spinbutton', radio: 'radio', range: 'slider',
+    reset: 'button', search: 'searchbox', submit: 'button', email: 'textbox', tel: 'textbox', text: 'textbox', url: 'textbox',
+  };
+  const landmark = (role) => (element) => (element.closest('article,aside,main,nav,section') ? null : role);
+  const named = (role) => (element) => (element.hasAttribute('aria-label') || element.hasAttribute('aria-labelledby') ? role : null);
+  const TAG_ROLES = {
+    A: (e) => (e.hasAttribute('href') ? 'link' : null), AREA: (e) => (e.hasAttribute('href') ? 'link' : null),
+    ARTICLE: 'article', ASIDE: 'complementary', BLOCKQUOTE: 'blockquote', BUTTON: 'button', CAPTION: 'caption', CODE: 'code',
+    DATALIST: 'listbox', DEL: 'deletion', DETAILS: 'group', DFN: 'term', DIALOG: 'dialog', DT: 'term', EM: 'emphasis', DD: 'definition',
+    FIELDSET: 'group', FIGURE: 'figure', FOOTER: landmark('contentinfo'), FORM: named('form'),
+    H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading', HEADER: landmark('banner'),
+    HR: 'separator', HTML: 'document',
+    IMG: (e) => (e.getAttribute('alt') === '' && !e.hasAttribute('aria-label') ? 'presentation' : 'img'),
+    INPUT: (e) => (e.hasAttribute('list') && ['text', 'search', 'email', 'tel', 'url'].includes(e.type) ? 'combobox' : (INPUT_ROLES[e.type] ?? (e.type === 'hidden' ? null : 'textbox'))),
+    INS: 'insertion', LI: 'listitem', MAIN: 'main', MARK: 'mark', MATH: 'math', MENU: 'list', METER: 'meter', NAV: 'navigation', OL: 'list',
+    OPTGROUP: 'group', OPTION: 'option', OUTPUT: 'status', P: 'paragraph', PROGRESS: 'progressbar', SEARCH: 'search', SECTION: named('region'),
+    SELECT: (e) => (e.multiple || e.size > 1 ? 'listbox' : 'combobox'), STRONG: 'strong', SUB: 'subscript', SUP: 'superscript', SVG: 'img',
+    TABLE: 'table', TBODY: 'rowgroup', TD: (e) => (e.closest('table')?.getAttribute('role') === 'grid' ? 'gridcell' : 'cell'), TEXTAREA: 'textbox',
+    TFOOT: 'rowgroup', TH: (e) => (e.scope === 'row' ? 'rowheader' : 'columnheader'), THEAD: 'rowgroup', TIME: 'time', TR: 'row', UL: 'list',
+  };
+
+  function roleOf(element) {
+    const explicit = element.getAttribute('role')?.trim().split(/\s+/)[0];
+    if (explicit) return explicit === 'none' ? 'presentation' : explicit;
+    const role = TAG_ROLES[element.nodeName.toUpperCase()];
+    return typeof role === 'function' ? role(element) : (role ?? null);
+  }
+
+  function hiddenFromAccessibility(element) {
+    if (SILENT.has(element.nodeName)) return true;
+    if (getComputedStyle(element).visibility !== 'visible') return true;
+    for (let node = element; node; node = parentOf(node)) {
+      if (node.getAttribute('aria-hidden') === 'true') return true;
+      if (getComputedStyle(node).display === 'none') return true;
+    }
+    return false;
+  }
+
+  const NAMED_BY_CONTENT = new Set([
+    'button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
+    'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
+  ]);
+
+  const referenced = (element, attribute) =>
+    (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
+
+  function contentName(element) {
+    const parts = [];
+    const pseudo = (which) => {
+      const content = getComputedStyle(element, which).content;
+      if (/^".*"$/.test(content)) parts.push(content.slice(1, -1));
+    };
+    pseudo('::before');
+    for (const node of [...(element.shadowRoot?.childNodes ?? []), ...element.childNodes]) {
+      if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
+      else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
+        const block = !getComputedStyle(node).display.startsWith('inline');
+        const text = nameOf(node, true);
+        parts.push(block ? ` ${text} ` : text);
+      }
+    }
+    pseudo('::after');
+    return parts.join('');
+  }
+
+  /** The accessible name, by the parts of the accname algorithm that pages rely on. */
+  function nameOf(element, nested = false) {
+    if (!nested) {
+      const labelled = referenced(element, 'aria-labelledby');
+      if (labelled.length) return normalize(labelled.map((label) => nameOf(label, true)).join(' '));
+    }
+    const label = normalize(element.getAttribute('aria-label'));
+    if (label) return label;
+
+    const tag = element.nodeName.toUpperCase();
+    if (nested && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
+      if (tag === 'SELECT') return [...element.selectedOptions].map((option) => option.text).join(' ');
+      return ['checkbox', 'radio'].includes(element.type) ? '' : element.value;
+    }
+    if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
+      return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
+    }
+    if (element.labels?.length) return normalize([...element.labels].map((item) => nameOf(item, true)).join(' '));
+    if (tag === 'IMG' || tag === 'AREA' || (tag === 'INPUT' && element.type === 'image')) return normalize(element.alt || element.title);
+    const caption = { FIELDSET: 'legend', TABLE: 'caption', FIGURE: 'figcaption', SVG: 'title' }[tag];
+    if (caption) {
+      const child = [...element.children].find((item) => item.nodeName.toLowerCase() === caption);
+      if (child) return normalize(child.textContent);
+    }
+    if (nested || NAMED_BY_CONTENT.has(roleOf(element))) {
+      const text = contentName(element);
+      if (normalize(text)) return nested ? text : normalize(text);
+    }
+    return normalize(element.title || element.getAttribute('placeholder'));
+  }
+
+  // --- element state ---
+
+  function isVisible(element) {
+    if (!element.isConnected) return false;
+    const style = getComputedStyle(element);
+    if (style.display === 'contents') return [...element.childNodes].some((node) => (node.nodeType === Node.ELEMENT_NODE ? isVisible(node) : normalize(node.data)));
+    if (style.visibility !== 'visible' || !element.checkVisibility()) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  }
+
+  const DISABLEABLE = new Set(['BUTTON', 'SELECT', 'INPUT', 'TEXTAREA', 'OPTION', 'OPTGROUP', 'FIELDSET']);
+  function isDisabled(element) {
+    if (DISABLEABLE.has(element.nodeName) && element.matches(':disabled')) return true;
+    for (let node = element; node; node = parentOf(node)) {
+      const value = node.getAttribute('aria-disabled');
+      if (value) return value === 'true';
+    }
+    return false;
+  }
+
+  const isEditable = (element) => !isDisabled(element) && !element.readOnly && element.getAttribute('aria-readonly') !== 'true';
+
+  function isChecked(element) {
+    if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type)) return element.checked;
+    if (!['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem'].includes(roleOf(element))) {
+      throw new Invalid(`${describe(element)} is not a checkbox or radio button`);
+    }
+    return element.getAttribute('aria-checked') === 'true';
+  }
+
+  const controlOf = (element) => element.closest('label')?.control ?? element;
+
+  // --- locators: a list of parts, each narrowing the last ---
+
+  const FINDERS = {
+    css: (root, part) => queryCss(root, part.value),
+    xpath: (root, part) => {
+      const result = document.evaluate(part.value, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
+      return Array.from({ length: result.snapshotLength }, (_, i) => result.snapshotItem(i)).filter((node) => node.nodeType === Node.ELEMENT_NODE);
+    },
+    text: (root, part) => queryText(root, textMatcher(part.value, part.exact)),
+    role: (root, part) => {
+      const matches = part.name === undefined ? () => true : textMatcher(part.name, part.exact);
+      return [...descendants(root)].filter(
+        (element) =>
+          roleOf(element) === part.role && ariaStateMatches(element, part) &&
+          (part.includeHidden || !hiddenFromAccessibility(element)) && matches(nameOf(element)),
+      );
+    },
+    label: (root, part) => {
+      const matches = textMatcher(part.value, part.exact);
+      return [...descendants(root)].filter((element) => {
+        const labelled = referenced(element, 'aria-labelledby');
+        if (labelled.length) return labelled.some((label) => matches(textOf(label)));
+        if (element.hasAttribute('aria-label')) return matches(element.getAttribute('aria-label'));
+        return [...(element.labels ?? [])].some((label) => matches(textOf(label)));
+      });
+    },
+    attribute: (root, part) => {
+      const matches = textMatcher(part.value, part.exact);
+      return queryCss(root, `[${CSS.escape(part.name)}]`).filter((element) => matches(element.getAttribute(part.name)));
+    },
+  };
+
+  function ariaStateMatches(element, { checked, disabled, expanded, level, pressed, selected }) {
+    if (checked !== undefined && isChecked(element) !== checked) return false;
+    if (disabled !== undefined && isDisabled(element) !== disabled) return false;
+    if (expanded !== undefined && element.getAttribute('aria-expanded') !== String(expanded)) return false;
+    if (level !== undefined && Number(element.getAttribute('aria-level') ?? /^H(\d)$/.exec(element.nodeName)?.[1]) !== level) return false;
+    if (pressed !== undefined && element.getAttribute('aria-pressed') !== String(pressed)) return false;
+    if (selected !== undefined && (element.selected ?? element.getAttribute('aria-selected') === 'true') !== selected) return false;
+    return true;
+  }
+
+  const FILTERS = {
+    filter: (elements, part) => {
+      const text = part.hasText === undefined ? null : textMatcher(part.hasText);
+      const notText = part.hasNotText === undefined ? null : textMatcher(part.hasNotText);
+      return elements.filter(
+        (element) =>
+          (!text || text(textOf(element))) && (!notText || !notText(textOf(element))) &&
+          (!part.has || query(part.has, element).length > 0) && (!part.hasNot || query(part.hasNot, element).length === 0) &&
+          (part.visible === undefined || isVisible(element) === part.visible),
+      );
+    },
+    nth: (elements, part) => elements.slice(part.index, part.index + 1 || undefined),
+    and: (elements, part) => {
+      const others = new Set(query(part.other));
+      return elements.filter((element) => others.has(element));
+    },
+    or: (elements, part) => [...new Set([...elements, ...query(part.other)])].sort(documentOrder),
+  };
+
+  function query(target, root = document) {
+    let roots = [root];
+    for (const part of target) {
+      if (FILTERS[part.kind]) {
+        roots = FILTERS[part.kind](roots, part);
+        continue;
+      }
+      const find = FINDERS[part.kind];
+      if (!find) throw new Invalid(`unknown locator "${part.kind}"`);
+      const found = roots.length === 1 ? find(roots[0], part) : roots.flatMap((scope) => find(scope, part));
+      roots = roots.length === 1 ? found : [...new Set(found)].sort(documentOrder);
+    }
+    return roots;
+  }
+
+  function describe(element) {
+    const html = element.cloneNode(false).outerHTML;
+    const text = normalize(element.textContent).slice(0, 40);
+    const [open] = html.split(/(?<=>)/);
+    return text ? `${open}${text}…`.slice(0, 160) : open.slice(0, 160);
+  }
+
+  /** The single element a target names, or null while there is none. */
+  function one(target) {
+    const found = query(target);
+    if (found.length > 1) {
+      const list = found.slice(0, 5).map((element, i) => `  ${i + 1}) ${describe(element)}`).join('\n');
+      throw new Invalid(`strict mode violation: resolved to ${found.length} elements\n${list}`);
+    }
+    return found[0] ?? null;
+  }
+
+  // --- waiting ---
+
+  const WAKE_EVENTS = ['input', 'change', 'focusin', 'focusout', 'transitionend', 'animationend', 'load', 'scroll', 'hashchange', 'popstate'];
+
+  /** Resolves with the first value `attempt` returns as `{ value }`. Until then it returns why not. */
+  function until(attempt, timeout) {
+    return new Promise((resolve, reject) => {
+      let reason;
+      let queued = false;
+      const check = () => {
+        queued = false;
+        let result;
+        try {
+          result = attempt();
+        } catch (error) {
+          stop();
+          return reject(error);
+        }
+        if (typeof result === 'object') {
+          stop();
+          return resolve({ ok: result.value ?? null });
+        }
+        reason = result;
+      };
+      const wake = () => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(check);
+      };
+      const observer = new MutationObserver(wake);
+      // Covers what no event announces: property changes, layout, and shadow roots.
+      const interval = setInterval(check, 50);
+      const timer = setTimeout(() => {
+        check();
+        stop();
+        resolve({ timeout: reason });
+      }, timeout);
+      const stop = () => {
+        observer.disconnect();
+        clearInterval(interval);
+        clearTimeout(timer);
+        for (const name of WAKE_EVENTS) removeEventListener(name, wake, true);
+      };
+      observer.observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+      for (const name of WAKE_EVENTS) addEventListener(name, wake, true);
+      check();
+    });
+  }
+
+  // --- pointer actions ---
+
+  /** An element still being moved by an animation would be missed. */
+  function isMoving(element) {
+    for (let node = element; node; node = parentOf(node)) {
+      if (node.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime))) return true;
+    }
+    return false;
+  }
+
+  function hitTest(point) {
+    let hit = document.elementFromPoint(point.x, point.y);
+    while (hit?.shadowRoot) {
+      const inner = hit.shadowRoot.elementFromPoint(point.x, point.y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  }
+
+  function accepts(element, hit) {
+    for (let node = hit; node; node = parentOf(node)) if (node === element) return true;
+    return hit?.closest('label')?.control === element;
+  }
+
+  function reachablePoint(element) {
+    const center = () => {
+      const boxes = [...element.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
+      const box = boxes[0] ?? element.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    };
+    let point = center();
+    const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
+    if (outside || !accepts(element, hitTest(point))) {
+      element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      point = center();
+    }
+    return point;
+  }
+
+  function aimAt(target, needsEnabled) {
+    const element = one(target);
+    if (!element) return 'no element matches';
+    if (!isVisible(element)) return `${describe(element)} is not visible`;
+    if (needsEnabled && isDisabled(element)) return `${describe(element)} is disabled`;
+    if (isMoving(element)) return `${describe(element)} is still moving`;
+    const point = reachablePoint(element);
+    const hit = hitTest(point);
+    if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
+    return { element, point };
+  }
+
+  const PRESS_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
+  let press = null;
+
+  function guard(event) {
+    if (!press || !event.isTrusted) return;
+    press.landed ??= accepts(press.element, event.composedPath()[0]);
+    if (press.landed) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  for (const name of PRESS_EVENTS) addEventListener(name, guard, { capture: true, passive: false });
+
+  // --- expectations ---
+
+  const textEquals = (pattern, options) => {
+    if (isRegex(pattern)) {
+      const regex = toRegex(pattern);
+      return (text) => regex.test(options.raw ? text : normalize(text));
+    }
+    const fold = (text) => (options.ignoreCase ? text.toLowerCase() : text);
+    const wanted = fold(options.raw ? pattern : normalize(pattern));
+    return options.contain ? (text) => fold(normalize(text)).includes(wanted) : (text) => fold(options.raw ? text : normalize(text)) === wanted;
+  };
+
+  /** Compares lists in order; with `contain`, expected items may skip over received ones. */
+  function listMatches(received, expected, options) {
+    if (!options.contain) return received.length === expected.length && expected.every((pattern, i) => textEquals(pattern, options)(received[i]));
+    let next = 0;
+    for (const text of received) if (next < expected.length && textEquals(expected[next], options)(text)) next++;
+    return next === expected.length;
+  }
+
+  const onText = (read, extra = {}) => (elements, { expected, options = {} }) => {
+    const settings = { ...options, ...extra };
+    if (Array.isArray(expected)) {
+      const received = elements.map(read);
+      return { pass: listMatches(received, expected, settings), received };
+    }
+    return onOne((element) => {
+      const received = read(element);
+      return { pass: received !== null && textEquals(expected, settings)(received), received };
+    })(elements);
+  };
+  const onOne = (test) => (elements, check) => {
+    if (elements.length > 1) throw new Invalid(`strict mode violation: resolved to ${elements.length} elements\n${elements.slice(0, 5).map((e, i) => `  ${i + 1}) ${describe(e)}`).join('\n')}`);
+    if (!elements.length) return { pass: false, received: '<no element>', missing: true };
+    return test(elements[0], check);
+  };
+  const state = (test, yes, no) =>
+    onOne((element, { options = {} }) => {
+      const pass = test(element) !== (options.inverted ?? false);
+      return { pass, received: test(element) ? yes : no };
+    });
+  const absent = (test) => (elements, check) => (elements.length ? test(elements, check) : { pass: true, received: '<no element>' });
+
+  const CHECKS = {
+    toBeAttached: (elements, { options = {} }) => ({ pass: elements.length > 0 !== (options.inverted ?? false), received: elements.length ? 'attached' : 'detached' }),
+    toBeChecked: state((e) => isChecked(controlOf(e)), 'checked', 'unchecked'),
+    toBeDisabled: state(isDisabled, 'disabled', 'enabled'),
+    toBeEditable: state(isEditable, 'editable', 'readonly'),
+    toBeEmpty: onOne((element) => {
+      const text = 'value' in element && element.nodeName !== 'LI' ? element.value : normalize(element.textContent);
+      return { pass: !text, received: text };
+    }),
+    toBeEnabled: state((e) => !isDisabled(e), 'enabled', 'disabled'),
+    toBeFocused: state((e) => e.getRootNode().activeElement === e, 'focused', 'inactive'),
+    toBeHidden: absent(state((e) => !isVisible(e), 'hidden', 'visible')),
+    toBeInViewport: onOne((element, { options = {} }) => {
+      const box = element.getBoundingClientRect();
+      const seen = (from, to, size) => Math.max(0, Math.min(to, size) - Math.max(from, 0));
+      const area = seen(box.left, box.right, innerWidth) * seen(box.top, box.bottom, innerHeight);
+      const ratio = box.width * box.height ? area / (box.width * box.height) : 0;
+      return { pass: ratio > 0 && ratio >= (options.ratio ?? 0), received: `viewport ratio ${ratio.toFixed(2)}` };
+    }),
+    toBeVisible: (elements, check) => (elements.length || !check.options?.inverted ? state(isVisible, 'visible', 'hidden')(elements, check) : { pass: true, received: '<no element>' }),
+    toContainText: onText((e) => textOf(e), { contain: true }),
+    toHaveAccessibleName: onText(nameOf),
+    toHaveAttribute: (elements, check) =>
+      check.expected === undefined
+        ? onOne((e) => ({ pass: e.hasAttribute(check.name), received: e.getAttribute(check.name) }))(elements)
+        : onText((e) => e.getAttribute(check.name), { raw: true })(elements, check),
+    toHaveClass: onText((e) => normalize(e.getAttribute('class')), {}),
+    toHaveCount: (elements, { expected }) => ({ pass: elements.length === expected, received: elements.length }),
+    toHaveCSS: (elements, check) => onText((e) => getComputedStyle(e).getPropertyValue(check.name))(elements, check),
+    toHaveId: onText((e) => e.id, { raw: true }),
+    toHaveRole: onOne((element, { expected }) => ({ pass: roleOf(element) === expected, received: roleOf(element) })),
+    toHaveText: onText((e) => textOf(e)),
+    toHaveValue: onText((e) => controlOf(e).value ?? null, { raw: true }),
+    toMatchAriaSnapshot: onOne((element, { expected }) => {
+      const received = ariaTree(element);
+      return { pass: ariaContains(received, parseAria(expected)), received: renderAria(received) };
+    }),
+  };
+  const PAGE_CHECKS = {
+    toHaveTitle: ({ expected }) => ({ pass: textEquals(expected, {})(document.title), received: document.title }),
+    toHaveURL: ({ expected, options = {} }) => ({ pass: textEquals(expected, { ...options, raw: true })(location.href), received: location.href }),
+  };
+
+  // --- aria snapshots ---
+
+  function ariaTree(element) {
+    const collect = (node, into) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = normalize(node.data);
+        if (text) into.push({ role: 'text', name: text, children: [] });
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || hiddenFromAccessibility(node)) return;
+      const role = roleOf(node);
+      const skipped = !role || ['presentation', 'document'].includes(role);
+      const item = skipped ? null : { role, name: nameOf(node), children: [] };
+      if (item) into.push(item);
+      if (item && 'value' in node && ['INPUT', 'TEXTAREA'].includes(node.nodeName)) {
+        if (role === 'textbox' && node.value) item.children.push({ role: 'text', name: node.value, children: [] });
+        return;
+      }
+      for (const child of node.childNodes) collect(child, item ? item.children : into);
+    };
+    const root = [];
+    collect(element, root);
+    return root;
+  }
+
+  const ariaText = (item) => (item.role === 'text' ? item.name : normalize(item.children.map(ariaText).join(' ')));
+
+  function renderAria(items, depth = 0) {
+    return items
+      .map((item) => {
+        const head = `${'  '.repeat(depth)}- ${item.role}${item.role === 'text' ? `: ${item.name}` : item.name ? ` ${JSON.stringify(item.name)}` : ''}`;
+        return item.children.length ? `${head}:\n${renderAria(item.children, depth + 1)}` : head;
+      })
+      .join('\n');
+  }
+
+  function parseAria(source) {
+    const root = { depth: -1, children: [] };
+    const stack = [root];
+    for (const line of source.split('\n')) {
+      if (!line.trim()) continue;
+      const parsed = /^(\s*)- (\w+)(?:\s+("(?:[^"\\]|\\.)*"|\/.*?\/))?\s*(?::\s*(.*))?$/.exec(line);
+      if (!parsed) throw new Invalid(`cannot read this aria snapshot line: ${line.trim()}`);
+      const [, indent, role, name, value] = parsed;
+      const pattern = (text) => (/^\/.*\/$/.test(text) ? { regex: text.slice(1, -1), flags: '' } : text.startsWith('"') ? JSON.parse(text) : text);
+      const item = { depth: indent.length, role, name: name && pattern(name), text: value ? pattern(value) : undefined, children: [] };
+      while (stack.at(-1).depth >= item.depth) stack.pop();
+      stack.at(-1).children.push(item);
+      stack.push(item);
+    }
+    return root.children;
+  }
+
+  function ariaContains(received, expected) {
+    const matches = (item, wanted) => {
+      if (item.role !== wanted.role) return false;
+      if (wanted.role === 'text') return textMatcher(wanted.text, true)(item.name);
+      if (wanted.name !== undefined && !textMatcher(wanted.name, true)(item.name)) return false;
+      if (wanted.text !== undefined && !textMatcher(wanted.text, true)(ariaText(item))) return false;
+      return inOrder(item.children, wanted.children);
+    };
+    const inOrder = (items, wanted) => {
+      let next = 0;
+      for (const item of items) if (next < wanted.length && matches(item, wanted[next])) next++;
+      return next === wanted.length;
+    };
+    const search = (items) => inOrder(items, expected) || items.some((item) => search(item.children));
+    return search(received);
+  }
+
+  // --- entry points ---
+
+  const FUNCTIONS = {
+    aim: (target, timeout) =>
+      until(() => {
+        const aimed = aimAt(target, true);
+        if (typeof aimed === 'string') return aimed;
+        press = { element: aimed.element, landed: undefined };
+        return { value: aimed.point };
+      }, timeout),
+
+    aim_hover: (target, timeout) =>
+      until(() => {
+        const aimed = aimAt(target, false);
+        return typeof aimed === 'string' ? aimed : { value: aimed.point };
+      }, timeout),
+
+    // A new document has no press to report on: the click landed and navigated.
+    landed: () => {
+      const landed = press?.landed ?? true;
+      press = null;
+      return { ok: landed };
+    },
+
+    prepare_fill: ({ target, text }, timeout) =>
+      until(() => {
+        const found = one(target);
+        if (!found) return 'no element matches';
+        const element = controlOf(found);
+        if (!isVisible(element)) return `${describe(element)} is not visible`;
+        if (!isEditable(element)) return `${describe(element)} is not editable`;
+        element.focus();
+        if (element instanceof HTMLInputElement && !['text', 'email', 'password', 'search', 'tel', 'url', 'number'].includes(element.type)) {
+          if (['checkbox', 'radio', 'file', 'button', 'submit', 'image', 'reset'].includes(element.type)) throw new Invalid(`cannot fill an input of type "${element.type}"`);
+          element.value = text;
+          if (element.value !== text) throw new Invalid(`"${text}" is not a valid ${element.type}`);
+          element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          element.dispatchEvent(new Event('change', { bubbles: true }));
+          return { value: false };
+        }
+        if (element.select) element.select();
+        else if (element.isContentEditable) getSelection().selectAllChildren(element);
+        else throw new Invalid(`${describe(element)} is not an input, textarea or editable element`);
+        return { value: true };
+      }, timeout),
+
+    focus: (target, timeout) =>
+      until(() => {
+        const element = one(target);
+        if (!element) return 'no element matches';
+        element.focus();
+        return { value: null };
+      }, timeout),
+
+    blur: (target, timeout) =>
+      until(() => {
+        const element = one(target);
+        if (!element) return 'no element matches';
+        element.blur();
+        return { value: null };
+      }, timeout),
+
+    select: ({ target, options }, timeout) =>
+      until(() => {
+        const found = one(target);
+        if (!found) return 'no element matches';
+        const element = controlOf(found);
+        if (element.nodeName !== 'SELECT') throw new Invalid(`${describe(element)} is not a <select>`);
+        if (isDisabled(element)) return `${describe(element)} is disabled`;
+        const chosen = options.map((wanted) =>
+          [...element.options].find((option, index) =>
+            typeof wanted === 'string'
+              ? option.value === wanted || normalize(option.label) === normalize(wanted)
+              : (wanted.value === undefined || option.value === wanted.value) &&
+                (wanted.label === undefined || normalize(option.label) === normalize(wanted.label)) &&
+                (wanted.index === undefined || index === wanted.index),
+          ),
+        );
+        if (chosen.includes(undefined)) return 'the option does not exist yet';
+        for (const option of element.options) option.selected = chosen.includes(option);
+        element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+        return { value: chosen.map((option) => option.value) };
+      }, timeout),
+
+    wait_for: ({ target, state: wanted }, timeout) =>
+      until(() => {
+        const found = query(target);
+        const visible = found.some(isVisible);
+        const reached = { attached: found.length > 0, detached: !found.length, visible, hidden: !visible }[wanted];
+        return reached ? { value: null } : `waiting for it to be ${wanted}; ${found.length} elements match`;
+      }, timeout),
+
+    expect: ({ target, matcher, not, ...check }, timeout) =>
+      until(() => {
+        const run = target ? CHECKS[matcher] : PAGE_CHECKS[matcher];
+        if (!run) throw new Invalid(`unknown expectation "${matcher}"`);
+        const { pass, received, missing } = target ? run(query(target), check) : run(check);
+        const holds = not ? !pass && (!missing || ['toBeVisible', 'toBeAttached', 'toBeInViewport'].includes(matcher)) : pass;
+        return holds ? { value: null } : JSON.stringify({ received });
+      }, timeout),
+
+    /** Reads now for `count` and `state`; other properties wait for the element. */
+    read: ({ target, property, name }, timeout) => {
+      const READ = {
+        text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
+        attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: isDisabled, enabled: (e) => !isDisabled(e), editable: isEditable,
+        box: (e) => {
+          const { x, y, width, height } = e.getBoundingClientRect();
+          return width || height ? { x, y, width, height } : null;
+        },
+      };
+      if (property === 'count') return { ok: query(target).length };
+      if (property === 'all_text') return { ok: query(target).map((e) => e.textContent) };
+      if (property === 'all_inner_text') return { ok: query(target).map((e) => e.innerText) };
+      if (property === 'visible' || property === 'hidden') {
+        const element = one(target);
+        return { ok: (element !== null && isVisible(element)) === (property === 'visible') };
+      }
+      return until(() => {
+        const element = one(target);
+        return element ? { value: READ[property](element) } : 'no element matches';
+      }, timeout);
+    },
+
+    title: () => ({ ok: document.title }),
+    content: () => ({ ok: (document.doctype ? `<!DOCTYPE ${document.doctype.name}>` : '') + document.documentElement.outerHTML }),
+  };
+
+  globalThis.__proov = {
+    run: async (name, argument, timeout) => {
+      try {
+        return await FUNCTIONS[name](argument, timeout);
+      } catch (error) {
+        if (error instanceof Invalid) return { invalid: error.message };
+        throw error;
+      }
+    },
+  };
+})();

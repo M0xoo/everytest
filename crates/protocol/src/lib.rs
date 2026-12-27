@@ -1,0 +1,194 @@
+//! The contract between the engine and its plugins.
+//!
+//! A plugin is a separate process. The engine writes [`Request`]s to its stdin and reads
+//! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
+//! routes calls without parsing what only the plugin understands.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+
+/// Bumped on any change an existing plugin could not handle.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+pub type Json = Box<RawValue>;
+pub type SessionId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// Negotiate the protocol version; answered with a [`Manifest`].
+    Hello,
+    /// Get ready for the sessions a [`Forecast`] announces.
+    Prepare,
+    /// Start an isolated session; answered with a [`SessionId`].
+    Open,
+    /// Run one action in a session.
+    Call,
+    /// End a session and release what it holds.
+    Close,
+    /// End the plugin.
+    Shutdown,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    pub method: Method,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Json>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol: u32,
+}
+
+/// What the engine expects to open soon, so slow preparation can happen before anyone waits for it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Forecast {
+    pub sessions: usize,
+    /// How many of them are open at the same time.
+    pub at_once: usize,
+}
+
+/// What a plugin sends: a reply when `id` is set, otherwise an event.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Json>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<PluginError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Json>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    pub name: String,
+    pub version: String,
+    pub protocol: u32,
+    pub actions: Vec<Action>,
+}
+
+/// One thing a plugin can do. Agents and the typed test API are generated from these.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Action {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// The condition was not met in time.
+    Timeout,
+    /// The request itself is wrong; retrying cannot help.
+    Invalid,
+    /// This plugin does not implement the action.
+    Unsupported,
+    /// The session or what it drives is gone.
+    Closed,
+    /// The plugin failed.
+    Internal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
+#[error("{message}")]
+pub struct PluginError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl PluginError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Timeout, message)
+    }
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Invalid, message)
+    }
+    pub fn unsupported(action: &str) -> Self {
+        Self::new(ErrorCode::Unsupported, format!("unsupported action `{action}`"))
+    }
+    pub fn closed(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Closed, message)
+    }
+    pub fn internal(message: impl std::fmt::Display) -> Self {
+        Self::new(ErrorCode::Internal, message.to_string())
+    }
+}
+
+/// Serializes a value into a raw payload.
+pub fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<Json, PluginError> {
+    serde_json::value::to_raw_value(value).map_err(PluginError::internal)
+}
+
+/// Parses a payload, treating a missing one as `null`.
+pub fn from_json<T: DeserializeOwned>(json: Option<&RawValue>) -> Result<T, PluginError> {
+    serde_json::from_str(json.map_or("null", RawValue::get)).map_err(|e| PluginError::invalid(format!("invalid parameters: {e}")))
+}
+
+/// Reads one frame; `None` at end of stream. `buffer` is reused between calls.
+pub async fn read_frame<T, R>(reader: &mut R, buffer: &mut String) -> std::io::Result<Option<T>>
+where
+    T: DeserializeOwned,
+    R: AsyncBufRead + Unpin,
+{
+    buffer.clear();
+    if reader.read_line(buffer).await? == 0 {
+        return Ok(None);
+    }
+    serde_json::from_str(buffer).map(Some).map_err(std::io::Error::other)
+}
+
+/// Writes one frame and flushes it.
+pub async fn write_frame<T, W>(writer: &mut W, frame: &T) -> std::io::Result<()>
+where
+    T: Serialize,
+    W: AsyncWrite + Unpin,
+{
+    let mut line = serde_json::to_vec(frame)?;
+    line.push(b'\n');
+    writer.write_all(&line).await?;
+    writer.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn frames_round_trip_without_touching_payloads() {
+        let payload = r#"{"n":1.0,"s":"a\nb"}"#;
+        let request = Request {
+            id: 7,
+            method: Method::Call,
+            session: Some(3),
+            action: Some("click".into()),
+            params: Some(RawValue::from_string(payload.into()).unwrap()),
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &request).await.unwrap();
+        assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
+
+        let mut reader = bytes.as_slice();
+        let mut buffer = String::new();
+        let back: Request = read_frame(&mut reader, &mut buffer).await.unwrap().unwrap();
+        assert_eq!((back.id, back.method, back.session), (7, Method::Call, Some(3)));
+        assert_eq!(back.params.unwrap().get(), payload);
+        assert!(read_frame::<Request, _>(&mut reader, &mut buffer).await.unwrap().is_none());
+    }
+}

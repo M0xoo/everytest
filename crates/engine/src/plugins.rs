@@ -1,0 +1,222 @@
+//! Starts plugins and routes calls between them and the workers.
+
+use std::{
+    collections::HashMap,
+    env,
+    path::PathBuf,
+    process::Stdio,
+    sync::{Arc, Mutex},
+};
+
+use proov_protocol::{
+    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame, to_json,
+    write_frame,
+};
+use tokio::{
+    io::{BufReader, BufWriter},
+    process::{ChildStdin, ChildStdout, Command},
+    sync::mpsc,
+};
+
+use crate::worker::{Call, Outbox, ToWorker, WorkerId};
+
+/// Who gets the answer to a request.
+enum Caller {
+    Engine,
+    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method },
+}
+
+#[derive(Clone)]
+struct Owner {
+    worker: WorkerId,
+    outbox: Outbox,
+}
+
+#[derive(Default)]
+struct Routes {
+    next: u64,
+    /// Why the plugin cannot take calls any more.
+    failure: Option<PluginError>,
+    callers: HashMap<u64, Caller>,
+    sessions: HashMap<SessionId, Owner>,
+}
+
+struct Plugin {
+    name: String,
+    requests: mpsc::UnboundedSender<Request>,
+    routes: Mutex<Routes>,
+}
+
+/// The running plugins, by name.
+#[derive(Default)]
+pub struct Plugins {
+    running: Mutex<HashMap<String, Arc<Plugin>>>,
+}
+
+impl Plugins {
+    /// Tells a plugin what is coming, starting it if needed. A failure is reported by the first call.
+    pub fn prepare(&self, name: &str, forecast: Forecast) {
+        if let (Ok(plugin), Ok(forecast)) = (self.get(name), to_json(&forecast)) {
+            plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Prepare, None, None, Some(forecast));
+        }
+    }
+
+    pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call) {
+        match self.get(&call.plugin) {
+            Ok(plugin) => plugin.send(call, worker, outbox),
+            Err(error) => reply(outbox, call.id, Err(error)),
+        }
+    }
+
+    /// Closes what a worker left open, as after a crash or a timeout.
+    pub fn release(&self, worker: WorkerId) {
+        for plugin in self.running.lock().unwrap().values() {
+            let mut routes = plugin.routes.lock().unwrap();
+            let abandoned: Vec<_> = routes.sessions.extract_if(|_, owner| owner.worker == worker).map(|(id, _)| id).collect();
+            for session in abandoned {
+                plugin.request(&mut routes, Caller::Engine, Method::Close, Some(session), None, None);
+            }
+        }
+    }
+
+    fn get(&self, name: &str) -> Result<Arc<Plugin>, PluginError> {
+        let mut running = self.running.lock().unwrap();
+        if let Some(plugin) = running.get(name).filter(|plugin| plugin.routes.lock().unwrap().failure.is_none()) {
+            return Ok(Arc::clone(plugin));
+        }
+        let plugin = Plugin::start(name)?;
+        running.insert(name.to_owned(), Arc::clone(&plugin));
+        Ok(plugin)
+    }
+}
+
+impl Plugin {
+    fn start(name: &str) -> Result<Arc<Self>, PluginError> {
+        let executable = find(name);
+        let mut process = Command::new(&executable)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| PluginError::internal(format!("cannot start the plugin {}: {e}", executable.display())))?;
+        let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
+            return Err(PluginError::internal("the plugin has no stdin or stdout"));
+        };
+        let (requests, outgoing) = mpsc::unbounded_channel();
+        let plugin = Arc::new(Self { name: name.to_owned(), requests, routes: Mutex::default() });
+        tokio::spawn(write(input, outgoing));
+        tokio::spawn(Arc::clone(&plugin).read(output));
+        let hello = to_json(&Hello { protocol: PROTOCOL_VERSION })?;
+        plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Hello, None, None, Some(hello));
+        Ok(plugin)
+    }
+
+    fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox) {
+        let mut routes = self.routes.lock().unwrap();
+        if let Some(failure) = &routes.failure {
+            return reply(outbox, call.id, Err(failure.clone()));
+        }
+        if call.method == Method::Close
+            && let Some(session) = call.session
+        {
+            routes.sessions.remove(&session);
+        }
+        let caller = Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method };
+        self.request(&mut routes, caller, call.method, call.session, call.action, call.params);
+    }
+
+    fn request(
+        &self,
+        routes: &mut Routes,
+        caller: Caller,
+        method: Method,
+        session: Option<SessionId>,
+        action: Option<String>,
+        params: Option<Json>,
+    ) {
+        routes.next += 1;
+        let id = routes.next;
+        routes.callers.insert(id, caller);
+        // A plugin that is gone fails every caller when its output ends.
+        let _ = self.requests.send(Request { id, method, session, action, params });
+    }
+
+    async fn read(self: Arc<Self>, output: ChildStdout) {
+        let mut reader = BufReader::with_capacity(64 * 1024, output);
+        let mut buffer = String::new();
+        let reason = loop {
+            match read_frame::<Message, _>(&mut reader, &mut buffer).await {
+                Ok(Some(message)) => self.route(message),
+                Ok(None) => break "it stopped".to_owned(),
+                Err(error) => break format!("it sent something unreadable: {error}"),
+            }
+        };
+        self.fail(PluginError::closed(format!("the {} plugin failed: {reason}", self.name)));
+    }
+
+    fn fail(&self, error: PluginError) {
+        let mut routes = self.routes.lock().unwrap();
+        for (_, caller) in routes.callers.drain() {
+            if let Caller::Worker { outbox, id, .. } = caller {
+                reply(&outbox, id, Err(error.clone()));
+            }
+        }
+        routes.failure.get_or_insert(error);
+    }
+
+    fn route(&self, message: Message) {
+        let mut routes = self.routes.lock().unwrap();
+        if let Some(id) = message.id {
+            let outcome = match (message.error, message.result) {
+                (Some(error), _) => Err(error),
+                (None, result) => Ok(result),
+            };
+            match routes.callers.remove(&id) {
+                Some(Caller::Worker { worker, outbox, id, method }) => {
+                    if method == Method::Open
+                        && let Ok(session) = &outcome
+                        && let Ok(session) = from_json(session.as_deref())
+                    {
+                        routes.sessions.insert(session, Owner { worker, outbox: outbox.clone() });
+                    }
+                    reply(&outbox, id, outcome);
+                }
+                Some(Caller::Engine) => {
+                    // The only answer the engine needs is a refused handshake.
+                    if let (1, Err(error)) = (id, outcome) {
+                        drop(routes);
+                        self.fail(error);
+                    }
+                }
+                None => {}
+            }
+        } else if let (Some(session), Some(event)) = (message.session, message.event)
+            && let Some(owner) = routes.sessions.get(&session)
+        {
+            let _ = owner.outbox.send(ToWorker::Event { plugin: self.name.clone(), session, event, data: message.data });
+        }
+    }
+}
+
+fn reply(outbox: &Outbox, id: u64, outcome: Result<Option<Json>, PluginError>) {
+    let (result, error) = match outcome {
+        Ok(result) => (result, None),
+        Err(error) => (None, Some(error)),
+    };
+    let _ = outbox.send(ToWorker::Reply { id, result, error });
+}
+
+async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>) {
+    let mut writer = BufWriter::new(input);
+    while let Some(request) = outgoing.recv().await {
+        if write_frame(&mut writer, &request).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// A plugin named `x` is an executable named `proov-x`: next to us, or on the path.
+fn find(name: &str) -> PathBuf {
+    let file = format!("proov-{name}");
+    let beside = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&file)));
+    beside.filter(|path| path.is_file()).unwrap_or_else(|| file.into())
+}

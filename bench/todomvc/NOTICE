@@ -1,0 +1,4 @@
+app/    TodoMVC (https://github.com/tastejs/todomvc), MIT License, as hosted on demo.playwright.dev.
+tests/  From the examples of Playwright (https://github.com/microsoft/playwright),
+        Copyright (c) Microsoft Corporation, Apache License 2.0.
+        Changed: the address of the app points to a local server.

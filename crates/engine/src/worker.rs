@@ -1,0 +1,316 @@
+//! A Node process that loads test files and runs the tests it is told to.
+
+use std::{collections::HashMap, env, fs, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+
+use proov_protocol::{Json, Method, PluginError, SessionId, read_frame, write_frame};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
+    net::{UnixListener, UnixStream, unix::OwnedReadHalf},
+    process::{Child, Command},
+    sync::mpsc,
+    task::JoinSet,
+    time::timeout,
+};
+
+use crate::{
+    Error, Filter, Result,
+    output::{Console, Output},
+    plugins::Plugins,
+    web_server::WebServer,
+};
+
+pub type WorkerId = usize;
+pub type Outbox = mpsc::UnboundedSender<ToWorker>;
+
+/// A test's place in its file, the same in every worker.
+pub type TestIndex = usize;
+
+#[derive(Debug, Deserialize)]
+pub struct Call {
+    pub id: u64,
+    pub plugin: String,
+    pub method: Method,
+    pub session: Option<SessionId>,
+    pub action: Option<String>,
+    pub params: Option<Json>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FromWorker {
+    Call(Call),
+    Ready(Config),
+    Collected(Collected),
+    Begin { index: TestIndex },
+    End(TestResult),
+    Done { remaining: Vec<TestIndex>, failed: bool },
+    GlobalDone { env: HashMap<String, String> },
+    Broken(Failure),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToWorker {
+    Reply {
+        id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<Json>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<PluginError>,
+    },
+    Event {
+        plugin: String,
+        session: SessionId,
+        event: String,
+        data: Option<Json>,
+    },
+    Start(Start),
+    #[serde(rename_all = "camelCase")]
+    Collect {
+        filters: Vec<Filter>,
+        grep: Option<String>,
+        grep_invert: Option<String>,
+    },
+    Run {
+        project: usize,
+        file: PathBuf,
+        tests: Vec<TestIndex>,
+        attempt: u32,
+        serial: bool,
+    },
+    Global {
+        stage: Stage,
+    },
+    Stop {},
+}
+
+/// What turns a waiting process into a worker of this run.
+#[derive(Debug, Clone, Serialize)]
+pub struct Start {
+    pub config: Option<PathBuf>,
+    pub env: HashMap<String, String>,
+    /// Never repeated within a run.
+    pub worker_index: usize,
+    /// Below the number of workers; tests use it to pick a database or an account.
+    pub parallel_index: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub enum Stage {
+    #[serde(rename = "globalSetup")]
+    Setup,
+    #[serde(rename = "globalTeardown")]
+    Teardown,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Config {
+    pub root: PathBuf,
+    pub workers: Option<String>,
+    pub forbid_only: bool,
+    pub max_failures: usize,
+    pub global_setup: bool,
+    pub global_teardown: bool,
+    pub web_servers: Vec<WebServer>,
+    pub projects: Vec<Project>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Project {
+    pub name: String,
+    pub dependencies: Vec<String>,
+    pub browser: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Collected {
+    pub tests: Vec<Test>,
+    pub errors: Vec<LoadError>,
+    pub has_only: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Test {
+    pub project: usize,
+    pub file: PathBuf,
+    pub index: TestIndex,
+    pub titles: Vec<String>,
+    pub line: u32,
+    pub group: String,
+    pub serial: bool,
+    pub retries: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoadError {
+    pub file: PathBuf,
+    #[serde(flatten)]
+    pub failure: Failure,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Failure {
+    pub message: String,
+    pub location: Option<Location>,
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Location {
+    pub file: PathBuf,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TestResult {
+    #[serde(skip_serializing)]
+    pub index: TestIndex,
+    pub status: Status,
+    pub duration: f64,
+    pub errors: Vec<Failure>,
+    pub steps: Vec<Step>,
+    pub page_errors: Vec<String>,
+}
+
+/// One entry of a test's timeline.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Step {
+    pub title: String,
+    pub kind: String,
+    pub start: f64,
+    pub duration: f64,
+    pub error: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+/// What reaches the run from its workers.
+pub enum Notice {
+    Message(FromWorker),
+    Exited,
+}
+
+pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
+
+/// Starts worker processes. They load nothing of the project until they are told to.
+pub struct Launcher {
+    pub script: PathBuf,
+    pub directory: PathBuf,
+    pub plugins: Arc<Plugins>,
+    pub inbox: Inbox,
+    pub console: Console,
+}
+
+pub struct Worker {
+    pub outbox: Outbox,
+    process: Child,
+    printing: JoinSet<()>,
+}
+
+impl Launcher {
+    pub fn launch(&self, id: WorkerId) -> Result<Worker> {
+        let socket = env::temp_dir().join(format!("proov-{}-{id}.sock", std::process::id()));
+        let _ = fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
+        let mut process = Command::new("node")
+            .arg("--disable-warning=ExperimentalWarning")
+            .arg(&self.script)
+            .arg(&socket)
+            .current_dir(&self.directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(Error::io("cannot start node; proov needs Node.js 22.15 or newer to run Playwright tests"))?;
+
+        let mut printing = JoinSet::new();
+        if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
+            printing.spawn(forward(out, Output::Out, self.console.clone()));
+            printing.spawn(forward(err, Output::Err, self.console.clone()));
+        }
+        let (outbox, outgoing) = mpsc::unbounded_channel();
+        let (plugins, inbox, replies) = (Arc::clone(&self.plugins), self.inbox.clone(), outbox.clone());
+        tokio::spawn(async move {
+            let accepted = listener.accept().await;
+            let _ = fs::remove_file(&socket);
+            if let Ok((stream, _)) = accepted {
+                serve(id, stream, outgoing, &replies, &plugins, &inbox).await;
+            }
+            plugins.release(id);
+            let _ = inbox.send((id, Notice::Exited));
+        });
+        Ok(Worker { outbox, process, printing })
+    }
+}
+
+impl Worker {
+    /// Whether the process ended before it ever reached us.
+    pub fn has_exited(&mut self) -> bool {
+        matches!(self.process.try_wait(), Ok(Some(_)))
+    }
+
+    /// Lets the worker clean up, then waits until it is gone and everything it printed has arrived.
+    pub async fn stop(mut self) {
+        let _ = self.outbox.send(ToWorker::Stop {});
+        let _ = self.process.wait().await;
+        // A process the test left behind can keep the pipes open forever.
+        let _ = timeout(Duration::from_millis(200), async { while self.printing.join_next().await.is_some() {} }).await;
+    }
+}
+
+async fn forward(from: impl AsyncRead + Unpin, kind: fn(String) -> Output, console: Console) {
+    let mut reader = BufReader::new(from);
+    let mut line = Vec::new();
+    while matches!(reader.read_until(b'\n', &mut line).await, Ok(count) if count > 0) {
+        console.send(kind(String::from_utf8_lossy(&line).into_owned()));
+        line.clear();
+    }
+}
+
+async fn serve(
+    id: WorkerId,
+    stream: UnixStream,
+    mut outgoing: mpsc::UnboundedReceiver<ToWorker>,
+    outbox: &Outbox,
+    plugins: &Plugins,
+    inbox: &Inbox,
+) {
+    let (reader, writer) = stream.into_split();
+    let writing = tokio::spawn(async move {
+        let mut writer = BufWriter::new(writer);
+        while let Some(message) = outgoing.recv().await {
+            if write_frame(&mut writer, &message).await.is_err() {
+                break;
+            }
+        }
+    });
+    if let Err(error) = receive(id, reader, outbox, plugins, inbox).await {
+        let message = format!("a worker sent something unreadable: {error}");
+        let failure = Failure { message, location: None, snippet: None };
+        let _ = inbox.send((id, Notice::Message(FromWorker::Broken(failure))));
+    }
+    writing.abort();
+}
+
+async fn receive(id: WorkerId, reader: OwnedReadHalf, outbox: &Outbox, plugins: &Plugins, inbox: &Inbox) -> std::io::Result<()> {
+    let mut reader = BufReader::with_capacity(64 * 1024, reader);
+    let mut buffer = String::new();
+    while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
+        match message {
+            // Calls go straight to the plugin; the run never sees them.
+            FromWorker::Call(call) => plugins.call(id, outbox, call),
+            message => drop(inbox.send((id, Notice::Message(message)))),
+        }
+    }
+    Ok(())
+}

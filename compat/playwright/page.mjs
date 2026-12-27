@@ -1,0 +1,242 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { apiCall, current, strictApi, timeLeft } from './current.mjs';
+import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
+
+const PLUGIN = 'chromium';
+
+/** Playwright's URL globs, regular expressions, and predicates as one test. */
+export function urlMatcher(expected, baseURL) {
+  if (typeof expected === 'function') return (url) => expected(new URL(url));
+  if (expected instanceof RegExp) return (url) => new RegExp(expected.source, expected.flags.replace(/[gy]/g, '')).test(url);
+  const regex = urlPattern(expected, baseURL);
+  return typeof regex === 'string' ? (url) => url === regex : (url) => regex.test(url);
+}
+
+/** A plain URL stays a string; one with glob characters becomes a RegExp. */
+export function urlPattern(expected, baseURL) {
+  if (expected instanceof RegExp) return expected;
+  if (!expected.includes('*') && !/\{.*\}/.test(expected)) return resolveUrl(expected, baseURL);
+  const glob = expected.startsWith('*') || !baseURL ? expected : resolveUrl(expected, baseURL);
+  const source = glob.replace(/\*\*\/|\*\*|\*|\{([^}]*)\}|[.+?^$()|[\]\\]/g, (token, choices) => {
+    if (token === '**/') return '(?:.*/)?';
+    if (token === '**') return '.*';
+    if (token === '*') return '[^/]*';
+    if (choices !== undefined) return `(?:${choices.split(',').join('|')})`;
+    return `\\${token}`;
+  });
+  return new RegExp(`^${source}$`);
+}
+
+function resolveUrl(url, baseURL) {
+  if (!baseURL) return url;
+  try {
+    return new URL(url, baseURL).href;
+  } catch {
+    return url;
+  }
+}
+
+class Keyboard {
+  #page;
+  constructor(page) {
+    this.#page = page;
+  }
+  press(key) {
+    return apiCall(`keyboard.press('${key}')`, () => this.#page._call('press', { key }));
+  }
+  insertText(text) {
+    return apiCall('keyboard.insertText()', () => this.#page._call('insert_text', { text }));
+  }
+  type(text, { delay = 0 } = {}) {
+    return apiCall(`keyboard.type('${text}')`, async () => {
+      for (const character of text) {
+        if (character === '\n') await this.#page._call('press', { key: 'Enter' });
+        else if (character === '\t') await this.#page._call('press', { key: 'Tab' });
+        else await this.#page._call('press', { key: character });
+        if (delay) await sleep(delay);
+      }
+    });
+  }
+}
+
+export class Page extends Finders(Object) {
+  #context;
+  #id;
+  #closed = false;
+
+  constructor(context, id) {
+    super();
+    this.#context = context;
+    this.#id = id;
+    this._defaults = { action: context.options.actionTimeout, navigation: context.options.navigationTimeout };
+    this.keyboard = strictApi(new Keyboard(this), 'keyboard');
+    return strictApi(this, 'page');
+  }
+
+  _find(parts, title) {
+    return new Locator(this, parts, title);
+  }
+  _call(action, params, timeout) {
+    return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) });
+  }
+
+  context() {
+    return this.#context;
+  }
+  isClosed() {
+    return this.#closed;
+  }
+  setDefaultTimeout(timeout) {
+    this._defaults = { action: timeout, navigation: timeout };
+  }
+  setDefaultNavigationTimeout(timeout) {
+    this._defaults.navigation = timeout;
+  }
+
+  goto(url, { waitUntil, timeout = this._defaults.navigation } = {}) {
+    const address = resolveUrl(url, this.#context.options.baseURL);
+    return apiCall(`page.goto('${url}')`, async () => {
+      await this._call('goto', { url: address, until: waitUntil }, timeout);
+      return null;
+    });
+  }
+  reload({ waitUntil, timeout = this._defaults.navigation } = {}) {
+    return apiCall('page.reload()', () => this._call('reload', { until: waitUntil }, timeout));
+  }
+  goBack({ timeout = this._defaults.navigation } = {}) {
+    return apiCall('page.goBack()', () => this._call('traverse', { delta: -1 }, timeout));
+  }
+  goForward({ timeout = this._defaults.navigation } = {}) {
+    return apiCall('page.goForward()', () => this._call('traverse', { delta: 1 }, timeout));
+  }
+  waitForLoadState(until = 'load', { timeout = this._defaults.navigation } = {}) {
+    return apiCall(`page.waitForLoadState('${until}')`, () => this._call('wait_for_load', { until }, timeout));
+  }
+  waitForURL(url, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
+    if (typeof url === 'function') throw new Error('page.waitForURL() with a function is not supported by proov yet');
+    const expected = pattern(urlPattern(url, this.#context.options.baseURL));
+    return apiCall(`page.waitForURL('${url}')`, async () => {
+      await this._call('expect', { matcher: 'toHaveURL', expected, not: false }, timeout);
+      if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
+    });
+  }
+  waitForTimeout(ms) {
+    return apiCall(`page.waitForTimeout(${ms})`, () => sleep(ms));
+  }
+  waitForSelector(selector, options) {
+    return this.locator(selector).first().waitFor(options);
+  }
+
+  /** The address as of the last call; it is read without a round trip, as in Playwright. */
+  url() {
+    return this.#context._urls.get(this.#id) ?? 'about:blank';
+  }
+  title() {
+    return apiCall('page.title()', () => this._call('title', {}));
+  }
+  content() {
+    return apiCall('page.content()', () => this._call('content', {}));
+  }
+  evaluate(fn, argument) {
+    const source = typeof fn === 'function' ? String(fn) : `() => (${fn}\n)`;
+    return apiCall('page.evaluate()', () => this._call('evaluate', { function: source, argument }));
+  }
+  setViewportSize(size) {
+    return apiCall('page.setViewportSize()', () => this._call('set_viewport', size));
+  }
+  async screenshot({ path, fullPage = false } = {}) {
+    const { data } = await apiCall('page.screenshot()', () => this._call('screenshot', { fullPage }));
+    const image = Buffer.from(data, 'base64');
+    if (path) {
+      const { mkdir, writeFile } = await import('node:fs/promises');
+      const { dirname } = await import('node:path');
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, image);
+    }
+    return image;
+  }
+  async close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    await this._call('close_page', {});
+  }
+}
+
+// The older style, where the page takes the selector itself.
+const DELEGATED = [
+  'blur', 'check', 'click', 'dblclick', 'fill', 'focus', 'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked',
+  'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'textContent', 'type', 'uncheck',
+];
+for (const name of DELEGATED) {
+  Page.prototype[name] = function (selector, ...args) {
+    parseSelector(selector);
+    const locator = this.locator(selector);
+    return (args.at(-1)?.strict ? locator : locator.first())[name](...args);
+  };
+}
+
+const CONTEXT_OPTIONS = ['viewport', 'deviceScaleFactor', 'isMobile', 'userAgent'];
+/** Options that change what a page sees. Ignoring one would test something else. */
+const UNSUPPORTED = [
+  'acceptDownloads', 'bypassCSP', 'clientCertificates', 'colorScheme', 'extraHTTPHeaders', 'geolocation', 'httpCredentials',
+  'ignoreHTTPSErrors', 'locale', 'offline', 'permissions', 'proxy', 'storageState', 'timezoneId',
+];
+
+export class BrowserContext {
+  #session;
+  #first = true;
+  #pages = [];
+  _urls = new Map();
+  errors = [];
+
+  static async open(options) {
+    const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
+    if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by proov yet`);
+    const config = Object.fromEntries(CONTEXT_OPTIONS.filter((name) => options[name] != null).map((name) => [name, options[name]]));
+    const session = await current.connection.request(PLUGIN, 'open', { params: config });
+    return new BrowserContext(session, options);
+  }
+
+  constructor(session, options) {
+    this.#session = session;
+    this.options = options;
+    current.connection.listen(PLUGIN, session, (event, data) => {
+      if (event === 'page_error') this.errors.push(data);
+      else if (event === 'url') this._urls.set(data.page, data.url);
+    });
+    return strictApi(this, 'context');
+  }
+
+  _request(method, action, params) {
+    return current.connection.request(PLUGIN, method, { session: this.#session, action, params });
+  }
+  pages() {
+    return this.#pages.filter((page) => !page.isClosed());
+  }
+  async newPage() {
+    // Every session comes with its first tab.
+    const id = this.#first ? 0 : await this._request('call', 'new_page', {});
+    this.#first = false;
+    const page = new Page(this, id);
+    this.#pages.push(page);
+    return page;
+  }
+  async close() {
+    current.connection.unlisten(PLUGIN, this.#session);
+    await current.connection.request(PLUGIN, 'close', { session: this.#session });
+  }
+}
+
+export class Browser {
+  #defaults;
+  constructor(defaults) {
+    this.#defaults = defaults;
+    return strictApi(this, 'browser');
+  }
+  newContext(options) {
+    return BrowserContext.open({ ...this.#defaults, ...options });
+  }
+  async newPage(options) {
+    return (await this.newContext(options)).newPage();
+  }
+}

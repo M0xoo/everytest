@@ -1,0 +1,138 @@
+use std::{collections::HashMap, env, io::IsTerminal, path::PathBuf, process::ExitCode};
+
+use clap::{Args, Parser, Subcommand};
+use proov_engine::{Engine, Filter, Options, Output, Result, session};
+use tokio::sync::mpsc;
+
+/// Tests anything, fast. Runs Playwright suites as they are.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run tests; takes the options of `playwright test`
+    Test(Box<TestArgs>),
+    /// Stop the background sessions that make the next run start faster
+    Stop,
+    #[command(hide = true)]
+    Session,
+}
+
+#[derive(Args)]
+struct TestArgs {
+    /// Parts of test file paths, optionally with a line: `login.spec.ts:12`
+    filters: Vec<String>,
+    /// Config file; `playwright.config.*` by default
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+    /// Only run tests whose title matches this regular expression
+    #[arg(short, long)]
+    grep: Option<String>,
+    /// Leave out tests whose title matches this regular expression
+    #[arg(long)]
+    grep_invert: Option<String>,
+    /// Only run these projects and what they depend on
+    #[arg(long, num_args = 1..)]
+    project: Vec<String>,
+    /// How many workers to run at once, or a share of the processors such as `50%`
+    #[arg(short = 'j', long)]
+    workers: Option<String>,
+    /// How often to retry a failed test
+    #[arg(long)]
+    retries: Option<u32>,
+    /// Stop after this many failures
+    #[arg(long)]
+    max_failures: Option<usize>,
+    /// Stop after the first failure
+    #[arg(short = 'x', conflicts_with = "max_failures")]
+    fail_fast: bool,
+    /// Print the tests without running them
+    #[arg(long)]
+    list: bool,
+    /// Start everything from scratch and leave nothing running; the default when `CI` is set
+    #[arg(long)]
+    no_session: bool,
+    /// Accepted so existing commands keep working; the list reporter is always used
+    #[arg(long, hide = true)]
+    reporter: Option<String>,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let passed = match Cli::parse().command {
+        Command::Test(args) => test(*args).await,
+        Command::Stop => {
+            println!("  stopped {} sessions", session::stop_all().await);
+            Ok(true)
+        }
+        Command::Session => session::serve(env::current_dir().unwrap_or_default()).await.map(|()| true),
+    };
+    match passed {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("  Error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn test(args: TestArgs) -> Result<bool> {
+    if let Some(reporter) = args.reporter.as_ref().filter(|reporter| *reporter != "list") {
+        eprintln!("  ! the \"{reporter}\" reporter is not supported yet; using \"list\"");
+    }
+    let directory = env::current_dir().unwrap_or_default();
+    let use_session = !args.no_session && env::var_os("CI").is_none();
+    let options = options(args);
+    if use_session && let Some(outcome) = session::run(&directory, &options).await {
+        return outcome;
+    }
+    let list = options.list;
+    let outcome = run_here(directory.clone(), options).await;
+    if use_session && !list {
+        // Without one the next run is slower, and nothing else changes.
+        let _ = session::start(&directory);
+    }
+    outcome
+}
+
+async fn run_here(directory: PathBuf, options: Options) -> Result<bool> {
+    let mut engine = Engine::new(directory)?;
+    if !options.list {
+        engine.prepare(1)?;
+    }
+    let (sender, mut output) = mpsc::unbounded_channel::<Output>();
+    let printer = tokio::spawn(async move {
+        while let Some(output) = output.recv().await {
+            output.print();
+        }
+    });
+    let outcome = engine.run(options, sender).await;
+    let _ = printer.await;
+    outcome
+}
+
+fn options(args: TestArgs) -> Options {
+    Options {
+        config: args.config,
+        filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
+        grep: args.grep,
+        grep_invert: args.grep_invert,
+        projects: args.project,
+        workers: args.workers,
+        retries: args.retries,
+        max_failures: if args.fail_fast { Some(1) } else { args.max_failures },
+        list: args.list,
+        env: text_environment(),
+        color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+    }
+}
+
+/// Variables that are not valid text cannot be sent to a worker, and Node could not show them either.
+fn text_environment() -> HashMap<String, String> {
+    env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect()
+}

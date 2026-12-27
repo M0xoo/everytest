@@ -1,0 +1,359 @@
+//! Drives Chromium for tests. Each session is an isolated browser context.
+
+mod browser;
+mod cdp;
+mod keys;
+mod page;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use browser::Browser;
+use cdp::Cdp;
+use page::{ClickOptions, LoadState, Page};
+use proov_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
+use serde::Deserialize;
+use serde_json::{json, value::RawValue};
+use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
+
+const WARM_UP: &str = include_str!("warm_up.js");
+
+type PageId = u64;
+
+/// A blank context with one tab, set up before anyone asks for it.
+struct Prepared {
+    context: String,
+    page: Page,
+}
+
+async fn prepare(cdp: Arc<Cdp>) -> Result<Prepared> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Created {
+        browser_context_id: String,
+    }
+    let created: Created = cdp.request(None, "Target.createBrowserContext", json!({ "disposeOnDetach": true })).await?;
+    let page = Page::open(&cdp, &created.browser_context_id).await?;
+    page.evaluate(WARM_UP, RawValue::NULL, Instant::now() + Duration::from_secs(5)).await?;
+    Ok(Prepared { context: created.browser_context_id, page })
+}
+
+/// Sessions being prepared while nobody waits for them.
+struct Spares {
+    ready: VecDeque<JoinHandle<Result<Prepared>>>,
+    forecast: Forecast,
+}
+
+impl Default for Spares {
+    fn default() -> Self {
+        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0 } }
+    }
+}
+
+impl Spares {
+    fn stock(&mut self, cdp: &Arc<Cdp>) {
+        // A quick test can end before the next session is ready, so there is one more behind it.
+        while self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
+            self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp))));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Chromium {
+    browser: AsyncMutex<Option<Browser>>,
+    spares: Mutex<Spares>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct Viewport {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct Config {
+    viewport: Option<Viewport>,
+    device_scale_factor: Option<f64>,
+    is_mobile: bool,
+    user_agent: Option<String>,
+}
+
+impl Chromium {
+    /// The running browser, started when there is none or the last one died.
+    async fn connection(&self) -> Result<Arc<Cdp>> {
+        let mut browser = self.browser.lock().await;
+        if let Some(browser) = browser.as_ref().filter(|browser| !browser.cdp.is_closed()) {
+            return Ok(Arc::clone(&browser.cdp));
+        }
+        self.spares.lock().unwrap().ready.clear();
+        let launched = Browser::launch()?;
+        let cdp = Arc::clone(&launched.cdp);
+        *browser = Some(launched);
+        Ok(cdp)
+    }
+}
+
+struct Session {
+    cdp: Arc<Cdp>,
+    context: String,
+    config: Config,
+    events: Events,
+    pages: Mutex<Pages>,
+}
+
+#[derive(Default)]
+struct Pages {
+    next: PageId,
+    open: HashMap<PageId, Arc<Page>>,
+}
+
+impl Session {
+    async fn add(&self, page: Page) -> Result<PageId> {
+        if let Some(viewport) = self.config.viewport {
+            let scale = self.config.device_scale_factor.unwrap_or(1.0);
+            page.set_viewport(viewport.width, viewport.height, scale, self.config.is_mobile).await?;
+        }
+        if let Some(user_agent) = &self.config.user_agent {
+            page.send("Emulation.setUserAgentOverride", json!({ "userAgent": user_agent })).await?;
+        }
+        let mut pages = self.pages.lock().unwrap();
+        let id = pages.next;
+        pages.next += 1;
+        page.report_to(self.events.clone(), id);
+        pages.open.insert(id, Arc::new(page));
+        Ok(id)
+    }
+
+    fn page(&self, id: PageId) -> Result<Arc<Page>> {
+        let page = self.pages.lock().unwrap().open.get(&id).cloned();
+        page.ok_or_else(|| PluginError::closed("the page is closed"))
+    }
+}
+
+/// What every page action carries.
+#[derive(Deserialize)]
+struct Scope {
+    #[serde(default)]
+    page: PageId,
+    #[serde(default = "Scope::default_timeout")]
+    timeout: u64,
+}
+
+impl Scope {
+    fn default_timeout() -> u64 {
+        30_000
+    }
+}
+
+const ACTIONS: &[(&str, &str)] = &[
+    ("new_page", "Open another tab; answers its page id"),
+    ("close_page", "Close a tab"),
+    ("goto", "Load `url`, until `until`"),
+    ("reload", "Reload the page"),
+    ("traverse", "Move `delta` entries through history"),
+    ("wait_for_load", "Wait for the load state `until`"),
+    ("url", "The current address"),
+    ("click", "Click `target` once it is visible, enabled, still and uncovered"),
+    ("hover", "Move the pointer over `target`"),
+    ("fill", "Replace the value of `target` with `text`"),
+    ("insert_text", "Type `text` into the focused element"),
+    ("press", "Press the chord `key`, on `target` when given"),
+    ("select", "Choose `options` in the <select> `target`"),
+    ("focus", "Focus `target`"),
+    ("blur", "Remove focus from `target`"),
+    ("wait_for", "Wait until `target` is attached, detached, visible or hidden"),
+    ("expect", "Wait until `matcher` holds for `target`, or for the page"),
+    ("read", "Read a `property` of `target`"),
+    ("title", "The document title"),
+    ("content", "The document's HTML"),
+    ("evaluate", "Run a JavaScript `function` in the page with `argument`"),
+    ("set_viewport", "Resize the page to `width` by `height`"),
+    ("screenshot", "A PNG of the page, base64 encoded"),
+];
+
+impl Plugin for Chromium {
+    type Session = Session;
+
+    fn name(&self) -> &str {
+        "chromium"
+    }
+
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn actions(&self) -> Vec<Action> {
+        ACTIONS.iter().map(|(name, about)| Action { name: (*name).into(), description: (*about).into() }).collect()
+    }
+
+    async fn prepare(&self, forecast: Forecast) {
+        // A browser that cannot start is reported by the first session that needs it.
+        if let Ok(cdp) = self.connection().await {
+            let mut spares = self.spares.lock().unwrap();
+            spares.forecast = forecast;
+            spares.stock(&cdp);
+        }
+    }
+
+    async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
+        let config: Config = if config.is_some() { from_json(config)? } else { Config::default() };
+        let cdp = self.connection().await?;
+        let spare = {
+            let mut spares = self.spares.lock().unwrap();
+            let spare = spares.ready.pop_front();
+            spares.forecast.sessions = spares.forecast.sessions.saturating_sub(1);
+            spares.stock(&cdp);
+            spare
+        };
+        let prepared = match spare {
+            Some(task) => task.await.map_err(PluginError::internal)??,
+            None => prepare(Arc::clone(&cdp)).await?,
+        };
+        let session = Session { cdp, context: prepared.context, config, events, pages: Mutex::default() };
+        session.add(prepared.page).await?;
+        Ok(session)
+    }
+
+    async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        if action == "new_page" {
+            let page = Page::open(&session.cdp, &session.context).await?;
+            return to_json(&session.add(page).await?);
+        }
+        let scope: Scope = from_json(params)?;
+        let page = session.page(scope.page)?;
+        let deadline = Instant::now() + Duration::from_millis(scope.timeout);
+        if action == "close_page" {
+            session.pages.lock().unwrap().open.remove(&scope.page);
+            return to_json(&page.close().await?);
+        }
+        act(&page, action, params, deadline).await
+    }
+
+    async fn close(&self, session: &Session) -> Result<()> {
+        let disposal = json!({ "browserContextId": session.context });
+        drop(session.cdp.send(None, "Target.disposeBrowserContext", disposal));
+        Ok(())
+    }
+
+    async fn shutdown(&self) {
+        if let Some(browser) = &*self.browser.lock().await {
+            browser.stop().await;
+        }
+    }
+}
+
+async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Instant) -> Result<Json> {
+    #[derive(Deserialize)]
+    struct Target<'a> {
+        #[serde(borrow)]
+        target: &'a RawValue,
+    }
+    let target = || from_borrowed::<Target>(params).map(|t| t.target);
+
+    match action {
+        "goto" => {
+            #[derive(Deserialize)]
+            struct Goto {
+                url: String,
+                #[serde(default)]
+                until: LoadState,
+            }
+            let Goto { url, until } = from_json(params)?;
+            to_json(&page.goto(&url, until, deadline).await?)
+        }
+        "reload" | "wait_for_load" => {
+            #[derive(Deserialize)]
+            struct Until {
+                #[serde(default)]
+                until: LoadState,
+            }
+            let Until { until } = from_json(params)?;
+            if action == "reload" {
+                page.reload(until, deadline).await?
+            } else {
+                page.wait_for_load(until, deadline).await?
+            }
+            to_json(&())
+        }
+        "traverse" => {
+            #[derive(Deserialize)]
+            struct Traverse {
+                delta: i64,
+            }
+            to_json(&page.traverse(from_json::<Traverse>(params)?.delta, deadline).await?)
+        }
+        "url" => to_json(&page.url()),
+        "click" => {
+            let options: ClickOptions = from_json(params)?;
+            to_json(&page.click(target()?, &options, deadline).await?)
+        }
+        "hover" => to_json(&page.hover(target()?, deadline).await?),
+        "fill" | "insert_text" => {
+            #[derive(Deserialize)]
+            struct Text {
+                text: String,
+            }
+            let Text { text } = from_json(params)?;
+            if action == "fill" {
+                page.fill(target()?, &text, deadline).await?
+            } else {
+                page.insert_text(&text).await?
+            }
+            to_json(&())
+        }
+        "press" => {
+            #[derive(Deserialize)]
+            struct Press<'a> {
+                key: String,
+                #[serde(borrow)]
+                target: Option<&'a RawValue>,
+            }
+            let Press { key, target } = from_borrowed(params)?;
+            if let Some(target) = target {
+                page.inject::<()>("focus", &target, deadline).await?;
+            }
+            to_json(&page.press(&key, deadline).await?)
+        }
+        "focus" | "blur" => page.inject(action, &target()?, deadline).await,
+        "select" | "wait_for" | "expect" | "read" | "title" | "content" => page.inject(action, &params, deadline).await,
+        "evaluate" => {
+            #[derive(Deserialize)]
+            struct Evaluate<'a> {
+                function: String,
+                #[serde(borrow)]
+                argument: Option<&'a RawValue>,
+            }
+            let Evaluate { function, argument } = from_borrowed(params)?;
+            page.evaluate(&function, argument.unwrap_or(RawValue::NULL), deadline).await
+        }
+        "set_viewport" => {
+            let Viewport { width, height } = from_json(params)?;
+            to_json(&page.set_viewport(width, height, 1.0, false).await?)
+        }
+        "screenshot" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Screenshot {
+                #[serde(default)]
+                full_page: bool,
+            }
+            page.screenshot(from_json::<Screenshot>(params)?.full_page).await
+        }
+        _ => Err(PluginError::unsupported(action)),
+    }
+}
+
+fn from_borrowed<'a, T: Deserialize<'a>>(params: Option<&'a RawValue>) -> Result<T> {
+    serde_json::from_str(params.map_or("null", RawValue::get))
+        .map_err(|e| PluginError::invalid(format!("invalid parameters: {e}")))
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    serve(Chromium::default()).await
+}

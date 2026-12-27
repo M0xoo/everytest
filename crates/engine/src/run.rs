@@ -1,0 +1,482 @@
+//! One run, from reading the config to the last report line.
+
+use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread::available_parallelism,
+    time::Instant,
+};
+
+use proov_protocol::Forecast;
+use serde::{Deserialize, Serialize};
+use tokio::{sync::mpsc, task::JoinSet};
+
+use crate::{
+    Error, Result,
+    output::{Console, Output},
+    report::{Report, describe, load_error},
+    runtime,
+    schedule::{Group, Schedule},
+    web_server::{Running, WebServer},
+    worker::{
+        Collected, Config, FromWorker, Launcher, Notice, Stage, Start, Status, Test, TestResult, ToWorker, Worker, WorkerId,
+    },
+};
+
+const SUPPORTED_BROWSER: &str = "chromium";
+
+/// A part of a path, and optionally one line in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Filter {
+    pub file: String,
+    pub line: Option<u32>,
+}
+
+impl From<&str> for Filter {
+    fn from(text: &str) -> Self {
+        match text.rsplit_once(':').and_then(|(file, line)| Some((file, line.parse().ok()?))) {
+            Some((file, line)) => Self { file: file.to_owned(), line: Some(line) },
+            None => Self { file: text.to_owned(), line: None },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Options {
+    pub config: Option<PathBuf>,
+    pub filters: Vec<Filter>,
+    pub grep: Option<String>,
+    pub grep_invert: Option<String>,
+    pub projects: Vec<String>,
+    /// A count, or a share of the processors such as `50%`.
+    pub workers: Option<String>,
+    pub retries: Option<u32>,
+    pub max_failures: Option<usize>,
+    pub list: bool,
+    /// The environment tests see.
+    pub env: HashMap<String, String>,
+    pub color: bool,
+}
+
+/// Runs tests of one directory, any number of times. Every run gets fresh workers.
+pub struct Engine {
+    crew: Crew,
+}
+
+impl Engine {
+    pub fn new(directory: PathBuf) -> Result<Self> {
+        let (inbox, notices) = mpsc::unbounded_channel();
+        let launcher = Launcher {
+            script: runtime::worker_script()?,
+            directory,
+            plugins: Arc::default(),
+            inbox,
+            console: Console::default(),
+        };
+        Ok(Self { crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None } })
+    }
+
+    /// Gets ready for a run with this many workers before anyone asks for it.
+    pub fn prepare(&mut self, workers: usize) -> Result<()> {
+        self.crew.launcher.plugins.prepare(SUPPORTED_BROWSER, Forecast { sessions: workers, at_once: workers });
+        while self.crew.waiting.len() < workers {
+            self.crew.launch()?;
+        }
+        Ok(())
+    }
+
+    /// Gets ready for another run like the last one.
+    pub fn prepare_again(&mut self) -> Result<()> {
+        self.prepare(self.crew.run.as_ref().map_or(1, |run| run.started))
+    }
+
+    /// Runs what `options` selects and answers whether everything passed. Output goes to `reader`.
+    pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
+        let console = self.crew.launcher.console.clone();
+        console.connect(Some(reader));
+        self.crew.run = Some(Run { config: options.config.clone(), env: options.env.clone(), started: 0 });
+        let outcome = run(&mut self.crew, &options).await;
+        self.crew.stop().await;
+        console.connect(None);
+        outcome
+    }
+}
+
+async fn run(crew: &mut Crew, options: &Options) -> Result<bool> {
+    let started = Instant::now();
+    let console = crew.launcher.console.clone();
+    let first = crew.hire()?;
+    let config = crew.expect(|message| if let FromWorker::Ready(config) = message { Some(config) } else { None }).await?;
+    // Servers take the longest to start, so they start while the tests are being collected.
+    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers) };
+    let (filters, grep, grep_invert) = (options.filters.clone(), options.grep.clone(), options.grep_invert.clone());
+    crew.send(first, ToWorker::Collect { filters, grep, grep_invert });
+    let collected = crew.expect(|message| if let FromWorker::Collected(c) = message { Some(c) } else { None }).await?;
+    let tests = select(collected, &config, options, &console)?;
+    if options.list {
+        for test in &tests {
+            let file = test.file.strip_prefix(&config.root).unwrap_or(&test.file);
+            console.line(format_args!("  {}:{} › {}", file.display(), test.line, test.titles.join(" › ")));
+        }
+        console.line(format_args!("  {} tests", tests.len()));
+        return Ok(true);
+    }
+
+    let _servers: Vec<Option<Running>> = servers.join_all().await.into_iter().collect::<Result<_>>()?;
+    if !config.global_setup && !config.global_teardown {
+        return execute(crew, vec![first], &config, &tests, options, started).await;
+    }
+    // Teardown may use what setup left in memory, so one worker does both and runs no tests.
+    crew.send(first, ToWorker::Global { stage: Stage::Setup });
+    let env = crew.expect(|message| if let FromWorker::GlobalDone { env } = message { Some(env) } else { None }).await?;
+    if let Some(run) = &mut crew.run {
+        run.env = env;
+    }
+    if let Some(hired) = crew.workers.get_mut(&first) {
+        hired.parallel_index = None;
+    }
+    let passed = execute(crew, Vec::new(), &config, &tests, options, started).await?;
+    crew.send(first, ToWorker::Global { stage: Stage::Teardown });
+    crew.expect(|message| matches!(message, FromWorker::GlobalDone { .. }).then_some(())).await?;
+    Ok(passed)
+}
+
+fn start_servers(servers: &[WebServer]) -> JoinSet<Result<Option<Running>>> {
+    servers.iter().cloned().map(WebServer::start).collect()
+}
+
+/// Leaves the tests this run can and should execute.
+fn select(collected: Collected, config: &Config, options: &Options, console: &Console) -> Result<Vec<Test>> {
+    if !collected.errors.is_empty() {
+        let errors: String = collected.errors.iter().map(|error| load_error(error, &config.root)).collect();
+        return Err(Error::Setup(format!("some test files could not be loaded\n{errors}")));
+    }
+    if collected.has_only && config.forbid_only {
+        return Err(Error::Setup("the config forbids test.only, and a test uses it".into()));
+    }
+    let wanted = wanted_projects(config, &options.projects)?;
+    let mut unsupported = BTreeSet::new();
+    let mut tests = collected.tests;
+    tests.retain(|test| {
+        let project = &config.projects[test.project];
+        if !wanted.contains(&test.project) {
+            return false;
+        }
+        if project.browser != SUPPORTED_BROWSER {
+            unsupported.insert((&project.name, &project.browser));
+        }
+        project.browser == SUPPORTED_BROWSER
+    });
+    for (name, browser) in unsupported {
+        console.error_line(format_args!("  ! the project \"{name}\" was left out: proov does not drive {browser} yet"));
+    }
+    if tests.is_empty() {
+        return Err(Error::Setup("no tests found".into()));
+    }
+    if let Some(retries) = options.retries {
+        for test in &mut tests {
+            test.retries = retries;
+        }
+    }
+    Ok(tests)
+}
+
+/// The projects asked for, with everything they depend on.
+fn wanted_projects(config: &Config, names: &[String]) -> Result<BTreeSet<usize>> {
+    if names.is_empty() {
+        return Ok((0..config.projects.len()).collect());
+    }
+    let mut wanted = BTreeSet::new();
+    let mut pending: Vec<&String> = names.iter().collect();
+    while let Some(name) = pending.pop() {
+        let index = config
+            .projects
+            .iter()
+            .position(|project| project.name == *name)
+            .ok_or_else(|| Error::Setup(format!("there is no project \"{name}\"")))?;
+        if wanted.insert(index) {
+            pending.extend(&config.projects[index].dependencies);
+        }
+    }
+    Ok(wanted)
+}
+
+fn worker_count(asked: Option<&str>) -> Result<usize> {
+    let processors = available_parallelism().map_or(1, usize::from);
+    let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
+    let count = match asked.strip_suffix('%') {
+        Some(share) => share.parse::<usize>().map(|share| processors * share / 100),
+        None => asked.parse(),
+    };
+    count.map(|count| count.max(1)).map_err(|_| Error::Setup(format!("\"{asked}\" is not a number of workers")))
+}
+
+/// Runs the tests to the end and prints the report. `idle` are workers that already know the config.
+async fn execute(
+    crew: &mut Crew,
+    mut idle: Vec<WorkerId>,
+    config: &Config,
+    tests: &[Test],
+    options: &Options,
+    started: Instant,
+) -> Result<bool> {
+    let console = crew.launcher.console.clone();
+    let mut report = Report::new(&config.root, &config.projects, tests, &console, options.color);
+    let mut schedule = Schedule::new(tests, &config.projects)?;
+    let limit = options.max_failures.unwrap_or(config.max_failures);
+    let count = worker_count(options.workers.as_deref().or(config.workers.as_deref()))?.min(schedule.width());
+    let retries: HashMap<_, _> = tests.iter().map(|t| ((t.project, t.file.as_path(), t.index), t.retries)).collect();
+
+    crew.launcher.plugins.prepare(SUPPORTED_BROWSER, Forecast { sessions: tests.len(), at_once: count });
+    for _ in idle.len()..count {
+        crew.hire()?;
+    }
+    let mut busy: HashMap<WorkerId, Assignment> = HashMap::new();
+    let mut failures = 0;
+
+    loop {
+        while let Some(&worker) = idle.last() {
+            let Some(group) = schedule.next() else { break };
+            idle.pop();
+            let Group { project, file, tests, attempt, serial } = group.clone();
+            crew.send(worker, ToWorker::Run { project, file, tests, attempt, serial });
+            busy.insert(worker, Assignment { group, running: None, failed: None });
+        }
+        if schedule.is_done() {
+            break;
+        }
+
+        let (worker, notice) = crew.next().await?;
+        let message = match notice {
+            Notice::Message(message) => message,
+            Notice::Exited => {
+                crew.workers.remove(&worker);
+                if let Some(mut assignment) = busy.remove(&worker) {
+                    let (result, remaining) = assignment.crashed();
+                    report.record(assignment.group.project, &assignment.group.file, result);
+                    failures += 1;
+                    schedule.finish(assignment.again(remaining, true, &retries));
+                }
+                // Only now, as the next one takes over its index and whatever tests keep there.
+                if !schedule.is_done() {
+                    crew.hire()?;
+                }
+                continue;
+            }
+        };
+        match message {
+            FromWorker::Ready(_) => idle.push(worker),
+            FromWorker::Begin { index } => {
+                if let Some(assignment) = busy.get_mut(&worker) {
+                    assignment.running = Some(index);
+                }
+            }
+            FromWorker::End(result) => {
+                let Some(assignment) = busy.get_mut(&worker) else { continue };
+                if result.status == Status::Failed {
+                    assignment.failed = Some(result.index);
+                }
+                report.record(assignment.group.project, &assignment.group.file, result);
+            }
+            FromWorker::Done { remaining, failed } => {
+                let Some(assignment) = busy.remove(&worker) else { continue };
+                let again = assignment.again(remaining, failed, &retries);
+                if failed && !again.iter().any(|group| group.attempt > assignment.group.attempt) {
+                    failures += 1;
+                    schedule.abandon_dependents();
+                }
+                schedule.finish(again);
+                if limit > 0 && failures >= limit {
+                    schedule.abandon_all();
+                }
+                if !failed {
+                    idle.push(worker);
+                } else {
+                    crew.send(worker, ToWorker::Stop {});
+                }
+            }
+            FromWorker::Broken(failure) => return Err(Error::Setup(describe(&failure, &config.root))),
+            FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } => {}
+        }
+    }
+    report.finish(started.elapsed())
+}
+
+type Retries<'a> = HashMap<(usize, &'a Path, usize), u32>;
+
+/// What a worker is doing.
+struct Assignment {
+    group: Group,
+    running: Option<usize>,
+    failed: Option<usize>,
+}
+
+impl Assignment {
+    /// The groups that still have to run after this one ended.
+    fn again(&self, remaining: Vec<usize>, failed: bool, retries: &Retries) -> Vec<Group> {
+        let group = &self.group;
+        let retry = self.failed.filter(|index| {
+            let allowed = retries.get(&(group.project, group.file.as_path(), *index)).copied().unwrap_or(0);
+            failed && group.attempt < allowed
+        });
+        if group.serial {
+            // Later tests build on earlier ones, so it is everything or nothing.
+            return retry.map(|_| Group { attempt: group.attempt + 1, ..group.clone() }).into_iter().collect();
+        }
+        let retried = retry.map(|index| Group { tests: vec![index], attempt: group.attempt + 1, ..group.clone() });
+        let rest = (!remaining.is_empty()).then(|| Group { tests: remaining, ..group.clone() });
+        rest.into_iter().chain(retried).collect()
+    }
+
+    /// The result of the test that took its worker down, and the tests it kept from running.
+    fn crashed(&mut self) -> (TestResult, Vec<usize>) {
+        let index = self.running.unwrap_or(self.group.tests[0]);
+        self.failed = Some(index);
+        let message = "the worker process stopped while this test was running".to_owned();
+        let failure = crate::worker::Failure { message, location: None, snippet: None };
+        let result = TestResult {
+            index,
+            status: Status::Failed,
+            duration: 0.0,
+            errors: vec![failure],
+            steps: Vec::new(),
+            page_errors: Vec::new(),
+        };
+        let remaining = self.group.tests.iter().copied().skip_while(|test| *test != index).skip(1).collect();
+        (result, remaining)
+    }
+}
+
+/// The worker processes: those of the current run, and unused ones waiting for the next.
+struct Crew {
+    launcher: Launcher,
+    notices: mpsc::UnboundedReceiver<(WorkerId, Notice)>,
+    waiting: VecDeque<(WorkerId, Worker)>,
+    workers: HashMap<WorkerId, Hired>,
+    next: WorkerId,
+    run: Option<Run>,
+}
+
+struct Hired {
+    worker: Worker,
+    /// `None` for a worker that runs no tests.
+    parallel_index: Option<usize>,
+}
+
+/// What every worker of the current run starts from.
+struct Run {
+    config: Option<PathBuf>,
+    env: HashMap<String, String>,
+    started: usize,
+}
+
+impl Crew {
+    fn launch(&mut self) -> Result<()> {
+        self.waiting.push_back((self.next, self.launcher.launch(self.next)?));
+        self.next += 1;
+        Ok(())
+    }
+
+    fn hire(&mut self) -> Result<WorkerId> {
+        if self.waiting.is_empty() {
+            self.launch()?;
+        }
+        let (Some((id, worker)), Some(run)) = (self.waiting.pop_front(), &mut self.run) else {
+            return Err(Error::Setup("no run needs a worker".into()));
+        };
+        let taken: BTreeSet<_> = self.workers.values().filter_map(|hired| hired.parallel_index).collect();
+        let parallel_index = (0..).find(|index| !taken.contains(index)).unwrap_or_default();
+        let (config, env) = (run.config.clone(), run.env.clone());
+        let _ = worker.outbox.send(ToWorker::Start(Start { config, env, worker_index: run.started, parallel_index }));
+        run.started += 1;
+        self.workers.insert(id, Hired { worker, parallel_index: Some(parallel_index) });
+        Ok(id)
+    }
+
+    fn send(&self, worker: WorkerId, message: ToWorker) {
+        if let Some(hired) = self.workers.get(&worker) {
+            // A worker that is gone announces itself as exited.
+            let _ = hired.worker.outbox.send(message);
+        }
+    }
+
+    async fn next(&mut self) -> Result<(WorkerId, Notice)> {
+        let check = std::time::Duration::from_secs(1);
+        loop {
+            match tokio::time::timeout(check, self.notices.recv()).await {
+                Ok(Some((id, notice))) if self.workers.contains_key(&id) => return Ok((id, notice)),
+                // One that was never used, or belonged to an earlier run.
+                Ok(Some((id, _))) => self.waiting.retain(|(waiting, _)| *waiting != id),
+                Ok(None) => return Err(Error::Setup("every worker is gone".into())),
+                // One that dies before connecting would otherwise be waited for forever.
+                Err(_) if self.workers.values_mut().any(|hired| hired.worker.has_exited()) => {
+                    return Err(Error::Setup(
+                        "a worker stopped before it could connect; is Node.js 22.15 or newer installed?".into(),
+                    ));
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Waits for one kind of message, while only one worker is running.
+    async fn expect<T>(&mut self, pick: impl Fn(FromWorker) -> Option<T>) -> Result<T> {
+        loop {
+            match self.next().await? {
+                (_, Notice::Exited) => return Err(Error::Setup("the worker stopped unexpectedly".into())),
+                (_, Notice::Message(FromWorker::Broken(failure))) => {
+                    return Err(Error::Setup(describe(&failure, &self.launcher.directory)));
+                }
+                (_, Notice::Message(message)) => {
+                    if let Some(found) = pick(message) {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn stop(&mut self) {
+        let stopping: JoinSet<()> = self.workers.drain().map(|(_, hired)| hired.worker.stop()).collect();
+        stopping.join_all().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_filters() {
+        assert_eq!(Filter::from("tests/a.spec.ts:12"), Filter { file: "tests/a.spec.ts".into(), line: Some(12) });
+        assert_eq!(Filter::from("login"), Filter { file: "login".into(), line: None });
+    }
+
+    #[test]
+    fn counts_workers() {
+        assert_eq!(worker_count(Some("3")).unwrap(), 3);
+        assert!(worker_count(Some("1%")).unwrap() >= 1);
+        assert!(worker_count(Some("many")).is_err());
+    }
+
+    fn assignment(serial: bool, failed: usize) -> Assignment {
+        let group = Group { project: 0, file: "a".into(), tests: vec![0, 1, 2], attempt: 0, serial };
+        Assignment { group, running: None, failed: Some(failed) }
+    }
+
+    #[test]
+    fn retries_the_failed_test_and_carries_on() {
+        let retries = HashMap::from([((0, Path::new("a"), 1), 1)]);
+        let again = assignment(false, 1).again(vec![2], true, &retries);
+        assert_eq!(again.iter().map(|g| (g.tests.clone(), g.attempt)).collect::<Vec<_>>(), [(vec![2], 0), (vec![1], 1)]);
+    }
+
+    #[test]
+    fn restarts_a_serial_group_as_a_whole() {
+        let retries = HashMap::from([((0, Path::new("a"), 1), 1)]);
+        let again = assignment(true, 1).again(vec![2], true, &retries);
+        assert_eq!(again.iter().map(|g| (g.tests.clone(), g.attempt)).collect::<Vec<_>>(), [(vec![0, 1, 2], 1)]);
+        assert!(assignment(true, 1).again(vec![2], true, &HashMap::new()).is_empty());
+    }
+}

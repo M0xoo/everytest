@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use proov_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
     net::unix::pipe,
     process::{Child, Command},
@@ -59,7 +59,7 @@ pub struct Browser {
 impl Browser {
     pub fn launch() -> Result<Self> {
         let executable = find_executable()?;
-        let profile = env::temp_dir().join(format!("proov-chromium-{}", std::process::id()));
+        let profile = env::temp_dir().join(format!("everytest-chromium-{}", std::process::id()));
         fs::create_dir_all(&profile).map_err(PluginError::internal)?;
         let (cdp, process) =
             spawn(&executable, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
@@ -114,14 +114,14 @@ fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
 }
 
 fn find_executable() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("PROOV_CHROMIUM") {
+    if let Some(path) = env::var_os("EVERYTEST_CHROMIUM") {
         return Ok(path.into());
     }
     downloaded_shell()
         .into_iter()
         .chain(SYSTEM.iter().map(PathBuf::from))
         .find(|path| path.is_file())
-        .ok_or_else(|| PluginError::invalid("no Chromium found; set PROOV_CHROMIUM to its executable"))
+        .ok_or_else(|| PluginError::invalid("no Chromium found; set EVERYTEST_CHROMIUM to its executable"))
 }
 
 const SYSTEM: &[&str] = &[

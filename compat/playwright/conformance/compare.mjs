@@ -1,5 +1,5 @@
-// Runs this suite with Playwright and with proov, and prints every test they judge differently.
-// usage: node compare.mjs <proov binary>   (with @playwright/test installed here)
+// Runs this suite with Playwright and with EveryTest, and prints every test they judge differently.
+// usage: node compare.mjs <et binary>   (with @playwright/test installed here)
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 
@@ -27,10 +27,10 @@ const visit = (suite, titles) => {
 const theirs = run('node_modules/.bin/playwright', ['test']);
 for (const file of JSON.parse(theirs.stdout).suites) visit(file, []);
 
-const mine = run(process.argv[2], ['test', ...process.argv.slice(3)]);
-if (!existsSync(`${directory}/.proov/last-run.json`)) throw new Error(mine.stdout + mine.stderr);
+const mine = run(process.argv[2], ['check', ...process.argv.slice(3)]);
+if (!existsSync(`${directory}/.everytest/last-run.json`)) throw new Error(mine.stdout + mine.stderr);
 const verdicts = new Map(
-  JSON.parse(readFileSync(`${directory}/.proov/last-run.json`, 'utf8')).tests.map(({ title, verdict }) => {
+  JSON.parse(readFileSync(`${directory}/.everytest/last-run.json`, 'utf8')).tests.map(({ title, verdict }) => {
     return [[title.match(/(?:tests\/)?([\w.-]+\.ts):\d+/)[1], title.split(' › ').slice(2).join(' › ')].join(' › '), verdict];
   }),
 );
@@ -38,7 +38,7 @@ let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (reference.get(name) === verdicts.get(name)) continue;
   differences++;
-  console.log(`${name}\n    playwright: ${reference.get(name)}   proov: ${verdicts.get(name)}`);
+  console.log(`${name}\n    playwright: ${reference.get(name)}   everytest: ${verdicts.get(name)}`);
 }
 console.log(`${reference.size} tests, ${differences} judged differently`);
 process.exitCode = differences ? 1 : 0;

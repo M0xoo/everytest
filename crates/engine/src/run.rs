@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 
-use proov_protocol::Forecast;
+use everytest_protocol::Forecast;
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet};
 
@@ -169,7 +169,7 @@ fn select(collected: Collected, config: &Config, options: &Options, console: &Co
         project.browser == SUPPORTED_BROWSER
     });
     for (name, browser) in unsupported {
-        console.error_line(format_args!("  ! the project \"{name}\" was left out: proov does not drive {browser} yet"));
+        console.error_line(format_args!("  ! the project \"{name}\" was left out: EveryTest does not drive {browser} yet"));
     }
     if tests.is_empty() {
         return Err(Error::Setup("no tests found".into()));

@@ -5,7 +5,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 cd "$1"
-for tool in playwright flashwright proov; do
+for tool in playwright flashwright everytest; do
   mkdir "$tool"
   cp -R "$here/todomvc/tests" "$here/todomvc/bench.config.ts" "$tool"
   echo '{ "private": true }' > "$tool/package.json"

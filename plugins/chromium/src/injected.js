@@ -1,7 +1,7 @@
 // Runs in an isolated world of every document: finds elements the way a person would describe
 // them, and waits for conditions by watching the page instead of polling it from outside.
 (() => {
-  if (globalThis.__proov) return;
+  if (globalThis.__everytest) return;
 
   const normalize = (text) => (text ?? '').replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
   class Invalid extends Error {}
@@ -702,7 +702,7 @@
     content: () => ({ ok: (document.doctype ? `<!DOCTYPE ${document.doctype.name}>` : '') + document.documentElement.outerHTML }),
   };
 
-  globalThis.__proov = {
+  globalThis.__everytest = {
     run: async (name, argument, timeout) => {
       try {
         return await FUNCTIONS[name](argument, timeout);

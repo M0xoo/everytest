@@ -13,8 +13,8 @@ use std::{
     },
 };
 
-pub use proov_protocol::{Action, ErrorCode, Forecast, Json, Manifest, PluginError, SessionId, from_json, to_json};
-use proov_protocol::{Hello, Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
+pub use everytest_protocol::{Action, ErrorCode, Forecast, Json, Manifest, PluginError, SessionId, from_json, to_json};
+use everytest_protocol::{Hello, Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 use serde_json::value::RawValue;
 use tokio::{io::BufReader, sync::mpsc, task::JoinSet};
 

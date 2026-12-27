@@ -1,10 +1,10 @@
 """Times the same Playwright suite under several runners, taking turns, on wall-clock time.
 
-usage: compare.py <folder made by prepare.sh> <proov binary> [rounds]
+usage: compare.py <folder made by prepare.sh> <et binary> [rounds]
 """
 import http.server, json, os, pathlib, re, statistics, subprocess, sys, threading, time
 
-root, proov, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 5
+root, et, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 5
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -26,8 +26,8 @@ tools = {
     "flashwright cold": ("flashwright", theirs, {"FLASHWRIGHT_SESSION": "0"}),
     "flashwright strict": ("flashwright", theirs, {"FLASHWRIGHT_SESSION": "0", "FLASHWRIGHT_ISOLATION": "strict"}),
     "flashwright warm": ("flashwright", theirs, {}),
-    "proov cold": ("proov", [proov, "test", "--no-session"], {}),
-    "proov warm": ("proov", [proov, "test"], {}),
+    "everytest cold": ("everytest", [et, "check", "--no-session"], {}),
+    "everytest warm": ("everytest", [et, "check"], {}),
 }
 cases = {
     "suite, 4 workers": (["-j", "4"], 24),
@@ -48,7 +48,7 @@ for round in range(rounds + 1):
                 sys.exit(f"{tool} did not pass {case}:\n{done.stdout[-2000:]}{done.stderr[-2000:]}")
             if round:  # the first round fills caches and starts warm sessions
                 times[case][tool].append(elapsed)
-subprocess.run([proov, "stop"], capture_output=True)
+subprocess.run([et, "stop"], capture_output=True)
 print(f"{os.cpu_count()} processors, load average", *(f"{value:.1f}" for value in os.getloadavg()))
 for case, results in times.items():
     print(f"\n| {case} | median | range | vs Playwright |\n|---|---|---|---|")

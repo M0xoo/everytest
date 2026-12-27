@@ -122,7 +122,7 @@ export class FixturePool {
 
   #lookup(name, table) {
     const found = table.get(name);
-    if (!found) throw new Error(`unknown fixture "${name}"${name === 'request' ? ': API requests are not supported by proov yet' : ''}`);
+    if (!found) throw new Error(`unknown fixture "${name}"${name === 'request' ? ': API requests are not supported by EveryTest yet' : ''}`);
     return found;
   }
 

@@ -32,7 +32,7 @@ const FILES: &[(&str, &str)] = files![
 /// Our own folder in the user's cache.
 pub fn cache() -> Option<PathBuf> {
     let caches = env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
-    Some(caches.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?.join("proov"))
+    Some(caches.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?.join("everytest"))
 }
 
 /// Writes the runtime to the cache unless this version is there already, and answers its worker.

@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use proov_plugin_sdk::{ErrorCode, Events, Json, PluginError, Result, from_json, to_json};
+use everytest_plugin_sdk::{ErrorCode, Events, Json, PluginError, Result, from_json, to_json};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
 use tokio::{
@@ -19,7 +19,7 @@ use crate::{
 };
 
 const INJECTED: &str = include_str!("injected.js");
-const WORLD: &str = "proov";
+const WORLD: &str = "everytest";
 /// How long the page may overrun its own deadline before we stop listening to it.
 const GRACE: Duration = Duration::from_millis(500);
 
@@ -271,7 +271,7 @@ impl Page {
         loop {
             let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
             let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
-            let declaration = "(name, argument, timeout) => __proov.run(name, argument, timeout)";
+            let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
             match self.run(World::Injected, declaration, arguments, deadline).await? {
                 None => continue,
                 Some(result) => {

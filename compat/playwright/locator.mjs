@@ -33,13 +33,13 @@ function parseCss(css) {
     const before = rest.slice(0, found.index);
     const after = rest.slice(found.index + found[0].length);
     if (/,/.test(css) || (after && !/^\s+[^>+~\s]/.test(after) && !after.startsWith(':'))) {
-      throw new Error(`proov cannot read the selector ${show(css)} yet: ":${found[1]}" is combined with other CSS`);
+      throw new Error(`EveryTest cannot read the selector ${show(css)} yet: ":${found[1]}" is combined with other CSS`);
     }
     const text = (found[2] ?? found[3])?.replace(/\\(.)/g, '$1');
     if (before.trim()) parts.push(ENGINES.css(before.trim()));
     if (found[1] === 'visible') parts.push({ kind: 'filter', visible: true });
     else if (found[1] === 'has-text') parts.push({ kind: 'filter', hasText: text });
-    else throw new Error(`proov does not support ":${found[1]}" in selectors yet`);
+    else throw new Error(`EveryTest does not support ":${found[1]}" in selectors yet`);
     rest = after;
   }
   if (rest.trim()) parts.push(ENGINES.css(rest.trim()));
@@ -51,7 +51,7 @@ export function parseSelector(selector) {
     if (/^(\/\/|\.\.|\(\/\/)/.test(piece)) return ENGINES.xpath(piece);
     const engine = /^([\w-]+)=(.*)$/s.exec(piece);
     if (!engine) return parseCss(piece);
-    if (!ENGINES[engine[1]]) throw new Error(`proov does not support the selector engine "${engine[1]}" yet`);
+    if (!ENGINES[engine[1]]) throw new Error(`EveryTest does not support the selector engine "${engine[1]}" yet`);
     return ENGINES[engine[1]](engine[2]);
   });
 }
@@ -241,7 +241,7 @@ export class Locator extends Finders(Object) {
 
 function clickOptions({ force, position, trial, noWaitAfter, ...options }) {
   for (const [name, value] of Object.entries({ force, position, trial })) {
-    if (value) throw new Error(`the click option "${name}" is not supported by proov yet`);
+    if (value) throw new Error(`the click option "${name}" is not supported by EveryTest yet`);
   }
   return options;
 }

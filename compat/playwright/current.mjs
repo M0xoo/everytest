@@ -65,7 +65,7 @@ export function strictApi(object, name) {
         return typeof value === 'function' ? value.bind(target) : value;
       }
       return () => {
-        throw new Error(`${name}.${property}() is not supported by proov yet`);
+        throw new Error(`${name}.${property}() is not supported by EveryTest yet`);
       };
     },
   });

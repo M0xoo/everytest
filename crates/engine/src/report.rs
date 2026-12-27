@@ -145,7 +145,7 @@ impl<'a> Report<'a> {
             }
         }
         let file = test.file.strip_prefix(self.root).unwrap_or(&test.file);
-        let _ = write!(text, "\n    Run it again: proov test {}:{}", file.display(), test.line);
+        let _ = write!(text, "\n    Run it again: et check {}:{}", file.display(), test.line);
         text
     }
 
@@ -188,7 +188,7 @@ impl<'a> Report<'a> {
                 result: entry.result.as_ref(),
             })
             .collect();
-        let directory = self.root.join(".proov");
+        let directory = self.root.join(".everytest");
         let path = directory.join("last-run.json");
         let content =
             serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), tests }).map_err(std::io::Error::other);

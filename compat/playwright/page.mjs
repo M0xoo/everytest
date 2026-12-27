@@ -113,7 +113,7 @@ export class Page extends Finders(Object) {
     return apiCall(`page.waitForLoadState('${until}')`, () => this._call('wait_for_load', { until }, timeout));
   }
   waitForURL(url, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
-    if (typeof url === 'function') throw new Error('page.waitForURL() with a function is not supported by proov yet');
+    if (typeof url === 'function') throw new Error('page.waitForURL() with a function is not supported by EveryTest yet');
     const expected = pattern(urlPattern(url, this.#context.options.baseURL));
     return apiCall(`page.waitForURL('${url}')`, async () => {
       await this._call('expect', { matcher: 'toHaveURL', expected, not: false }, timeout);
@@ -191,7 +191,7 @@ export class BrowserContext {
 
   static async open(options) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
-    if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by proov yet`);
+    if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
     const config = Object.fromEntries(CONTEXT_OPTIONS.filter((name) => options[name] != null).map((name) => [name, options[name]]));
     const session = await current.connection.request(PLUGIN, 'open', { params: config });
     return new BrowserContext(session, options);

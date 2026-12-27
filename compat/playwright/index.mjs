@@ -1,4 +1,4 @@
-// What `@playwright/test` means to a test file that proov runs.
+// What `@playwright/test` means to a test file that EveryTest runs.
 export { test, test as default, mergeTests } from './registry.mjs';
 export { expect } from './expect.mjs';
 export { devices } from './devices.mjs';

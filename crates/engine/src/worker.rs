@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, env, fs, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
-use proov_protocol::{Json, Method, PluginError, SessionId, read_frame, write_frame};
+use everytest_protocol::{Json, Method, PluginError, SessionId, read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -218,7 +218,7 @@ pub struct Worker {
 
 impl Launcher {
     pub fn launch(&self, id: WorkerId) -> Result<Worker> {
-        let socket = env::temp_dir().join(format!("proov-{}-{id}.sock", std::process::id()));
+        let socket = env::temp_dir().join(format!("everytest-{}-{id}.sock", std::process::id()));
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
         let mut process = Command::new("node")
@@ -231,7 +231,7 @@ impl Launcher {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(Error::io("cannot start node; proov needs Node.js 22.15 or newer to run Playwright tests"))?;
+            .map_err(Error::io("cannot start node; EveryTest needs Node.js 22.15 or newer to run Playwright tests"))?;
 
         let mut printing = JoinSet::new();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {

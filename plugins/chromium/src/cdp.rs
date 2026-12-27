@@ -10,7 +10,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use proov_plugin_sdk::{Json, PluginError, Result, from_json};
+use everytest_plugin_sdk::{Json, PluginError, Result, from_json};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use tokio::{

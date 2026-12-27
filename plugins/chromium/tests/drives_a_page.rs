@@ -17,7 +17,7 @@ struct Plugin {
 impl Plugin {
     fn start() -> Self {
         let mut process =
-            Command::new(env!("CARGO_BIN_EXE_proov-chromium")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            Command::new(env!("CARGO_BIN_EXE_everytest-chromium")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let input = process.stdin.take().unwrap();
         let output = BufReader::new(process.stdout.take().unwrap());
         Self { process, input, output, next: 0 }
@@ -106,7 +106,7 @@ fn follows_a_click_into_the_next_document() {
     let session = plugin.open();
     let next = "data:text/html,<title>Two</title><h1>Second</h1>";
     // Pages may not send themselves to a data: address, but a file may link to another.
-    let directory = std::env::temp_dir().join(format!("proov-test-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("everytest-test-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("two.html"), next.trim_start_matches("data:text/html,")).unwrap();
     std::fs::write(directory.join("one.html"), "<h1>First</h1><a href=two.html>Next</a>").unwrap();
@@ -122,7 +122,7 @@ fn follows_a_click_into_the_next_document() {
 #[test]
 fn sessions_share_nothing() {
     let mut plugin = Plugin::start();
-    let directory = std::env::temp_dir().join(format!("proov-isolation-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("everytest-isolation-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("page.html"), "<p>x</p>").unwrap();
     let address = json!({ "url": format!("file://{}/page.html", directory.display()) });

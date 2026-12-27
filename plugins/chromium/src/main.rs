@@ -13,8 +13,8 @@ use std::{
 
 use browser::Browser;
 use cdp::Cdp;
+use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use page::{ClickOptions, LoadState, Page};
-use proov_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};

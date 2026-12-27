@@ -1,5 +1,5 @@
 [package]
-name = "proov-protocol"
+name = "everytest-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

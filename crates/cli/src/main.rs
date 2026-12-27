@@ -1,12 +1,12 @@
 use std::{collections::HashMap, env, io::IsTerminal, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use proov_engine::{Engine, Filter, Options, Output, Result, session};
+use everytest_engine::{Engine, Filter, Options, Output, Result, session};
 use tokio::sync::mpsc;
 
 /// Tests anything, fast. Runs Playwright suites as they are.
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "et", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -15,7 +15,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run tests; takes the options of `playwright test`
-    Test(Box<TestArgs>),
+    #[command(visible_alias = "test")]
+    Check(Box<CheckArgs>),
     /// Stop the background sessions that make the next run start faster
     Stop,
     #[command(hide = true)]
@@ -23,7 +24,7 @@ enum Command {
 }
 
 #[derive(Args)]
-struct TestArgs {
+struct CheckArgs {
     /// Parts of test file paths, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
     /// Config file; `playwright.config.*` by default
@@ -64,7 +65,7 @@ struct TestArgs {
 #[tokio::main]
 async fn main() -> ExitCode {
     let passed = match Cli::parse().command {
-        Command::Test(args) => test(*args).await,
+        Command::Check(args) => check(*args).await,
         Command::Stop => {
             println!("  stopped {} sessions", session::stop_all().await);
             Ok(true)
@@ -81,7 +82,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn test(args: TestArgs) -> Result<bool> {
+async fn check(args: CheckArgs) -> Result<bool> {
     if let Some(reporter) = args.reporter.as_ref().filter(|reporter| *reporter != "list") {
         eprintln!("  ! the \"{reporter}\" reporter is not supported yet; using \"list\"");
     }
@@ -116,7 +117,7 @@ async fn run_here(directory: PathBuf, options: Options) -> Result<bool> {
     outcome
 }
 
-fn options(args: TestArgs) -> Options {
+fn options(args: CheckArgs) -> Options {
     Options {
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),

@@ -18,7 +18,7 @@ const known = {
 
 export const devices = new Proxy(known, {
   get(target, name) {
-    if (typeof name === 'string' && !(name in target)) throw new Error(`the device "${name}" is not known to proov yet`);
+    if (typeof name === 'string' && !(name in target)) throw new Error(`the device "${name}" is not known to EveryTest yet`);
     return target[name];
   },
 });

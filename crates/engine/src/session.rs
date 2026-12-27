@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use proov_protocol::{read_frame, write_frame};
+use everytest_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, BufReader},
@@ -161,7 +161,7 @@ async fn relay(mut output: mpsc::UnboundedReceiver<Output>, mut writer: OwnedWri
     writer
 }
 
-/// A session belongs to a directory, to one build of proov, and to what decides how processes start.
+/// A session belongs to a directory, to one build of EveryTest, and to what decides how processes start.
 fn address(directory: &Path) -> Option<PathBuf> {
     let executable = env::current_exe().ok()?;
     let mut hasher = DefaultHasher::new();
@@ -169,7 +169,7 @@ fn address(directory: &Path) -> Option<PathBuf> {
     fs::metadata(&executable).ok()?.modified().ok()?.hash(&mut hasher);
     executable.hash(&mut hasher);
     let mut settings: Vec<_> = env::vars_os()
-        .filter(|(name, _)| name == "PATH" || name == "NODE_OPTIONS" || name.to_string_lossy().starts_with("PROOV_"))
+        .filter(|(name, _)| name == "PATH" || name == "NODE_OPTIONS" || name.to_string_lossy().starts_with("EVERYTEST_"))
         .collect();
     settings.sort_unstable();
     settings.hash(&mut hasher);

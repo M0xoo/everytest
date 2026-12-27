@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use proov_protocol::{
+use everytest_protocol::{
     Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame, to_json,
     write_frame,
 };
@@ -214,9 +214,9 @@ async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>
     }
 }
 
-/// A plugin named `x` is an executable named `proov-x`: next to us, or on the path.
+/// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
 fn find(name: &str) -> PathBuf {
-    let file = format!("proov-{name}");
+    let file = format!("everytest-{name}");
     let beside = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&file)));
     beside.filter(|path| path.is_file()).unwrap_or_else(|| file.into())
 }

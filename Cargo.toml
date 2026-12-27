@@ -8,9 +8,9 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-proov-engine = { path = "crates/engine" }
-proov-protocol = { path = "crates/protocol" }
-proov-plugin-sdk = { path = "crates/plugin-sdk" }
+everytest-engine = { path = "crates/engine" }
+everytest-protocol = { path = "crates/protocol" }
+everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

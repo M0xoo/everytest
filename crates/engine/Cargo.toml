@@ -1,12 +1,12 @@
 [package]
-name = "proov-engine"
+name = "everytest-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 libc.workspace = true
-proov-protocol.workspace = true
+everytest-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

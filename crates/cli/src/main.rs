@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 
 /// Tests anything, fast. Runs Playwright suites as they are.
 #[derive(Parser)]
-#[command(name = "et", version)]
+#[command(version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

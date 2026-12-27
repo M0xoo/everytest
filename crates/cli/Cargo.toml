@@ -4,10 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[[bin]]
-name = "et"
-path = "src/main.rs"
-
 [dependencies]
 clap.workspace = true
 everytest-engine.workspace = true

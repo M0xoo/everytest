@@ -5,7 +5,7 @@ suites unchanged:
 
 ```sh
 cargo build --release
-cd your-project && /path/to/everytest/target/release/et check
+cd your-project && /path/to/everytest/target/release/everytest check
 ```
 
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy

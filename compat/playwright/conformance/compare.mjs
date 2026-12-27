@@ -1,5 +1,5 @@
 // Runs this suite with Playwright and with EveryTest, and prints every test they judge differently.
-// usage: node compare.mjs <et binary>   (with @playwright/test installed here)
+// usage: node compare.mjs <everytest binary>   (with @playwright/test installed here)
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 

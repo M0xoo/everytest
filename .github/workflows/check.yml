@@ -24,5 +24,5 @@ jobs:
       - run: cargo test --locked
       - run: cargo build --release --locked
       # every test judged as Playwright judges it
-      - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/et"
+      - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance

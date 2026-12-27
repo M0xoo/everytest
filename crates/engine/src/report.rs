@@ -145,7 +145,7 @@ impl<'a> Report<'a> {
             }
         }
         let file = test.file.strip_prefix(self.root).unwrap_or(&test.file);
-        let _ = write!(text, "\n    Run it again: et check {}:{}", file.display(), test.line);
+        let _ = write!(text, "\n    Run it again: everytest check {}:{}", file.display(), test.line);
         text
     }
 

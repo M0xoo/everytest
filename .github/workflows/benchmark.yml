@@ -24,7 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: bench/prepare.sh "$RUNNER_TEMP/bench"
-      - run: python3 bench/compare.py "$RUNNER_TEMP/bench" "$GITHUB_WORKSPACE/target/release/et" "$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: python3 bench/compare.py "$RUNNER_TEMP/bench" "$GITHUB_WORKSPACE/target/release/everytest" "$ROUNDS" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash # -o pipefail: a failed comparison fails the step
         env:
           ROUNDS: ${{ inputs.rounds }}

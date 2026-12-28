@@ -13,6 +13,7 @@ use crate::{cdp::Event, page::Page, settings::Credentials};
 #[serde(rename_all = "lowercase")]
 pub enum Topic {
     Network,
+    Sockets,
     Console,
     Dialog,
     FileChooser,
@@ -71,8 +72,8 @@ pub struct Gate {
     credentials: Option<Credentials>,
     /// For the proxy on the way.
     at_proxy: Option<Credentials>,
-    /// The test decides about requests; otherwise they only stop here to be able to sign in.
-    is_held: bool,
+    /// The test decides about requests that match these; without any they only stop here to be able to sign in.
+    patterns: Vec<String>,
     /// Requests that were given the credentials; asking again means they are wrong.
     signed_in: BTreeSet<(String, bool)>,
 }
@@ -92,7 +93,7 @@ impl Gate {
             source: Option<String>,
         }
         match event.method.as_str() {
-            "Fetch.requestPaused" if !self.is_held => {
+            "Fetch.requestPaused" if self.patterns.is_empty() => {
                 let Stopped { request_id, .. } = event.parse().ok()?;
                 Some(("Fetch.continueRequest", json!({ "requestId": request_id })))
             }
@@ -190,11 +191,15 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
             let kind = paused.resource_type.to_lowercase();
             Some(("route", json!({ "id": paused.request_id, "request": request, "kind": kind, "frame": paused.frame_id })))
         }
+        "Page.javascriptDialogClosed" if topics.contains(&Topic::Dialog) => Some(("dialog_closed", Value::Null)),
         "Page.javascriptDialogOpening" if topics.contains(&Topic::Dialog) => Some(("dialog", event.parse().ok()?)),
         // Only sent once intercepted.
         "Page.fileChooserOpened" => Some(("file_chooser", event.parse().ok()?)),
         "Runtime.consoleAPICalled" if topics.contains(&Topic::Console) => Some(("console", event.parse().ok()?)),
         "Runtime.exceptionThrown" if topics.contains(&Topic::Console) => Some(("exception", event.parse().ok()?)),
+        _ if method.starts_with("Network.webSocket") && topics.contains(&Topic::Sockets) => {
+            Some(("socket", over_socket(method, &event.parse().ok()?)?))
+        }
         _ if !method.starts_with("Network.") || !topics.contains(&Topic::Network) => None,
         "Network.requestWillBeSent" => {
             let sent: WillBeSent = event.parse().ok()?;
@@ -231,6 +236,33 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
     }
 }
 
+/// What an event says about a web socket.
+fn over_socket(method: &str, event: &Value) -> Option<Value> {
+    let response = &event["response"];
+    let mut news = match method.strip_prefix("Network.webSocket")? {
+        "Created" => json!({ "news": "opened", "url": event["url"] }),
+        "HandshakeResponseReceived" => {
+            let status = response["status"].as_u64().filter(|status| *status >= 400)?;
+            json!({ "news": "failed", "error": format!("{}: {status}", response["statusText"].as_str().unwrap_or_default()) })
+        }
+        way @ ("FrameSent" | "FrameReceived") => {
+            // The others are pings and the like.
+            let is_binary = match response["opcode"].as_u64()? {
+                1 => false,
+                2 => true,
+                _ => return None,
+            };
+            let text = response["payloadData"].as_str().filter(|text| !text.is_empty())?;
+            json!({ "news": way.trim_start_matches("Frame").to_lowercase(), "text": text, "binary": is_binary })
+        }
+        "FrameError" => json!({ "news": "failed", "error": event["errorMessage"] }),
+        "Closed" => json!({ "news": "closed" }),
+        _ => return None,
+    };
+    news["id"] = event["requestId"].clone();
+    Some(news)
+}
+
 impl Page {
     pub async fn watch(&self, topic: Topic) -> Result<()> {
         if !self.tab.topics.lock().unwrap().insert(topic) {
@@ -238,7 +270,9 @@ impl Page {
         }
         match topic {
             // Bodies up to this size come along with the request.
-            Topic::Network => self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop),
+            Topic::Network | Topic::Sockets => {
+                self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
+            }
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
@@ -248,13 +282,13 @@ impl Page {
 
     /// Answers servers that ask for a name and password.
     pub async fn sign_in_with(&self, credentials: Credentials) -> Result<()> {
-        self.tab.gate.lock().unwrap().credentials = Some(credentials);
-        self.hold_requests(&[]).await
+        self.tab.gate.lock().unwrap().credentials = Some(credentials).filter(|known| !known.username.is_empty());
+        self.set_gate().await
     }
 
     pub async fn sign_in_at_proxy(&self, credentials: Credentials) -> Result<()> {
         self.tab.gate.lock().unwrap().at_proxy = Some(credentials);
-        self.hold_requests(&[]).await
+        self.set_gate().await
     }
 
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
@@ -265,13 +299,17 @@ impl Page {
 
     /// Holds requests that match any of `patterns`, which may contain `*` and `?`, until [`Self::decide`].
     pub async fn hold_requests(&self, patterns: &[String]) -> Result<()> {
+        self.tab.gate.lock().unwrap().patterns = patterns.to_vec();
+        self.set_gate().await
+    }
+
+    async fn set_gate(&self) -> Result<()> {
+        let (patterns, signs_in) = {
+            let gate = self.tab.gate.lock().unwrap();
+            (gate.patterns.clone(), gate.credentials.is_some() || gate.at_proxy.is_some())
+        };
         // A cached answer would never be asked for.
         let cache = self.tab.send_to_all("Network.setCacheDisabled", json!({ "cacheDisabled": !patterns.is_empty() }));
-        let signs_in = {
-            let mut gate = self.tab.gate.lock().unwrap();
-            gate.is_held = !patterns.is_empty();
-            gate.credentials.is_some() || gate.at_proxy.is_some()
-        };
         let hold = if signs_in {
             // Only requests that pass here are asked to sign in.
             self.tab.send_to_all("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }], "handleAuthRequests": true }))
@@ -330,7 +368,7 @@ impl Page {
     pub async fn stop_watching(&self) -> Result<()> {
         let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
-        if topics.contains(&Topic::Network) {
+        if topics.contains(&Topic::Network) || topics.contains(&Topic::Sockets) {
             self.send("Network.disable", json!({})).await?;
         }
         if topics.contains(&Topic::FileChooser) {

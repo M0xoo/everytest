@@ -14,16 +14,21 @@ use crate::{Obstacle, Translation, jsx, plain};
 pub struct Lines<'s> {
     source: &'s str,
     starts: Vec<usize>,
+    /// What each line stands for, if the text was made from another.
+    origins: &'s [Position],
 }
 
 impl<'s> Lines<'s> {
-    pub fn new(source: &'s str) -> Self {
+    pub fn new(source: &'s str, origins: &'s [Position]) -> Self {
         let starts = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
-        Self { source, starts }
+        Self { source, starts, origins }
     }
 
     pub fn position(&self, offset: usize) -> Position {
         let line = self.starts.partition_point(|start| *start <= offset);
+        if let Some(origin) = self.origins.get(line - 1) {
+            return *origin;
+        }
         let column = self.source.get(self.starts[line - 1]..offset).map_or(0, |before| before.encode_utf16().count());
         Position { line: number(line), column: number(column + 1) }
     }

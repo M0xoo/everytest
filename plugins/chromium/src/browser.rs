@@ -10,17 +10,20 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
+use serde_json::json;
 use tokio::{
     net::unix::pipe,
     process::{Child, Command},
     sync::Mutex,
+    time::{sleep, timeout},
 };
 
-use crate::cdp::Cdp;
+use crate::{cdp::Cdp, socket::Remote};
 
 const PIPE: &str = "--remote-debugging-pipe";
 
@@ -88,6 +91,14 @@ pub struct Launch {
     headed: bool,
     args: Vec<String>,
     pub proxy: Option<Proxy>,
+    /// The folder where it keeps what sites store, instead of one that goes with it.
+    profile: Option<PathBuf>,
+    /// It runs already, and this is where.
+    remote: Option<Remote>,
+    /// One session gets the browser as a whole. Launches with different numbers have nothing to do with each other.
+    pub number: Option<u64>,
+    /// Others use it too, and what they do in it is none of our business.
+    pub is_public: bool,
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
@@ -108,6 +119,10 @@ impl Default for Ignored {
 }
 
 impl Launch {
+    pub fn is_running(&self) -> bool {
+        self.remote.is_some()
+    }
+
     fn flags(&self) -> Vec<String> {
         let is_kept = |flag: &str| match &self.ignored {
             Ignored::All(all) => !all || flag == PIPE,
@@ -147,26 +162,74 @@ const MORE_FLAGS: &str = "EVERYTEST_CHROMIUM_FLAGS";
 
 pub struct Browser {
     pub cdp: Arc<Cdp>,
-    process: Mutex<Child>,
-    profile: PathBuf,
+    /// Nothing for a browser that somebody else started.
+    process: Option<Process>,
 }
 
+struct Process {
+    child: Mutex<Child>,
+    profile: PathBuf,
+    /// The profile stays when the browser ends.
+    is_kept: bool,
+}
+
+/// How long a browser may take to write down what it has to keep.
+const FAREWELL: Duration = Duration::from_secs(10);
+
+/// How long a browser may take to say where it can be joined.
+const ANNOUNCEMENT: Duration = Duration::from_secs(30);
+
 impl Browser {
-    pub fn launch(launch: &Launch) -> Result<Self> {
+    pub async fn launch(launch: &Launch) -> Result<Self> {
+        if let Some(remote) = &launch.remote {
+            return Ok(Self { cdp: remote.connect().await?, process: None });
+        }
         static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
         let executable = launch.executable()?;
         let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
-        let profile = env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
+        let own = || env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
+        let profile = launch.profile.clone().unwrap_or_else(own);
         fs::create_dir_all(&profile).map_err(PluginError::internal)?;
-        let (cdp, process) =
+        let (cdp, child) =
             spawn(&executable, launch, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
-        Ok(Self { cdp, process: Mutex::new(process), profile })
+        let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
+        Ok(Self { cdp, process: Some(process) })
+    }
+
+    /// Where others can join it, and the number of its process.
+    pub async fn endpoint(&self) -> Result<(String, Option<u32>)> {
+        let private = || PluginError::invalid("nobody else can join this browser");
+        let Process { child, profile, .. } = self.process.as_ref().ok_or_else(private)?;
+        let file = profile.join("DevToolsActivePort");
+        let written = async {
+            loop {
+                // Its second line comes last.
+                if let Ok(text) = fs::read_to_string(&file)
+                    && let Some((port, path)) = text.split_once('\n')
+                    && !path.is_empty()
+                {
+                    return format!("ws://127.0.0.1:{port}{path}");
+                }
+                sleep(Duration::from_millis(2)).await;
+            }
+        };
+        let late = |_| PluginError::timeout("the browser did not say where it can be joined");
+        let address = timeout(ANNOUNCEMENT, written).await.map_err(late)?;
+        Ok((address, child.lock().await.id()))
     }
 
     pub async fn stop(&self) {
+        let Some(Process { child, profile, is_kept }) = &self.process else { return self.cdp.hang_up() };
+        let mut child = child.lock().await;
+        if *is_kept {
+            drop(self.cdp.send(None, "Browser.close", json!({})));
+            let _ = timeout(FAREWELL, child.wait()).await;
+        }
         // Killing it fails only when it is already gone.
-        let _ = self.process.lock().await.kill().await;
-        let _ = fs::remove_dir_all(&self.profile);
+        let _ = child.kill().await;
+        if !is_kept {
+            let _ = fs::remove_dir_all(profile);
+        }
     }
 }
 

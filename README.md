@@ -83,7 +83,34 @@ test('asks before it looks where you are', async ({ ios }) => {
 The simulators are its own, named `EveryTest 1` and so on; yours are left alone unless `udid` names one. `device: 'iPad mini'`
 chooses another model. Tests need no Xcode project and no test bundle.
 
-More in `examples/terminal`, `examples/android` and `examples/ios`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
+`desktop` tests Mac apps. They stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can
+use many apps at once. macOS asks once whether your terminal may do that (Privacy & Security › Accessibility).
+
+```ts
+test.use({ desktopOptions: { app: 'build/Notes.app' } });
+
+test('writes a note', async ({ desktop }) => {
+  await desktop.getByPlaceholder('Title').fill('Buy milk');
+  await desktop.getByRole('button', { name: 'Add' }).click();
+  await expect(desktop.getByText('Buy milk')).toBeVisible();
+  await desktop.menu('Edit', 'Delete All…');
+});
+```
+
+`database` fills a SQLite database, asks it, and waits for what an app writes to it:
+
+```ts
+test.use({ databaseOptions: { file: 'shop.db', fresh: true, setup: ['schema.sql'] } });
+
+test('keeps the order', async ({ page, database }) => {
+  await page.getByRole('button', { name: 'Order' }).click();
+  await expect(database.table('orders', { customer: 'Ada' })).toContainRow({ total: 20 });
+});
+```
+
+Without a `file`, every test has a database of its own in memory. `fresh` deletes all that was in the file.
+
+More in `examples/`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
 
 ## Fix and carry on
 
@@ -145,7 +172,7 @@ use: { isolate: false } // or for one run: everytest check --isolate false
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
 - `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
 - `crates/language`, `crates/playwright`: what tests are translated into, and the translation
-- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`, `plugins/ios`: apps on phones
+- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`, `plugins/ios`: apps on phones; `plugins/desktop`: Mac apps; `plugins/database`: SQLite
 - `crates/app-sdk`: finding, touching and checking elements, for plugins that drive apps
 - `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
 - `skills/everytest`: what a coding agent needs to know to use EveryTest

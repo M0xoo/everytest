@@ -31,6 +31,9 @@ pub struct Pty(AsyncFd<OwnedFd>);
 /// Set by the terminal we may run in ourselves.
 const NOT_OURS: [&str; 7] = ["COLUMNS", "LINES", "STY", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX"];
 
+/// Ignored by programs whose starter ignored them, such as a shell that ran us in the background.
+const KEYS_AND_GOODBYES: [libc::c_int; 5] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGTSTP];
+
 /// A command with the environment of the test.
 pub fn command(line: &[String], directory: &Path, env: &HashMap<String, String>) -> Command {
     let mut command = Command::new(line.first().map_or("", String::as_str));
@@ -46,9 +49,12 @@ pub fn start(mut command: Command, size: Size) -> io::Result<(Pty, Child)> {
     }
     command.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
     command.stdin(Stdio::from(theirs.try_clone()?)).stdout(Stdio::from(theirs.try_clone()?)).stderr(Stdio::from(theirs));
-    // SAFETY: both calls may be made between fork and exec.
+    // SAFETY: all of these calls may be made between fork and exec.
     unsafe {
         command.pre_exec(|| {
+            for signal in KEYS_AND_GOODBYES {
+                libc::signal(signal, libc::SIG_DFL);
+            }
             check(libc::setsid())?;
             check(libc::ioctl(0, libc::TIOCSCTTY as _, 0)).map(drop)
         });
@@ -137,4 +143,21 @@ pub fn signal(group: u32, signal: libc::c_int) {
 pub fn code(status: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn programs_can_be_interrupted_whoever_started_us() {
+        // SAFETY: nothing else in this process depends on the signal.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        let line = ["sh", "-c", "kill -INT $$; exit 7"].map(str::to_owned);
+        let command = command(&line, Path::new("/"), &std::env::vars().collect());
+        let (_pty, mut child) = start(command, Size { columns: 80, rows: 24 }).unwrap();
+        assert_eq!(child.wait().await.unwrap().signal(), Some(libc::SIGINT));
+    }
 }

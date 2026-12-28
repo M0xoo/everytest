@@ -5,6 +5,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::PoisonError,
     time::{Duration, SystemTime},
 };
 
@@ -53,6 +54,8 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, App>>,
     /// Since when the system asks something.
     asked_since: Mutex<Option<Instant>>,
+    /// When something was last done to it.
+    touched: std::sync::Mutex<Option<Instant>>,
     _lock: Option<Lock>,
 }
 
@@ -187,6 +190,7 @@ impl Device {
             helper: Mutex::default(),
             installed: Mutex::default(),
             asked_since: Mutex::default(),
+            touched: std::sync::Mutex::default(),
             _lock: lock,
         };
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
@@ -276,12 +280,42 @@ impl Device {
         }
     }
 
+    /// Deletes all that an app stored, by installing it anew.
+    pub async fn clear(&self, bundle: &str) -> Result<()> {
+        let path = self.installed.lock().await.iter().find(|(_, app)| app.bundle == bundle).map(|(path, _)| path.clone());
+        let path = match path {
+            Some(path) => path,
+            None => {
+                let there = simctl::run(&["get_app_container", &self.udid, bundle, "app"]).await?;
+                let there = PathBuf::from(String::from_utf8_lossy(&there).trim());
+                let copy = directory()?.join(format!("{}-{bundle}", self.udid)).join(there.file_name().unwrap_or_default());
+                fs::create_dir_all(copy.parent().unwrap_or(&copy)).map_err(PluginError::internal)?;
+                let copied = Command::new("/bin/cp").arg("-Rc").args([&there, &copy]).status().await;
+                if !copied.map_err(PluginError::internal)?.success() {
+                    return Err(PluginError::internal(format!("cannot copy the app {}", there.display())));
+                }
+                copy
+            }
+        };
+        self.install(&path, true, false).await.map(drop)
+    }
+
+    /// Notes that something was just done to it.
+    fn touched(&self) {
+        *self.touched.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
     /// Starts the app, and answers its process once it is in front.
-    pub async fn launch(&self, bundle: &str) -> Result<u64> {
+    pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
         if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
             app.is_untouched = false;
         }
-        let said = simctl::run(&["launch", "--terminate-running-process", &self.udid, bundle]).await?;
+        self.touched();
+        let mut command = vec!["launch"];
+        command.extend(anew.then_some("--terminate-running-process"));
+        command.extend([&*self.udid, bundle]);
+        command.extend(arguments.iter().map(String::as_str));
+        let said = simctl::run(&command).await?;
         let said = String::from_utf8_lossy(&said).into_owned();
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
         let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
@@ -319,6 +353,7 @@ impl Driver for Device {
     }
 
     async fn touch(&self, finger: &Finger) -> Result<()> {
+        self.touched();
         let asked = *self.asked_since.lock().await;
         if let Some(since) = asked {
             sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
@@ -332,7 +367,12 @@ impl Driver for Device {
         Ok(false)
     }
 
+    fn idle(&self) -> Duration {
+        self.touched.lock().unwrap_or_else(PoisonError::into_inner).map_or(Duration::MAX, |touched| touched.elapsed())
+    }
+
     async fn type_text(&self, text: &str) -> Result<()> {
+        self.touched();
         self.ask(json!({ "do": "type", "text": text })).await.map(drop)
     }
 
@@ -343,6 +383,7 @@ impl Driver for Device {
 
     async fn press(&self, key: &str) -> Result<()> {
         let (key, modifiers) = keys::parse(key)?;
+        self.touched();
         self.ask(json!({ "do": "key", "key": key, "modifiers": modifiers })).await.map(drop)
     }
 

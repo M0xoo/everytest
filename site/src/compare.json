@@ -88,8 +88,7 @@
     ["Selenium", "not measured yet"],
     ["WebdriverIO", "not measured yet"],
     ["Puppeteer", "not measured yet"],
-    ["Appium", "not measured yet"],
-    ["tiptap’s tests", "not finished yet, Playwright was ahead when the run was cut off"]
+    ["Appium", "not measured yet"]
   ],
   "runs": {
     "read": "2026-12-28",

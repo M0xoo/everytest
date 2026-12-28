@@ -68,7 +68,7 @@ export function compare(data, template, github) {
     headline: words(sides(races[0])),
     races: races.map((row, i) => `<button type="button" aria-pressed="${!i}" data-pick="${row.id}">${row.race}</button>`).join(''),
     panels: races.map((row, i) => panel(row, !i)).join('\n'),
-    split: `The app’s own time is what the same steps take with a bare script and no testing tool. We take it off the total. The rest is the tool’s time, the part that a tool can improve.${open ? ' Where it is not measured yet, we show the total and say so.' : ''}`,
+    split: results.some(row => row.app !== null) ? `<section id="split"><div class="wrap head"><h2>The app’s time is not the tool’s time</h2><p>The app’s own time comes from the browser’s own record of when the page was loading and working, read the same way for both tools. We take it off the total, and the rest is the tool’s time.${open ? ' Where it is not measured yet, we show the total and say so.' : ''}</p></div></section>` : '',
     kinds: kinds.map(kind => `<tr><th scope="row"><b>${kind}</b><small>${placed('kinds').find(row => row.kind === kind).about}</small></th>${[['first', 'First run'], ['next', 'Next runs'], ['failure', 'After a failure']].map(([mode, name]) => `<td data-is="${name}">${cell(kind, mode)}</td>`).join('')}</tr>`).join('\n'),
     projects: placed('projects').map(row => item(row, planted(row))).join('\n'),
     close: placed('close').map(row => item(row)).join('\n'),

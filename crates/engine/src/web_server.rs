@@ -126,7 +126,8 @@ impl WebServer {
         let waits_for_text = self.out_when_ready.is_some() || self.err_when_ready.is_some();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             let compile = |pattern: &Option<Pattern>| pattern.as_ref().map(Pattern::compile).transpose();
-            let listen = |kind, prints: bool| (kind, prints.then(|| console.clone()), title.clone(), ready.clone());
+            let listen =
+                |kind: fn(String) -> Output, prints: bool| (kind, prints.then(|| console.clone()), title.clone(), ready.clone());
             tokio::spawn(follow(out, compile(&self.out_when_ready)?, listen(Output::Out, self.prints_out)));
             tokio::spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
         }

@@ -2,21 +2,12 @@
 
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
-use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{PluginError, Result};
-use reqwest::{Client, Method, Upgraded, header};
+use everytest_web::socket;
+use reqwest::{Client, Method};
 use serde::Deserialize;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf, split},
-    sync::mpsc,
-};
 
 use crate::cdp::Cdp;
-
-const TEXT: u8 = 1;
-const CLOSE: u8 = 8;
-const PING: u8 = 9;
-const PONG: u8 = 10;
 
 /// A running browser and what it wants to hear before it lets us in.
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -80,113 +71,17 @@ impl Remote {
     }
 
     async fn open(&self, client: &Client, address: &str) -> Result<Arc<Cdp>> {
-        let key = BASE64_STANDARD.encode(rand());
-        let request = self
-            .ask(client, address)
-            .header(header::CONNECTION, "Upgrade")
-            .header(header::UPGRADE, "websocket")
-            .header(header::SEC_WEBSOCKET_VERSION, "13")
-            .header(header::SEC_WEBSOCKET_KEY, key);
-        let answer = request.send().await.map_err(|error| self.refused(&error))?;
-        if answer.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
-            return Err(PluginError::internal(format!(
-                "{} answered {} instead of opening a socket",
-                self.address,
-                answer.status()
-            )));
-        }
-        let (reads, writes) = split(answer.upgrade().await.map_err(|error| self.refused(&error))?);
+        let opened = socket::open(self.ask(client, address)).await.map_err(|error| self.refused(&error))?;
+        let socket = opened.map_err(|answer| {
+            let status = answer.status();
+            PluginError::internal(format!("{} answered {status} instead of opening a socket", self.address))
+        })?;
         let (cdp, outgoing) = Cdp::new();
-        let (pongs, asked) = mpsc::unbounded_channel();
-        tokio::spawn(write(writes, outgoing, asked));
-        tokio::spawn(read(Arc::clone(&cdp), BufReader::with_capacity(256 * 1024, reads), pongs));
+        let hears = Arc::clone(&cdp);
+        socket::carry(socket, outgoing, move |message| match message {
+            Some(message) => hears.hear(message),
+            None => hears.end(),
+        });
         Ok(cdp)
     }
-}
-
-/// Bytes that nobody can guess are of no use here: they keep caches on the way from mixing up connections.
-fn rand() -> [u8; 16] {
-    use std::hash::{BuildHasher, RandomState};
-    let [first, second] = [0, 1].map(|half: u8| RandomState::new().hash_one(half).to_ne_bytes());
-    std::array::from_fn(|at| if at < 8 { first[at] } else { second[at - 8] })
-}
-
-fn frame(kind: u8, content: &[u8]) -> Vec<u8> {
-    const MASKED: u8 = 0x80;
-    let mut frame = vec![0x80 | kind];
-    match content.len() {
-        length @ 0..=125 => frame.push(MASKED | length as u8),
-        length @ 126..=0xffff => {
-            frame.push(MASKED | 126);
-            frame.extend((length as u16).to_be_bytes());
-        }
-        length => {
-            frame.push(MASKED | 127);
-            frame.extend((length as u64).to_be_bytes());
-        }
-    }
-    // A mask of zeros, which leaves everything as it is.
-    frame.extend([0; 4]);
-    frame.extend(content);
-    frame
-}
-
-async fn write(
-    mut writes: WriteHalf<Upgraded>,
-    mut outgoing: mpsc::UnboundedReceiver<Vec<u8>>,
-    mut pongs: mpsc::UnboundedReceiver<Vec<u8>>,
-) {
-    loop {
-        let bytes = tokio::select! {
-            message = outgoing.recv() => match message {
-                Some(message) if !message.is_empty() => frame(TEXT, &message),
-                _ => break,
-            },
-            Some(asked) = pongs.recv() => frame(PONG, &asked),
-        };
-        if writes.write_all(&bytes).await.is_err() || writes.flush().await.is_err() {
-            return;
-        }
-    }
-    // It is over either way.
-    let _ = writes.write_all(&frame(CLOSE, &[])).await;
-    let _ = writes.shutdown().await;
-}
-
-async fn read(cdp: Arc<Cdp>, mut reads: BufReader<ReadHalf<Upgraded>>, pongs: mpsc::UnboundedSender<Vec<u8>>) {
-    let mut message = Vec::new();
-    while let Ok(Some(is_last)) = next(&mut reads, &mut message, &pongs).await {
-        if is_last {
-            cdp.hear(&message);
-            message.clear();
-        }
-    }
-    cdp.end();
-}
-
-/// Adds the content of the next frame to `message` and answers whether that is all of it, or nothing at the end.
-async fn next(
-    reads: &mut BufReader<ReadHalf<Upgraded>>,
-    message: &mut Vec<u8>,
-    pongs: &mpsc::UnboundedSender<Vec<u8>>,
-) -> io::Result<Option<bool>> {
-    let [first, second] = reads.read_u16().await?.to_be_bytes();
-    let length = match second & 0x7f {
-        126 => reads.read_u16().await?.into(),
-        127 => reads.read_u64().await?,
-        length => length.into(),
-    };
-    let (kind, is_last) = (first & 0x0f, first & 0x80 != 0);
-    let is_control = kind >= CLOSE;
-    let mut control = Vec::new();
-    let into = if is_control { &mut control } else { &mut *message };
-    if reads.take(length).read_to_end(into).await? as u64 != length {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    match kind {
-        CLOSE => return Ok(None),
-        PING => drop(pongs.send(control)),
-        _ => {}
-    }
-    Ok(Some(is_last && !is_control))
 }

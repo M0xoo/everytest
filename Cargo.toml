@@ -16,6 +16,7 @@ everytest-maestro = { path = "crates/maestro" }
 everytest-playwright = { path = "crates/playwright" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
+everytest-web = { path = "crates/web" }
 base64 = "0.22"
 brotli = "9"
 core-foundation = "0.10"

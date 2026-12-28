@@ -9,6 +9,10 @@ use std::{
 };
 
 use everytest_plugin_sdk::{Events, PluginError, Result, from_json};
+use everytest_web::{
+    BINDING,
+    params::{LoadState, Viewport},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
@@ -16,8 +20,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
     input::Held,
-    settings::Viewport,
-    tab::{BINDING, LoadState, Reporter, State, Tab},
+    tab::{Reporter, State, Tab},
 };
 
 /// How long a page may stay busy once it is loaded.

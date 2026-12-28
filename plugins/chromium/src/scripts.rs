@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, to_json};
+use everytest_web::params::{Call, Elements, Outcome, Point};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::{
     cdp::SESSION_GONE,
-    input::Point,
     page::Page,
     tab::{ExceptionDetails, State, World},
 };
@@ -21,42 +21,6 @@ const GRACE: Duration = Duration::from_millis(500);
 const PAUSE: Duration = Duration::from_millis(20);
 /// Finds nothing in any document.
 const NOTHING: &str = r#"[{"kind":"nothing"}]"#;
-
-/// Elements to run something on.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
-pub struct Elements<'a> {
-    #[serde(borrow)]
-    pub target: Option<&'a RawValue>,
-    /// Everything that matches, instead of the one that must.
-    #[serde(default)]
-    all: bool,
-    /// The field, when `target` is its label.
-    #[serde(default)]
-    control: bool,
-    /// An element of `frame` that an event told about, instead of `target`.
-    #[serde(skip_serializing)]
-    pub node: Option<i64>,
-    #[serde(borrow, skip_serializing)]
-    frame: Option<&'a str>,
-}
-
-/// A function of the caller, and what to give it after its elements.
-#[derive(Deserialize)]
-pub struct Call<'a> {
-    pub function: String,
-    #[serde(borrow, default = "null")]
-    pub argument: &'a RawValue,
-    /// Objects of the page that earlier calls kept.
-    #[serde(default)]
-    pub handles: Vec<String>,
-    /// Leaves what it answers in the page, and answers where it is.
-    #[serde(default)]
-    pub keep: bool,
-}
-
-fn null() -> &'static RawValue {
-    RawValue::NULL
-}
 
 /// What a call that kept its answer left in the page. Only objects have an `object`; the rest is its `value`.
 #[derive(Serialize)]
@@ -105,17 +69,6 @@ struct Remote {
     value: Option<Json>,
     unserializable_value: Option<String>,
     description: Option<String>,
-}
-
-/// What the injected script answers.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Outcome {
-    Ok(Json),
-    /// It came about just now, so the page may not listen to what it shows yet.
-    Fresh(Json),
-    Timeout(String),
-    Invalid(String),
 }
 
 impl Page {

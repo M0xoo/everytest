@@ -101,6 +101,11 @@ pub struct Definition {
 /// The fixtures visible to a test, by name.
 pub type Table = Rc<IndexMap<Name, Rc<Definition>>>;
 
+/// Whether all of these live as long as the worker.
+pub fn are_shared(table: &Table, names: &[Name]) -> bool {
+    names.iter().all(|name| table.get(name).is_some_and(|item| item.scope == Scope::Worker))
+}
+
 /// Tables made so far. The same layers give the same definitions, which is how tests share worker fixtures.
 #[derive(Default)]
 pub struct Tables {

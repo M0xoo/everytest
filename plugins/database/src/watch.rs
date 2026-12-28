@@ -17,16 +17,17 @@ use tokio::time::{Instant, sleep};
 const LOOKS: Duration = Duration::from_millis(1);
 /// How long to wait at least before reading again, and always for what is only in memory.
 const PAUSE: Duration = Duration::from_millis(15);
-/// Two writes in a row can leave the same time, so it is read again this long after a change, then twice that, and so on.
-const AGAIN: Duration = Duration::from_millis(50);
+/// Two writes in a row can leave the same time, so it is read again when the last read was sooner than this after a change.
+/// Not a round number, as the pauses of apps often are: it would be read just when such an app writes again.
+const AGAIN: Duration = Duration::from_millis(37);
 /// It is never left unread for longer: what a statement answers can also depend on the time of day.
 const SELDOM: Duration = Duration::from_millis(500);
 /// After a read it is left alone for so many times as long as that took, so big tables are read less often.
 const RESTS: u32 = 20;
 /// When nothing changed for so long, no write is going on. A journal that is still there is kept by the app, or was left.
-const QUIET: Duration = Duration::from_millis(50);
+const QUIET: Duration = Duration::from_millis(43);
 /// The same when there is no journal: an app that writes again and again has begun the next write by then.
-const SETTLED: Duration = Duration::from_millis(10);
+const SETTLED: Duration = Duration::from_millis(12);
 /// How long to wait at most for an app that never stops writing.
 const HOLDS_OFF: Duration = Duration::from_millis(250);
 
@@ -38,7 +39,6 @@ pub struct Watch {
     seen: Vec<[Stamp; 3]>,
     changed: Instant,
     next: Instant,
-    again: Duration,
     /// When the last read began.
     read: Option<Instant>,
 }
@@ -52,7 +52,7 @@ fn stamp(path: &Path, end: &str) -> Stamp {
 impl Watch {
     pub fn new(files: Vec<PathBuf>) -> Self {
         let now = Instant::now();
-        Self { files, seen: Vec::new(), changed: now, next: now, again: PAUSE, read: None }
+        Self { files, seen: Vec::new(), changed: now, next: now, read: None }
     }
 
     /// Waits until it is worth a read, but not after `end`.
@@ -64,7 +64,7 @@ impl Watch {
             let now = Instant::now();
             let has_changed = seen != self.seen;
             if has_changed {
-                (self.seen, self.changed, self.next, self.again) = (seen, now, now, AGAIN);
+                (self.seen, self.changed, self.next) = (seen, now, now);
             }
             if now >= end {
                 break;
@@ -81,10 +81,12 @@ impl Watch {
             sleep(pause.min(end - now)).await;
         }
         let now = Instant::now();
-        (self.read, self.next) = (Some(now), now + self.again);
-        if !self.files.is_empty() {
-            self.again = (self.again * 2).min(SELDOM);
-        }
+        let pause = match now - self.changed {
+            _ if self.files.is_empty() => PAUSE,
+            since if since < AGAIN => AGAIN,
+            _ => SELDOM,
+        };
+        (self.read, self.next) = (Some(now), now + pause);
     }
 }
 
@@ -115,8 +117,25 @@ mod tests {
         let file = file("still");
         let count = reads(&mut Watch::new(vec![file.clone()]), Duration::from_secs(1)).await;
         fs::remove_file(file).unwrap();
-        // At 0, 50, 150, 350 and 750 ms, and at the end.
-        assert!((2..=6).contains(&count), "{count} reads");
+        // At 0, 37 and 537 ms, and at the end.
+        assert!((2..=5).contains(&count), "{count} reads");
+    }
+
+    #[tokio::test]
+    async fn an_app_that_writes_every_100_ms_is_not_read_when_it_writes_again() {
+        let file = file("regular");
+        // As it is after a write with `journal_mode=persist`.
+        let journal = file.with_extension("db-journal");
+        fs::write(&journal, "page").unwrap();
+        let mut watch = Watch::new(vec![file.clone()]);
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_millis(150) {
+            watch.until_due(begin + Duration::from_millis(150)).await;
+            let at = begin.elapsed();
+            assert!(!(Duration::from_millis(85)..Duration::from_millis(115)).contains(&at), "read after {at:?}");
+        }
+        fs::remove_file(journal).unwrap();
+        fs::remove_file(file).unwrap();
     }
 
     #[tokio::test]

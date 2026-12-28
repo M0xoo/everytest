@@ -7,6 +7,8 @@ use std::{
 
 use serde_json::Value;
 
+use crate::worker::Shard;
+
 /// How tests are shown as they finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -20,6 +22,7 @@ pub enum Screen {
 pub enum Format {
     Json,
     Junit,
+    Blob,
 }
 
 impl Format {
@@ -27,6 +30,7 @@ impl Format {
         match self {
             Self::Json => "JSON",
             Self::Junit => "JUNIT",
+            Self::Blob => "BLOB",
         }
     }
 }
@@ -40,17 +44,26 @@ pub struct Document {
     pub file: Option<PathBuf>,
 }
 
+impl Document {
+    /// Whether it was told which file to write, and not only which folder.
+    pub fn has_own_file(&self, env: &HashMap<String, String>) -> bool {
+        let from_env = env.get(&format!("PLAYWRIGHT_{}_OUTPUT_FILE", self.format.name()));
+        from_env.is_some_and(|file| !file.is_empty()) || self.options["outputFile"].is_string()
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Reporters {
     pub screen: Screen,
     /// Whether failures are marked in the pull request.
     pub github: bool,
     pub documents: Vec<Document>,
-    pub unknown: Vec<String>,
+    /// Those that Playwright has to do once the run is over, with their options.
+    pub elsewhere: Vec<(String, Value)>,
 }
 
 impl Reporters {
-    pub fn read(option: &Value, env: &HashMap<String, String>, root: &Path, directory: &Path) -> Self {
+    pub fn read(option: &Value, env: &HashMap<String, String>, root: &Path, directory: &Path, shard: Option<Shard>) -> Self {
         let given = match option {
             Value::String(name) => vec![(name.clone(), Value::Null)],
             Value::Array(all) => all
@@ -62,7 +75,7 @@ impl Reporters {
                 .collect(),
             _ => Vec::new(),
         };
-        let mut reporters = Self { screen: Screen::Nothing, github: false, documents: Vec::new(), unknown: Vec::new() };
+        let mut reporters = Self { screen: Screen::Nothing, github: false, documents: Vec::new(), elsewhere: Vec::new() };
         let mut is_silent = false;
         for (name, options) in given {
             let format = match name.as_str() {
@@ -88,12 +101,13 @@ impl Reporters {
                 }
                 "json" => Format::Json,
                 "junit" => Format::Junit,
+                "blob" => Format::Blob,
                 _ => {
-                    reporters.unknown.push(name);
+                    reporters.elsewhere.push((name, options));
                     continue;
                 }
             };
-            let file = output_file(format, &options, env, root, directory);
+            let file = output_file(format, &options, env, root, directory, shard);
             reporters.documents.push(Document { format, options, file });
         }
         if reporters.screen == Screen::Nothing && !is_silent && !reporters.is_for_a_program() {
@@ -109,7 +123,14 @@ impl Reporters {
 }
 
 /// Paths in the environment start where the command runs, and those in the config next to it.
-fn output_file(format: Format, options: &Value, env: &HashMap<String, String>, root: &Path, directory: &Path) -> Option<PathBuf> {
+fn output_file(
+    format: Format,
+    options: &Value,
+    env: &HashMap<String, String>,
+    root: &Path,
+    directory: &Path,
+    shard: Option<Shard>,
+) -> Option<PathBuf> {
     let from_env = |what: &str| env.get(&format!("PLAYWRIGHT_{}_OUTPUT_{what}", format.name())).filter(|value| !value.is_empty());
     let from_options = |name: &str| options[name].as_str();
     if let Some(file) = from_env("FILE") {
@@ -118,14 +139,16 @@ fn output_file(format: Format, options: &Value, env: &HashMap<String, String>, r
     if let Some(file) = from_options("outputFile") {
         return Some(root.join(file));
     }
-    let name = from_env("NAME").map(String::as_str).or_else(|| from_options("fileName"))?;
-    let folder = from_env("DIR").map(|folder| directory.join(folder));
-    Some(
-        folder
-            .or_else(|| from_options("outputDir").map(|folder| root.join(folder)))
-            .unwrap_or_else(|| root.to_owned())
-            .join(name),
-    )
+    let given = from_env("DIR").map(|folder| directory.join(folder));
+    let given = given.or_else(|| from_options("outputDir").map(|folder| root.join(folder)));
+    let name = from_env("NAME").map(String::as_str).or_else(|| from_options("fileName"));
+    if format == Format::Blob {
+        let package = root.ancestors().find(|folder| folder.join("package.json").is_file());
+        let folder = given.unwrap_or_else(|| package.unwrap_or(directory).join("blob-report"));
+        let part = shard.map(|Shard { current, total }| format!("-{current:0>width$}", width = total.to_string().len()));
+        return Some(folder.join(name.map_or_else(|| format!("report{}.zip", part.unwrap_or_default()), str::to_owned)));
+    }
+    Some(given.unwrap_or_else(|| root.to_owned()).join(name?))
 }
 
 #[cfg(test)]
@@ -136,7 +159,7 @@ mod tests {
 
     fn read(option: &Value, env: &[(&str, &str)]) -> Reporters {
         let env = env.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
-        Reporters::read(option, &env, Path::new("/project"), Path::new("/here"))
+        Reporters::read(option, &env, Path::new("/project"), Path::new("/here"), None)
     }
 
     #[test]

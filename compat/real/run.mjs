@@ -1,0 +1,164 @@
+// Runs the suite of one real project with Playwright and with EveryTest, and writes down every test they judge differently.
+// usage: node run.mjs <recipe.json> <folder to work in> <everytest binary> <folder for results>
+// It runs code of other people, so it belongs on a machine that is thrown away.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpus, loadavg } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { failures, flip, judge, listed, read } from './judge.mjs';
+
+const [recipeFile, work, everytest, results] = process.argv.slice(2).map((path) => resolve(path));
+const recipe = JSON.parse(readFileSync(recipeFile, 'utf8'));
+const name = basename(recipeFile, '.json');
+const checkout = join(work, name);
+const folder = join(checkout, recipe.folder ?? '');
+const environment = { ...process.env, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', ...recipe.env };
+const minutes = 60_000;
+mkdirSync(results, { recursive: true });
+mkdirSync(work, { recursive: true });
+
+const found = { name, repo: recipe.repo, commit: recipe.commit, useCases: recipe.useCases, processors: cpus().length, rounds: [] };
+const save = () => writeFileSync(join(results, `${name}.json`), JSON.stringify(found, null, 1));
+const stop = (problem) => {
+  found.problem = problem;
+  save();
+  console.log(`${name}: ${problem}`);
+  process.exit(1);
+};
+
+const processes = () => {
+  const lines = spawnSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' }).stdout.split('\n');
+  return new Map(lines.map((line) => line.trim().match(/^(\d+)\s+\d+\s+(.*)$/)).filter(Boolean).map(([, pid, args]) => [pid, args]));
+};
+
+/** Runs a command, ends whatever it leaves behind, and says what that was. */
+const run = (command, args, { cwd = folder, env = {}, limit = 10 * minutes, log } = {}) =>
+  new Promise((done) => {
+    const before = processes();
+    const began = performance.now();
+    const child = spawn(command, args, { cwd, env: { ...environment, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    let timedOut = false;
+    child.stdout.on('data', (data) => (output += data));
+    child.stderr.on('data', (data) => (output += data));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+    }, limit);
+    child.on('error', (error) => (output += error));
+    child.on('exit', async (code) => {
+      const seconds = (performance.now() - began) / 1000;
+      clearTimeout(timer);
+      await new Promise((resume) => setTimeout(resume, 1000));
+      const left = [...processes()].filter(([pid, args]) => !before.has(pid) && !/^(ps |\[)|<defunct>/.test(args));
+      for (const [pid] of left) spawnSync('kill', ['-9', pid]);
+      if (log) writeFileSync(join(results, `${name}.${log}.txt`), output);
+      done({ code, output, seconds, timedOut, left: left.map(([, args]) => args.slice(0, 160)) });
+    });
+  });
+
+const shell = async (command, cwd, log) => {
+  console.log(`$ ${command}`);
+  const { code, output, seconds, timedOut } = await run('bash', ['-eo', 'pipefail', '-c', command], { cwd, log, limit: 15 * minutes });
+  if (code !== 0) stop(`\`${command}\` ${timedOut ? 'took too long' : `ended with ${code}`}\n${output.slice(-3000)}`);
+  console.log(`  ${seconds.toFixed(0)}s`);
+};
+
+const steps = (value) => [value ?? []].flat();
+await shell(
+  `git init -q '${checkout}' && cd '${checkout}' && git fetch -q --depth 1 https://github.com/${recipe.repo} ${recipe.commit} && git checkout -q FETCH_HEAD`,
+  work,
+);
+for (const [index, command] of steps(recipe.install).entries()) await shell(command, folder, `install-${index}`);
+
+const playwright = (() => {
+  for (let at = folder; at.startsWith(checkout); at = dirname(at)) {
+    const program = join(at, 'node_modules/.bin/playwright');
+    if (existsSync(program)) return program;
+  }
+  return stop('the project has no Playwright after its installation');
+})();
+found.playwright = spawnSync(playwright, ['--version'], { cwd: folder, encoding: 'utf8', env: environment }).stdout.trim();
+await shell(`'${playwright}' install ${recipe.browsers ?? 'chromium'}`, folder);
+
+// Servers the project starts by hand before its tests stay up for all rounds.
+for (const { command, url } of steps(recipe.start)) {
+  console.log(`$ ${command} &`);
+  spawn('bash', ['-c', command], { cwd: folder, env: environment, stdio: 'ignore' });
+  const until = Date.now() + 3 * minutes;
+  while (!(await fetch(url).then(() => true, () => false))) {
+    if (Date.now() > until) stop(`\`${command}\` did not answer at ${url}`);
+    await new Promise((resume) => setTimeout(resume, 250));
+  }
+}
+
+const config = recipe.config ? ['-c', recipe.config] : [];
+const projects = steps(recipe.projects).flatMap((project) => ['--project', project]);
+const tools = {
+  playwright: [playwright, 'test'],
+  everytest: [everytest, 'check'],
+};
+const once = async (tool, tests, log) => {
+  for (const command of steps(recipe.reset)) await shell(command, folder);
+  const report = join(results, `${name}.${log}.json`);
+  rmSync(report, { force: true });
+  const [command, verb] = tools[tool];
+  const args = [verb, ...tests, ...config, ...projects, '--retries', '0', '--reporter', 'json', ...steps(recipe.options)];
+  const env = { PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report };
+  const ran = await run(command, args, { env, log, limit: (recipe.minutes ?? 8) * minutes });
+  const text = existsSync(report) ? readFileSync(report, 'utf8') : '';
+  let tests_ = new Map();
+  let problem = ran.timedOut ? 'took too long' : undefined;
+  try {
+    tests_ = read(JSON.parse(text));
+  } catch {
+    problem ??= `no report\n${ran.output.slice(-3000)}`;
+  }
+  const load = loadavg()[0];
+  console.log(`${log}: ${tests_.size} tests in ${ran.seconds.toFixed(1)}s, load ${load.toFixed(1)}${problem ? `, ${problem}` : ''}`);
+  return { tool, seconds: ran.seconds, load, tests: tests_, problem, left: ran.left, output: ran.output };
+};
+
+// What both find in all of the suite, which costs little and covers the tests that are too many to run.
+const all = [...config, ...projects];
+const [theirs, mine, native] = [
+  await run(playwright, ['test', '--list', ...all], { log: 'list-playwright' }),
+  await run(everytest, ['check', '--list', ...all], { log: 'list-everytest' }),
+  await run(everytest, ['check', '--list', ...all], { log: 'list-native', env: { EVERYTEST_RUNTIME: 'native' } }),
+];
+found.list = listed(theirs.output, mine.output, native.output);
+save();
+
+const rounds = recipe.rounds ?? 3;
+const tests = steps(recipe.tests);
+const ran = { playwright: [], everytest: [] };
+for (let round = 1; round <= rounds; round++) {
+  for (const tool of round % 2 ? ['playwright', 'everytest'] : ['everytest', 'playwright']) {
+    ran[tool].push(await once(tool, tests, `${tool}-${round}`));
+  }
+}
+const seconds = (tool) => ran[tool].map((round) => Number(round.seconds.toFixed(2)));
+found.seconds = { playwright: seconds('playwright'), everytest: seconds('everytest') };
+found.load = [...ran.playwright, ...ran.everytest].map((round) => Number(round.load.toFixed(1)));
+found.left = { playwright: ran.playwright.flatMap((round) => round.left), everytest: ran.everytest.flatMap((round) => round.left) };
+found.problems = Object.entries(ran).flatMap(([tool, all]) => all.flatMap((round, at) => (round.problem ? [`${tool} ${at + 1}: ${round.problem}`] : [])));
+Object.assign(found, judge(ran.playwright, ran.everytest));
+found.node = {
+  ...found.list.node,
+  during: [...new Set(ran.everytest.flatMap((round) => [...round.output.matchAll(/Node goes on with a test file.*\n((?: {4}.*\n)+)/g)].map((match) => match[1].trim())))],
+};
+save();
+
+// Tests that pass are turned around in one place each: both have to see that they fail now.
+const planted = flip(found.steady, found.dependencies, (file) => join(found.root ?? folder, file), recipe.flips ?? 5);
+if (planted.length) {
+  const only = planted.map(({ file, line }) => `${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${line}`);
+  const broken = [await once('playwright', only, 'flipped-playwright'), await once('everytest', only, 'flipped-everytest')];
+  found.flipped = failures(planted, broken[0], broken[1]);
+}
+delete found.steady;
+save();
+console.log(JSON.stringify({ ...found, useCases: undefined }, null, 1));
+process.exit(0);

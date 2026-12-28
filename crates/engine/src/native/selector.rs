@@ -9,6 +9,7 @@ use super::{
     World,
     browser::{Locator, argument},
     handles::code_of,
+    looks,
     scripts::init_script,
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
@@ -62,7 +63,8 @@ impl Host for Selectors {
 }
 
 /// Those that are there without being registered.
-const ENGINES: &[&str] = &["css", "xpath", "text", "id", "data-testid", "nth", "visible", "data-test", "data-test-id", "role"];
+const ENGINES: &[&str] =
+    &["aria-ref", "css", "xpath", "text", "id", "data-testid", "nth", "visible", "data-test", "data-test-id", "role"];
 
 /// One part of a target, as the browser plugin takes it.
 pub type Part = serde_json::Value;
@@ -121,6 +123,7 @@ fn unquoted(text: &str) -> Option<&str> {
 fn engine(name: &str, value: &str, own: &Selectors) -> Flow<Vec<Part>> {
     Ok(vec![match name {
         "css" => css(value),
+        "aria-ref" => looks::called_by(value),
         "xpath" => json!({ "kind": "xpath", "value": value }),
         "text" => {
             let regex = value.strip_prefix('/').and_then(|rest| rest.rsplit_once('/'));

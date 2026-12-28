@@ -30,6 +30,7 @@ use super::{
     history::{History, Storage},
     journal::{is_read, perform},
     launched::Browser,
+    looks,
     network::{self, Routes, Traffic},
     overlays::Overlays,
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
@@ -541,6 +542,7 @@ impl Context {
             media: RefCell::default(),
             workers: RefCell::default(),
             wires: Wires::default(),
+            shown: looks::Shown::default(),
             history: History::default(),
             dialog: RefCell::default(),
         })
@@ -1044,6 +1046,7 @@ pub struct Page {
     media: RefCell<Fields>,
     workers: RefCell<Vec<Rc<Worker>>>,
     wires: Wires,
+    pub shown: looks::Shown,
     pub history: History,
     /// The one that is open.
     dialog: RefCell<Option<Rc<Dialog>>>,
@@ -1132,7 +1135,7 @@ pub fn milliseconds(number: f64) -> Duration {
 pub type Params = serde_json::Map<String, serde_json::Value>;
 
 /// The fields that are set, for sending them on.
-fn sent(fields: &Fields) -> Params {
+pub fn sent(fields: &Fields) -> Params {
     fields.iter().filter_map(|(name, value)| Some((name.to_string(), value.to_json()?))).collect()
 }
 
@@ -1535,8 +1538,10 @@ impl Host for Page {
             let limit = given.get("timeout").and_then(Value::as_number).or(self.navigation_timeout.get());
             let until = given.get("waitUntil").and_then(Value::to_json);
             Ok(match &*method {
-                "ariaSnapshot" => {
-                    let body = Locator { page: Rc::clone(&self), parts: vec![selector::css("body")], title: "page".to_owned() };
+                "getByRef" => Value::Host(Rc::new(Frame::of(&self, None).find(&world, &format!("aria-ref={shown}"))?)),
+                "ariaSnapshot" | "ariaSnapshotJSON" => {
+                    let body =
+                        Locator { page: Rc::clone(&self), parts: vec![selector::css(looks::ROOT)], title: "page".to_owned() };
                     return Rc::new(body).call(world, method, arguments).await;
                 }
                 "reload" => {
@@ -1729,6 +1734,7 @@ pub const METHODS: &[&str] = &[
     "allTextContents",
     "and",
     "ariaSnapshot",
+    "ariaSnapshotJSON",
     "blur",
     "boundingBox",
     "check",
@@ -1760,6 +1766,7 @@ pub const METHODS: &[&str] = &[
     "focus",
     "getAttribute",
     "getByAltText",
+    "getByRef",
     "getByLabel",
     "getByPlaceholder",
     "getByRole",
@@ -1944,7 +1951,6 @@ const HIDE_HIGHLIGHT: &str = "(element) => {
 const PROPERTIES: &[(&str, &str)] = &[
     ("allInnerTexts", "all_inner_text"),
     ("allTextContents", "all_text"),
-    ("ariaSnapshot", "aria"),
     ("boundingBox", "box"),
     ("count", "count"),
     ("getAttribute", "attribute"),
@@ -2024,7 +2030,7 @@ impl Host for Locator {
     }
 
     fn describe(&self) -> String {
-        self.title.clone()
+        self.title.strip_prefix("page.").unwrap_or(&self.title).to_owned()
     }
 
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
@@ -2140,6 +2146,7 @@ impl Host for Locator {
                 "elementHandles" => {
                     Value::list(handles::hold_all(&world, &self).await?.into_iter().map(|held| Value::Host(held as _)))
                 }
+                "ariaSnapshot" | "ariaSnapshotJSON" => self.look(&world, &method, &own).await?,
                 "getAttribute" => self.read(&world, &method, &second, params([("name", first.to_text().into())])).await?,
                 name if PROPERTIES.iter().any(|(method, _)| *method == name) => {
                     // These answer at once, whatever limit they are given.

@@ -120,10 +120,10 @@ impl Frame {
     }
 
     fn locator(&self, parts: Vec<Part>, title: String) -> Flow<Locator> {
-        Ok(Locator { page: Rc::clone(&self.page), parts: selector::join(&self.prefix(), parts)?, title })
+        Ok(Locator { page: Rc::clone(&self.page), parts: selector::join(&self.prefix(), self.page.shown.resolve(parts))?, title })
     }
 
-    fn find(&self, world: &World, selector: &str) -> Flow<Locator> {
+    pub fn find(&self, world: &World, selector: &str) -> Flow<Locator> {
         self.locator(selector::parse(selector, &world.selectors)?, format!("{}.locator('{selector}')", self.title()))
     }
 

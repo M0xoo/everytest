@@ -9,24 +9,26 @@ const middle = (values = []) => values.toSorted((a, b) => a - b)[Math.floor(valu
 const cell = (text) => String(text).replace(/[|\n<>`]/g, ' ').slice(0, 300);
 const row = (cells) => console.log(`| ${cells.join(' | ')} |`);
 
-row(['Project', 'Listed (both)', 'Run', 'Same', 'Different', 'Flaky by itself', 'Fail in both', 'Planted failures seen', 'Files in Rust', 'Files in Node', 'Playwright', 'EveryTest', 'Times']);
-row(Array(13).fill('---'));
+row(['Project', 'Listed (both)', 'Run', 'Passed (Playwright)', 'Passed (EveryTest)', 'Same', 'Different', 'Flaky by itself', 'Fail in both', 'Planted failures seen', 'Files in Rust', 'Files in Node', 'Playwright', 'EveryTest', 'Times']);
+row(Array(15).fill('---'));
 const totals = { tests: 0, same: 0, different: 0, unsteady: 0, rust: 0, node: 0 };
 for (const found of all) {
   const { name, counts, list, node, seconds, flipped, problem } = found;
   if (!counts) {
-    row([name, list ? `${list.playwright} / ${list.everytest}` : '-', cell(problem ?? 'stopped early'), ...Array(10).fill('-')]);
+    row([name, list ? `${list.playwright} / ${list.everytest}` : '-', cell(problem ?? 'stopped early'), ...Array(12).fill('-')]);
     continue;
   }
   const inNode = Math.min(list.files, node.files + node.during.length);
   const [theirs, mine] = [middle(seconds.playwright), middle(seconds.everytest)];
+  // times mean nothing when they are not for the same results
+  const times = counts.different ? ['-', '-', '-'] : [`${theirs.toFixed(1)} s`, `${mine.toFixed(1)} s`, `${(theirs / mine).toFixed(1)}x`];
   for (const key of ['tests', 'same', 'different', 'unsteady']) totals[key] += counts[key];
   totals.rust += list.files - inNode;
   totals.node += inNode;
-  row([name, `${list.playwright} / ${list.everytest}`, counts.tests, counts.same, counts.different, counts.unsteady, counts.failed,
-    flipped ? `${flipped.seen} of ${flipped.failed}` : '-', list.files - inNode, inNode, `${theirs.toFixed(1)} s`, `${mine.toFixed(1)} s`, `${(theirs / mine).toFixed(1)}x`]);
+  row([name, `${list.playwright} / ${list.everytest}`, counts.tests, found.passed?.playwright.join(', ') ?? '-', found.passed?.everytest.join(', ') ?? '-', counts.same, counts.different, counts.unsteady, counts.failed,
+    flipped ? `${flipped.seen} of ${flipped.failed}` : '-', list.files - inNode, inNode, ...times]);
 }
-row(['**All**', '', totals.tests, totals.same, totals.different, totals.unsteady, '', '', totals.rust, totals.node, '', '', '']);
+row(['**All**', '', totals.tests, '', '', totals.same, totals.different, totals.unsteady, '', '', totals.rust, totals.node, '', '', '']);
 console.log(`\nMedians of whole runs, with the start of the project's own server, on ${all[0]?.processors} processors of GitHub.`);
 
 for (const found of all) {

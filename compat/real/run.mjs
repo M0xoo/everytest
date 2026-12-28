@@ -149,6 +149,8 @@ for (let round = 1; round <= rounds; round++) {
 }
 const seconds = (tool) => ran[tool].map((round) => Number(round.seconds.toFixed(2)));
 found.seconds = { playwright: seconds('playwright'), everytest: seconds('everytest') };
+const passed = (tool) => ran[tool].map((round) => [...round.tests.values()].filter(({ verdict }) => verdict === 'passed').length);
+found.passed = { playwright: passed('playwright'), everytest: passed('everytest') };
 found.load = [...ran.playwright, ...ran.everytest].map((round) => Number(round.load.toFixed(1)));
 found.left = { playwright: ran.playwright.flatMap((round) => round.left), everytest: ran.everytest.flatMap((round) => round.left) };
 found.problems = Object.entries(ran).flatMap(([tool, all]) => all.flatMap((round, at) => (round.problem ? [`${tool} ${at + 1}: ${round.problem}`] : [])));

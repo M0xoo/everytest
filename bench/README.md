@@ -58,7 +58,8 @@ On a phone a long suite takes minutes a run, so it is only measured from the sta
 An app that keeps something between runs has a `reset`, which is called before each.
 
 `effect` in `suite.mjs` reads what a run did, from the folder `$EFFECTS`. The app or its server writes there, never a tool or a test. Where
-the system knows it instead, `look` fetches it after the run: Android's own log says which screens opened.
+the system knows it instead, `look` fetches it after the run: Android's own log says which screens opened. The iPhone app writes to a file of the
+Mac, which an app in a simulator can.
 
 ```sh
 cargo build --release

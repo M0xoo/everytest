@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const LIMIT = 900_000;
+const LONG_LIMIT = 2_700_000;
 
 const must = (command, args, cwd, env = process.env) => {
   const { status, error } = spawnSync(command, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'] });
@@ -119,7 +120,7 @@ export async function prepare(called, choose) {
       const child = spawn(command[0], command.slice(1), {
         cwd: tool.at, env: { ...environment, ...(tool.binary && { XDG_CACHE_HOME: tool.cache }), ...(isSeen && { EFFECTS: effects }), ...env }, stdio: ['ignore', written, written],
       });
-      const timer = setTimeout(() => child.kill('SIGKILL'), LIMIT);
+      const timer = setTimeout(() => child.kill('SIGKILL'), isLong ? LONG_LIMIT : LIMIT);
       const code = await new Promise((done, failed) => child.on('exit', done).on('error', failed));
       const seconds = (performance.now() - began) / 1000;
       clearTimeout(timer);

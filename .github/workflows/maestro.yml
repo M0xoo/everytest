@@ -1,6 +1,8 @@
 name: Maestro
 # the same flows with Maestro and with EveryTest, in turns on one machine
 on:
+  push:
+    branches: [measure-ends]
   workflow_dispatch:
     inputs:
       platforms:
@@ -20,7 +22,7 @@ env:
   MAESTRO_CLI_NO_ANALYTICS: "1"
 jobs:
   web:
-    if: contains(inputs.platforms || 'web android ios', 'web')
+    if: contains(inputs.platforms || 'web', 'web')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -28,26 +30,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro"
-      # both drive the Chrome of the machine
-      - run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
-          google-chrome --version
-          python3 compat/maestro/measure.py web --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --rounds "$ROUNDS" --only "$ONLY" --output web.json | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-        env:
-          SE_AVOID_STATS: "true"
-      - name: What they do to a page
-        if: always()
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
-          pip install --quiet --break-system-packages pyyaml==6.0.3
-          python3 compat/maestro/effects.py web --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
-            --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-        env:
-          SE_AVOID_STATS: "true"
       - name: How each flow leaves its pages, and in which browser
         if: always()
         run: |
@@ -55,17 +37,6 @@ jobs:
           python3 compat/maestro/ends.py --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
             --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
             --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-        env:
-          SE_AVOID_STATS: "true"
-      - name: Bugs put in on purpose
-        if: always()
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
-          python3 compat/maestro/effects.py plant
-          cargo build --release --locked
-          python3 compat/maestro/effects.py web --planted --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
-            --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           SE_AVOID_STATS: "true"
@@ -80,7 +51,7 @@ jobs:
             web
             ~/.maestro/tests
   android:
-    if: contains(inputs.platforms || 'web android ios', 'android')
+    if: contains(inputs.platforms || 'web', 'android')
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
@@ -140,7 +111,7 @@ jobs:
             emulator.log
             ~/.maestro/tests
   ios:
-    if: contains(inputs.platforms || 'web android ios', 'ios')
+    if: contains(inputs.platforms || 'web', 'ios')
     runs-on: macos-26
     timeout-minutes: 330
     steps:

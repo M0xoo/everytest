@@ -36,7 +36,7 @@ One test of the TodoMVC suite, with one worker, on a GitHub Actions runner (`ubu
 | EveryTest, after that | 0.11 s |
 | EveryTest, shared context | 0.06 s |
 
-These are the medians of 9 rounds on the slowest of three runners, on 28 December 2026 with commit c0cf93f. To repeat them, run this in the folder of EveryTest, with an empty folder for the copies of the suite:
+These are the medians of 9 rounds on the slowest of three runners, on 28 December 2026 with commit 58c1d77. To repeat them, run this in the folder of EveryTest, with an empty folder for the copies of the suite:
 
 ```sh
 cargo build --release

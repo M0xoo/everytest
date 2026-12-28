@@ -25,5 +25,5 @@ body:
     id: system
     attributes:
       label: System and commit
-      placeholder: macOS 27, commit 1565c9d
+      placeholder: macOS 27, commit 9bf4027
     validations: { required: true }

@@ -30,7 +30,8 @@ jobs:
               mkdir -p "$TIME_FOLDER"
               if [ $tool = maestro ]; then "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --platform web test --headless compat/maestro/web/$flow.yaml || true
               else target/release/everytest check --no-session compat/maestro/web/$flow.yaml || true; fi
-              sleep 5
+              for i in $(seq 100); do [ "$(ls "$TIME_FOLDER"/*.clock | wc -l)" = "$(ls "$TIME_FOLDER"/*.done 2> /dev/null | wc -l)" ] && break; sleep 0.2; done
+              ps -eo pid,ppid,args | grep -c '[c]hrome.real' || true
               ls -la "$TIME_FOLDER"
             done
           done

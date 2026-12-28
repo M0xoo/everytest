@@ -49,5 +49,7 @@ for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   differences++;
   console.log(`${name}\n    playwright: ${reference.get(name)}   everytest: ${verdicts.get(name)}`);
 }
+const failing = [...reference].filter(([, verdict]) => verdict === 'failed').map(([name]) => name);
+console.log(`${failing.length} fail with Playwright:\n    ${failing.join('\n    ')}`);
 console.log(`${reference.size} tests, ${differences} judged differently`);
 process.exitCode = differences ? 1 : 0;

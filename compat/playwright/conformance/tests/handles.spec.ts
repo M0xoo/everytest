@@ -88,3 +88,11 @@ test('tells null from undefined', async ({ page }) => {
   expect(await handle.evaluate((found) => found.missing)).toBeUndefined();
   expect(await page.locator('body').evaluate(() => null)).toBeNull();
 });
+
+test('several handles, their state, and the kind of browser', async ({ page, browser }) => {
+  await page.setContent('<li>One</li><li>Two</li><button>Save</button>');
+  expect(await page.locator('li').elementHandles()).toHaveLength(2);
+  const save = await page.locator('button').elementHandle();
+  await save?.waitForElementState('enabled');
+  expect(browser.browserType().name()).toBe('chromium');
+});

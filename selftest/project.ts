@@ -13,7 +13,6 @@ if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error(
 type Environment = Record<string, string | null>;
 
 export class Project {
-  /** Sockets of sessions are in the cache, and their paths have to be short. */
   directory = realpathSync(mkdtempSync('/tmp/everytest-'));
   env: Environment = { NO_COLOR: '1', CI: null, FORCE_COLOR: null, EVERYTEST_RUNTIME: null, XDG_CACHE_HOME: this.at('cache') };
 
@@ -77,7 +76,7 @@ export const test = base.extend<{ project: Project }>({
   project: async ({ terminal }, use) => {
     const project = new Project(terminal);
     await use(project);
-    await project.stop();
+    await project.run([everytest, 'stop', '--all']);
     rmSync(project.directory, { recursive: true, force: true });
   },
 });

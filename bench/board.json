@@ -339,6 +339,49 @@
       "app": null
     },
     {
+      "id": "epic-stack",
+      "platform": "web",
+      "suite": "epic-stack",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "as the project sets it",
+      "count": 26,
+      "isProject": true,
+      "versions": {
+        "tool": "1.58.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "2c397ae",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52397562321,
+      "same": [
+        26,
+        26
+      ],
+      "effect": null,
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 3,
+          "median": 23.86,
+          "low": 23.56,
+          "high": 27.05
+        },
+        "everytest": {
+          "rounds": 3,
+          "median": 64.39,
+          "low": 63.48,
+          "high": 65.35
+        }
+      },
+      "app": null
+    },
+    {
       "id": "never",
       "platform": "web",
       "suite": "Waits for what never comes",

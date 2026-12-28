@@ -6,10 +6,14 @@ mod gesture;
 mod lock;
 mod screen;
 
-use std::{future::Future, path::PathBuf, time::Duration};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use everytest_plugin_sdk::{Action, ActionKind, ErrorCode, PluginError, Result, Usage, VIEW, View};
+use everytest_plugin_sdk::{Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Usage, VIEW, View};
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
@@ -36,6 +40,10 @@ pub trait Driver: Send + Sync {
     fn press(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
     /// The screen as a PNG.
     fn picture(&self) -> impl Future<Output = Result<Vec<u8>>> + Send;
+    /// Films the screen until [`end_film`](Self::end_film).
+    fn film(&self, shot: Shot) -> impl Future<Output = Result<()>> + Send;
+    /// Writes what was filmed to `to` as an MP4, or forgets it.
+    fn end_film(&self, to: Option<&Path>) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// The actions that [`answer`] knows.
@@ -60,6 +68,8 @@ pub fn actions() -> Vec<Action> {
         (ActionKind::Read, "count", "How many elements match"),
         (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
         (ActionKind::Read, VIEW, "What there is to see"),
+        (ActionKind::Act, FILM, "Film the screen"),
+        (ActionKind::Act, END_FILM, "Stop filming, and write the video if there is a path for it"),
         (ActionKind::Read, "outline", "What is on the screen, one element per line"),
         (
             ActionKind::Select,
@@ -318,6 +328,12 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             }
             return Ok(STANDARD.encode(picture).into());
         }
+        FILM => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
+        END_FILM => {
+            let to = first.as_str().map(|path| format!("{path}.mp4"));
+            driver.end_film(to.as_ref().map(Path::new)).await?;
+            return Ok(to.into());
+        }
         "textContent" if has_target => {
             let said = |screen: &Screen| Ok(only_one(screen, usage)?.map(|element| screen.text_of(element)));
             return Ok(until(driver, end, said).await?.into());
@@ -461,6 +477,14 @@ mod tests {
         }
 
         async fn press(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn film(&self, _: Shot) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn end_film(&self, _: Option<&Path>) -> Result<()> {
             unreachable!()
         }
 

@@ -8,7 +8,7 @@ mod pool;
 use std::{path::PathBuf, sync::Arc};
 
 use device::Device;
-use everytest_app_sdk::{actions, answer, view};
+use everytest_app_sdk::{Driver, actions, answer, view};
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
 };
@@ -117,6 +117,7 @@ impl Plugin for Android {
     async fn close(&self, phone: &Phone) -> Result<()> {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
+            let _ = phone.device.end_film(None).await;
             let stopped = phone.stop().await;
             phone.pool.give_back(&phone.device).await;
             stopped?;

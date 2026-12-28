@@ -29,4 +29,12 @@ EveryTest makes simulators of its own, named `EveryTest 1` and so on. Yours are 
 use: { iosOptions: { app: 'build/Shop.app', device: 'iPad mini' } }
 ```
 
+## Pictures and videos
+
+```ts
+use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
+```
+
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces): the files are in `test-results`, and reports name them. Videos are MP4. They have the size of the screen.
+
 > Everything an iPhone test can do is on the [plugin page](/plugins/ios/).

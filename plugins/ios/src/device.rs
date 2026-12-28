@@ -9,11 +9,11 @@ use std::{
 };
 
 use everytest_app_sdk::{Driver, Finger, Lock, Point, Screen};
-use everytest_plugin_sdk::{ErrorCode, PluginError, Result};
+use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex,
     time::{Instant, sleep, timeout},
 };
@@ -42,6 +42,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 const STARTS_WITHIN: Duration = Duration::from_secs(20);
+const FILMS_WITHIN: Duration = Duration::from_secs(30);
 
 pub struct Device {
     pub udid: String,
@@ -53,7 +54,16 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, App>>,
     /// Since when the system asks something.
     asked_since: Mutex<Option<Instant>>,
+    film: Mutex<Option<Film>>,
     _lock: Option<Lock>,
+}
+
+/// What films the screen right now.
+struct Film {
+    process: Child,
+    /// It would fail to say how it goes if nobody listened.
+    said: Lines<BufReader<ChildStderr>>,
+    path: PathBuf,
 }
 
 /// How a question of the system is answered.
@@ -187,6 +197,7 @@ impl Device {
             helper: Mutex::default(),
             installed: Mutex::default(),
             asked_since: Mutex::default(),
+            film: Mutex::default(),
             _lock: lock,
         };
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
@@ -352,6 +363,51 @@ impl Driver for Device {
         let picture = fs::read(&path).map_err(PluginError::internal)?;
         let _ = fs::remove_file(&path);
         Ok(picture)
+    }
+
+    // The size is that of the screen, whatever is asked for: `simctl` knows no other.
+    async fn film(&self, _: Shot) -> Result<()> {
+        self.end_film(None).await?;
+        let path = directory()?.join(format!("{}.mp4", self.udid));
+        let arguments = ["io", &self.udid, "recordVideo", "--codec=h264", "--force", &path.to_string_lossy()];
+        let mut process = simctl::command(&arguments).await?.stdout(Stdio::null()).spawn().map_err(PluginError::internal)?;
+        let stderr = process.stderr.take().ok_or_else(|| PluginError::internal("simctl has no output"))?;
+        let mut said = BufReader::new(stderr).lines();
+        let mut last = String::new();
+        let begin = async {
+            while let Some(line) = said.next_line().await.map_err(PluginError::internal)? {
+                if line.contains("Recording started") {
+                    return Ok(());
+                }
+                last = line;
+            }
+            Err(PluginError::internal("it stopped"))
+        };
+        let begun = timeout(FILMS_WITHIN, begin).await.unwrap_or_else(|_| Err(PluginError::timeout("it did not begin")));
+        begun
+            .map_err(|error| PluginError::new(error.code, format!("the simulator cannot be filmed: {} {last}", error.message)))?;
+        *self.film.lock().await = Some(Film { process, said, path });
+        Ok(())
+    }
+
+    async fn end_film(&self, to: Option<&Path>) -> Result<()> {
+        let Some(Film { mut process, mut said, path }) = self.film.lock().await.take() else { return Ok(()) };
+        if let Some(id) = process.id() {
+            // It completes the file when it is interrupted.
+            Command::new("/bin/kill").args(["-INT", &id.to_string()]).status().await.map_err(PluginError::internal)?;
+        }
+        let end = async {
+            while let Ok(Some(_)) = said.next_line().await {}
+            process.wait().await
+        };
+        let ended = timeout(FILMS_WITHIN, end).await;
+        let written = match (ended, to) {
+            (Err(_), _) => Err(PluginError::timeout("the simulator did not stop filming")),
+            (Ok(_), Some(to)) => fs::copy(&path, to).map(drop).map_err(PluginError::internal),
+            (Ok(_), None) => Ok(()),
+        };
+        let _ = fs::remove_file(&path);
+        written
     }
 }
 

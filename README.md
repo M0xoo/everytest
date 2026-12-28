@@ -132,7 +132,8 @@ config the same with their options. The files are what Playwright writes. Of a t
 leave out annotations and ids.
 
 `video`, `screenshot` and `trace` in `use` leave the same files as in Playwright. The browser encodes videos itself, so there is
-nothing else to install, and `trace.zip` opens in Playwright's trace viewer.
+nothing else to install, and `trace.zip` opens in Playwright's trace viewer. `video` and `screenshot` work for `ios` and
+`android` too.
 
 ## Speed
 

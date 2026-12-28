@@ -1012,6 +1012,7 @@ impl Attempt<'_> {
         let limit = self.running.limit();
         let running = RunningTest::new(self.worker.info(&test, &self.project, self.attempt, self.round, limit), limit);
         running.contexts.swap(&self.running.contexts);
+        running.connections.swap(&self.running.connections);
         running.artifacts.take_over(&self.running.artifacts);
         self.running = Rc::clone(&running);
         self.test = test;

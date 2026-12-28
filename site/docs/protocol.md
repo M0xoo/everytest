@@ -62,3 +62,15 @@ If you have an action named `view`, it is called when a test fails. Answer with 
 ```json
 { "title": "shop.db", "lines": ["orders: 1 row", "carts: 0 rows"] }
 ```
+
+## Leave pictures and videos
+
+The options `screenshot` and `video` of a test work with your plugin if you have these actions:
+
+| Action | What to do |
+|---|---|
+| `screenshot` | Answer with a PNG in base64. Tests can call it too |
+| `film` | Begin to record. The argument has the `width` and `height` that the test asks for, if any |
+| `endFilm` | Stop. With a path in `args`, add an extension to it, write the video there and answer the whole path. Without one, forget it |
+
+`endFilm` comes before `close`. If a run is cut short, only `close` does, so stop recording there too.

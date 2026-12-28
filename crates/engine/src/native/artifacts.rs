@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_language::Name;
+use everytest_protocol::Shot;
 use serde_json::json;
 use tokio::{
     sync::{Notify, OnceCell},
@@ -18,6 +20,7 @@ use tokio::{
 use super::{
     World,
     browser::{Context, Page, argument, options},
+    plugin::Connection,
     scripts::picture_in,
     snapshots,
     steps::{RunningTest, record},
@@ -27,6 +30,9 @@ use super::{
 };
 
 pub const METHODS: &[&str] = &["video"];
+
+/// How long a picture may take.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// When to record something, and when to keep it.
 struct Mode(String);
@@ -224,17 +230,71 @@ pub async fn close(world: &Rc<World>, context: &Rc<Context>) -> Flow<()> {
     }
     let Some(test) = test else { return Ok(()) };
     for video in context.videos.take() {
-        let count = test.artifacts.videos.get();
-        let suffix = if count == 0 { String::new() } else { format!("-{count}") };
-        let path = output(&test).join(format!("video{suffix}.webm"));
+        let path = next_video(&test).with_extension("webm");
         // A page that never showed anything has no video.
         if video.copy(&path).is_ok() {
-            test.artifacts.videos.set(count + 1);
+            test.artifacts.videos.set(test.artifacts.videos.get() + 1);
             attach(&test, "video", "video/webm", &path);
         }
         video.forget();
     }
     Ok(())
+}
+
+/// Where the next video of a test belongs, without an extension.
+fn next_video(test: &RunningTest) -> PathBuf {
+    let count = test.artifacts.videos.get();
+    output(test).join(if count == 0 { "video".to_owned() } else { format!("video-{count}") })
+}
+
+/// Films the fixture of a plugin if the test wants videos.
+pub async fn film_fixture(world: &World, connection: &Connection) -> Flow<()> {
+    let option = world.option("video");
+    if !world.test().is_some_and(|test| Mode::of(&option).records(retry(&test))) {
+        return Ok(());
+    }
+    let size = option.field("size");
+    let shot = Shot { width: size.field("width").as_number(), height: size.field("height").as_number() };
+    connection.film(world, shot).await
+}
+
+/// Keeps what is wanted of the fixture of a plugin that is about to close.
+pub async fn before_close_fixture(world: &World, connection: &Connection) -> Flow<()> {
+    let Some(test) = world.test() else { return Ok(()) };
+    picture_fixture(world, &test, connection).await;
+    if !connection.is_filmed() {
+        return Ok(());
+    }
+    if !Mode::of(&world.option("video")).keeps(retry(&test), has_failed(&test)) {
+        return connection.end_film(world, None).await.map(drop);
+    }
+    let path = next_video(&test);
+    fs::create_dir_all(output(&test)).map_err(|error| Stop::error(format!("cannot write {}: {error}", path.display())))?;
+    if let Some(path) = connection.end_film(world, Some(&path)).await? {
+        test.artifacts.videos.set(test.artifacts.videos.get() + 1);
+        attach(&test, "video", video_type(&path), &path);
+    }
+    Ok(())
+}
+
+fn video_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Takes a picture of the fixture of a plugin if the test wants one and has none yet.
+async fn picture_fixture(world: &World, test: &RunningTest, connection: &Connection) {
+    let is_wanted = Mode::of(&world.option("screenshot")).takes_picture(retry(test), has_failed(test));
+    if !is_wanted || connection.is_pictured.replace(true) {
+        return;
+    }
+    let taken = timeout(PATIENCE, connection.picture(world)).await.ok().flatten();
+    if let Some(picture) = taken.and_then(|picture| BASE64_STANDARD.decode(picture).ok()) {
+        keep_picture(test, &picture);
+    }
 }
 
 /// Sees to what is wanted of a context once the test is over.
@@ -261,6 +321,10 @@ pub async fn take_pictures(world: &Rc<World>, test: &RunningTest) {
             keep_picture(test, &picture);
         }
     }
+    let connections = test.connections.borrow().clone();
+    for connection in connections {
+        picture_fixture(world, test, &connection).await;
+    }
 }
 
 /// Keeps the pictures of pages that closed early, or forgets them.
@@ -282,7 +346,6 @@ fn keep_picture(test: &RunningTest, picture: &[u8]) {
 }
 
 async fn picture(world: &Rc<World>, test: &RunningTest, option: &Value, page: &Rc<Page>) -> Option<Vec<u8>> {
-    const PATIENCE: Duration = Duration::from_secs(5);
     let page_of = Rc::downgrade(page);
     {
         let mut pictured = test.artifacts.pictured.borrow_mut();

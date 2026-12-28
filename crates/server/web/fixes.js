@@ -1,5 +1,5 @@
 // What to fix, and the runs of an account.
-import { $, $$, ask, command, copy, day, h, header, hour, icon, long, marked, say, show, who } from './page.js';
+import { $, $$, ask, copy, day, h, header, hour, icon, long, marked, say, show, who } from './page.js';
 import { failure } from './words.js';
 
 export const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
@@ -68,13 +68,29 @@ function minutes({ used, of }) {
     h('div', { class: 'bar', role: 'img', 'aria-label': `${used} of ${of} minutes` }, h('i', { style: { width: `${Math.min(100, (used / of) * 100)}%` } })));
 }
 
-const none = (me, server) => [
-  h('section', { class: 'lead' }, h('h1', {}, 'Nothing to fix.', h('br'), 'Nothing has run yet.'), h('p', {}, `Hello ${me.name}. Your first run appears here by itself.`)),
-  h('ol', { class: 'todo' },
-    h('li', {}, h('span', {}, 1), h('div', {}, h('h2', {}, 'Connect your computer'), command(`everytest login --server ${location.origin}`))),
-    h('li', {}, h('span', {}, 2), h('div', {}, h('h2', {}, 'Run your tests here'), command(`everytest check --on ${server.on ?? 'everytest'}`),
-      h('p', {}, 'In a folder with EveryTest or Playwright tests.')))),
-];
+/** The way to a first run. What is done already has a tick. */
+async function first(me, account) {
+  const isMember = account.role !== 'viewer';
+  const [projects, keys] = isMember ? await Promise.all([ask(`/accounts/${account.id}/projects`), ask(`/accounts/${account.id}/keys`)]) : [[], []];
+  const step = (number, isDone, title, ...more) =>
+    h('li', {}, h('span', {}, isDone ? icon('tick') : number), h('div', {}, h('h2', {}, title, isDone && h('small', {}, ' done')), more));
+  const make = h('a', { class: 'button quiet', href: `/${account.id}/keys` }, projects.length ? 'Make a key' : 'Make a project');
+  return [
+    h('section', { class: 'lead' }, h('h1', {}, 'Nothing has been sent yet'),
+      h('p', {}, isMember ? `Hello ${me.name}. The first run appears here by itself.` : `A member of ${account.name} sends the first run. It appears here by itself.`)),
+    isMember && h('ol', { class: 'todo' },
+      step(1, projects.length > 0, 'Make a project', projects.length ? null : make),
+      step(2, keys.length > 0, 'Make a key for it', projects.length && !keys.length ? make : null),
+      step(3, false, 'Run your tests with the key', h('p', {}, 'In the folder with your EveryTest or Playwright tests.'))),
+  ];
+}
+
+/** Nobody gets here without being in the account. So if the server knows nothing about its runs, there are none. */
+const orNone = (asked, none) => asked.catch(error => {
+  if (error.status === 404) return none;
+  throw error;
+});
+const runsOf = (account, query) => orNone(ask(`/accounts/${account.id}/runs?${query}`), { runs: [], more: false });
 
 /** Says when there is something new. What somebody reads stays where it is until they ask for it. */
 function watch(account, newest) {
@@ -102,10 +118,13 @@ function keys() {
 }
 
 export async function fixes(server, me, account) {
-  const [{ tests, failing, fixes, projects }, { runs, more }] = await Promise.all([ask(`/accounts/${account.id}/fixes`), ask(`/accounts/${account.id}/runs?limit=20`)]);
+  const [{ tests, failing, fixes, projects }, { runs, more }] = await Promise.all([
+    orNone(ask(`/accounts/${account.id}/fixes`), { tests: 0, failing: 0, fixes: [], projects: [] }),
+    runsOf(account, 'limit=20'),
+  ]);
   const top = header(me, account, 'fixes', fixes.length);
   watch(account, runs[0]);
-  if (!runs.length && !fixes.length) return show('Nothing has run yet', top, h('main', { id: 'main', class: 'wide' }, none(me, server)));
+  if (!runs.length && !fixes.length) return show('Nothing has been sent yet', top, h('main', { id: 'main', class: 'wide' }, await first(me, account)));
 
   const title = fixes.length ? `${count(fixes.length, 'thing')} to fix` : 'Nothing to fix';
   const newest = days('h3');
@@ -127,7 +146,7 @@ export async function fixes(server, me, account) {
 export async function allRuns(server, me, account) {
   const list = days('h2');
   const load = async before => {
-    const { runs, more } = await ask(`/accounts/${account.id}/runs?limit=50${before === undefined ? '' : `&before=${before}`}`);
+    const { runs, more } = await runsOf(account, `limit=50${before === undefined ? '' : `&before=${before}`}`);
     list.add(runs);
     earlier.hidden = !more;
     earlier.onclick = async () => {
@@ -140,5 +159,6 @@ export async function allRuns(server, me, account) {
   const earlier = h('button', { class: 'button quiet' }, 'Earlier runs');
   const [newest] = await load();
   watch(account, newest);
-  show('Runs', header(me, account, 'runs'), h('main', { id: 'main', class: 'wide all' }, newest ? [h('h1', {}, 'Runs'), list.all, earlier] : none(me, server)));
+  if (!newest) return show('Nothing has been sent yet', header(me, account, 'runs'), h('main', { id: 'main', class: 'wide' }, await first(me, account)));
+  show('Runs', header(me, account, 'runs'), h('main', { id: 'main', class: 'wide all' }, h('h1', {}, 'Runs'), list.all, earlier));
 }

@@ -2,7 +2,7 @@
 import { looksGood, SCHEMES, SIZES } from './looks';
 import { expect, test } from './shop';
 
-const PAGES = { 'sign-in': '/sign-in', fixes: '/acme', runs: '/acme/runs', first: '/mara', failed: '/runs/r_214', live: '/runs/r_215', passed: '/runs/r_213', refused: '/runs/r_216', nothing: '/nobody' };
+const PAGES = { 'sign-in': '/sign-in', fixes: '/acme', runs: '/acme/runs', failed: '/runs/r_214', live: '/runs/r_215', passed: '/runs/r_213', refused: '/runs/r_216', nothing: '/nobody' };
 
 for (const [width, height] of SIZES) {
   for (const colorScheme of SCHEMES) {

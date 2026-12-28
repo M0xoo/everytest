@@ -11,7 +11,7 @@ test('whoever is not signed in signs in first, and comes back', async ({ pages, 
 test('the way that was used last comes first', async ({ pages, page }) => {
   await page.goto(`${pages.address}/sign-in`);
   await page.getByRole('link', { name: 'GitLab' }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Nothing to fix');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Nothing has been sent yet');
   await page.locator('.switch summary').click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('link', { name: 'Go on with GitLab' })).toBeVisible();

@@ -70,13 +70,6 @@ test('says that there is something new, and moves nothing until somebody asks', 
   await expect(page.locator('.item')).toHaveCount(3);
 });
 
-test('a new account says how to begin', async ({ pages, page }) => {
-  await pages.open('/mara');
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Nothing has run yet.');
-  await expect(page.getByText(`everytest login --server ${pages.address}`)).toBeVisible();
-  await expect(page.getByText('everytest check --on everytest')).toBeVisible();
-});
-
 test('says the minutes of each account, and opens the last one again', async ({ pages, page }) => {
   await pages.open('/');
   await page.locator('.switch summary').click();

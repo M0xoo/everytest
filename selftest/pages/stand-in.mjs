@@ -163,6 +163,7 @@ createServer(async (request, response) => {
   const [, kind, id, part, file] = /^\/(?:v1|stand-in)\/(\w+)\/([^/]+)(?:\/(\w+))?(?:\/([^/]+))?$/.exec(pathname) ?? [];
   if (kind === 'accounts') {
     const isAcme = id === 'acme';
+    if (part === 'projects' || part === 'keys') return answer([]);
     if (part === 'fixes') return answer(isAcme ? FIXES : { tests: 0, failing: 0, fixes: [], projects: [] });
     if (part === 'runs') {
       const before = Number(searchParams.get('before') ?? Infinity);

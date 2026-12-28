@@ -5,6 +5,6 @@ export default defineConfig({
   testIgnore: 'suites/**',
   outputDir: '.everytest/results',
   timeout: 120_000,
-  fullyParallel: true,
-  workers: 2,
+  // One test tells what is on the screen, and that must not be the app of another.
+  workers: 1,
 });

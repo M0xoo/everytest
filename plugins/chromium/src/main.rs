@@ -501,7 +501,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("film", "Make a video of the page, `width` by `height`"),
     ("trace", "Begin the trace `recording` of the page, with `snapshots` and `pictures`; without a `recording`, end it"),
     ("snapshot", "Tell what the page looks like in the `phase` before or after `call`"),
-    ("save_film", "Write the video of a page to `path`, also when the page is closed"),
+    ("save_film", "Write the video of a page to `path`, also when the page is closed; with `stays` it goes on"),
     ("screenshot", "A picture of the page or of `target`, base64 encoded"),
 ];
 
@@ -585,17 +585,21 @@ impl Plugin for Chromium {
             struct Save {
                 page: PageId,
                 path: PathBuf,
+                /// Whether filming goes on.
+                #[serde(default)]
+                stays: bool,
             }
-            let Save { page, path } = from_json(params)?;
+            let Save { page, path, stays } = from_json(params)?;
             let (film, page) = {
                 let mut pages = session.pages.lock().unwrap();
-                (pages.films.remove(&page), pages.open.get(&page).cloned())
+                let film = if stays { pages.films.get(&page).cloned() } else { pages.films.remove(&page) };
+                (film, pages.open.get(&page).cloned())
             };
             let film = film.ok_or_else(|| PluginError::invalid("this page is not filmed"))?;
             if let Some(page) = page {
                 page.complete(&film).await;
             }
-            return to_json(&film.save(&session.cdp, &path).await?);
+            return to_json(&film.save(&session.cdp, &path, stays).await?);
         }
         if action == "cookies" {
             let scope = session.context.of(json!({}));

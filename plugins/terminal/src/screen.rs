@@ -134,6 +134,7 @@ const FIRST_MODES: Modes = Modes {
     line_feed_returns: false,
 };
 
+#[derive(Clone)]
 pub struct Screen {
     parser: Parser,
     columns: usize,

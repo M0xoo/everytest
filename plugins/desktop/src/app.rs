@@ -353,10 +353,10 @@ impl Driver for App {
         Ok(())
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
-        let [(from, _), rest @ ..] = &*finger.path else { return Ok(()) };
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), rest @ ..] = &*finger.path else { return Ok(true) };
         if let Some((to, _)) = rest.last() {
-            return self.scroll(*from, *to).await;
+            return self.scroll(*from, *to).await.map(|()| true);
         }
         if !finger.held.is_zero() {
             return Err(PluginError::invalid("a mouse does not press long; openMenu() opens the menu of something"));
@@ -366,7 +366,7 @@ impl Driver for App {
         let is_slider = nodes.iter().position(|node| node.know().is_some_and(|known| known.role == "AXSlider"));
         *self.used.lock().unwrap() = is_slider.map(|at| nodes[at].clone());
         if is_slider.is_some() {
-            return Ok(());
+            return Ok(true);
         }
         let (pid, point) = (self.pid, *from);
         let act = move || {
@@ -385,7 +385,8 @@ impl Driver for App {
             }
             ax::click_at(pid, point);
         };
-        spawn_blocking(act).await.map_err(PluginError::internal)
+        spawn_blocking(act).await.map_err(PluginError::internal)?;
+        Ok(true)
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {

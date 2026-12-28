@@ -141,6 +141,7 @@ async function collectAll({ projects, filters, ...given }) {
           tests.push({
             id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
             timeout: inherited(test, 'timeout') ?? project.timeout,
+            plugins: [{ plugin: browserOf(project.use) }],
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
           });
         }
@@ -149,6 +150,10 @@ async function collectAll({ projects, filters, ...given }) {
   }
   const chosen = tests.some((test) => test.only) ? tests.filter((test) => test.only) : tests;
   return { tests: chosen, errors, has_only: chosen !== tests, declared };
+}
+
+function browserOf(use) {
+  return use.browserName ?? use.defaultBrowserType ?? 'chromium';
 }
 
 // --- errors ---
@@ -661,7 +666,7 @@ const HANDLERS = {
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
-        projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
+        projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: browserOf(use) })),
         settled: pack(config.source),
       },
     });

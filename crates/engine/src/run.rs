@@ -16,14 +16,14 @@ use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 use crate::{
     Error, Event, Result, event,
     output::{Console, Output},
-    plugins::{Need, Plugins},
+    plugins::{self, Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
     schedule::{Group, Schedule},
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
     worker::{
-        BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
-        TestIndex, TestResult, ToWorker, Turn, Worker, WorkerId,
+        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test, TestIndex,
+        TestResult, ToWorker, Turn, Worker, WorkerId,
     },
 };
 
@@ -608,7 +608,7 @@ fn start_servers(servers: &[WebServer], console: &Console, color: bool) -> JoinS
     servers.iter().cloned().map(|server| server.start(console.clone(), color)).collect()
 }
 
-/// The tests found, without those for browsers that are not driven yet.
+/// The tests found, without those for browsers that no plugin drives.
 fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Vec<Test>> {
     if !collected.errors.is_empty() {
         let errors: String = collected.errors.iter().map(|error| load_error(error, &config.root)).collect();
@@ -618,13 +618,14 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     let mut tests = collected.tests;
     tests.retain(|test| {
         let project = &config.projects[test.project];
-        if project.browser != BROWSER {
+        let is_driven = plugins::exists(&project.browser);
+        if !is_driven {
             unsupported.insert((&project.name, &project.browser));
         }
-        project.browser == BROWSER
+        is_driven
     });
     for (name, browser) in unsupported {
-        console.error_line(format_args!("  ! the project \"{name}\" was left out: EveryTest does not drive {browser} yet"));
+        console.error_line(format_args!("  ! the project \"{name}\" was left out: there is no plugin everytest-{browser}"));
     }
     Ok(tests)
 }

@@ -20,7 +20,7 @@ const BUILT_IN = {
   // Ours: `false` lets tests share a browser context that is reset in between.
   isolate: option(true),
   viewport: option({ width: 1280, height: 720 }),
-  browserName: option('chromium'),
+  browserName: [({ defaultBrowserType }, use) => use(defaultBrowserType), { option: true }],
   defaultBrowserType: option('chromium'),
 
   browser: [async ({}, use) => use(new Browser({ viewport: { width: 1280, height: 720 }, ...current.project.use })), { scope: 'worker' }],

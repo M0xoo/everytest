@@ -23,7 +23,9 @@ describe('editing', () => {
   });
 
   it('removes a todo edited to nothing', async () => {
-    await page.locator('.edit').fill('');
+    // fill('') does not tell the page that the field changed
+    await page.locator('.edit').click({ count: 3 });
+    await page.keyboard.press('Backspace');
     await page.keyboard.press('Enter');
     await seesTitles();
   });

@@ -40,6 +40,12 @@ impl Manifests {
         let answer = world.line.request(name, Method::Hello, None, None, &hello).await;
         let manifest = answer.and_then(|answer| parsed(answer.as_ref()));
         let manifest: Rc<Manifest> = Rc::new(manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?);
+        if manifest.protocol != PROTOCOL_VERSION {
+            let theirs = manifest.protocol;
+            return Err(Stop::error(format!(
+                "starting the {name} plugin: it speaks version {theirs} of the protocol, and this EveryTest speaks {PROTOCOL_VERSION}"
+            )));
+        }
         self.0.borrow_mut().insert(Arc::clone(name), Rc::clone(&manifest));
         Ok(manifest)
     }

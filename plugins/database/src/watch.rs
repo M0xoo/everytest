@@ -6,7 +6,8 @@
 
 use std::{
     ffi::OsString,
-    fs,
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -33,26 +34,55 @@ const HOLDS_OFF: Duration = Duration::from_millis(250);
 
 type Stamp = Option<(u64, Option<SystemTime>)>;
 
+struct Database {
+    path: PathBuf,
+    seen: [Stamp; 3],
+    /// Whether the journal could undo a write, which SQLite tells by its first byte.
+    is_hot: bool,
+    is_written: bool,
+}
+
 pub struct Watch {
     /// None if it is all in memory.
-    files: Vec<PathBuf>,
-    seen: Vec<[Stamp; 3]>,
+    files: Vec<Database>,
     changed: Instant,
     next: Instant,
     /// When the last read began.
     read: Option<Instant>,
 }
 
-fn stamp(path: &Path, end: &str) -> Stamp {
+fn beside(path: &Path, end: &str) -> PathBuf {
     let mut path = OsString::from(path);
     path.push(end);
+    path.into()
+}
+
+fn stamp(path: &Path) -> Stamp {
     fs::metadata(path).ok().map(|about| (about.len(), about.modified().ok()))
+}
+
+impl Database {
+    /// Whether anything changed since the last look.
+    fn look(&mut self) -> bool {
+        let journal = beside(&self.path, "-journal");
+        let seen = [stamp(&self.path), stamp(&beside(&self.path, "-wal")), stamp(&journal)];
+        let mut first = [0];
+        let has_journal = seen[2].is_some_and(|(size, _)| size > 0);
+        let is_hot = has_journal && File::open(journal).and_then(|mut file| file.read(&mut first)).is_ok() && first != [0];
+        // An app that keeps its journal blanks that byte when a write is done. It is blank when a write begins, too, but
+        // then the database itself has not changed yet.
+        self.is_written =
+            has_journal && (is_hot || !self.is_hot && seen[0] == self.seen[0] && (seen[2] != self.seen[2] || self.is_written));
+        self.is_hot = is_hot;
+        std::mem::replace(&mut self.seen, seen) != seen
+    }
 }
 
 impl Watch {
     pub fn new(files: Vec<PathBuf>) -> Self {
         let now = Instant::now();
-        Self { files, seen: Vec::new(), changed: now, next: now, read: None }
+        let files = files.into_iter().map(|path| Database { path, seen: [None; 3], is_hot: false, is_written: false });
+        Self { files: files.collect(), changed: now, next: now, read: None }
     }
 
     /// Waits until it is worth a read, but not after `end`.
@@ -60,17 +90,16 @@ impl Watch {
         let mut due = None;
         let rested = self.read.map(|read| Instant::now() + (read.elapsed() * RESTS).clamp(PAUSE, SELDOM));
         loop {
-            let seen: Vec<_> = self.files.iter().map(|file| ["", "-wal", "-journal"].map(|end| stamp(file, end))).collect();
             let now = Instant::now();
-            let has_changed = seen != self.seen;
+            let has_changed = self.files.iter_mut().fold(false, |changed, file| file.look() || changed);
             if has_changed {
-                (self.seen, self.changed, self.next) = (seen, now, now);
+                (self.changed, self.next) = (now, now);
             }
             if now >= end {
                 break;
             }
             if now >= self.next && rested.is_none_or(|rested| now >= rested) {
-                let is_written = self.seen.iter().any(|[_, _, journal]| journal.is_some_and(|(size, _)| size > 0));
+                let is_written = self.files.iter().any(|file| file.is_written);
                 let is_after_a_write = has_changed && !is_written;
                 let quiet = if is_written { QUIET } else { SETTLED };
                 if is_after_a_write || now - self.changed >= quiet || now - *due.get_or_insert(now) >= HOLDS_OFF {
@@ -92,7 +121,7 @@ impl Watch {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{File, OpenOptions};
+    use std::fs::OpenOptions;
 
     use super::*;
 
@@ -126,7 +155,7 @@ mod tests {
         let file = file("regular");
         // As it is after a write with `journal_mode=persist`.
         let journal = file.with_extension("db-journal");
-        fs::write(&journal, "page").unwrap();
+        fs::write(&journal, "\0page").unwrap();
         let mut watch = Watch::new(vec![file.clone()]);
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_millis(150) {
@@ -150,6 +179,29 @@ mod tests {
         watch.until_due(end).await;
         fs::remove_file(file).unwrap();
         assert!(Instant::now() < end);
+    }
+
+    #[test]
+    fn a_journal_that_an_app_keeps_tells_when_a_write_is_going_on() {
+        let path = file("kept");
+        let journal = beside(&path, "-journal");
+        let mut database = Database { path: path.clone(), seen: [None; 3], is_hot: false, is_written: false };
+        let mut look = |database_says: &str, journal_says: &str| {
+            fs::write(&path, database_says).unwrap();
+            fs::write(&journal, journal_says).unwrap();
+            // Its size tells it too, as two writes in a row can leave the same time.
+            OpenOptions::new().write(true).open(&path).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+            database.look();
+            database.is_written
+        };
+        assert!(!look("a", "\0"));
+        assert!(look("a", "\0begins"), "a write begins");
+        assert!(look("a", "\0begins"), "and goes on");
+        assert!(look("ab", "!begins"), "it reaches the database");
+        assert!(!look("ab", "\0begins"), "and is done");
+        assert!(!look("abc", "\0a whole write"), "all of it between two looks");
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&journal).unwrap();
     }
 
     #[tokio::test]

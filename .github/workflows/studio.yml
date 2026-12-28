@@ -48,7 +48,8 @@ jobs:
         working-directory: compat/playwright/conformance
       - run: npx playwright install --only-shell chromium
         working-directory: compat/playwright/conformance
-      - run: ../../runner/target/release/everytest check --no-session
+      # with CI set, no failed test would wait to be carried on with
+      - run: env -u CI ../../runner/target/release/everytest check --no-session
         working-directory: selftest/studio
         env:
           EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest

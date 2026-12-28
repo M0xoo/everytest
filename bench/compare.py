@@ -31,6 +31,7 @@ tools = {
     "flashwright warm, strict": ("flashwright-strict", theirs, {"FLASHWRIGHT_ISOLATION": "strict"}),
     "flashwright warm": ("flashwright", theirs, {}),
     "everytest cold": ("everytest", [everytest, "check", "--no-session"], {}),
+    "everytest cold, in Node": ("everytest", [everytest, "check", "--no-session"], {"EVERYTEST_RUNTIME": "node"}),
     "everytest warm": ("everytest", [everytest, "check"], {}),
     "everytest cold, isolate: false": ("everytest", [everytest, "check", "--no-session", "--isolate", "false"], {}),
     "everytest warm, isolate: false": ("everytest", [everytest, "check", "--isolate", "false"], {}),

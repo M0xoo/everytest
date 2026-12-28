@@ -29,7 +29,7 @@ use page::Page;
 use scripts::{Call, Elements};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
-use settings::{Settings, Viewport};
+use settings::Settings;
 use tab::LoadState;
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
 
@@ -640,8 +640,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
         "set_viewport" => {
-            let Viewport { width, height } = from_json(params)?;
-            to_json(&page.set_viewport(width, height, 1.0, false).await?)
+            to_json(&page.set_viewport(&from_json(params)?, None).await?)
         }
         "screenshot" => {
             #[derive(Deserialize)]

@@ -1,6 +1,6 @@
 //! Values of a page that stay there, held by the test.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use everytest_language::Name;
 use everytest_protocol::Json;
@@ -35,11 +35,10 @@ impl<'a> PageCall<'a> {
         Self { function, given, argument, handles: Vec::new(), keep: false, polling: None }
     }
 
-    pub fn params(self) -> Flow<Params> {
+    pub fn params(self, world: &World) -> Flow<Params> {
         let code = match self.function {
-            Value::InPage(source) => format!("({source}\n)({})", self.given),
             Value::Text(expression) => format!("({expression}\n)"),
-            _ => return Err(Stop::gap("giving the page a function that is not written right there")),
+            function => format!("({}\n)({})", code_of(world, function)?, self.given),
         };
         let mut handles = self.handles;
         let argument = pack_with(&self.argument, &mut handles);
@@ -89,10 +88,21 @@ fn repeat(code: &str, pause: Option<f64>, keep: bool) -> String {
 }
 
 /// A function of the test as JavaScript that takes one argument, packed.
-pub fn in_page(function: &Value) -> Flow<String> {
+pub fn in_page(world: &World, function: &Value) -> Flow<String> {
+    Ok(wrap(&format!("({}\n)(argument)", code_of(world, function)?), 0, false))
+}
+
+/// The JavaScript of a function for the page.
+fn code_of(world: &World, function: &Value) -> Flow<Name> {
     match function {
-        Value::InPage(source) => Ok(wrap(&format!("({source}\n)(argument)"), 0, false)),
-        _ => Err(Stop::gap("giving the page a function that is not written right there")),
+        Value::InPage(source) => Ok(Arc::clone(source)),
+        Value::Function(closure) => {
+            let span = closure.function.span;
+            let source = world.modules.source(closure.scope.file());
+            let code = source.get(span.start..span.end).and_then(everytest_playwright::function_for_page);
+            code.map(Name::from).ok_or_else(|| Stop::gap("giving the page this kind of function"))
+        }
+        _ => Err(Stop::gap("giving the page something that is no function of the test")),
     }
 }
 
@@ -168,10 +178,10 @@ impl JsHandle {
         if self.object.is_none() {
             let given = Value::list([self.value.clone(), argument]);
             let call = PageCall { keep, ..PageCall::new(function, "...argument", given) };
-            return self.ask(world, "evaluate", call.params()?).await;
+            return self.ask(world, "evaluate", call.params(world)?).await;
         }
         let call = PageCall { handles: vec![Rc::clone(self)], keep, ..PageCall::new(function, "handles[0], argument", argument) };
-        self.ask(world, "evaluate", call.params()?).await
+        self.ask(world, "evaluate", call.params(world)?).await
     }
 
     async fn ask(&self, world: &World, action: &str, mut asked: Params) -> Flow<Option<Json>> {
@@ -200,7 +210,7 @@ impl JsHandle {
 pub async fn hold_all(world: &World, locator: &Locator) -> Flow<Vec<Rc<JsHandle>>> {
     let list = Value::InPage("(elements) => elements".into());
     let call = PageCall { keep: true, ..PageCall::new(&list, "elements", Value::Undefined) };
-    let mut asked = call.params()?;
+    let mut asked = call.params(world)?;
     asked.insert("all".to_owned(), true.into());
     let list = locator.act(world, "elementHandles", "evaluate", asked, &options(None), "").await?;
     let list = JsHandle::read(world, &locator.page, list.as_ref())?;
@@ -218,7 +228,7 @@ pub async fn hold_all(world: &World, locator: &Locator) -> Flow<Vec<Rc<JsHandle>
 pub async fn hold_first(world: &World, locator: &Locator) -> Flow<Value> {
     let first = Value::InPage("(elements) => elements[0] ?? null".into());
     let call = PageCall { keep: true, ..PageCall::new(&first, "elements", Value::Undefined) };
-    let mut asked = call.params()?;
+    let mut asked = call.params(world)?;
     asked.insert("all".to_owned(), true.into());
     let element = locator.act(world, "elementHandle", "evaluate", asked, &options(None), "").await?;
     Ok(JsHandle::read(world, &locator.page, element.as_ref())?.or_null())

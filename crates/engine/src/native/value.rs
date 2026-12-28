@@ -185,6 +185,10 @@ impl Scope {
         Rc::new(Self { file: Rc::clone(&parent.file), names: RefCell::default(), parent: Some(Rc::clone(parent)) })
     }
 
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
     pub fn place(&self, position: Position) -> Place {
         Place { file: Rc::clone(&self.file), position }
     }

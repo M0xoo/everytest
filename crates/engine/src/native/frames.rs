@@ -170,12 +170,12 @@ impl Frame {
             "url" => self.url().into(),
             "title" | "content" => plain(page.step(world, title, method, self.within(Params::new()), None).await?),
             "evaluate" => {
-                let asked = PageCall::new(&first, "argument", argument(arguments, 1)).params()?;
+                let asked = PageCall::new(&first, "argument", argument(arguments, 1)).params(world)?;
                 unpack(page.step(world, title, "evaluate", self.within(asked), None).await?.as_ref())
             }
             "evaluateHandle" => {
                 let call = PageCall { keep: true, ..PageCall::new(&first, "argument", argument(arguments, 1)) };
-                let kept = page.step(world, title, "evaluate", self.within(call.params()?), None).await?;
+                let kept = page.step(world, title, "evaluate", self.within(call.params(world)?), None).await?;
                 Value::Host(JsHandle::read(world, page, kept.as_ref())?)
             }
             "$" => handles::hold_first(world, &self.find(&shown)?).await?,

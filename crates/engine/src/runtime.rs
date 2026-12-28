@@ -18,6 +18,7 @@ const FILES: &[(&str, &str)] = files![
     "config.mjs",
     "connection.mjs",
     "current.mjs",
+    "devices.json",
     "devices.mjs",
     "emitter.mjs",
     "expect.mjs",

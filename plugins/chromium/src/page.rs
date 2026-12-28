@@ -13,6 +13,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     cdp::{Cdp, Pending, SESSION_GONE},
     input::Held,
+    settings::Viewport,
     tab::{LoadState, Reporter, State, Tab},
 };
 
@@ -25,6 +26,8 @@ pub struct Page {
     held: Mutex<Held>,
     /// What the test added to run in new documents.
     init_scripts: Mutex<Vec<String>>,
+    /// How many dots a pixel has, and whether it is that of a phone or tablet.
+    screen: Mutex<(f64, bool)>,
 }
 
 #[derive(Deserialize)]
@@ -47,7 +50,7 @@ impl Page {
             cdp.request(None, "Target.attachToTarget", json!({ "targetId": created.target_id, "flatten": true })).await?;
 
         let tab = Tab::follow(cdp, &created.target_id, attached.session_id).await?;
-        Ok(Self { target: created.target_id, tab, held: Mutex::default(), init_scripts: Mutex::default() })
+        Ok(Self { target: created.target_id, tab, held: Mutex::default(), init_scripts: Mutex::default(), screen: Mutex::new((1.0, false)) })
     }
 
     /// Reports address changes, console errors and uncaught exceptions from here on.
@@ -55,9 +58,22 @@ impl Page {
         *self.tab.reporter.lock().unwrap() = Some(Reporter { events, page });
     }
 
-    pub async fn set_viewport(&self, width: u32, height: u32, scale: f64, mobile: bool) -> Result<()> {
-        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile });
+    /// Makes the page this big, on the screen it was given with [`Self::set_screen`].
+    pub async fn set_viewport(&self, viewport: &Viewport, screen: Option<&Viewport>) -> Result<()> {
+        let (scale, is_mobile) = *self.screen.lock().unwrap();
+        let Viewport { width, height } = viewport;
+        let screen = screen.unwrap_or(viewport);
+        let kind = if is_mobile && height >= width { "portraitPrimary" } else { "landscapePrimary" };
+        let metrics = json!({
+            "width": width, "height": height, "deviceScaleFactor": scale, "mobile": is_mobile,
+            "screenWidth": screen.width, "screenHeight": screen.height,
+            "screenOrientation": { "type": kind, "angle": if is_mobile && height < width { 90 } else { 0 } },
+        });
         self.send("Emulation.setDeviceMetricsOverride", metrics).await.map(drop)
+    }
+
+    pub fn set_screen(&self, scale: f64, is_mobile: bool) {
+        *self.screen.lock().unwrap() = (scale, is_mobile);
     }
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {

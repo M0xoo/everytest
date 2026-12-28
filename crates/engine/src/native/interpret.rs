@@ -604,6 +604,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         }
         ExprKind::Function(function) => closure(function, scope),
         ExprKind::InPage(source) => Value::InPage(Arc::clone(source)),
+        ExprKind::Gap(what) => return Err(Stop::gap(what)),
         ExprKind::Name(name) => match scope.get(name) {
             Some(value) => value,
             None => return Err(Stop::named("ReferenceError", format!("{name} is not defined"))),

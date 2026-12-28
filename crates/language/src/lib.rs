@@ -207,6 +207,8 @@ pub enum ExprKind {
     Function(Arc<Function>),
     /// JavaScript that does not run here but in the page it is given to.
     InPage(Name),
+    /// Something the language has no words for, which matters only if it is reached.
+    Gap(Name),
     Name(Name),
     Member {
         object: Box<Expr>,

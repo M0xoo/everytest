@@ -51,21 +51,21 @@ const CHOOSE_FILES: &str = "(input, files) => {
 }";
 
 /// JavaScript of ours that runs in the page with the test's `argument`.
-fn own(code: &str, given: &str, argument: Value) -> Flow<Params> {
-    PageCall::new(&Value::InPage(code.into()), given, argument).params()
+fn own(world: &World, code: &str, given: &str, argument: Value) -> Flow<Params> {
+    PageCall::new(&Value::InPage(code.into()), given, argument).params(world)
 }
 
 /// The source of a script that is to run in every new document.
 pub fn init_script(world: &World, script: &Value, given: &Value) -> Flow<String> {
     match script {
-        Value::InPage(_) => Ok(format!("({})({})", in_page(script)?, pack(given))),
+        Value::InPage(_) | Value::Function(_) => Ok(format!("({})({})", in_page(world, script)?, pack(given))),
         Value::Text(source) => Ok(source.to_string()),
         Value::Object(_) => match (script.field("path"), script.field("content")) {
             (Value::Text(path), _) => Ok(String::from_utf8_lossy(&read_file(world, &path)?).into_owned()),
             (_, Value::Text(content)) => Ok(content.to_string()),
             _ => Err(Stop::error("addInitScript() needs a path or a content")),
         },
-        _ => Err(Stop::gap("addInitScript() with a function that is not written right there")),
+        _ => Err(Stop::gap("addInitScript() with this kind of script")),
     }
 }
 
@@ -121,14 +121,14 @@ pub async fn call_in_frame(
             let tag = if method == "addStyleTag" { "style" } else { "script" };
             let fields = [("kind", tag.into()), ("url", url), ("text", text), ("type", kind)];
             let tag = Value::object(fields.into_iter().map(|(name, value)| (name.into(), value)).collect());
-            let asked = own(INSERT_TAG, "argument", tag)?;
+            let asked = own(world, INSERT_TAG, "argument", tag)?;
             page.step(world, title, "evaluate", within(asked), None).await?;
         }
         "setContent" => {
             let limit = second.field("timeout").as_number().or(page.navigation_timeout.get());
             let until = second.field("waitUntil").to_json().unwrap_or_else(|| "load".into());
             let work = async {
-                let asked = own(REPLACE_CONTENT, "argument", first)?;
+                let asked = own(world, REPLACE_CONTENT, "argument", first)?;
                 page.ask(world, "evaluate", within(asked), limit).await.map_err(|error| failed(&title(), &error))?;
                 if until != "commit" {
                     let loaded = page.ask(world, "wait_for_load", within(params([("until", until)])), limit).await;
@@ -144,7 +144,7 @@ pub async fn call_in_frame(
             let keep = world.is_answer_used();
             let polling = Some(options.field("polling").as_number());
             let call = PageCall { keep, polling, ..PageCall::new(&first, "argument", second) };
-            let kept = page.step(world, title, "wait_for_function", within(call.params()?), limit).await?;
+            let kept = page.step(world, title, "wait_for_function", within(call.params(world)?), limit).await?;
             if keep {
                 return Ok(Value::Host(JsHandle::read(world, page, kept.as_ref())?));
             }
@@ -179,7 +179,7 @@ impl Page {
                 reply.map(drop).map_err(|error| failed(title, &error))
             };
             if files.len() > 1 {
-                ask("evaluate", own(EXPECT_MULTIPLE, "elements[0]", Value::Undefined)?).await?;
+                ask("evaluate", own(world, EXPECT_MULTIPLE, "elements[0]", Value::Undefined)?).await?;
             }
             if !paths.is_empty() {
                 let paths: Vec<_> = paths.iter().map(|path| world.directory.join(&***path)).collect();
@@ -197,7 +197,7 @@ impl Page {
             };
             let content = files.iter().map(content).collect::<Flow<Vec<_>>>()?;
             let given = Value::from_json(&content.into());
-            ask("evaluate", own(CHOOSE_FILES, "elements[0], argument", given)?).await
+            ask("evaluate", own(world, CHOOSE_FILES, "elements[0], argument", given)?).await
         };
         record(world, || title.to_owned(), "call", work).await
     }

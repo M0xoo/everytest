@@ -89,6 +89,61 @@ impl File {
     }
 }
 
+/// What Node knows besides what is known here. Any other name is not defined there either.
+const OF_NODE: &[&str] = &[
+    "Atomics",
+    "BigInt",
+    "BigInt64Array",
+    "BigUint64Array",
+    "BroadcastChannel",
+    "CompressionStream",
+    "CustomEvent",
+    "DOMException",
+    "DataView",
+    "DecompressionStream",
+    "Event",
+    "EventTarget",
+    "FinalizationRegistry",
+    "Float16Array",
+    "Intl",
+    "Iterator",
+    "MessageChannel",
+    "MessagePort",
+    "Performance",
+    "PerformanceObserver",
+    "Proxy",
+    "ReadableStream",
+    "Reflect",
+    "SharedArrayBuffer",
+    "Symbol",
+    "TextDecoderStream",
+    "TextEncoderStream",
+    "TransformStream",
+    "URLPattern",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "WebAssembly",
+    "WebSocket",
+    "WritableStream",
+    "clearImmediate",
+    "crypto",
+    "escape",
+    "eval",
+    "exports",
+    "fetch",
+    "global",
+    "globalThis",
+    "module",
+    "navigator",
+    "performance",
+    "queueMicrotask",
+    "require",
+    "setImmediate",
+    "structuredClone",
+    "unescape",
+];
+
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
 const PLAYWRIGHT_EXPORTS: [&str; 6] = ["defineConfig", "devices", "expect", "mergeTests", "request", "test"];
 
@@ -338,7 +393,7 @@ fn read(path: &Path) -> Flow<File> {
     for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
         if bridge::GLOBALS.contains(&&**name) {
             borrowed.insert(Arc::clone(name));
-        } else {
+        } else if OF_NODE.contains(&&**name) {
             gap(*at, format!("`{name}`"));
         }
     }

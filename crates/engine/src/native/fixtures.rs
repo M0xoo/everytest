@@ -39,6 +39,7 @@ pub const OPTIONS: &[&str] = &[
     "offline",
     "permissions",
     "reducedMotion",
+    "screen",
     "storageState",
     "testIdAttribute",
     "timezoneId",

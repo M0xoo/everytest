@@ -1460,7 +1460,7 @@ impl Host for Locator {
                 "evaluate" | "evaluateAll" => {
                     let is_all = &*method == "evaluateAll";
                     let given = if is_all { "elements, argument" } else { "elements[0], argument" };
-                    let mut asked = PageCall::new(&first, given, argument(&arguments, 1)).params()?;
+                    let mut asked = PageCall::new(&first, given, argument(&arguments, 1)).params(&world)?;
                     asked.insert("all".to_owned(), is_all.into());
                     unpack(self.act(&world, &method, "evaluate", asked, &options(arguments.get(2)), "").await?.as_ref())
                 }
@@ -1470,7 +1470,7 @@ impl Host for Locator {
                     let (function, given) = if is_itself { (&itself, arguments.first()) } else { (&first, arguments.get(2)) };
                     let value = if is_itself { Value::Undefined } else { argument(&arguments, 1) };
                     let call = PageCall { keep: true, ..PageCall::new(function, "elements[0], argument", value) };
-                    let kept = self.act(&world, &method, "evaluate", call.params()?, &options(given), "").await?;
+                    let kept = self.act(&world, &method, "evaluate", call.params(&world)?, &options(given), "").await?;
                     Value::Host(JsHandle::read(&world, &self.page, kept.as_ref())?)
                 }
                 "elementHandles" => {

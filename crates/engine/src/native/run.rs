@@ -175,7 +175,10 @@ fn files(directory: &Path) -> Vec<PathBuf> {
 
 fn is_script(path: &Path) -> bool {
     let extension = path.extension().and_then(OsStr::to_str);
-    matches!(extension, Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts" | "jsx" | "tsx" | "mjsx" | "mtsx" | "cjsx" | "ctsx"))
+    matches!(
+        extension,
+        Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts" | "jsx" | "tsx" | "mjsx" | "mtsx" | "cjsx" | "ctsx" | "yaml" | "yml")
+    )
 }
 
 struct Worker {
@@ -449,11 +452,7 @@ impl Worker {
                     return ControlFlow::Continue(());
                 }
             };
-            self.world.console.happened(|| Event::Began {
-                test: attempt.running.id.clone(),
-                attempt: turn.attempt,
-                carries_on: false,
-            });
+            self.world.console.began(&attempt.running.id, turn.attempt, false, self.place.1);
             let set_up = attempt.guard(attempt.set_up(&project, &mut open)).await;
             attempt.is_ready = attempt.note(set_up);
             attempt.body_start = attempt.running.elapsed();
@@ -702,7 +701,8 @@ fn hash(text: &str) -> String {
 
 /// What Playwright calls a test: the same for as long as its file, its titles and its project are.
 fn test_id(test: &Test, project: &Project, round: usize) -> String {
-    let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
+    let file =
+        test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string().replace('\\', "/");
     let path: Vec<_> = [file.clone()].into_iter().chain(test.titles()).collect();
     let round = if round > 0 { format!(" (repeat:{round})") } else { String::new() };
     format!("{}-{}", hash(&file), hash(&format!("[project={}]{}{round}", project.name, path.join("\u{1e}"))))

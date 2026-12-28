@@ -74,6 +74,11 @@ fn read_headers(method: &str, own: Headers, late: Option<&Headers>, arguments: &
     match method {
         "allHeaders" => web::fields(all),
         "headersArray" => Value::from_json(&listed(&all).into()),
+        "headerValues" => {
+            let name = arguments.first().map(Value::to_text).unwrap_or_default();
+            let values = all.iter().filter(|(known, _)| known.eq_ignore_ascii_case(&name));
+            Value::list(values.flat_map(|(_, value)| value.split('\n')).map(Value::from))
+        }
         _ => {
             let name = arguments.first().map(Value::to_text).unwrap_or_default().to_ascii_lowercase();
             header(&all, &name).map_or(Value::Null, Value::from)
@@ -479,7 +484,7 @@ impl Host for Response {
                 "text" => String::from_utf8_lossy(&self.body(&world).await?).into_owned().into(),
                 "json" => parse_body(&self.body(&world).await?)?,
                 "headers" => read_headers(&method, headers_of(&self.received.headers), None, &arguments),
-                "allHeaders" | "headersArray" | "headerValue" => {
+                "allHeaders" | "headersArray" | "headerValue" | "headerValues" => {
                     self.request.ended.wait().await?;
                     read_headers(&method, headers_of(&self.received.headers), self.late.borrow().as_ref(), &arguments)
                 }

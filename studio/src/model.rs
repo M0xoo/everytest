@@ -228,7 +228,7 @@ impl Test {
                 self.duration = self.duration.max(duration + self.lead);
                 (self.is_kept, self.errors, self.page_errors) = (kept, errors, page_errors);
             }
-            Event::Found { .. } | Event::Printed { .. } => {}
+            Event::Run(_) | Event::Found { .. } | Event::Printed { .. } => {}
         }
     }
 }
@@ -243,7 +243,7 @@ pub fn about(event: &Event) -> Option<&str> {
         | Event::Request { test, .. }
         | Event::Seen { test, .. }
         | Event::Ended { test, .. } => Some(test),
-        Event::Found { .. } | Event::Printed { .. } => None,
+        Event::Run(_) | Event::Found { .. } | Event::Printed { .. } => None,
     }
 }
 
@@ -276,7 +276,7 @@ mod tests {
     fn carrying_on_keeps_the_time_line_of_the_steps_before() {
         let listed = r#"{"id":"t","project":"","file":"/a.spec.ts","line":1,"titles":["a"],"plugins":[]}"#;
         let mut test = Test::new(serde_json::from_str(listed).unwrap());
-        test.hear(event(r#"{"event":"began","test":"t","attempt":0,"carries_on":false}"#));
+        test.hear(event(r#"{"event":"began","test":"t","attempt":0,"carries_on":false,"at":0,"worker":0}"#));
         step(&mut test, 1, "open()", 10.0, 90.0, None, false);
         test.hear(event(r#"{"event":"screen","test":"t","at":100,"shows":{"text":"one"}}"#));
         step(&mut test, 2, "save()", 200.0, 3000.0, Some("no"), false);
@@ -286,7 +286,7 @@ mod tests {
         ));
         assert!(test.is_kept && test.status == Status::Failed);
 
-        test.hear(event(r#"{"event":"began","test":"t","attempt":1,"carries_on":true}"#));
+        test.hear(event(r#"{"event":"began","test":"t","attempt":1,"carries_on":true,"at":0,"worker":0}"#));
         step(&mut test, 7, "open()", 0.5, 0.1, None, true);
         step(&mut test, 8, "save()", 1.0, 20.0, None, false);
         let steps: Vec<_> = test.steps.iter().map(|step| (step.start, step.duration.unwrap())).collect();

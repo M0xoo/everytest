@@ -75,6 +75,15 @@ const STEP: Duration = Duration::from_millis(8);
 /// A finger that rests before it is lifted does not fling the list away.
 const REST: Duration = Duration::from_millis(60);
 
+/// Moves a finger from one point to another.
+pub fn line(from: Point, to: Point, duration: Duration) -> Finger {
+    let at = |step: u32| {
+        let part = f64::from(step) / f64::from(STEPS);
+        (Point { x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part }, duration * step / STEPS)
+    };
+    Finger { held: Duration::ZERO, path: (0..=STEPS).map(at).collect() }
+}
+
 /// Moves a finger through the middle of an area, over a part of its size.
 pub fn stroke(area: &Area, direction: Direction, distance: f64) -> Finger {
     let middle = area.middle();

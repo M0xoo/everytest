@@ -1,5 +1,6 @@
 //! What is on the screen of an app, as its accessibility tree tells it, and finding things there.
 
+use crate::matching::matching;
 use everytest_plugin_sdk::{Pattern, PluginError, Result, Selected};
 use serde_json::Value;
 
@@ -24,6 +25,11 @@ impl Area {
 
     pub fn has(&self, point: Point) -> bool {
         (self.left..self.right).contains(&point.x) && (self.top..self.bottom).contains(&point.y)
+    }
+
+    /// A place in it, as parts of its sides.
+    pub fn at(&self, x: f64, y: f64) -> Point {
+        Point { x: self.left + (self.right - self.left) * x, y: self.top + (self.bottom - self.top) * y }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -72,6 +78,13 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// From one end to the other.
+    pub fn whole(&self) -> Option<Area> {
+        let areas = || self.elements.iter().filter(|element| !element.area.is_empty()).map(|element| element.area);
+        let far = |side: fn(&Area) -> f64| areas().map(|area| side(&area)).max_by(f64::total_cmp);
+        Some(Area { left: 0.0, top: 0.0, right: far(|area| area.right)?, bottom: far(|area| area.bottom)? })
+    }
+
     fn is_within(&self, mut element: usize, outer: usize) -> bool {
         while let Some(parent) = self.elements[element].parent {
             if parent == outer {
@@ -218,6 +231,7 @@ pub fn find(screen: &Screen, target: &[Selected]) -> Result<Vec<usize>> {
         };
         let element = |index: usize| &screen.elements[index];
         found = Some(match &*step.name {
+            "matching" => matching(screen, step.args.first().unwrap_or(&Value::Null))?.into_iter().take(1).collect(),
             "getByText" => {
                 let wanted = pattern(step, 0)?;
                 search(&|index| is_meant(&wanted, element(index).shown()))

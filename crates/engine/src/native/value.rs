@@ -699,7 +699,7 @@ impl Stop {
     /// Fills in where it happened, unless something further in already did.
     pub fn at(self, place: impl FnOnce() -> Place) -> Self {
         match self {
-            Self::Thrown(Value::Error(error)) if error.at.is_none() => {
+            Self::Thrown(Value::Error(error)) if error.at.as_ref().is_none_or(|at| super::modules::is_built_in(&at.file)) => {
                 Self::Thrown(Value::Error(Rc::new(Thrown { at: Some(place()), ..(*error).clone() })))
             }
             other => other,

@@ -11,16 +11,18 @@ use std::{
 };
 
 use everytest_language::{Export, Imported, Module, Name, Position};
+use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
 use everytest_playwright::{Obstacle, Translation, translate};
 
 use super::{
     World, artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
     expect::{self, Expect},
-    interpret::{hoist, statement},
+    history,
+    interpret::{call_and_wait, hoist, statement},
     journal::Chance,
     launched::{self, BrowserType},
-    process,
+    process, promises,
     request::{self, RequestFactory},
     selector, sockets, tracing,
     value::{Fields, Flow, Place, Scope, Stop, Value},
@@ -112,6 +114,8 @@ struct File {
 enum Found {
     Playwright,
     File(PathBuf),
+    /// A file that a flow of Maestro runs as a script.
+    Script(PathBuf),
     /// Something Node has to load.
     Remote,
 }
@@ -133,6 +137,8 @@ pub struct Modules {
     in_node: RefCell<HashSet<PathBuf>>,
     /// Whether the file that was read last, or what it imports, has to do with the clipboard.
     pub uses_clipboard: Cell<bool>,
+    /// The events that its pages have to tell from the start.
+    pub needed_events: RefCell<Vec<Name>>,
 }
 
 /// Whether some code reads or fills the clipboard, or presses the keys that do.
@@ -147,12 +153,15 @@ fn is_about_clipboard(source: &str) -> bool {
 impl File {
     /// The files it imports.
     fn files(&self) -> impl Iterator<Item = &Path> {
-        self.imports.values().filter_map(|found| if let Found::File(path) = found { Some(path.as_path()) } else { None })
+        self.imports.values().filter_map(|found| match found {
+            Found::File(path) | Found::Script(path) => Some(path.as_path()),
+            _ => None,
+        })
     }
 
     /// Whether it was written for EveryTest, so that Node cannot run it.
     fn is_ours(&self) -> bool {
-        self.imports.contains_key(OURS)
+        self.imports.contains_key(OURS) || self.imports.contains_key(COMMANDS)
     }
 
     /// Whether it uses something that lives in Node, where the files `in_node` are.
@@ -161,7 +170,7 @@ impl File {
             || self.imports.values().any(|found| match found {
                 Found::Remote => true,
                 Found::File(path) => in_node.contains(path),
-                Found::Playwright => false,
+                Found::Playwright | Found::Script(_) => false,
             })
     }
 }
@@ -236,6 +245,19 @@ const PLAYWRIGHT_EXPORTS: &[&str] = &[
     "test",
 ];
 
+/// The commands of Maestro, which flows import. They are a part of this program.
+const MAESTRO: &str = include_str!("maestro.ts");
+const MAESTRO_FILE: &str = "/everytest/maestro.ts";
+
+/// Whether a file is a part of this program, which nobody wants to hear about.
+pub fn is_built_in(path: &Path) -> bool {
+    path == Path::new(MAESTRO_FILE)
+}
+
+fn content(path: &Path) -> std::io::Result<String> {
+    if is_built_in(path) { Ok(MAESTRO.to_owned()) } else { fs::read_to_string(path) }
+}
+
 /// The file an import means, trying the endings that may be left out.
 pub fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
     complete(from.parent()?.join(name))
@@ -262,6 +284,7 @@ impl Modules {
     pub fn read(&self, path: &Path) -> Flow<Vec<Gap>> {
         let mut read: Vec<(PathBuf, Rc<File>)> = Vec::new();
         let mut pending = vec![path.to_owned()];
+        let mut scripts = HashSet::new();
         while let Some(path) = pending.pop() {
             if read.iter().any(|(known, _)| *known == path) {
                 continue;
@@ -269,8 +292,12 @@ impl Modules {
             let known = self.files.borrow().get(&path).cloned();
             let file = match known {
                 Some(file) => file,
-                None => Rc::new(self::read(&path)?),
+                None => Rc::new(self::read(&path, scripts.contains(&path))?),
             };
+            scripts.extend(file.imports.values().filter_map(|found| match found {
+                Found::Script(path) => Some(path.clone()),
+                _ => None,
+            }));
             pending.extend(file.files().map(Path::to_owned));
             self.files.borrow_mut().insert(path.clone(), Rc::clone(&file));
             read.push((path, file));
@@ -287,6 +314,8 @@ impl Modules {
             pending.extend(file.files().filter(|path| !self.in_node.borrow().contains(*path)).map(Path::to_owned));
             reached.push((path, file));
         }
+        let methods = reached.iter().flat_map(|(_, file)| file.methods.iter().map(|(name, _)| name));
+        *self.needed_events.borrow_mut() = history::needed_by(methods);
         self.uses_clipboard.set(reached.iter().any(|(_, file)| is_about_clipboard(&file.source)));
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
@@ -297,6 +326,7 @@ impl Modules {
                 process::METHODS,
                 selector::METHODS,
                 windows::METHODS,
+                history::METHODS,
                 workers::METHODS,
                 browser::METHODS,
                 launched::METHODS,
@@ -380,7 +410,7 @@ impl Modules {
     /// The files that are not what they were when they were read.
     pub fn changed(&self) -> Vec<PathBuf> {
         let files = self.files.borrow();
-        let is_changed = |(path, file): &(&PathBuf, &Rc<File>)| fs::read_to_string(path).ok().as_ref() != Some(&file.source);
+        let is_changed = |(path, file): &(&PathBuf, &Rc<File>)| content(path).ok().as_ref() != Some(&file.source);
         files.iter().filter(is_changed).map(|(path, _)| path.clone()).collect()
     }
 
@@ -405,7 +435,15 @@ impl Modules {
         *world.declaring.borrow_mut() = Some(Rc::clone(&suite));
         let chance = Rc::clone(self.chances.borrow_mut().entry(path.to_owned()).or_default());
         let held = chance.hold();
-        let outcome = self.exports(world, path).await;
+        let outcome = async {
+            let exports = self.exports(world, path).await?;
+            // Another flow may have run this one before, so that its top level says nothing about its tests.
+            match exports.get(&Imported::Name("declare".into())).filter(|_| is_flow(path)) {
+                Some(declare) => call_and_wait(world, &declare, Vec::new()).await.map(drop),
+                None => Ok(()),
+            }
+        }
+        .await;
         drop(held);
         *world.declaring.borrow_mut() = None;
         outcome?;
@@ -417,7 +455,7 @@ impl Modules {
         match file.imports.get(from) {
             Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, from).await,
             Some(Found::Remote) => remote(world, path, from).await,
-            Some(Found::File(path)) => self.exports(world, path).await,
+            Some(Found::File(path) | Found::Script(path)) => self.exports(world, path).await,
             _ => Ok(Exports::of(playwright(world))),
         }
     }
@@ -440,6 +478,12 @@ impl Modules {
         let address = url::Url::from_file_path(path).map(|address| address.to_string()).unwrap_or_default();
         let about = [("url", address.into()), ("filename", text(Some(path))), ("dirname", text(path.parent()))];
         scope.declare(&"import.meta".into(), Value::object(about.map(|(name, value)| (name.into(), value)).into()));
+        if is_built_in(path) {
+            scope.declare(
+                &"waiting".into(),
+                Value::pure("waiting", |arguments| Ok(promises::waiting(&builtins::argument(arguments, 0)))),
+            );
+        }
         for name in &file.borrowed {
             scope.declare(name, world.bridge.global(world, name).await?);
         }
@@ -481,19 +525,25 @@ async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<Exports>>
     }
 }
 
-fn read(path: &Path) -> Flow<File> {
-    let source = fs::read_to_string(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
+fn read(path: &Path, is_script: bool) -> Flow<File> {
+    let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
     if path.extension().is_some_and(|extension| extension == "json") {
         let json =
             serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
         return Ok(File { json: Some(json), source, ..File::default() });
     }
-    let translated = translate(&source, path)
+    let known: HashSet<_> =
+        builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
+    let is_known = |name: &str| known.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
+    let translated = match () {
+        () if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
+        () if is_script => everytest_maestro::script(&source, path, is_known),
+        () => translate(&source, path),
+    };
+    let translated = translated
         .map_err(|error| Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at }))?;
     let Translation { module, mut obstacles, globals, methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
-    let known: HashSet<_> =
-        builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
     let mut borrowed = HashSet::new();
     for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
         if bridge::GLOBALS.contains(&&**name) {
@@ -518,6 +568,14 @@ fn read(path: &Path) -> Flow<File> {
                 gap(top, format!("`{name}` of {from}"));
             }
             imports.insert(Arc::clone(from), Found::Playwright);
+        } else if &**from == COMMANDS {
+            imports.insert(Arc::clone(from), Found::File(MAESTRO_FILE.into()));
+        } else if let Some(script) = from.strip_prefix(SCRIPT) {
+            let found = resolve(path, script);
+            let found = found.ok_or_else(|| {
+                Stop::error(format!("Cannot find the script {script}")).at(|| Place { file: path.into(), position: top })
+            })?;
+            imports.insert(Arc::clone(from), Found::Script(found));
         } else if from.starts_with('.') {
             match resolve(path, from) {
                 Some(found) => drop(imports.insert(Arc::clone(from), Found::File(found))),

@@ -292,6 +292,22 @@ impl Page {
         Ok(self.describe(frame.unwrap_or(&self.tab.root), object).await?.frame_id)
     }
 
+    /// The element that shows `frame`, kept in the document around it.
+    pub async fn frame_element(&self, frame: &str) -> Result<Json> {
+        #[derive(Deserialize)]
+        struct Resolved {
+            object: Remote,
+        }
+        let parent = self.tab.state.borrow().frames.get(frame).and_then(|frame| frame.parent.clone());
+        let parent = parent.ok_or_else(|| PluginError::closed("the frame was detached"))?;
+        let world = self.context(&parent, World::Page).ok_or_else(navigated_away)?;
+        let owner = self.tab.send_to(&parent, "DOM.getFrameOwner", json!({ "frameId": frame })).await?;
+        let Node { backend_node_id: node, .. } = from_json(Some(&*owner))?;
+        let asked = json!({ "backendNodeId": node, "executionContextId": world });
+        let Resolved { object } = from_json(Some(&*self.tab.send_to(&parent, "DOM.resolveNode", asked).await?))?;
+        to_json(&self.keep(&parent, object))
+    }
+
     /// The frame that `within` leads to, or the main one.
     pub async fn frame(&self, within: Option<&RawValue>, deadline: Instant) -> Result<String> {
         let Some(within) = within else { return Ok(self.root()) };
@@ -548,7 +564,11 @@ impl Page {
         if kept.subtype.as_deref() == Some("null") {
             return Ok(Some(RawValue::NULL.to_owned()));
         }
-        let kept = Kept {
+        to_json(&self.keep(frame, kept)).map(Some)
+    }
+
+    fn keep(&self, frame: &str, kept: Remote) -> Kept {
+        Kept {
             is_undefined: kept.r#type == "undefined",
             is_element: kept.subtype.as_deref() == Some("node"),
             object: kept.object_id,
@@ -556,8 +576,7 @@ impl Page {
             unserializable: kept.unserializable_value,
             shown: kept.description,
             frame: Some(frame.to_owned()).filter(|frame| *frame != self.tab.root),
-        };
-        to_json(&kept).map(Some)
+        }
     }
 
     async fn start(

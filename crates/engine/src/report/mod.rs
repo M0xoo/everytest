@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use crate::{
     Error, Result,
-    event::{self, Event, Problem},
+    event::{Event, Problem},
     output::{Console, Output},
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
@@ -89,7 +89,7 @@ impl Run {
             line: error.location.as_ref().map(|at| at.line),
         };
         Event::Ended {
-            test: event::name(test),
+            test: test.id.clone(),
             status: self.status().to_owned(),
             duration: self.result.duration,
             kept: self.result.kept,

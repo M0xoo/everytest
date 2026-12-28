@@ -115,7 +115,7 @@ impl Film {
 
         let desk = prepare(Arc::clone(cdp), None).await?;
         let encoded = encode(&desk.page, &argument).await;
-        drop(cdp.send(None, "Target.disposeBrowserContext", json!({ "browserContextId": desk.context })));
+        drop(cdp.send(None, "Target.disposeBrowserContext", desk.context.of(json!({}))));
         let parts = encoded?.into_iter().map(|Encoded { at, key, data }| {
             let data = BASE64_STANDARD.decode(data).map_err(PluginError::internal)?;
             Ok(webm::Part { at: at / 1000, is_key: key, data })

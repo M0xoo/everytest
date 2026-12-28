@@ -37,8 +37,8 @@ fn folder() -> PathBuf {
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
     let root = env::temp_dir().join(format!("everytest-studio-{}-{number}", std::process::id()));
     fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
-    let file = root.join("a.spec.ts");
-    fs::write(&file, TEST).unwrap();
+    let file = "a.spec.ts";
+    fs::write(root.join(file), TEST).unwrap();
     let listed = |id: &str, line: u32, title: &str| json!({ "id": id, "project": "", "file": file, "line": line, "titles": [title], "plugins": ["chromium"] });
     let (saves, opens) = (listed("saves", 3, "saves for later"), listed("opens", 9, "opens"));
     let step = |id: u64, title: &str, line: u32, start: u32| {
@@ -58,11 +58,13 @@ fn folder() -> PathBuf {
             "errors": errors, "page_errors": [] })
     };
     let lines = |events: &[Value]| events.iter().map(|event| format!("{event}\n")).collect::<String>();
-    let began = json!({ "event": "began", "test": "saves", "attempt": 0, "carries_on": false });
+    let began = json!({ "event": "began", "test": "saves", "attempt": 0, "carries_on": false, "at": 5, "worker": 0 });
     let screen = json!({ "event": "screen", "test": "saves", "at": 95, "shows": { "picture": picture } });
-    let list = [json!({ "event": "found", "root": root, "tests": [saves, opens] })];
+    let run = json!({ "event": "run", "version": 1, "id": "1", "started": 0, "root": root });
+    let list = [run.clone(), json!({ "event": "found", "tests": [saves, opens] })];
     let fails = [
-        json!({ "event": "found", "root": root, "tests": [saves] }),
+        run.clone(),
+        json!({ "event": "found", "tests": [saves] }),
         began.clone(),
         step(1, "page.goto('/')", 4, 10),
         ended(1, 80, None),
@@ -72,7 +74,7 @@ fn folder() -> PathBuf {
         json!({ "event": "seen", "test": "saves", "view": seen }),
         end("failed", json!([{ "message": message, "file": file, "line": 5 }])),
     ];
-    let passes = [began, step(1, "page.goto('/')", 4, 10), ended(1, 80, None), screen, end("passed", json!([]))];
+    let passes = [run, began, step(1, "page.goto('/')", 4, 10), ended(1, 80, None), screen, end("passed", json!([]))];
     fs::write(root.join("list"), lines(&list)).unwrap();
     fs::write(root.join("fails"), lines(&fails)).unwrap();
     fs::write(root.join("passes"), lines(&passes)).unwrap();

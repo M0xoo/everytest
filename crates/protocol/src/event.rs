@@ -7,13 +7,18 @@ use serde::{Deserialize, Serialize};
 /// Where something is on a screen: left, top, width and height.
 pub type Area = [f64; 4];
 
-/// Times are milliseconds since the test began.
+/// The version of this format.
+pub const VERSION: u32 = 1;
+
+/// Times are milliseconds since the test began. Files are relative to the project, with `/` between their parts, unless
+/// they are outside of it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    /// The first event.
+    Run(Run),
     /// The tests this run is about.
     Found {
-        root: PathBuf,
         tests: Vec<Listed>,
     },
     Began {
@@ -22,6 +27,10 @@ pub enum Event {
         attempt: u32,
         /// Whether it goes on from where it stopped.
         carries_on: bool,
+        /// Milliseconds since the run began.
+        at: f64,
+        /// Its place among the workers that run at the same time.
+        worker: usize,
     },
     StepBegan {
         test: String,
@@ -82,8 +91,38 @@ pub enum Event {
     },
 }
 
+/// What is not known is left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Run {
+    pub version: u32,
+    pub id: String,
+    /// Milliseconds since 1970.
+    pub started: u64,
+    /// Where the project is on that machine.
+    pub root: PathBuf,
+    /// The same on every machine: its repository, and its folder in there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Who started it, or for whom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    /// The coding agent that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The service that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Listed {
+    /// The same on every machine, for as long as its file, titles and project are.
     pub id: String,
     pub project: String,
     pub file: PathBuf,

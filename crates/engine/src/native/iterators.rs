@@ -18,6 +18,7 @@ use super::{
     builtins,
     interpret::{call_member, member, wait},
     value::{Fields, Flow, Host, Local, Stop, Value},
+    windows::ReadStream,
 };
 
 pub const ITERATOR: &str = "\0Symbol.iterator";
@@ -258,6 +259,9 @@ impl Steps {
         }
         if value.as_host::<Generator>().is_some() {
             return Ok(Self::Asked(value));
+        }
+        if let Some(stream) = value.as_host::<ReadStream>() {
+            return Ok(Self::Known(stream.pieces().collect::<Vec<_>>().into_iter()));
         }
         if let Value::Object(_) = value {
             for name in [ASYNC_ITERATOR, ITERATOR] {

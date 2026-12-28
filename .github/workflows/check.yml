@@ -44,6 +44,11 @@ jobs:
         working-directory: compat/playwright/conformance
         env:
           EVERYTEST_RUNTIME: node
+      # an old Node is no matter to what runs in Rust, and is said once where Node is needed
+      - id: old
+        run: npm install --prefix "$RUNNER_TEMP/old" --no-audit --no-fund node@20 && echo "node=$RUNNER_TEMP/old/node_modules/node/bin/node" >> "$GITHUB_OUTPUT"
+      - run: node old-node.mjs "$GITHUB_WORKSPACE/target/release/everytest" "${{ steps.old.outputs.node }}"
+        working-directory: compat/playwright/conformance
       # one spec per feature, which Rust runs without any help from Node
       - run: node features.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance

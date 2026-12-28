@@ -53,6 +53,8 @@ impl Pattern {
 
 /// The variables that what a server printed gives to the tests.
 type Told = HashMap<String, String>;
+/// Whether a text goes to our output or to that for errors.
+type Kind = fn(String) -> Output;
 
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
@@ -189,7 +191,7 @@ impl WebServer {
 async fn follow(
     from: impl AsyncRead + Unpin,
     mut pattern: Option<regress::Regex>,
-    (kind, console, title, ready): (fn(String) -> Output, Option<Console>, String, mpsc::UnboundedSender<Told>),
+    (kind, console, title, ready): (Kind, Option<Console>, String, mpsc::UnboundedSender<Told>),
 ) {
     // Text without an end of line may be all it says.
     const PAUSE: Duration = Duration::from_millis(50);

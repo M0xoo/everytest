@@ -33,6 +33,9 @@ works:
 A run names every file that needed Node, with the line and the reason. `EVERYTEST_RUNTIME=native` makes that an error, and
 `EVERYTEST_RUNTIME=node` runs everything in Node.
 
+That Node has to be 22.15 or newer. If your project uses an older one, name another for EveryTest with
+`EVERYTEST_NODE=/path/to/node`. Tests that run in Rust need none.
+
 ## Tests of anything
 
 A plugin is a program named `everytest-<name>`, next to `everytest` or on the `PATH`. It speaks JSON over stdin and stdout, and

@@ -9,6 +9,26 @@ const PAGES = {
     <label>Colour <select id="colour"><option>Red</option><option value="b">Blue</option></select></label>
     <button>Send</button><button type="button" disabled>Never</button></form><p id="done" role="status"></p>
     <ul><li>One</li><li>Two</li><li hidden>Three</li></ul>`),
+  '/input': page(`<style>body { margin: 0 } #pad { width: 300px; height: 100px; background: #eee } .item { width: 80px; height: 30px; background: #ccc; margin: 5px }</style>
+    <div id="pad"></div><input id="text"><div id="veiled" style="position:relative"><button id="under">Under</button><div style="position:absolute;inset:0"></div></div>
+    <div class="item" id="card" draggable="true">Card</div><div class="item" id="fixed" draggable="true">Fixed</div><div class="item" id="bin">Bin</div>
+    <pre id="log"></pre><div style="height:3000px"></div><button id="deep">Deep</button>
+    <script>
+      const say = (text) => (log.textContent += text + '\\n');
+      for (const name of ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel'])
+        pad.addEventListener(name, (e) => { say([name, e.clientX, e.clientY, 'b' + e.button, 'B' + e.buttons, 'n' + (name === 'wheel' ? e.deltaY : e.detail), e.shiftKey ? 'shift' : ''].join(' ')); });
+      for (const name of ['keydown', 'keypress', 'keyup', 'input'])
+        text.addEventListener(name, (e) => say([name, e.key, e.code, e.repeat, e.shiftKey, e.ctrlKey, e.data].join(' ')));
+      for (const name of ['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop', 'dragend', 'mousedown', 'mouseup'])
+        for (const element of [card, fixed, bin]) element.addEventListener(name, (e) => {
+          if (name === 'dragstart') { if (element === fixed) return e.preventDefault(); e.dataTransfer.setData('text/plain', 'card'); }
+          if (name === 'dragover' || name === 'drop') e.preventDefault();
+          if (name !== 'dragover') say([element.id, name, name === 'drop' ? e.dataTransfer.getData('text/plain') : ''].join(' '));
+        });
+      under.onclick = () => say('under'); deep.onclick = () => say('deep');
+      under.addEventListener('custom', (e) => say('custom ' + e.bubbles + ' ' + e.detail));
+      under.addEventListener('keydown', (e) => say('sent ' + e.key));
+    </script>`),
   '/cookie': page('<p id="seen"></p><script>seen.textContent = document.cookie || "none"; document.cookie = "visited=yes"</script>'),
 };
 const api = async (request, response, url) => {

@@ -296,3 +296,20 @@ fn a_look_explains_why_nothing_matches() {
     let found = plugin.call(session, "look", json!({ "target": role("button", "Pay now") })).unwrap();
     assert_eq!((&found["missing"], &found["focus"]), (&json!(false), &json!(3)));
 }
+
+#[test]
+fn a_shared_tab_forgets_what_was_held() {
+    let page_with = |script: &str| page(&format!("<body style='height:200px'><p id=o></p><script>{script}</script>"));
+    let mut plugin = Plugin::start();
+    let session = plugin.open_shared();
+    plugin.call(session, "goto", page_with("")).unwrap();
+    plugin.call(session, "mouse_move", json!({ "x": 50, "y": 50 })).unwrap();
+    plugin.call(session, "mouse_down", json!({})).unwrap();
+    plugin.call(session, "key_down", json!({ "key": "Shift" })).unwrap();
+    plugin.close(session);
+
+    let session = plugin.open_shared();
+    plugin.call(session, "goto", page_with("onmousemove = (e) => (o.textContent = e.buttons + ' ' + e.shiftKey)")).unwrap();
+    plugin.call(session, "mouse_move", json!({ "x": 20, "y": 20 })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0 false");
+}

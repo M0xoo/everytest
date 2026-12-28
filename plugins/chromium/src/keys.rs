@@ -48,8 +48,9 @@ pub fn modifier_bit(name: &str) -> Option<u8> {
     })
 }
 
-/// Resolves a key name such as `Enter`, `a` or `KeyA`.
-pub fn lookup(name: &str) -> Option<Key> {
+/// Resolves a key name such as `Enter`, `a` or `KeyA`. While Shift is held, a key named by its place types another
+/// character; one named by its character does not.
+pub fn lookup(name: &str, shift: bool) -> Option<Key> {
     let named = match name {
         "Enter" => key("Enter", "Enter", 13, Some("\r")),
         "Tab" => key("Tab", "Tab", 9, None),
@@ -70,9 +71,9 @@ pub fn lookup(name: &str) -> Option<Key> {
         "Control" => key("Control", "ControlLeft", 17, None),
         "Meta" => key("Meta", "MetaLeft", 91, None),
         "Shift" => key("Shift", "ShiftLeft", 16, None),
-        "ControlOrMeta" if cfg!(target_os = "macos") => return lookup("Meta"),
-        "ControlOrMeta" => return lookup("Control"),
-        _ => return function_key(name).or_else(|| character_key(name)),
+        "ControlOrMeta" if cfg!(target_os = "macos") => return lookup("Meta", shift),
+        "ControlOrMeta" => return lookup("Control", shift),
+        _ => return function_key(name).or_else(|| character_key(name, shift)),
     };
     Some(named)
 }
@@ -82,25 +83,53 @@ fn function_key(name: &str) -> Option<Key> {
     (1..=24).contains(&number).then(|| key(name, name, 111 + number, None))
 }
 
-fn character_key(name: &str) -> Option<Key> {
-    if let Some(letter) = name.strip_prefix("Key").filter(|l| l.len() == 1) {
-        return character_key(&letter.to_ascii_lowercase());
-    }
-    if let Some(digit) = name.strip_prefix("Digit").filter(|d| d.len() == 1) {
-        return character_key(digit);
-    }
-    let mut characters = name.chars();
-    let character = characters.next()?;
-    if characters.next().is_some() {
-        return None;
-    }
-    let upper = character.to_ascii_uppercase();
-    let (code, virtual_key) = match character {
-        c if c.is_ascii_alphabetic() => (format!("Key{upper}"), u32::from(upper)),
-        c if c.is_ascii_digit() => (format!("Digit{c}"), u32::from(c)),
-        _ => (String::new(), 0),
+/// The keys of an American keyboard that type a character: code, number, and what they type without and with Shift.
+const CHARACTERS: &[(&str, u32, char, char)] = &[
+    ("Digit1", 49, '1', '!'),
+    ("Digit2", 50, '2', '@'),
+    ("Digit3", 51, '3', '#'),
+    ("Digit4", 52, '4', '$'),
+    ("Digit5", 53, '5', '%'),
+    ("Digit6", 54, '6', '^'),
+    ("Digit7", 55, '7', '&'),
+    ("Digit8", 56, '8', '*'),
+    ("Digit9", 57, '9', '('),
+    ("Digit0", 48, '0', ')'),
+    ("Minus", 189, '-', '_'),
+    ("Equal", 187, '=', '+'),
+    ("BracketLeft", 219, '[', '{'),
+    ("BracketRight", 221, ']', '}'),
+    ("Backslash", 220, '\\', '|'),
+    ("Semicolon", 186, ';', ':'),
+    ("Quote", 222, '\'', '"'),
+    ("Backquote", 192, '`', '~'),
+    ("Comma", 188, ',', '<'),
+    ("Period", 190, '.', '>'),
+    ("Slash", 191, '/', '?'),
+];
+
+fn character_key(name: &str, shift: bool) -> Option<Key> {
+    let typed = |character: char, code: &str, virtual_key| {
+        let text = character.to_string();
+        Some(key(&text, code, virtual_key, Some(&text)))
     };
-    Some(key(name, &code, virtual_key, Some(name)))
+    let mut characters = name.chars();
+    let only = characters.next().filter(|_| characters.next().is_none());
+    let placed = name.strip_prefix("Key").filter(|letter| letter.len() == 1).and_then(|letter| letter.chars().next());
+    let placed = placed.map(|letter| if shift { letter } else { letter.to_ascii_lowercase() });
+    if let Some(letter) = placed.or(only).filter(char::is_ascii_alphabetic) {
+        let upper = letter.to_ascii_uppercase();
+        return typed(letter, &format!("Key{upper}"), u32::from(upper));
+    }
+    let on_keyboard =
+        CHARACTERS.iter().find(|(code, _, plain, shifted)| *code == name || Some(*plain) == only || Some(*shifted) == only);
+    match (on_keyboard, only) {
+        (Some(&(code, virtual_key, plain, shifted)), _) => {
+            typed(only.unwrap_or(if shift { shifted } else { plain }), code, virtual_key)
+        }
+        (None, Some(other)) => typed(other, "", 0),
+        (None, None) => None,
+    }
 }
 
 #[cfg(test)]
@@ -117,12 +146,16 @@ mod tests {
 
     #[test]
     fn resolves_keys() {
-        assert_eq!(lookup("Enter").unwrap().text.as_deref(), Some("\r"));
-        assert_eq!(lookup("a").unwrap().code, "KeyA");
-        assert_eq!(lookup("KeyA").unwrap().key, "a");
-        assert_eq!(lookup("F12").unwrap().virtual_key, 123);
-        assert_eq!(lookup("F").unwrap().code, "KeyF");
-        assert_eq!(lookup("é").unwrap().text.as_deref(), Some("é"));
-        assert!(lookup("Entr").is_none());
+        assert_eq!(lookup("Enter", false).unwrap().text.as_deref(), Some("\r"));
+        assert_eq!(lookup("a", false).unwrap().code, "KeyA");
+        assert_eq!(lookup("KeyA", false).unwrap().key, "a");
+        assert_eq!(lookup("F12", false).unwrap().virtual_key, 123);
+        assert_eq!(lookup("F", false).unwrap().code, "KeyF");
+        assert_eq!(lookup("é", false).unwrap().text.as_deref(), Some("é"));
+        assert_eq!(lookup("a", true).unwrap().key, "a");
+        assert_eq!(lookup("KeyA", true).unwrap().text.as_deref(), Some("A"));
+        assert_eq!(lookup("Slash", true).unwrap().key, "?");
+        assert_eq!(lookup("!", false).unwrap().code, "Digit1");
+        assert!(lookup("Entr", false).is_none());
     }
 }

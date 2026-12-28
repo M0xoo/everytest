@@ -43,8 +43,20 @@ class Keyboard {
   constructor(page) {
     this.#page = page;
   }
-  press(key) {
-    return apiCall(`keyboard.press('${key}')`, () => this.#page._call('press', { key }));
+  press(key, { delay = 0 } = {}) {
+    return apiCall(`keyboard.press('${key}')`, async () => {
+      if (!delay) return this.#page._call('press', { key });
+      const keys = key.split(/(?<=[^+])\+/);
+      for (const name of keys) await this.#page._call('key_down', { key: name });
+      await sleep(delay);
+      for (const name of keys.reverse()) await this.#page._call('key_up', { key: name });
+    });
+  }
+  down(key) {
+    return apiCall(`keyboard.down('${key}')`, () => this.#page._call('key_down', { key }));
+  }
+  up(key) {
+    return apiCall(`keyboard.up('${key}')`, () => this.#page._call('key_up', { key }));
   }
   insertText(text) {
     return apiCall('keyboard.insertText()', () => this.#page._call('insert_text', { text }));
@@ -61,6 +73,38 @@ class Keyboard {
   }
 }
 
+class Mouse {
+  #page;
+  constructor(page) {
+    this.#page = page;
+  }
+  move(x, y, { steps = 1 } = {}) {
+    return apiCall(`mouse.move(${x}, ${y})`, () => this.#page._call('mouse_move', { x, y, steps }));
+  }
+  down({ button, clickCount: count } = {}) {
+    return apiCall('mouse.down()', () => this.#page._call('mouse_down', { button, count }));
+  }
+  up({ button, clickCount: count } = {}) {
+    return apiCall('mouse.up()', () => this.#page._call('mouse_up', { button, count }));
+  }
+  click(x, y, { button, clickCount = 1, delay = 0 } = {}) {
+    return apiCall(`mouse.${clickCount === 2 ? 'dblclick' : 'click'}(${x}, ${y})`, async () => {
+      await this.#page._call('mouse_move', { x, y });
+      for (let count = 1; count <= clickCount; count++) {
+        await this.#page._call('mouse_down', { button, count });
+        if (delay) await sleep(delay);
+        await this.#page._call('mouse_up', { button, count });
+      }
+    });
+  }
+  dblclick(x, y, options) {
+    return this.click(x, y, { ...options, clickCount: 2 });
+  }
+  wheel(x, y) {
+    return apiCall(`mouse.wheel(${x}, ${y})`, () => this.#page._call('wheel', { x, y }));
+  }
+}
+
 export class Page extends Finders(Object) {
   #context;
   #id;
@@ -72,6 +116,7 @@ export class Page extends Finders(Object) {
     this.#id = id;
     this._defaults = { action: context.options.actionTimeout, navigation: context.options.navigationTimeout };
     this.keyboard = strictApi(new Keyboard(this), 'keyboard');
+    this.mouse = strictApi(new Mouse(this), 'mouse');
     return strictApi(this, 'page');
   }
 
@@ -138,6 +183,10 @@ export class Page extends Finders(Object) {
   waitForTimeout(ms) {
     return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }
+  dragAndDrop(source, target, { strict, ...options } = {}) {
+    const [from, to] = [source, target].map((selector) => (strict ? this.locator(selector) : this.locator(selector).first()));
+    return from.dragTo(to, options);
+  }
   waitForSelector(selector, options) {
     return this.locator(selector).first().waitFor(options);
   }
@@ -179,7 +228,7 @@ export class Page extends Finders(Object) {
 
 // The older style, where the page takes the selector itself.
 const DELEGATED = [
-  'blur', 'check', 'click', 'dblclick', 'fill', 'focus', 'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked',
+  'blur', 'check', 'click', 'dblclick', 'dispatchEvent', 'fill', 'focus', 'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked',
   'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'textContent', 'type', 'uncheck',
 ];
 for (const name of DELEGATED) {

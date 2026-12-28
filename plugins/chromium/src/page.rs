@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::{
     cdp::{Cdp, Event, Pending},
-    keys,
+    input::Held,
 };
 
 const INJECTED: &str = include_str!("injected.js");
@@ -42,7 +42,7 @@ pub enum World {
 }
 
 #[derive(Debug, Default)]
-struct State {
+pub struct State {
     frame: String,
     url: String,
     injected: Option<i64>,
@@ -58,6 +58,8 @@ struct State {
     origins: BTreeSet<String>,
     /// A frame moved to another process, where we do not follow it.
     has_foreign_frames: bool,
+    /// What the browser handed over when a drag and drop started.
+    pub drag: Option<Json>,
 }
 
 impl State {
@@ -89,37 +91,9 @@ pub struct Page {
     cdp: Arc<Cdp>,
     pub target: String,
     session: String,
-    state: watch::Sender<State>,
+    pub state: watch::Sender<State>,
     reporter: Arc<Mutex<Option<Reporter>>>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Button {
-    #[default]
-    Left,
-    Middle,
-    Right,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ClickOptions {
-    pub button: Button,
-    pub click_count: u32,
-    pub modifiers: Vec<String>,
-}
-
-impl Default for ClickOptions {
-    fn default() -> Self {
-        Self { button: Button::Left, click_count: 1, modifiers: Vec::new() }
-    }
-}
-
-#[derive(Deserialize)]
-struct Point {
-    x: f64,
-    y: f64,
+    held: Mutex<Held>,
 }
 
 /// What the injected script answers.
@@ -157,6 +131,7 @@ impl Page {
             session: attached.session_id,
             state: watch::Sender::new(initial),
             reporter: Arc::default(),
+            held: Mutex::default(),
         };
         let events = cdp.subscribe(&page.session);
         tokio::spawn(track(Arc::clone(cdp), page.session.clone(), page.state.clone(), Arc::clone(&page.reporter), events));
@@ -188,6 +163,10 @@ impl Page {
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {
         self.cdp.send(Some(&self.session), method, params)
+    }
+
+    pub fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap()
     }
 
     pub fn url(&self) -> String {
@@ -237,6 +216,7 @@ impl Page {
             self.send("Page.resetNavigationHistory", json!({})),
             self.send("Emulation.clearDeviceMetricsOverride", json!({})),
         ];
+        cleanup.extend(self.release_input());
         // Session storage goes with the rest.
         cleanup.extend(
             origins
@@ -304,11 +284,11 @@ impl Page {
     }
 
     /// Lets a navigation that the last action started commit, so the next one sees the new page.
-    async fn settle(&self, deadline: Instant) -> Result<()> {
+    pub async fn settle(&self, deadline: Instant) -> Result<()> {
         self.wait(deadline, || "the navigation this started did not commit".into(), |s| !s.navigating).await
     }
 
-    async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {
+    pub async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {
         let mut state = self.state.subscribe();
         let closed = match timeout_at(deadline, state.wait_for(|s| s.closed || done(s))).await {
             Err(_) => return Err(PluginError::timeout(what())),
@@ -411,111 +391,9 @@ impl Page {
         }
     }
 
-    // --- input ---
-
-    /// Clicks once the element can take it. The page checks where the press landed: if something
-    /// moved in between, it swallows the click and we aim again.
-    pub async fn click(&self, target: &RawValue, options: &ClickOptions, deadline: Instant) -> Result<()> {
-        let modifiers = modifier_bits(&options.modifiers)?;
-        loop {
-            let point: Point = self.inject("aim", &target, deadline).await?;
-            self.click_at(&point, options, modifiers).await?;
-            if self.inject::<bool>("landed", &(), deadline).await? {
-                return self.settle(deadline).await;
-            }
-        }
-    }
-
-    async fn click_at(&self, point: &Point, options: &ClickOptions, modifiers: u8) -> Result<()> {
-        let button = match options.button {
-            Button::Left => "left",
-            Button::Middle => "middle",
-            Button::Right => "right",
-        };
-        let mouse = |kind: &str, button: &str, count: u32| {
-            self.send(
-                "Input.dispatchMouseEvent",
-                json!({ "type": kind, "x": point.x, "y": point.y, "button": button, "clickCount": count, "modifiers": modifiers }),
-            )
-        };
-        let mut sent = vec![mouse("mouseMoved", "none", 0)];
-        for count in 1..=options.click_count {
-            sent.push(mouse("mousePressed", button, count));
-            sent.push(mouse("mouseReleased", button, count));
-        }
-        for reply in sent {
-            reply.await?;
-        }
-        Ok(())
-    }
-
-    pub async fn hover(&self, target: &RawValue, deadline: Instant) -> Result<()> {
-        let point: Point = self.inject("aim_hover", &target, deadline).await?;
-        let moved = json!({ "type": "mouseMoved", "x": point.x, "y": point.y });
-        self.send("Input.dispatchMouseEvent", moved).await.map(drop)
-    }
-
-    pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
-        #[derive(Serialize)]
-        struct Fill<'a> {
-            target: &'a RawValue,
-            text: &'a str,
-        }
-        // Inputs such as dates take a value directly; text is typed over the selection.
-        if self.inject::<bool>("prepare_fill", &Fill { target, text }, deadline).await? {
-            if text.is_empty() {
-                self.press("Delete", deadline).await?;
-            } else {
-                self.insert_text(text).await?;
-            }
-        }
-        Ok(())
-    }
-
-    pub async fn insert_text(&self, text: &str) -> Result<()> {
-        self.send("Input.insertText", json!({ "text": text })).await.map(drop)
-    }
-
-    pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {
-        let (names, last) = keys::split_chord(chord);
-        let modifiers = modifier_bits(&names)?;
-        let mut key = keys::lookup(last).ok_or_else(|| PluginError::invalid(format!("unknown key `{last}`")))?;
-        if modifiers & !keys::SHIFT != 0 {
-            key.text = None;
-        }
-        let mut commands: Vec<&str> = Vec::new();
-        if modifiers & (keys::META | keys::CONTROL) != 0 && key.key.eq_ignore_ascii_case("a") {
-            commands.push("selectAll");
-        }
-
-        #[derive(Serialize)]
-        struct KeyEvent<'a> {
-            r#type: &'a str,
-            modifiers: u8,
-            #[serde(flatten)]
-            key: &'a keys::Key,
-            #[serde(skip_serializing_if = "<[_]>::is_empty")]
-            commands: &'a [&'a str],
-        }
-        let down = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
-        let pressed = self.send("Input.dispatchKeyEvent", KeyEvent { r#type: down, modifiers, key: &key, commands: &commands });
-        key.text = None;
-        let released = self.send("Input.dispatchKeyEvent", KeyEvent { r#type: "keyUp", modifiers, key: &key, commands: &[] });
-        pressed.await?;
-        released.await?;
-        self.settle(deadline).await
-    }
-
     pub async fn screenshot(&self, full_page: bool) -> Result<Json> {
         self.send("Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": full_page })).await
     }
-}
-
-fn modifier_bits(names: &[impl AsRef<str>]) -> Result<u8> {
-    names.iter().try_fold(0, |bits, name| {
-        let name = name.as_ref();
-        keys::modifier_bit(name).map(|bit| bits | bit).ok_or_else(|| PluginError::invalid(format!("unknown modifier `{name}`")))
-    })
 }
 
 fn document_gone(message: &str) -> bool {
@@ -644,6 +522,10 @@ fn apply(state: &mut State, event: &Event) -> Option<bool> {
         security_origin: String,
     }
     #[derive(Deserialize)]
+    struct Intercepted {
+        data: Json,
+    }
+    #[derive(Deserialize)]
     struct Detached {
         reason: String,
     }
@@ -695,6 +577,7 @@ fn apply(state: &mut State, event: &Event) -> Option<bool> {
             state.url = frame.url + &frame.url_fragment;
             state.navigating = false;
         }
+        "Input.dragIntercepted" => state.drag = Some(event.parse::<Intercepted>().ok()?.data),
         "Page.frameDetached" => {
             let Detached { reason } = event.parse().ok()?;
             state.has_foreign_frames |= reason == "swap";

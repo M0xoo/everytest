@@ -382,8 +382,12 @@
     return hit?.closest('label')?.control === element;
   }
 
-  function reachablePoint(element) {
+  function reachablePoint(element, position) {
     const center = () => {
+      if (position) {
+        const box = element.getBoundingClientRect();
+        return { x: box.left + element.clientLeft + position.x, y: box.top + element.clientTop + position.y };
+      }
       const boxes = [...element.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
       const box = boxes[0] ?? element.getBoundingClientRect();
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
@@ -397,13 +401,17 @@
     return point;
   }
 
-  function aimAt(target, needsEnabled) {
+  function aimAt({ target, position, force, enabled }) {
     const element = one(target);
     if (!element) return 'no element matches';
+    if (force) {
+      if (!isVisible(element)) throw new Invalid(`${describe(element)} is not visible`);
+      return { element, point: reachablePoint(element, position) };
+    }
     if (!isVisible(element)) return `${describe(element)} is not visible`;
-    if (needsEnabled && isDisabled(element)) return `${describe(element)} is disabled`;
+    if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
-    const point = reachablePoint(element);
+    const point = reachablePoint(element, position);
     const hit = hitTest(point);
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
     return { element, point };
@@ -411,6 +419,7 @@
 
   const PRESS_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
   let press = null;
+  let dragging = null;
 
   function guard(event) {
     if (!press || !event.isTrusted) return;
@@ -677,21 +686,72 @@
     return [...new Map(close.map((item) => [item.element, item])).values()].slice(0, 3);
   }
 
+  const EVENT_KINDS = [
+    [/^(aux|dbl)?click$|^mouse/, MouseEvent], [/^key/, KeyboardEvent], [/^touch/, globalThis.TouchEvent ?? Event], [/^pointer|pointercapture$/, PointerEvent],
+    [/^(focus|blur)/, FocusEvent], [/^drag|^drop$/, DragEvent], [/^wheel$/, WheelEvent], [/^(before)?input$/, InputEvent],
+  ];
+
   // --- entry points ---
 
   const FUNCTIONS = {
-    aim: (target, timeout) =>
+    aim: (wanted, timeout) =>
       until(() => {
-        const aimed = aimAt(target, true);
+        const aimed = aimAt(wanted);
         if (typeof aimed === 'string') return aimed;
-        press = { element: aimed.element, landed: undefined };
+        press = wanted.press ? { element: aimed.element, landed: undefined } : null;
         return { value: aimed.point };
       }, timeout),
 
-    aim_hover: (target, timeout) =>
+    /** Notes whether the next mouse move starts a drag and drop that the page allows. */
+    watch_drag: () => {
+      let started = null;
+      const onDrag = (event) => (started = event);
+      const onMove = () => {
+        addEventListener('dragstart', onDrag, { capture: true, once: true });
+        // The drag starts in the same turn as the move.
+        outcome = new Promise((resolve) => setTimeout(() => resolve(Boolean(started) && !started.defaultPrevented)));
+      };
+      let outcome = Promise.resolve(false);
+      addEventListener('mousemove', onMove, { capture: true, once: true });
+      dragging = async () => {
+        const result = await outcome;
+        removeEventListener('mousemove', onMove, true);
+        removeEventListener('dragstart', onDrag, true);
+        return result;
+      };
+      return { ok: null };
+    },
+    drag_started: async () => ({ ok: (await dragging?.()) ?? false }),
+
+    scroll_into_view: (target, timeout) =>
       until(() => {
-        const aimed = aimAt(target, false);
-        return typeof aimed === 'string' ? aimed : { value: aimed.point };
+        const element = one(target);
+        if (!element) return 'no element matches';
+        if (!isVisible(element)) return `${describe(element)} is not visible`;
+        if (isMoving(element)) return `${describe(element)} is still moving`;
+        element.scrollIntoViewIfNeeded(true);
+        return { value: null };
+      }, timeout),
+
+    select_text: (target, timeout) =>
+      until(() => {
+        const found = one(target);
+        if (!found) return 'no element matches';
+        const element = controlOf(found);
+        if (!isVisible(element)) return `${describe(element)} is not visible`;
+        if (['INPUT', 'TEXTAREA'].includes(element.nodeName)) element.select();
+        else getSelection().selectAllChildren(element);
+        element.focus();
+        return { value: null };
+      }, timeout),
+
+    dispatch_event: ({ target, type, init }, timeout) =>
+      until(() => {
+        const element = one(target);
+        if (!element) return 'no element matches';
+        const Kind = EVENT_KINDS.find(([names]) => names.test(type))?.[1] ?? Event;
+        element.dispatchEvent(new Kind(type, { bubbles: true, cancelable: true, composed: true, ...init }));
+        return { value: null };
       }, timeout),
 
     // A new document has no press to report on: the click landed and navigated.

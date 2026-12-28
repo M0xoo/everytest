@@ -1,0 +1,380 @@
+//! Mouse and keyboard, as a person at the page would use them.
+
+use std::{collections::BTreeSet, time::Duration};
+
+use everytest_plugin_sdk::{Json, PluginError, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, value::RawValue};
+use tokio::time::{Instant, sleep};
+
+use crate::{
+    cdp::Pending,
+    keys::{self, Key},
+    page::Page,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Button {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
+impl Button {
+    /// Its place in the DOM's `MouseEvent.buttons`.
+    fn bit(self) -> u8 {
+        match self {
+            Self::Left => 1,
+            Self::Right => 2,
+            Self::Middle => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// What is pressed right now, and where the pointer is.
+#[derive(Default)]
+pub struct Held {
+    pointer: Point,
+    buttons: BTreeSet<Button>,
+    /// By their codes.
+    keys: BTreeSet<String>,
+    modifiers: u8,
+    /// What a drag and drop that is under way carries.
+    drag: Option<Json>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClickOptions {
+    button: Button,
+    click_count: u32,
+    /// Milliseconds between pressing and releasing.
+    delay: u64,
+    modifiers: Vec<String>,
+}
+
+impl Default for ClickOptions {
+    fn default() -> Self {
+        Self { button: Button::Left, click_count: 1, delay: 0, modifiers: Vec::new() }
+    }
+}
+
+/// Where to point at an element, and what to check before.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Aim {
+    /// Relative to the element's corner; its centre when missing.
+    position: Option<Point>,
+    /// Skips every check but that the element is visible.
+    force: bool,
+    /// Does all the checks and moves the pointer there, without clicking.
+    trial: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Drag<'a> {
+    #[serde(borrow)]
+    target: &'a RawValue,
+    #[serde(borrow)]
+    to: &'a RawValue,
+    #[serde(default)]
+    from_position: Option<Point>,
+    #[serde(default)]
+    to_position: Option<Point>,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    trial: bool,
+    #[serde(default = "one")]
+    steps: u32,
+}
+
+pub fn one() -> u32 {
+    1
+}
+
+#[derive(Serialize)]
+struct Aimed<'a> {
+    target: &'a RawValue,
+    position: Option<Point>,
+    force: bool,
+    enabled: bool,
+    press: bool,
+}
+
+impl Page {
+    // --- mouse ---
+
+    /// Clicks once the element can take it. The page checks where the press landed: if something
+    /// moved in between, it swallows the click and we aim again.
+    pub async fn click(&self, target: &RawValue, aim: &Aim, options: &ClickOptions, deadline: Instant) -> Result<()> {
+        let modifiers = modifier_bits(&options.modifiers)?;
+        let press = !aim.force && !aim.trial;
+        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press };
+        loop {
+            let point: Point = self.inject("aim", &aimed, deadline).await?;
+            if aim.trial {
+                return self.move_once(point, modifiers, deadline).await;
+            }
+            self.click_at(point, options, modifiers).await?;
+            if !press || self.inject::<bool>("landed", &(), deadline).await? {
+                return self.settle(deadline).await;
+            }
+        }
+    }
+
+    async fn click_at(&self, point: Point, options: &ClickOptions, modifiers: u8) -> Result<()> {
+        self.held().pointer = point;
+        let mut sent = vec![self.mouse("mouseMoved", None, 0, modifiers)];
+        for count in 1..=options.click_count {
+            sent.push(self.mouse("mousePressed", Some(options.button), count, modifiers));
+            if options.delay > 0 {
+                sleep(Duration::from_millis(options.delay)).await;
+            }
+            sent.push(self.mouse("mouseReleased", Some(options.button), count, modifiers));
+        }
+        for reply in sent {
+            reply.await?;
+        }
+        Ok(())
+    }
+
+    pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
+        let modifiers = modifier_bits(modifiers)?;
+        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: false, press: false };
+        let point = self.inject("aim", &aimed, deadline).await?;
+        self.move_once(point, modifiers, deadline).await
+    }
+
+    pub async fn move_to(&self, point: Point, steps: u32, deadline: Instant) -> Result<()> {
+        let from = self.held().pointer;
+        for step in 1..=steps.max(1) {
+            let part = f64::from(step) / f64::from(steps.max(1));
+            let between = |from: f64, to: f64| from + (to - from) * part;
+            self.move_once(Point { x: between(from.x, point.x), y: between(from.y, point.y) }, 0, deadline).await?;
+        }
+        Ok(())
+    }
+
+    /// Moving with the left button down can start a drag and drop. The system would take that over, so we ask
+    /// the browser to hand it to us, and move what is dragged ourselves.
+    async fn move_once(&self, point: Point, modifiers: u8, deadline: Instant) -> Result<()> {
+        let (dragging, pressed) = {
+            let mut held = self.held();
+            held.pointer = point;
+            (held.drag.is_some(), held.buttons.contains(&Button::Left))
+        };
+        if dragging {
+            return self.drag_event("dragOver").await;
+        }
+        if !pressed {
+            return self.mouse("mouseMoved", None, 0, modifiers).await.map(drop);
+        }
+        self.send("Input.setInterceptDrags", json!({ "enabled": true })).await?;
+        self.state.send_modify(|state| state.drag = None);
+        self.inject::<()>("watch_drag", &(), deadline).await?;
+        self.mouse("mouseMoved", Some(Button::Left), 0, modifiers).await?;
+        let started = self.inject::<bool>("drag_started", &(), deadline).await?;
+        if started {
+            self.wait(deadline, || "the browser did not hand over what is dragged".into(), |s| s.drag.is_some()).await?;
+            let data = self.state.borrow().drag.clone();
+            self.held().drag = data;
+            self.drag_event("dragEnter").await?;
+        }
+        self.send("Input.setInterceptDrags", json!({ "enabled": false })).await.map(drop)
+    }
+
+    pub async fn mouse_down(&self, button: Button, count: u32) -> Result<()> {
+        if self.held().drag.is_some() {
+            return Ok(());
+        }
+        let sent = self.mouse("mousePressed", Some(button), count, 0);
+        self.held().buttons.insert(button);
+        sent.await.map(drop)
+    }
+
+    pub async fn mouse_up(&self, button: Button, count: u32, deadline: Instant) -> Result<()> {
+        self.held().buttons.remove(&button);
+        if self.held().drag.is_some() {
+            let dropped = self.drag_event("drop").await;
+            self.held().drag = None;
+            dropped?;
+        } else {
+            self.mouse("mouseReleased", Some(button), count, 0).await?;
+        }
+        self.settle(deadline).await
+    }
+
+    pub async fn wheel(&self, x: f64, y: f64) -> Result<()> {
+        let (Point { x: left, y: top }, modifiers) = {
+            let held = self.held();
+            (held.pointer, held.modifiers)
+        };
+        let turned = json!({ "type": "mouseWheel", "x": left, "y": top, "deltaX": x, "deltaY": y, "modifiers": modifiers });
+        self.send("Input.dispatchMouseEvent", turned).await.map(drop)
+    }
+
+    pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
+        let aimed = |target, position| Aimed { target, position, force: drag.force, enabled: false, press: false };
+        let start: Point = self.inject("aim", &aimed(drag.target, drag.from_position), deadline).await?;
+        if !drag.trial {
+            self.move_once(start, 0, deadline).await?;
+            self.mouse_down(Button::Left, 1).await?;
+        }
+        let end: Result<Point> = self.inject("aim", &aimed(drag.to, drag.to_position), deadline).await;
+        if drag.trial {
+            return end.map(drop);
+        }
+        let moved = match end {
+            Ok(end) => self.move_to(end, drag.steps, deadline).await,
+            Err(error) => Err(error),
+        };
+        let released = self.mouse_up(Button::Left, 1, deadline).await;
+        moved.and(released)
+    }
+
+    /// Sends a mouse event at the pointer. `modifiers` are added to the ones held.
+    fn mouse(&self, kind: &str, button: Option<Button>, count: u32, modifiers: u8) -> Pending {
+        let event = {
+            let held = self.held();
+            let mut buttons = held.buttons.iter().fold(0, |bits, button| bits | button.bit());
+            if kind == "mousePressed" {
+                buttons |= button.map_or(0, Button::bit);
+            }
+            json!({
+                "type": kind, "x": held.pointer.x, "y": held.pointer.y, "clickCount": count,
+                "button": button.map_or(json!("none"), |button| json!(button)), "buttons": buttons,
+                "modifiers": held.modifiers | modifiers,
+            })
+        };
+        self.send("Input.dispatchMouseEvent", event)
+    }
+
+    async fn drag_event(&self, kind: &str) -> Result<()> {
+        let event = {
+            let held = self.held();
+            json!({ "type": kind, "x": held.pointer.x, "y": held.pointer.y, "data": held.drag, "modifiers": held.modifiers })
+        };
+        self.send("Input.dispatchDragEvent", event).await.map(drop)
+    }
+
+    // --- keyboard ---
+
+    pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
+        #[derive(Serialize)]
+        struct Fill<'a> {
+            target: &'a RawValue,
+            text: &'a str,
+        }
+        // Inputs such as dates take a value directly; text is typed over the selection.
+        if self.inject::<bool>("prepare_fill", &Fill { target, text }, deadline).await? {
+            if text.is_empty() {
+                self.press("Delete", deadline).await?;
+            } else {
+                self.insert_text(text).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn insert_text(&self, text: &str) -> Result<()> {
+        self.send("Input.insertText", json!({ "text": text })).await.map(drop)
+    }
+
+    pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {
+        let (modifiers, last) = keys::split_chord(chord);
+        modifier_bits(&modifiers)?;
+        keys::lookup(last, false).ok_or_else(|| unknown_key(last))?;
+
+        let mut sent = Vec::new();
+        for modifier in &modifiers {
+            sent.push(self.key_down(modifier)?);
+        }
+        sent.push(self.key_down(last)?);
+        sent.push(self.key_up(last)?);
+        for modifier in modifiers.iter().rev() {
+            sent.push(self.key_up(modifier)?);
+        }
+        for reply in sent {
+            reply.await?;
+        }
+        self.settle(deadline).await
+    }
+
+    pub fn key_down(&self, name: &str) -> Result<Pending> {
+        let mut held = self.held();
+        let mut key = keys::lookup(name, held.modifiers & keys::SHIFT != 0).ok_or_else(|| unknown_key(name))?;
+        held.modifiers |= keys::modifier_bit(&key.key).unwrap_or(0);
+        let repeats = !held.keys.insert(key.code.clone()) && !key.code.is_empty();
+        let modifiers = held.modifiers;
+        drop(held);
+
+        if modifiers & !keys::SHIFT != 0 {
+            key.text = None;
+        }
+        let selects_all = modifiers & (keys::META | keys::CONTROL) != 0 && key.key.eq_ignore_ascii_case("a");
+        let commands: &[&str] = if selects_all { &["selectAll"] } else { &[] };
+        let kind = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
+        Ok(self.key_event(kind, modifiers, &key, repeats, commands))
+    }
+
+    pub fn key_up(&self, name: &str) -> Result<Pending> {
+        let mut held = self.held();
+        let mut key = keys::lookup(name, held.modifiers & keys::SHIFT != 0).ok_or_else(|| unknown_key(name))?;
+        held.modifiers &= !keys::modifier_bit(&key.key).unwrap_or(0);
+        held.keys.remove(&key.code);
+        let modifiers = held.modifiers;
+        drop(held);
+        key.text = None;
+        Ok(self.key_event("keyUp", modifiers, &key, false, &[]))
+    }
+
+    fn key_event(&self, kind: &str, modifiers: u8, key: &Key, repeats: bool, commands: &[&str]) -> Pending {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct KeyEvent<'a> {
+            r#type: &'a str,
+            modifiers: u8,
+            auto_repeat: bool,
+            #[serde(flatten)]
+            key: &'a Key,
+            #[serde(skip_serializing_if = "<[_]>::is_empty")]
+            commands: &'a [&'a str],
+        }
+        self.send("Input.dispatchKeyEvent", KeyEvent { r#type: kind, modifiers, auto_repeat: repeats, key, commands })
+    }
+
+    /// Lets go of everything and takes the pointer off the page.
+    pub fn release_input(&self) -> Vec<Pending> {
+        let held = std::mem::take(&mut *self.held());
+        let away = json!({ "type": "mouseMoved", "x": -1, "y": -1 });
+        let mut sent = Vec::new();
+        for button in held.buttons {
+            let release = json!({ "type": "mouseReleased", "x": -1, "y": -1, "button": button, "clickCount": 1 });
+            sent.push(self.send("Input.dispatchMouseEvent", release));
+        }
+        if held.pointer != Point::default() {
+            sent.push(self.send("Input.dispatchMouseEvent", away));
+        }
+        sent
+    }
+}
+
+fn unknown_key(name: &str) -> PluginError {
+    PluginError::invalid(format!("unknown key `{name}`"))
+}
+
+fn modifier_bits(names: &[impl AsRef<str>]) -> Result<u8> {
+    names.iter().try_fold(0, |bits, name| {
+        let name = name.as_ref();
+        keys::modifier_bit(name).map(|bit| bits | bit).ok_or_else(|| PluginError::invalid(format!("unknown modifier `{name}`")))
+    })
+}

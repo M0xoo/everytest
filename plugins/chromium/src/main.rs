@@ -2,6 +2,7 @@
 
 mod browser;
 mod cdp;
+mod input;
 mod keys;
 mod page;
 
@@ -14,7 +15,8 @@ use std::{
 use browser::Browser;
 use cdp::Cdp;
 use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
-use page::{ClickOptions, LoadState, Page};
+use input::{Button, ClickOptions, Point, one};
+use page::{LoadState, Page};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
@@ -204,12 +206,22 @@ const ACTIONS: &[(&str, &str)] = &[
     ("url", "The current address"),
     ("click", "Click `target` once it is visible, enabled, still and uncovered"),
     ("hover", "Move the pointer over `target`"),
+    ("drag", "Drag `target` onto `to`"),
+    ("mouse_move", "Move the pointer to `x`, `y` in `steps`"),
+    ("mouse_down", "Press a mouse `button`"),
+    ("mouse_up", "Release a mouse `button`"),
+    ("wheel", "Turn the mouse wheel by `x`, `y`"),
+    ("scroll_into_view", "Scroll until `target` is in view"),
     ("fill", "Replace the value of `target` with `text`"),
     ("insert_text", "Type `text` into the focused element"),
     ("press", "Press the chord `key`, on `target` when given"),
+    ("key_down", "Hold `key` down"),
+    ("key_up", "Release `key`"),
     ("select", "Choose `options` in the <select> `target`"),
     ("focus", "Focus `target`"),
     ("blur", "Remove focus from `target`"),
+    ("select_text", "Select the text of `target`"),
+    ("dispatch_event", "Dispatch a DOM event of `type` on `target`"),
     ("wait_for", "Wait until `target` is attached, detached, visible or hidden"),
     ("expect", "Wait until `matcher` holds for `target`, or for the page"),
     ("read", "Read a `property` of `target`"),
@@ -374,9 +386,59 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "url" => to_json(&page.url()),
         "click" => {
             let options: ClickOptions = from_json(params)?;
-            to_json(&page.click(target()?, &options, deadline).await?)
+            to_json(&page.click(target()?, &from_json(params)?, &options, deadline).await?)
         }
-        "hover" => to_json(&page.hover(target()?, deadline).await?),
+        "hover" => {
+            #[derive(Deserialize)]
+            struct Modified {
+                #[serde(default)]
+                modifiers: Vec<String>,
+            }
+            let Modified { modifiers } = from_json(params)?;
+            to_json(&page.hover(target()?, &from_json(params)?, &modifiers, deadline).await?)
+        }
+        "drag" => to_json(&page.drag(&from_borrowed(params)?, deadline).await?),
+        "mouse_move" => {
+            #[derive(Deserialize)]
+            struct Move {
+                x: f64,
+                y: f64,
+                #[serde(default = "one")]
+                steps: u32,
+            }
+            let Move { x, y, steps } = from_json(params)?;
+            to_json(&page.move_to(Point { x, y }, steps, deadline).await?)
+        }
+        "mouse_down" | "mouse_up" => {
+            #[derive(Deserialize)]
+            struct Press {
+                #[serde(default)]
+                button: Button,
+                #[serde(default = "one")]
+                count: u32,
+            }
+            let Press { button, count } = from_json(params)?;
+            if action == "mouse_down" {
+                page.mouse_down(button, count).await?
+            } else {
+                page.mouse_up(button, count, deadline).await?
+            }
+            to_json(&())
+        }
+        "wheel" => {
+            let Point { x, y } = from_json(params)?;
+            to_json(&page.wheel(x, y).await?)
+        }
+        "key_down" | "key_up" => {
+            #[derive(Deserialize)]
+            struct Named {
+                key: String,
+            }
+            let Named { key } = from_json(params)?;
+            let sent = if action == "key_down" { page.key_down(&key) } else { page.key_up(&key) };
+            sent?.await?;
+            to_json(&page.settle(deadline).await?)
+        }
         "fill" | "insert_text" => {
             #[derive(Deserialize)]
             struct Text {
@@ -404,7 +466,10 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             to_json(&page.press(&key, deadline).await?)
         }
         "focus" | "blur" => page.inject(action, &target()?, deadline).await,
-        "select" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => page.inject(action, &params, deadline).await,
+        "scroll_into_view" | "select_text" => page.inject(action, &target()?, deadline).await,
+        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
+            page.inject(action, &params, deadline).await
+        }
         "evaluate" => {
             #[derive(Deserialize)]
             struct Evaluate<'a> {

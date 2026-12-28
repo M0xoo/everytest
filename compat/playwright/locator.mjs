@@ -140,13 +140,25 @@ export class Locator extends Finders(Object) {
   }
 
   click(options = {}) {
-    return this.#act('click', 'click', {}, clickOptions(options));
+    return this.#act('click', 'click', {}, options);
   }
   dblclick(options = {}) {
-    return this.#act('dblclick', 'click', { clickCount: 2 }, clickOptions(options));
+    return this.#act('dblclick', 'click', { clickCount: 2 }, options);
   }
   hover(options = {}) {
     return this.#act('hover', 'hover', {}, options);
+  }
+  dragTo(target, { sourcePosition, targetPosition, ...options } = {}) {
+    return this.#act('dragTo', 'drag', { to: target.parts, from_position: sourcePosition, to_position: targetPosition }, options, target);
+  }
+  scrollIntoViewIfNeeded(options) {
+    return this.#act('scrollIntoViewIfNeeded', 'scroll_into_view', {}, options);
+  }
+  selectText(options) {
+    return this.#act('selectText', 'select_text', {}, options);
+  }
+  dispatchEvent(type, init, options) {
+    return this.#act('dispatchEvent', 'dispatch_event', { type, init }, options, show(type));
   }
   fill(text, options) {
     return this.#act('fill', 'fill', { text: String(text) }, options, show(text));
@@ -179,6 +191,7 @@ export class Locator extends Finders(Object) {
   async setChecked(checked, options) {
     if ((await this.isChecked(options)) === checked) return;
     await this.click(options);
+    if (options?.trial) return;
     if ((await this.isChecked(options)) !== checked) throw new Error(`${this.title}: clicking did not change whether it is checked`);
   }
   selectOption(values, options) {
@@ -237,13 +250,6 @@ export class Locator extends Finders(Object) {
   isEditable(options) {
     return this.#read('isEditable', 'editable', options);
   }
-}
-
-function clickOptions({ force, position, trial, noWaitAfter, ...options }) {
-  for (const [name, value] of Object.entries({ force, position, trial })) {
-    if (value) throw new Error(`the click option "${name}" is not supported by EveryTest yet`);
-  }
-  return options;
 }
 
 export { Finders, timeLeft };

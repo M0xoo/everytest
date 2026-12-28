@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process,
     sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
 };
 
 use everytest_engine::{Error, Filter, Options, Output, session};
@@ -20,7 +21,10 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{Mutex, mpsc};
+use tokio::{
+    sync::{Mutex, mpsc},
+    time::{Instant, sleep},
+};
 
 use crate::{run_here, text_environment};
 
@@ -171,25 +175,16 @@ impl Server {
             env: text_environment(),
             ..Options::default()
         };
-        let cancelled = context.ct.clone();
-        let directory = asked.directory.clone();
-        let result = answer(context, async |show| {
+        answer(context, async |show| {
             let directory = folder(asked.directory)?;
             if env::var_os("CI").is_none() {
-                session::ensure(&directory).await;
-                if let Some(outcome) = session::run(&directory, &options, &show).await {
+                if let Some(outcome) = in_session(&directory, &options, &show).await {
                     return outcome;
                 }
             }
             run_here(directory, Options { keep_after: None, ..options }, show).await
         })
-        .await;
-        if cancelled.is_cancelled()
-            && let Ok(directory) = folder(directory)
-        {
-            session::ended(&directory).await;
-        }
-        result
+        .await
     }
 
     #[tool(
@@ -217,8 +212,7 @@ impl Server {
     )]
     async fn try_steps(&self, Parameters(asked): Parameters<TrySteps>, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut live = self.live.lock().await;
-        let cancelled = context.ct.clone();
-        let result = answer(context, async |show| {
+        answer(context, async |show| {
             let next = self.next(live.take(), &asked)?;
             let source = source(&next, &asked.code);
             *live = Some(next.clone());
@@ -236,18 +230,11 @@ impl Server {
                 ..Options::default()
             };
             let _file = Draft::write(next.file, &source)?;
-            session::ensure(&next.directory).await;
-            let outcome = session::run(&next.directory, &options, show).await;
-            outcome
+            in_session(&next.directory, &options, show)
+                .await
                 .unwrap_or_else(|| Err(Error::Setup("another run is going on in this folder; try again once it is over".into())))
         })
-        .await;
-        if cancelled.is_cancelled()
-            && let Some(interrupted) = &*live
-        {
-            session::ended(&interrupted.directory).await;
-        }
-        result
+        .await
     }
 
     #[tool(
@@ -344,6 +331,20 @@ fn folder(asked: Option<PathBuf>) -> Outcome<PathBuf> {
 
 fn filters(tests: &[String]) -> Vec<Filter> {
     tests.iter().map(|test| Filter::from(test.as_str())).collect()
+}
+
+/// Runs in the session of `directory`; `None` when somebody else is using it. One whose call was cancelled is about to end,
+/// and the next one takes its place.
+async fn in_session(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Outcome<bool>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        session::ensure(directory).await;
+        let outcome = session::run(directory, options, &show).await;
+        if outcome.is_some() || Instant::now() > deadline {
+            return outcome;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Does `work` and answers with what it printed, unless the client does not want to know any more.

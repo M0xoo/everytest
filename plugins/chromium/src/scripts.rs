@@ -218,7 +218,7 @@ impl Page {
                 }
                 Ok(Part { kind: "frame", id: Some(id), .. }) => {
                     id.clone_into(&mut frame);
-                    if !self.tab.state.borrow().frames.contains_key(&frame) {
+                    if self.tab.state.borrow().place(&frame).is_none() {
                         return Err(PluginError::closed("the frame was detached"));
                     }
                 }
@@ -514,7 +514,7 @@ impl Page {
     }
 
     fn context(&self, frame: &str, world: World) -> Option<i64> {
-        self.tab.state.borrow().frames.get(frame)?.context(world)
+        self.tab.state.borrow().place(frame)?.context(world)
     }
 
     /// `None` when the document went away before the function answered.
@@ -575,7 +575,7 @@ impl Page {
             result: Remote,
             exception_details: Option<ExceptionDetails>,
         }
-        let is_ready = |state: &State| state.frames.get(frame).is_none_or(|frame| frame.context(world).is_some());
+        let is_ready = |state: &State| state.place(frame).is_none_or(|frame| frame.context(world).is_some());
         self.wait(deadline + GRACE, || "the page has no document to run in".into(), is_ready).await?;
         let Some(context) = self.context(frame, world) else { return Ok(None) };
 
@@ -601,7 +601,7 @@ impl Page {
                 }
             }
             Err(error) if error.code == ErrorCode::Internal && document_gone(&error.message) => {
-                self.tab.state.send_if_modified(|state| state.frames.get_mut(frame).is_some_and(|frame| frame.forget(context)));
+                self.tab.state.send_if_modified(|state| state.place_mut(frame).is_some_and(|frame| frame.forget(context)));
                 Ok(None)
             }
             Err(error) => Err(error),

@@ -30,6 +30,8 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 });
 /// Asks for the next picture.
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
+/// What the browser calls a target that is one of a page.
+const WORKER: &str = "worker";
 const LET_GO: &str = "Runtime.runIfWaitingForDebugger";
 /// What pages call to reach the test.
 pub const BINDING: &str = "__everytest_call";
@@ -102,6 +104,10 @@ pub struct State {
     /// The id of the main frame, which is there for as long as the tab.
     pub root: String,
     pub frames: HashMap<String, Frame>,
+    /// The workers of its documents. They run scripts like a frame does.
+    workers: HashMap<String, Frame>,
+    /// It is a service worker instead of a tab.
+    pub is_service: bool,
     pub closed: bool,
     /// Every origin loaded so far, in any frame of our process.
     pub origins: BTreeSet<String>,
@@ -117,6 +123,26 @@ impl State {
     fn new(root: &str, session: &str) -> Self {
         let main = Frame { session: session.to_owned(), url: "about:blank".to_owned(), ..Frame::default() };
         Self { root: root.to_owned(), frames: HashMap::from([(root.to_owned(), main)]), ..Self::default() }
+    }
+
+    /// The frame or the worker with this id.
+    pub fn place(&self, id: &str) -> Option<&Frame> {
+        self.frames.get(id).or_else(|| self.workers.get(id))
+    }
+
+    pub fn place_mut(&mut self, id: &str) -> Option<&mut Frame> {
+        self.frames.get_mut(id).or_else(|| self.workers.get_mut(id))
+    }
+
+    /// Whether `id` is a frame, which can show something.
+    pub fn has_document(&self, id: &str) -> bool {
+        !self.is_service && self.frames.contains_key(id)
+    }
+
+    /// The frame or the worker that has a script context.
+    fn place_of(&self, session: &str, context: i64) -> Option<&String> {
+        let is_there = |(_, frame): &(&String, &Frame)| frame.session == session && frame.main == Some(context);
+        self.frames.iter().chain(&self.workers).find(is_there).map(|(id, _)| id)
     }
 
     pub fn main(&self) -> &Frame {
@@ -235,9 +261,11 @@ impl Tab {
 
     fn set_up(&self, session: &str) -> Vec<Pending> {
         let script = json!({ "source": INJECTED, "worldName": WORLD, "runImmediately": true });
-        // Frames of other sites, and sandboxed ones, get a process of their own. They wait for us before they load.
-        let frames = json!({
-            "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{ "type": "iframe" }],
+        // Frames of other sites, and sandboxed ones, get a process of their own. They wait for us before they load, and
+        // so do workers.
+        let others = json!({
+            "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+            "filter": [{ "type": "iframe" }, { "type": WORKER }],
         });
         let commands = [
             ("Page.enable", json!({})),
@@ -245,7 +273,7 @@ impl Tab {
             ("Runtime.enable", json!({})),
             ("Log.enable", json!({})),
             ("Page.addScriptToEvaluateOnNewDocument", script),
-            ("Target.setAutoAttach", frames),
+            ("Target.setAutoAttach", others),
             ("Page.setFontFamilies", FONTS.clone()),
         ];
         commands.into_iter().map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
@@ -258,7 +286,7 @@ impl Tab {
 
     /// Sends a command to the process that shows `frame`.
     pub fn send_to(&self, frame: &str, method: &str, params: impl Serialize) -> Pending {
-        let session = self.state.borrow().frames.get(frame).map(|frame| frame.session.clone());
+        let session = self.state.borrow().place(frame).map(|frame| frame.session.clone());
         self.cdp.send(Some(session.as_ref().unwrap_or(&self.session)), method, params)
     }
 
@@ -357,6 +385,9 @@ impl Tab {
         if let Some((name, mut data)) = told
             && let Some(reporter) = &*reporter
         {
+            if let Some(context) = data["executionContextId"].as_i64() {
+                data["frame"] = json!(self.state.borrow().place_of(&event.session, context));
+            }
             if data["frame"] == self.root {
                 data["frame"] = Value::Null;
             }
@@ -476,6 +507,8 @@ impl Tab {
         #[serde(rename_all = "camelCase")]
         struct Target {
             target_id: String,
+            r#type: String,
+            url: String,
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -508,12 +541,14 @@ impl Tab {
         struct Context {
             id: i64,
             name: String,
+            #[serde(default)]
             aux_data: AuxData,
         }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        #[derive(Default, Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
         struct AuxData {
-            frame_id: String,
+            /// Workers have none.
+            frame_id: Option<String>,
             is_default: bool,
         }
         #[derive(Deserialize)]
@@ -576,6 +611,12 @@ impl Tab {
             "Target.attachedToTarget" => {
                 let Joined { session_id, target_info } = event.parse().ok()?;
                 self.join(&session_id);
+                if target_info.r#type == WORKER {
+                    let Target { target_id: id, url, .. } = target_info;
+                    news.push(("worker", json!({ "worker": id, "url": url })));
+                    state.workers.insert(id, Frame { session: session_id, ..Frame::default() });
+                    return Some(());
+                }
                 state.had_foreign_frames = true;
                 let frame = state.frames.entry(target_info.target_id).or_default();
                 frame.session = session_id;
@@ -585,6 +626,11 @@ impl Tab {
                 let Left { session_id } = event.parse().ok()?;
                 self.shared.lock().unwrap().others.remove(&session_id);
                 self.cdp.leave(&session_id);
+                let worker = state.workers.extract_if(|_, worker| worker.session == session_id).next();
+                if let Some((id, _)) = worker {
+                    news.push(("worker_gone", json!({ "worker": id })));
+                    return Some(());
+                }
                 let (id, frame) = state.frames.iter_mut().find(|(_, frame)| frame.session == session_id)?;
                 (frame.injected, frame.main) = (None, None);
                 // It may be on its way back to its parent's process. That is known once the parent has answered.
@@ -605,7 +651,12 @@ impl Tab {
             "Input.dragIntercepted" => state.drag = Some(event.parse::<Intercepted>().ok()?.data),
             "Runtime.executionContextCreated" => {
                 let ContextCreated { context } = event.parse().ok()?;
-                let frame = state.frames.get_mut(&context.aux_data.frame_id).filter(|frame| frame.session == event.session)?;
+                let Some(id) = context.aux_data.frame_id else {
+                    let mut workers = state.workers.values_mut().chain(state.frames.values_mut());
+                    workers.find(|worker| worker.session == event.session)?.main = Some(context.id);
+                    return Some(());
+                };
+                let frame = state.frames.get_mut(&id).filter(|frame| frame.session == event.session)?;
                 if context.aux_data.is_default {
                     frame.main = Some(context.id);
                 } else if context.name == WORLD {

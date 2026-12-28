@@ -17,8 +17,6 @@
                      parameters:(NSDictionary *)parameters
                           reply:(void (^)(id result, NSError *error))reply;
 - (void)updateDeviceOrientation:(NSInteger)orientation completion:(void (^)(void))completion;
-- (void)notifyWhenEventLoopIsIdleForApplication:(id)application reply:(void (^)(id result, id error))reply;
-- (void)notifyWhenNoAnimationsAreActiveForApplication:(id)application reply:(void (^)(id result, id error))reply;
 @end
 
 @protocol Accessibility <NSObject>
@@ -96,7 +94,6 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
     NSString *what = asked[@"do"];
     if ([what isEqual:@"look"]) return [self look];
     if ([what isEqual:@"wait"]) return [self waitSince:[asked[@"since"] integerValue] limit:[asked[@"limit"] doubleValue] / 1000];
-    if ([what isEqual:@"idle"]) return [self idle];
     if ([what isEqual:@"touch"]) return [self touch:asked[@"path"] held:[asked[@"held"] doubleValue] / 1000];
     if ([what isEqual:@"type"]) return [self type:asked[@"text"]];
     if ([what isEqual:@"key"]) return [self key:asked[@"key"] modifiers:[asked[@"modifiers"] unsignedIntegerValue]];
@@ -111,28 +108,6 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
 /// The app in front. While the system asks something, that is the system itself.
 - (id)front {
     return [_accessibility activeApplications].firstObject;
-}
-
-- (id)idle {
-    NSMutableDictionary *told = [NSMutableDictionary new];
-    id front = [self front];
-    for (NSString *name in @[ @"notifyWhenEventLoopIsIdleForApplication:reply:", @"notifyWhenNoAnimationsAreActiveForApplication:reply:" ]) {
-        BOOL isLoop = [name containsString:@"EventLoop"];
-        NSDate *start = [NSDate date];
-        if (![(id)_session respondsToSelector:NSSelectorFromString(name)]) {
-            told[isLoop ? @"loop" : @"animations"] = @"unknown";
-            continue;
-        }
-        dispatch_semaphore_t answered = dispatch_semaphore_create(0);
-        void (^reply)(id, id) = ^(id result, id error) {
-          dispatch_semaphore_signal(answered);
-        };
-        if (isLoop) [_session notifyWhenEventLoopIsIdleForApplication:front reply:reply];
-        else [_session notifyWhenNoAnimationsAreActiveForApplication:front reply:reply];
-        BOOL isLate = dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) != 0;
-        told[isLoop ? @"loop" : @"animations"] = isLate ? @"late" : @((NSInteger)(-start.timeIntervalSinceNow * 1000));
-    }
-    return told;
 }
 
 - (NSDictionary *)see {

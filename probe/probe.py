@@ -81,100 +81,146 @@ def is_on(elements):
     return (switch(elements) or {}).get("value") == "1"
 
 
-def first_tap(name, number, held, delay=0, idle=False):
+def box():
+    _, elements = look()
+    return next((e for e in elements if e.get("type") == 49), None)
+
+
+def first_field(name):
+    """How long looks take, and when the focus and the keyboard come, with no pictures in between."""
     _, elements, front = start()
-    waited = ask(do="idle") if idle else None
-    time.sleep(delay)
-    if idle:
+    since, looks = time.time(), []
+    tap(next(e for e in elements if e.get("type") == 49), 150)
+    while time.time() - since < 90:
+        before = time.time()
         _, elements = look()
-    tap(switch(elements), held)
-    took = until(5, is_on)
-    if took is None:
-        picture(f"{name}-{number}-lost")
-        _, elements = look()
-        tap(switch(elements), held)
-        print(f"   a second tap: {until(5, is_on)}", flush=True)
-    print(f"{name} #{number}: in front after {front}, idle {waited}, on after {took if took is not None else 'LOST'}", flush=True)
-    return took is not None
-
-
-def link(name, number, idle=False):
-    _, _, front = start()
-    waited = ask(do="idle") if idle else None
-    simctl("openurl", udid, "shopping://list")
-    since, said = time.time(), []
-    while time.time() - since < 12:
-        front_now, elements = look()
-        labels = [e["label"] for e in elements if e.get("label")]
-        alert = next((e for e in elements if e.get("type") == 7), None)
-        state = ("question" if alert else "opened" if "Opened list" in labels else "app" if switch(elements) else f"other {labels[:4]}")
-        if not said or said[-1][0] != state:
-            said.append((state, round(time.time() - since, 2)))
-            if alert:
-                time.sleep(0.8)
-                buttons = [e for e in every(alert) if e.get("type") == 9]
-                tap(buttons[-1], 60)
-        if state == "opened":
+        looks.append(round(time.time() - before, 1))
+        if any(e.get("focus") for e in elements):
             break
-    is_opened = said[-1][0] == "opened"
-    if not is_opened:
-        picture(f"{name}-{number}-lost")
-    print(f"{name} #{number}: in front after {front}, idle {waited}, {said} {'' if is_opened else 'LOST'}", flush=True)
-    return is_opened
+        if len(looks) % 40 == 0:
+            tap(next((e for e in elements if e.get("type") == 49), {"box": [0, 0, 1, 1]}), 150)
+    print(f"{name}: in front after {front}, focus after {time.time() - since:.1f}, {len(looks)} looks, slowest {max(looks)}", flush=True)
 
 
-def field(name):
-    """The first keyboard after a boot, tapped once a second as `fill` does."""
-    _, elements, front = start()
-    said = []
+def warm():
+    """Opens the keyboard in the settings, which come with the system."""
     since = time.time()
-    while time.time() - since < 60:
+    simctl("launch", "--terminate-running-process", udid, "com.apple.Preferences")
+    field = None
+    while time.time() - since < 120 and not field:
         _, elements = look()
-        text = find(elements, hint="What to buy") or next(e for e in elements if e.get("type") == 49)
-        inner = [e for e in every(text) if e.get("focus")] or [e for e in elements if e.get("focus")]
-        if inner:
-            break
-        tap(text, 60)
-        said.append(round(time.time() - since, 2))
-        picture(f"{name}-{len(said)}")
-        until(1, lambda elements: any(e.get("focus") for e in elements))
-    print(f"{name}: in front after {front}, taps at {said}, focus after {round(time.time() - since, 2)}, idle {ask(do='idle')}", flush=True)
-    picture(f"{name}-end")
+        field = next((e for e in elements if e.get("type") == 45), None)
+    if field:
+        tap(field, 150)
+        until(90, lambda elements: any(e.get("focus") for e in elements))
+    simctl("terminate", udid, "com.apple.Preferences")
+    print(f"warmed: {bool(field)}, {time.time() - since:.1f} s", flush=True)
 
 
-os.makedirs("probe/pictures", exist_ok=True)
-print("helper:", process.stdout.readline().strip(), "after", round(time.time() - began, 1), flush=True)
-field("first-field")
-field("second-field")
-results = {}
-for load in (0, 6):
-    busy = [subprocess.Popen(["yes"], stdout=subprocess.DEVNULL) for _ in range(load)]
-    until_then = time.time() + 480
-    number = 0
-    while time.time() < until_then and number < 10:
-        number += 1
-        for name, act in {
-            "tap60": lambda n: first_tap(n, number, 60),
-            "tap150": lambda n: first_tap(n, number, 150),
-            "tap60-idle": lambda n: first_tap(n, number, 60, idle=True),
-            "tap60-after2s": lambda n: first_tap(n, number, 60, delay=2),
-            "link": lambda n: link(n, number),
-            "link-idle": lambda n: link(n, number, idle=True),
-        }.items():
-            name = f"{name}-load{load}"
-            results.setdefault(name, []).append(act(name))
-    _, elements, _ = start()
-    ask(do="idle")
-    for held in (60, 150):
+def taps(load):
+    start()
+    time.sleep(2)
+    for held in (60, 80, 100, 120, 150):
         kept = []
-        for _ in range(15):
+        for _ in range(40):
             _, elements = look()
             was = is_on(elements)
             tap(switch(elements), held)
-            kept.append(until(3, lambda elements: is_on(elements) != was) is not None)
-        results[f"running-app-{held}-load{load}"] = kept
-    for process_ in busy:
-        process_.kill()
+            kept.append(until(1.5, lambda elements: is_on(elements) != was) is not None)
+        results[f"{held} ms in a running app, load {load}"] = kept
+
+
+def fresh_taps(load, times):
+    for _ in range(times):
+        for held in (60, 100, 150):
+            _, elements, _ = start(anew=False)
+            was = is_on(elements)
+            tap(switch(elements), held)
+            results.setdefault(f"{held} ms right after a start, load {load}", []).append(until(2, lambda elements: is_on(elements) != was) is not None)
+
+
+def question(load, times):
+    for number in range(times):
+        for held in (60, 150):
+            simctl("spawn", udid, "defaults", "delete", "com.apple.launchservices.schemeapproval")
+            start(anew=False)
+            since = time.time()
+            simctl("openurl", udid, "shopping://list")
+            said, tapped = [("sent", round(time.time() - since, 2))], None
+            while time.time() - since < 15:
+                _, elements = look()
+                alert = next((e for e in elements if e.get("type") == 7), None)
+                state = "question" if alert else "opened" if any(e.get("label") == "Opened list" for e in elements) else "app" if switch(elements) else "other"
+                if said[-1][0] != state:
+                    said.append((state, round(time.time() - since, 2)))
+                if alert and tapped is None:
+                    time.sleep(0.8)
+                    tapped = time.time()
+                    tap([e for e in every(alert) if e.get("type") == 9][-1], held)
+                if state == "opened":
+                    break
+            results.setdefault(f"question answered by {held} ms, load {load}", []).append(said[-1][0] == "opened")
+            print(f"question {held} load {load}: {said}", flush=True)
+        simctl("spawn", udid, "defaults", "delete", "com.apple.launchservices.schemeapproval")
+        simctl("spawn", udid, "defaults", "write", "com.apple.launchservices.schemeapproval",
+               "com.apple.CoreSimulator.CoreSimulatorBridge-->shopping", bundle)
+        start(anew=False)
+        since = time.time()
+        simctl("openurl", udid, "shopping://list")
+        asked = []
+
+        def is_opened(elements):
+            asked.extend(e for e in elements if e.get("type") == 7)
+            return any(e.get("label") == "Opened list" for e in elements)
+
+        took = until(10, is_opened)
+        results.setdefault(f"approved before, load {load}", []).append(took is not None and not asked)
+        print(f"approved load {load}: opened after {took}, asked {bool(asked)}, sent {time.time() - since:.2f}", flush=True)
+
+
+def erasing(load, times):
+    start()
+    tap(box(), 150)
+    until(30, lambda elements: any(e.get("focus") for e in elements))
+    time.sleep(1)
+    before = "start"
+    ways = {
+        "key at once": lambda: ask(do="key", key="a", modifiers=16),
+        "key after a look": lambda: (look(), ask(do="key", key="a", modifiers=16)),
+        "key after 0.3 s": lambda: (time.sleep(0.3), ask(do="key", key="a", modifiers=16)),
+        "key twice": lambda: (ask(do="key", key="a", modifiers=16), ask(do="key", key="a", modifiers=16)),
+        "backspaces": lambda: ask(do="type", text="\b" * 6),
+    }
+    for _ in range(times):
+        for way, act in ways.items():
+            ask(do="type", text="\b" * 30)
+            time.sleep(0.4)
+            ask(do="type", text="camera")
+            act()
+            ask(do="type", text="cam")
+            time.sleep(0.8)
+            value = (box() or {}).get("value")
+            results.setdefault(f"erase, {way}, load {load}", []).append(value == "cam")
+            if value != "cam":
+                print(f"erase {way} load {load}: {value!r}", flush=True)
+
+
+results = {}
+print("helper:", process.stdout.readline().strip(), "after", round(time.time() - began, 1), flush=True)
+if sys.argv[4] == "warm":
+    warm()
+for number in range(1, 4):
+    first_field(f"field {number}")
+if sys.argv[4] != "warm":
+    for load, times in ((0, 6), (8, 6)):
+        busy = [subprocess.Popen(["yes"], stdout=subprocess.DEVNULL) for _ in range(load)]
+        for part in (taps, lambda load: fresh_taps(load, 12), lambda load: question(load, times), lambda load: erasing(load, 12)):
+            try:
+                part(load)
+            except Exception as error:
+                print("stopped:", repr(error), flush=True)
+        for process_ in busy:
+            process_.kill()
 print("\n| case | worked |\n| --- | --- |")
 for name, worked in results.items():
     print(f"| {name} | {sum(worked)} of {len(worked)} |")

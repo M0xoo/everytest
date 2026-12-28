@@ -19,9 +19,14 @@ jobs:
           chosen = max(known, key=lambda r: len(r["supportedDeviceTypes"]))
           print(chosen["identifier"], next(d["identifier"] for d in chosen["supportedDeviceTypes"] if d["productFamily"] == "iPhone"))')
           echo "$runtime $model, $(sysctl -n hw.ncpu) processors"
-          phone=$(xcrun simctl create probed "$model" "$runtime")
-          time xcrun simctl bootstatus "$phone" -b > /dev/null
-          python3 -u probe/probe.py "$PWD/plugins/ios/device/helper" "$PWD/examples/ios/app/build/Shopping.app" "$phone" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p probe/pictures
+          for how in warm cold; do
+            phone=$(xcrun simctl create "$how" "$model" "$runtime")
+            time xcrun simctl bootstatus "$phone" -b > /dev/null
+            echo "== $how"
+            python3 -u probe/probe.py "$PWD/plugins/ios/device/helper" "$PWD/examples/ios/app/build/Shopping.app" "$phone" $how | tee -a "$GITHUB_STEP_SUMMARY"
+            xcrun simctl shutdown "$phone"
+          done
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

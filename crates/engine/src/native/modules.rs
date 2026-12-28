@@ -29,6 +29,9 @@ use super::{
     windows, workers,
 };
 
+/// The name under which a file that is no ES module, or JSON, exports all it is.
+const REQUIRED: &str = "module.exports";
+
 /// What a file exports. Its names lead to where the values are, as those can still change, and are not there yet
 /// while two files import each other.
 #[derive(Default)]
@@ -51,6 +54,7 @@ impl Exports {
         match what {
             Imported::Name(name) => self.find(name),
             Imported::Everything => Some(Value::object(self.all())),
+            Imported::Required => self.find(&REQUIRED.into()).or_else(|| self.get(&Imported::Everything)),
         }
     }
 
@@ -81,6 +85,7 @@ impl Exports {
             names.extend(passed_on.into_iter().filter(|name| &**name != "default"));
             self.is_searched.set(false);
         }
+        names.remove(REQUIRED);
         names
     }
 
@@ -108,6 +113,8 @@ struct File {
     obstacles: Vec<Obstacle>,
     /// Global names that lead to Node.
     borrowed: HashSet<Name>,
+    /// Whether it exports with `module.exports` or `exports`.
+    is_common: bool,
 }
 
 #[derive(Clone)]
@@ -468,7 +475,8 @@ impl Modules {
             if let Value::Object(object) = &value {
                 exports.values.borrow_mut().extend(object.fields.borrow().clone());
             }
-            exports.values.borrow_mut().insert("default".into(), value);
+            exports.values.borrow_mut().insert("default".into(), value.clone());
+            exports.values.borrow_mut().insert(REQUIRED.into(), value);
             return Ok(());
         }
         let scope = Scope::of_file(path.into(), Some(Rc::clone(&world.globals)));
@@ -511,8 +519,25 @@ impl Modules {
                 }
             }
         }
+        let module = file.is_common.then(|| {
+            let all = Value::object(Fields::new());
+            exports.values.borrow_mut().insert(REQUIRED.into(), all.clone());
+            let module = Value::object(Fields::from_iter([("exports".into(), all.clone())]));
+            scope.declare(&"module".into(), module.clone());
+            scope.declare(&"exports".into(), all);
+            module
+        });
         for one in &file.module.body {
             statement(world, one, &scope).await?;
+        }
+        if let Some(module) = module {
+            let all = module.field("exports");
+            let mut values = exports.values.borrow_mut();
+            values.insert("default".into(), all.clone());
+            if let Value::Object(object) = &all {
+                values.extend(object.fields.borrow().clone());
+            }
+            values.insert(REQUIRED.into(), all);
         }
         Ok(())
     }
@@ -545,7 +570,11 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
     let Translation { module, mut obstacles, globals, methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
     let mut borrowed = HashSet::new();
+    let is_common = module.exports.is_empty() && globals.iter().any(|(name, _)| matches!(&**name, "module" | "exports"));
     for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
+        if is_common && matches!(&**name, "module" | "exports") {
+            continue;
+        }
         if bridge::GLOBALS.contains(&&**name) {
             borrowed.insert(Arc::clone(name));
         } else if OF_NODE.contains(&&**name) {
@@ -579,6 +608,8 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
         } else if from.starts_with('.') {
             match resolve(path, from) {
                 Some(found) => drop(imports.insert(Arc::clone(from), Found::File(found))),
+                // It may be asked for only if it is there.
+                None if matches!(what, Some(Imported::Required)) => gap(top, format!("`require('{from}')`, which is not there")),
                 None => {
                     return Err(
                         Stop::error(format!("Cannot find module '{from}'")).at(|| Place { file: path.into(), position: top })
@@ -589,7 +620,7 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
             imports.insert(Arc::clone(from), Found::Remote);
         }
     }
-    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, json: None })
+    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
 /// What `@playwright/test` exports.

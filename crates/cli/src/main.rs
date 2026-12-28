@@ -43,7 +43,7 @@ enum Command {
 struct CheckArgs {
     /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
-    /// Config file; `playwright.config.*` by default
+    /// Config file; `everytest.config.*` or `playwright.config.*` by default
     #[arg(short, long)]
     config: Option<PathBuf>,
     /// Only run tests whose title matches this regular expression

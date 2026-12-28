@@ -3,6 +3,8 @@ name = "everytest-android"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Android apps, for EveryTest"
 
 [dependencies]
 base64.workspace = true

@@ -16,7 +16,8 @@ for (const [given, exitCode, message] of [
   ['--config none.ts', 1, 'none.ts does not exist'],
   ['--project=web', 1, 'Error: there is no project "web"'],
   ['nowhere', 1, 'Error: no tests found'],
-  ['-g (', 1, 'Unbalanced parenthesis'],
+  ['-g (', 1, 'Error: --grep "(" is not a regular expression: Unbalanced parenthesis'],
+  ['--grep-invert [', 1, 'Error: --grep-invert "[" is not a regular expression: '],
 ] as const) {
   test(`everytest check ${given}`, async ({ project }) => {
     const ran = await project.check(...given.split(' '));
@@ -25,6 +26,13 @@ for (const [given, exitCode, message] of [
     expect(ran.exitCode).toBe(exitCode);
   });
 }
+
+test('Node names the option that is wrong too', async ({ project }) => {
+  project.env.EVERYTEST_RUNTIME = 'node';
+  const { stderr, exitCode } = await project.check('-g', '(');
+  expect(stderr).toContain('--grep "(" is not a regular expression: Unterminated group');
+  expect(exitCode).toBe(1);
+});
 
 test('an option from everywhere is explained', async ({ project }) => {
   const { stdout, exitCode } = await project.run([everytest, 'check', '--help']);

@@ -1,11 +1,11 @@
 name: Faster
 on:
   push:
-    branches: [quiet-trial]
+    branches: [bridge-trial]
 permissions:
   contents: read
 concurrency:
-  group: quiet-trial
+  group: bridge-trial
   cancel-in-progress: true
 jobs:
   build:
@@ -35,8 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: quill later, node: 22, run: "quill 10 playwright,before,batch,everytest,spare_later,dispose_later,both_later history.spec.ts" }
-          - { name: tiptap later, node: 24, run: "tiptap 10 playwright,before,everytest,spare_later,dispose_later,both_later,no_warm_up_later src/Examples/Default/index", grep: React }
+          - { name: epic-stack, node: 22, run: "epic-stack 10 playwright,all_names,everytest" }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

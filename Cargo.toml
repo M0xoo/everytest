@@ -9,6 +9,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 everytest-app-sdk = { path = "crates/app-sdk" }
+everytest-chromium = { path = "plugins/chromium" }
 everytest-engine = { path = "crates/engine" }
 everytest-language = { path = "crates/language" }
 everytest-maestro = { path = "crates/maestro" }

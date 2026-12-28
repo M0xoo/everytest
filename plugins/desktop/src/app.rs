@@ -321,6 +321,7 @@ impl Look {
             is_focused,
             is_editable,
             is_scrollable: known.role == "AXScrollArea",
+            ..Element::default()
         });
         self.seen.push(node);
         let narrows = matches!(&*known.role, "AXScrollArea" | "AXWindow") || is_menu;

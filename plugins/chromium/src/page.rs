@@ -206,6 +206,15 @@ impl Page {
         self.tab.state.borrow().main().url.clone()
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.tab.state.borrow().closed
+    }
+
+    /// The frames in it right now with those they are in, the main one without any.
+    pub fn frames(&self) -> Vec<(String, Option<String>)> {
+        self.tab.state.borrow().frames.iter().map(|(id, frame)| (id.clone(), frame.parent.clone())).collect()
+    }
+
     pub async fn close(&self) -> Result<()> {
         self.tab.state.send_modify(|state| state.closed = true);
         self.tab.cdp.unsubscribe(&self.tab.session);

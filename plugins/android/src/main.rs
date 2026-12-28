@@ -5,7 +5,10 @@ mod device;
 mod keys;
 mod pool;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use device::Device;
 use everytest_app_sdk::{actions, answer, view};
@@ -33,6 +36,7 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
         "Give an app permissions, or take them: `allow('org.example', { camera: 'allow', location: 'deny' })`",
     ),
     (ActionKind::Act, "setLocation", "Where an emulator is; { latitude, longitude }"),
+    (ActionKind::Act, "addMedia", "Put pictures and videos into the gallery; takes the paths of the files"),
     (ActionKind::Act, "openUrl", "Open an address, in whatever app is for it"),
     (ActionKind::Act, "shell", "Run a command on the device; answers { stdout, stderr, exitCode }"),
     (ActionKind::Act, "setOrientation", "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`"),
@@ -275,6 +279,18 @@ impl Phone {
         Err(PluginError::invalid(format!("the app {package} did not start; is it installed? {}", said.trim())))
     }
 
+    async fn add_media(&self, file: &Path) -> Result<()> {
+        let content = tokio::fs::read(file).await;
+        let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
+        let is_video = file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"));
+        let folder = if is_video { "/sdcard/Movies" } else { "/sdcard/Pictures" };
+        let path = format!("{folder}/{}", file.file_name().unwrap_or_default().to_string_lossy());
+        self.device.adb.push(&content, &path).await?;
+        // Which answers once the gallery knows it.
+        let scan = format!("content call --uri content://media --method scan_file --arg {}", quoted(&path));
+        self.device.adb.shell(&scan).await.map(drop)
+    }
+
     async fn stop(&self) -> Result<()> {
         match &self.package {
             Some(package) => self.device.adb.shell(&format!("am force-stop {}", quoted(package))).await.map(drop),
@@ -309,6 +325,11 @@ impl Phone {
                 let side =
                     |name: &str| first[name].as_f64().ok_or_else(|| PluginError::invalid("expected { latitude, longitude }"));
                 adb.emulator(&["geo", "fix", &side("longitude")?.to_string(), &side("latitude")?.to_string()]).await?;
+            }
+            "addMedia" => {
+                for file in first.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    self.add_media(&self.directory.join(file)).await?;
+                }
             }
             "openUrl" => {
                 adb.shell(&format!("am start -W -a android.intent.action.VIEW -d {}", quoted(text()?))).await?;

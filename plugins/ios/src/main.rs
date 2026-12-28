@@ -49,6 +49,7 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "setOrientation", "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`"),
     (ActionKind::Act, "setColorScheme", "`light` or `dark`"),
     (ActionKind::Act, "setLocation", "Where the device is: { latitude, longitude }"),
+    (ActionKind::Act, "addMedia", "Put pictures and videos into the photo library; takes the paths of the files"),
     (ActionKind::Act, "notify", "Deliver a push notification to the app; takes its payload"),
     (ActionKind::Read, "colorScheme", "Which of them it is"),
     (ActionKind::Read, "logs", "What the app logged since the test began"),
@@ -327,6 +328,12 @@ impl Phone {
                     return Err(PluginError::invalid("expected { latitude, longitude }"));
                 };
                 simctl::run(&["location", udid, "set", &format!("{latitude},{longitude}")]).await?;
+            }
+            "addMedia" => {
+                let files = first.as_array().into_iter().flatten().filter_map(Value::as_str);
+                let files: Vec<_> = files.map(|file| self.directory.join(file).to_string_lossy().into_owned()).collect();
+                let arguments: Vec<_> = ["addmedia", udid].into_iter().chain(files.iter().map(String::as_str)).collect();
+                simctl::run(&arguments).await?;
             }
             "notify" => {
                 let payload = if first.is_string() { json!({ "aps": { "alert": first } }) } else { first.clone() };

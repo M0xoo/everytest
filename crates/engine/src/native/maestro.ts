@@ -1,17 +1,37 @@
-// Maestro's commands, on top of the fixtures for phones.
+// Maestro's commands, on top of the fixtures for phones and for the web.
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, request, test } from "everytest";
 
 export { test };
 
 /** What the command line said about flows. */
 const told = { env: {}, ...JSON.parse(process.env.EVERYTEST_MAESTRO || "{}") };
-export const platform = told.platform || "android";
+/** What a flow runs on: what the command line says, or else what the flow is for. */
+export const platformFor = (isWeb) => told.platform || (isWeb ? "web" : told.phone || "android");
 
-const device = { keepData: true, waits: true, app: told.app };
-export const options =
-  platform === "ios"
+export function options(platform) {
+  if (platform === "web") return { webOptions: { keepData: true } };
+  const device = { keepData: true, waits: true, app: told.app };
+  return platform === "ios"
     ? { iosOptions: { ...device, udid: told.device } }
     : { androidOptions: { ...device, serial: told.device } };
+}
+
+/** What Maestro passes over on the web. */
+const NOT_ON_WEB = [
+  "addMedia",
+  "clearKeychain",
+  "hideKeyboard",
+  "killApp",
+  "setAirplaneMode",
+  "setOrientation",
+  "setPermissions",
+  "stopApp",
+  "toggleAirplaneMode",
+];
+
+const NEEDS_CLOUD = "is not supported: it needs Maestro's cloud, and EveryTest sends your screens nowhere";
 
 /** How long something may take to show up, and how long if it does not have to. */
 const LOOKUP = 17_000;
@@ -27,6 +47,8 @@ const DIRECTIONS = {
   left: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } },
   right: { from: { x: 0.1, y: 0.5 }, to: { x: 0.9, y: 0.5 } },
 };
+/** How a page moves when a finger would. */
+const HALVES = { up: [0, 0.5], down: [0, -0.5], left: [0.5, 0], right: [-0.5, 0] };
 const CENTER = { x: 0.5, y: 0.5 };
 /** Where a finger goes that begins on an element. */
 const EDGES = { up: { x: 0.5, y: 0.1 }, down: { x: 0.5, y: 0.9 }, left: { x: 0.1, y: 0.5 }, right: { x: 0.9, y: 0.5 } };
@@ -87,18 +109,10 @@ const SHORT = {
 };
 const NOT_SELECTING = ["delay", "label", "optional", "point", "repeat", "retryTapIfNoChange", "waitToSettleTimeoutMs", "waitUntilVisible"];
 
-const FIRST_NAMES = ["Ada", "Alan", "Grace", "Linus", "Margaret", "Dennis", "Barbara", "Edsger"];
-const LAST_NAMES = ["Lovelace", "Turing", "Hopper", "Hamilton", "Ritchie", "Liskov", "Dijkstra", "Kay"];
-const CITIES = ["Lisbon", "Toronto", "Nairobi", "Osaka", "Bogota", "Oslo", "Chennai", "Perth"];
-const COUNTRIES = ["Portugal", "Canada", "Kenya", "Japan", "Colombia", "Norway", "India", "Australia"];
-const COLORS = ["red", "green", "blue", "orange", "purple", "teal", "gold", "silver"];
-
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 const isTrue = (value) => String(value) === "true";
 /** How long to look for what a command is about. What happened since the last touch counts. */
 const patience = (given) => ({ timeout: isTrue(given.optional) ? OPTIONAL_LOOKUP : LOOKUP, sinceTouch: true });
-const oneOf = (list) => list[Math.floor(Math.random() * list.length)];
-const several = (letters, count) => Array.from({ length: count }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
 const count = (value, missing) => (value === undefined ? missing : Math.max(1, Number(value) || missing));
 
 /** A place such as `50%,20%`, or `120,300` in pixels. */
@@ -167,33 +181,37 @@ export const variables = (file) => ({
   ...(told.device && { MAESTRO_DEVICE_UDID: told.device }),
 });
 
-export function begin(app) {
+export function begin(app, platform) {
   test.setTimeout(told.timeout || 0);
-  return new Maestro(app);
+  return new Maestro(app, platform);
 }
 
 class Maestro {
-  constructor(app) {
+  constructor(app, platform) {
     this.app = app;
+    this.platform = platform;
     this.shared = {
       output: {},
       maestro: { platform, copiedText: undefined },
       http,
+      faker,
       json: (text) => JSON.parse(text),
       relativePoint: (x, y) => `${Math.ceil(x * 100)}%,${Math.ceil(y * 100)}%`,
     };
   }
 
-  flow(appId) {
-    return new Flow(this, appId);
+  flow(appId, folder) {
+    return new Flow(this, appId, folder);
   }
 }
 
 class Flow {
-  constructor(maestro, appId) {
+  constructor(maestro, appId, folder) {
     this.app = maestro.app;
+    this.platform = maestro.platform;
     this.shared = maestro.shared;
     this.appId = appId;
+    this.folder = folder;
   }
 
   /** Runs the commands with what the config wants before and after them. */
@@ -218,6 +236,10 @@ class Flow {
     const plain = typeof evaluated === "object" && !Array.isArray(evaluated) ? evaluated : { [SHORT[name] || "text"]: evaluated };
     const given = evaluated === undefined ? {} : plain;
     await test.step(title(name, given), async () => {
+      if (this.platform === "web" && NOT_ON_WEB.includes(name)) {
+        test.info().annotations.push({ type: "warning", description: `${name}: there is no such thing on the web` });
+        return;
+      }
       try {
         await this[name](given, inner, asked);
       } catch (error) {
@@ -247,7 +269,7 @@ class Flow {
   /** Whether all of a condition is so. */
   async meets(condition, limit = OPTIONAL_LOOKUP) {
     if (condition === undefined) return true;
-    if (condition.platform !== undefined && condition.platform.toLowerCase() !== platform) return false;
+    if (condition.platform !== undefined && condition.platform.toLowerCase() !== this.platform) return false;
     if ("true" in condition && !holds(condition.true)) return false;
     try {
       if (condition.visible !== undefined) await this.expectVisible(condition.visible, limit);
@@ -304,7 +326,7 @@ class Flow {
 
   async killApp({ appId = this.appId }) {
     // Which only ends an app in the background, as if the system needed its memory.
-    if (platform === "android") await this.app.shell(`am kill ${appId}`);
+    if (this.platform === "android") await this.app.shell(`am kill ${appId}`);
     else await this.app.stop(appId);
   }
 
@@ -313,7 +335,7 @@ class Flow {
   }
 
   async clearKeychain() {
-    if (platform === "ios") await this.app.clearKeychain();
+    if (this.platform === "ios") await this.app.clearKeychain();
   }
 
   async setPermissions({ appId = this.appId, permissions }) {
@@ -363,6 +385,9 @@ class Flow {
       await this.app.drag({ from: point(start), to: point(end), duration: time });
     } else if (direction === undefined) {
       throw new Error("swipe needs a `direction`, or `start` and `end`");
+    } else if (this.platform === "web") {
+      const [x, y] = HALVES[direction.toLowerCase()];
+      await this.app.scroll({ x, y });
     } else if (from !== undefined) {
       const towards = direction.toLowerCase();
       await this.find(from).drag({ from: CENTER, to: EDGES[towards], duration: time }, patience({ optional }));
@@ -390,7 +415,8 @@ class Flow {
         tries++;
       }
       if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
-      await this.app.drag({ from: CENTER, to: EDGES[towards], duration });
+      if (this.platform === "web") await this.swipe({ direction: towards, waitToSettleTimeoutMs });
+      else await this.app.drag({ from: CENTER, to: EDGES[towards], duration });
       await this.settle({ waitToSettleTimeoutMs });
     }
   }
@@ -403,20 +429,20 @@ class Flow {
   }
 
   async inputRandomText({ length }) {
-    await this.inputText({ text: several("abcdefghijklmnopqrstuvwxyz", count(length, 8)) });
+    await this.inputText({ text: several(LOWER, count(length, 8)) });
   }
 
   async inputRandomNumber({ length }) {
     const size = count(length, 8);
-    await this.inputText({ text: several("123456789", 1) + several("0123456789", size - 1) });
+    await this.inputText({ text: faker.number().randomNumber(size) });
   }
 
   async inputRandomEmail() {
-    await this.inputText({ text: `${several("abcdefghijklmnopqrstuvwxyz", 10)}@example.com` });
+    await this.inputText({ text: faker.internet().safeEmailAddress() });
   }
 
   async inputRandomPersonName() {
-    await this.inputText({ text: `${oneOf(FIRST_NAMES)} ${oneOf(LAST_NAMES)}` });
+    await this.inputText({ text: faker.name().fullName() });
   }
 
   async inputRandomCityName() {
@@ -439,8 +465,9 @@ class Flow {
   async pressKey({ key }) {
     const known = KEYS[key.toLowerCase()];
     if (known === undefined) throw new Error(`Unknown key name: ${key}`);
+    if (this.platform === "web" && known.startsWith("#")) throw new Error(`pressKey: a browser has no key ${key}`);
     // An iPhone has no such keys, and Maestro passes over them.
-    if (platform === "ios" && known.startsWith("#")) {
+    if (this.platform === "ios" && known.startsWith("#")) {
       test.info().annotations.push({ type: "warning", description: `pressKey: an iPhone has no key ${key}` });
       return;
     }
@@ -449,6 +476,11 @@ class Flow {
   }
 
   async back() {
+    if (this.platform === "web") {
+      await this.app.back();
+      await this.settle();
+      return;
+    }
     await this.pressKey({ key: "back" });
   }
 
@@ -496,11 +528,32 @@ class Flow {
     await this.app.waitUntilStill({ limit: Number(timeout) });
   }
 
-  async takeScreenshot({ path, cropOn }) {
-    if (cropOn !== undefined) throw new Error("takeScreenshot with cropOn is not supported yet");
+  /** What a picture is of: an element, or all there is to see. */
+  pictured(cropOn) {
+    return cropOn === undefined ? this.app : this.find(cropOn);
+  }
+
+  async takeScreenshot({ path, cropOn, optional }) {
     const file = test.info().outputPath(`${path}.png`);
-    await this.app.screenshot({ path: file });
+    await this.pictured(cropOn).screenshot({ path: file, ...patience({ optional }) });
     await test.info().attach(path, { path: file, contentType: "image/png" });
+  }
+
+  async assertScreenshot({ path, thresholdPercentage = 95, cropOn, optional }) {
+    const wanted = Number(thresholdPercentage);
+    if (Number.isNaN(wanted)) throw new Error(`thresholdPercentage is no number: ${thresholdPercentage}`);
+    const name = /\.(png|jpe?g|gif|bmp|tiff|wbmp|hei[cf])$/i.test(path) ? path : `${path}.png`;
+    // One beside the flow, or one that was taken before.
+    const places = [resolve(this.folder, name), test.info().outputPath(name)];
+    const known = places.find((place) => existsSync(place));
+    if (known === undefined) throw new Error(`Screenshot file not found: ${name}. Searched in:\n${places.map((place) => `  - ${place}`).join("\n")}`);
+    const like = await this.pictured(cropOn).likeness({ path: known, ...patience({ optional }) });
+    if (like >= wanted) return;
+    const file = test.info().outputPath(`${name.replace(/\.\w+$/, "")}-now.png`);
+    await this.pictured(cropOn).screenshot({ path: file, ...patience({ optional }) });
+    await test.info().attach(`${name}: expected`, { path: known, contentType: "image/png" });
+    await test.info().attach(`${name}: now`, { path: file, contentType: "image/png" });
+    throw new Error(`Comparison error: ${name} is ${like.toFixed(2)}% the same, and has to be ${wanted}%`);
   }
 
   // The device.
@@ -560,23 +613,21 @@ class Flow {
 
   async stopRecording() {}
 
-  async addMedia() {
-    throw new Error("addMedia is not supported yet");
+  async addMedia({ files }) {
+    await this.app.addMedia(files.map((file) => resolve(this.folder, file)));
   }
 
-  async assertScreenshot() {
-    throw new Error("assertScreenshot is not supported yet");
-  }
+  // Maestro has its own paid service look at the screen for these.
 
   async assertNoDefectsWithAI() {
-    throw new Error("assertNoDefectsWithAI is not supported yet");
+    throw new Error(`assertNoDefectsWithAI ${NEEDS_CLOUD}`);
   }
 
   async assertWithAI() {
-    throw new Error("assertWithAI is not supported yet");
+    throw new Error(`assertWithAI ${NEEDS_CLOUD}`);
   }
 
   async extractTextWithAI() {
-    throw new Error("extractTextWithAI is not supported yet");
+    throw new Error(`extractTextWithAI ${NEEDS_CLOUD}`);
   }
 }

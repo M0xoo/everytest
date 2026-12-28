@@ -246,7 +246,7 @@ const PLAYWRIGHT_EXPORTS: &[&str] = &[
 ];
 
 /// The commands of Maestro, which flows import. They are a part of this program.
-const MAESTRO: &str = include_str!("maestro.ts");
+const MAESTRO: &str = concat!(include_str!("maestro.ts"), include_str!("faker.ts"));
 const MAESTRO_FILE: &str = "/everytest/maestro.ts";
 
 /// Whether a file is a part of this program, which nobody wants to hear about.

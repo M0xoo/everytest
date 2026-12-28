@@ -60,6 +60,8 @@ pub struct Element {
     pub is_focused: bool,
     pub is_editable: bool,
     pub is_scrollable: bool,
+    /// The CSS selectors that fit it, of those the driver was asked about.
+    pub css: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -73,6 +75,10 @@ pub struct Screen {
     pub windows: Vec<Area>,
     /// Which of them is the keyboard, while there is one.
     pub keyboard: Option<usize>,
+    /// How large it is, where elements can be outside of it.
+    pub size: Option<Point>,
+    /// Whether the first of those that are alike is meant, instead of the one that can be pressed.
+    pub in_order: bool,
     /// What there is but did not say what is in it, for reports.
     pub silent: Vec<String>,
 }
@@ -80,6 +86,9 @@ pub struct Screen {
 impl Screen {
     /// From one end to the other.
     pub fn whole(&self) -> Option<Area> {
+        if let Some(Point { x: right, y: bottom }) = self.size {
+            return Some(Area { left: 0.0, top: 0.0, right, bottom });
+        }
         let areas = || self.elements.iter().filter(|element| !element.area.is_empty()).map(|element| element.area);
         let far = |side: fn(&Area) -> f64| areas().map(|area| side(&area)).max_by(f64::total_cmp);
         Some(Area { left: 0.0, top: 0.0, right: far(|area| area.right)?, bottom: far(|area| area.bottom)? })

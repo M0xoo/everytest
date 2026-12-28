@@ -5,6 +5,7 @@ mod check;
 mod gesture;
 mod lock;
 mod matching;
+mod picture;
 mod screen;
 
 use std::{future::Future, path::PathBuf, time::Duration};
@@ -14,6 +15,7 @@ use everytest_plugin_sdk::{Action, ActionKind, ErrorCode, PluginError, Result, U
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
+use picture::Picture;
 pub use screen::{Area, Element, Point, Screen, find};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout_at};
@@ -73,9 +75,10 @@ pub fn actions() -> Vec<Action> {
         (ActionKind::Act, "clear", "Empty a field"),
         (ActionKind::Act, "type", "Type a text into what has the focus, or into what was selected"),
         (ActionKind::Act, "press", "Press a key such as `Enter` or `Back`"),
-        (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
+        (ActionKind::Act, "screenshot", "A PNG of the screen, or of what was selected, in base64; { path } to write it there"),
         (ActionKind::Read, "textContent", "The text of what was selected, or of the whole screen"),
         (ActionKind::Read, "area", "Where it is: { left, top, right, bottom } as parts of the screen"),
+        (ActionKind::Read, "likeness", "How many percent of the screen, or of what was selected, look like the PNG at { path }"),
         (ActionKind::Read, "count", "How many elements match"),
         (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
         (ActionKind::Read, VIEW, "What there is to see"),
@@ -415,7 +418,7 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             driver.press(text()?).await?;
         }
         "screenshot" => {
-            let picture = driver.picture().await?;
+            let picture = picture(driver, usage, end).await?;
             if let Some(path) = first["path"].as_str() {
                 let path = directory.join(PathBuf::from(path));
                 if let Some(folder) = path.parent() {
@@ -424,6 +427,17 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 tokio::fs::write(&path, &picture).await.map_err(PluginError::internal)?;
             }
             return Ok(STANDARD.encode(picture).into());
+        }
+        "likeness" => {
+            let path = directory.join(first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?);
+            let before = tokio::fs::read(&path).await;
+            let before = before.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", path.display())))?;
+            let (before, now) = (Picture::read(&before)?, Picture::read(&picture(driver, usage, end).await?)?);
+            if (before.width, before.height) != (now.width, now.height) {
+                let size = |picture: &Picture| format!("{}x{}", picture.width, picture.height);
+                return Err(PluginError::invalid(format!("the picture is {}, and this is {}", size(&before), size(&now))));
+            }
+            return Ok(now.likeness(&before).into());
         }
         "textContent" if has_target => {
             let said = |screen: &Screen| Ok(only_one(screen, usage)?.map(|element| screen.text_of(element)));
@@ -481,6 +495,18 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
         }
     }
     Ok(Value::Null)
+}
+
+/// A PNG of the screen, or of what was selected.
+async fn picture(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<Vec<u8>> {
+    if usage.target.is_empty() {
+        return driver.picture().await;
+    }
+    let areas = |screen: &Screen| {
+        Ok(only_one(screen, usage)?.and_then(|element| Ok((screen.elements[element].area, screen.whole().ok_or_else(nothing)?))))
+    };
+    let (area, whole) = until(driver, end, areas).await?;
+    Picture::read(&driver.picture().await?)?.part(&area, &whole)?.write()
 }
 
 /// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any.

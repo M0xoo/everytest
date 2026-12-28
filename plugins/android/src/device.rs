@@ -294,6 +294,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, elements: &mut Vec<El
         is_focused: is('f'),
         is_editable: is('t'),
         is_scrollable: is('r'),
+        ..Element::default()
     });
     for child in told["children"].as_array().into_iter().flatten() {
         add(child, window, Some(index), elements);

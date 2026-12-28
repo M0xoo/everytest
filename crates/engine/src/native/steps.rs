@@ -33,6 +33,7 @@ struct Entry {
     start: f64,
     duration: Cell<f64>,
     error: RefCell<Option<String>>,
+    is_kept: Cell<bool>,
     steps: Rc<Timeline>,
 }
 
@@ -45,7 +46,7 @@ impl Timeline {
             start: entry.start,
             duration: entry.duration.get(),
             error: entry.error.borrow().clone(),
-            kept: false,
+            kept: entry.is_kept.get(),
             steps: entry.steps.steps(),
         });
         steps.collect()
@@ -61,7 +62,12 @@ pub fn spawn<F: Future<Output: 'static> + 'static>(work: F) -> JoinHandle<F::Out
 }
 
 /// Records `work` in the timeline of the running test, below the step it happens in.
-pub async fn record<T>(world: &World, title: impl FnOnce() -> String, kind: &'static str, work: impl Future<Output = Flow<T>>) -> Flow<T> {
+pub async fn record<T>(
+    world: &World,
+    title: impl FnOnce() -> String,
+    kind: &'static str,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
     let Some(test) = world.test() else { return work.await };
     let entry = Rc::new(Entry {
         title: title(),
@@ -69,13 +75,17 @@ pub async fn record<T>(world: &World, title: impl FnOnce() -> String, kind: &'st
         start: tenths(test.started.elapsed()),
         duration: Cell::default(),
         error: RefCell::default(),
+        is_kept: Cell::default(),
         steps: Rc::default(),
     });
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.0.borrow_mut().push(Rc::clone(&entry));
+    let is_replaying = || world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
+    let was_replaying = is_replaying();
     let began = Instant::now();
     let outcome = STEPS.scope(Rc::clone(&entry.steps), work).await;
     entry.duration.set(tenths(began.elapsed()));
+    entry.is_kept.set(was_replaying && is_replaying());
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
@@ -121,6 +131,11 @@ impl RunningTest {
             contexts: RefCell::default(),
             last_call: RefCell::default(),
         })
+    }
+
+    /// Milliseconds since the test began.
+    pub fn elapsed(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
     }
 
     pub fn limit(&self) -> Duration {

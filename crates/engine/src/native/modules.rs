@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    pin::Pin,
     rc::Rc,
     sync::Arc,
 };
@@ -17,8 +18,12 @@ use super::{
     declare::{self, Suite},
     expect::{self, Expect},
     interpret::{hoist, statement},
+    journal::Chance,
     value::{Fields, Flow, Place, Scope, Stop, Value},
 };
+
+/// What a file exports, by name.
+type Exports = Rc<RefCell<Fields>>;
 
 /// Why a file cannot run here, although it may be fine.
 pub struct Gap {
@@ -28,6 +33,7 @@ pub struct Gap {
 
 #[derive(Default)]
 struct File {
+    source: String,
     module: Module,
     /// All there is, when it holds no code.
     json: Option<serde_json::Value>,
@@ -49,8 +55,8 @@ enum Found {
 }
 
 enum State {
-    Loading(Rc<RefCell<Fields>>),
-    Loaded(Rc<RefCell<Fields>>),
+    Loading(Exports),
+    Loaded(Exports),
 }
 
 /// The files read so far. They stay the same for a whole run.
@@ -59,6 +65,8 @@ pub struct Modules {
     files: RefCell<HashMap<PathBuf, Rc<File>>>,
     evaluated: RefCell<HashMap<PathBuf, State>>,
     suites: RefCell<HashMap<PathBuf, Rc<Suite>>>,
+    /// The time and random values that test files used while they loaded.
+    chances: RefCell<HashMap<PathBuf, Rc<Chance>>>,
     /// Files that run in Node.
     in_node: RefCell<HashSet<PathBuf>>,
 }
@@ -137,7 +145,8 @@ impl Modules {
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
-            let known = [builtins::METHODS, browser::METHODS, expect::METHODS, declare::METHODS, &["env", "defineConfig", "mergeTests"]];
+            let known =
+                [builtins::METHODS, browser::METHODS, expect::METHODS, declare::METHODS, &["env", "defineConfig", "mergeTests"]];
             known.iter().any(|methods| methods.contains(&&**name))
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
@@ -183,7 +192,7 @@ impl Modules {
     }
 
     /// Runs the top level of a file that was read, unless it ran already, and answers what it exports.
-    pub fn exports<'a>(&'a self, world: &'a Rc<World>, path: &'a Path) -> std::pin::Pin<Box<dyn Future<Output = Flow<Rc<RefCell<Fields>>>> + 'a>> {
+    pub fn exports<'a>(&'a self, world: &'a Rc<World>, path: &'a Path) -> Pin<Box<dyn Future<Output = Flow<Exports>> + 'a>> {
         Box::pin(async move {
             if let Some(State::Loading(exports) | State::Loaded(exports)) = self.evaluated.borrow().get(path) {
                 return Ok(Rc::clone(exports));
@@ -200,6 +209,25 @@ impl Modules {
         })
     }
 
+    /// The files that are not what they were when they were read.
+    pub fn changed(&self) -> Vec<PathBuf> {
+        let files = self.files.borrow();
+        let is_changed = |(path, file): &(&PathBuf, &Rc<File>)| fs::read_to_string(path).ok().as_ref() != Some(&file.source);
+        files.iter().filter(is_changed).map(|(path, _)| path.clone()).collect()
+    }
+
+    /// The text of a file that was read.
+    pub fn source(&self, path: &Path) -> String {
+        self.files.borrow().get(path).map(|file| file.source.clone()).unwrap_or_default()
+    }
+
+    /// Has a file read and run anew the next time.
+    pub fn forget(&self, path: &Path) {
+        self.files.borrow_mut().remove(path);
+        self.evaluated.borrow_mut().remove(path);
+        self.suites.borrow_mut().remove(path);
+    }
+
     /// The tests a file declares, found by running its top level.
     pub async fn suite(&self, world: &Rc<World>, path: &Path) -> Flow<Rc<Suite>> {
         if let Some(suite) = self.suites.borrow().get(path) {
@@ -207,7 +235,10 @@ impl Modules {
         }
         let suite = Rc::new(Suite::default());
         *world.declaring.borrow_mut() = Some(Rc::clone(&suite));
+        let chance = Rc::clone(self.chances.borrow_mut().entry(path.to_owned()).or_default());
+        let held = chance.hold();
         let outcome = self.exports(world, path).await;
+        drop(held);
         *world.declaring.borrow_mut() = None;
         outcome?;
         self.suites.borrow_mut().insert(path.to_owned(), Rc::clone(&suite));
@@ -228,7 +259,7 @@ impl Modules {
         })
     }
 
-    async fn evaluate(&self, world: &Rc<World>, path: &Path, exports: &Rc<RefCell<Fields>>) -> Flow<()> {
+    async fn evaluate(&self, world: &Rc<World>, path: &Path, exports: &Exports) -> Flow<()> {
         let file = self.files.borrow().get(path).cloned();
         let Some(file) = file else { return Err(Stop::error(format!("{} was never read", path.display()))) };
         if let Some(json) = &file.json {
@@ -276,7 +307,7 @@ impl Modules {
     }
 }
 
-async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<RefCell<Fields>>> {
+async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Exports> {
     match world.bridge.load(world, path, from).await? {
         Value::Object(module) => Ok(Rc::new(RefCell::new(module.fields.take()))),
         _ => Err(Stop::error(format!("{from} exports nothing"))),
@@ -286,15 +317,16 @@ async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<RefCell<F
 fn read(path: &Path) -> Flow<File> {
     let source = fs::read_to_string(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
     if path.extension().is_some_and(|extension| extension == "json") {
-        let json = serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
-        return Ok(File { json: Some(json), ..File::default() });
+        let json =
+            serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
+        return Ok(File { json: Some(json), source, ..File::default() });
     }
-    let translated = translate(&source, path).map_err(|error| {
-        Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at })
-    })?;
+    let translated = translate(&source, path)
+        .map_err(|error| Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at }))?;
     let Translation { module, mut obstacles, globals, methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
-    let known: HashSet<_> = builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
+    let known: HashSet<_> =
+        builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
     let mut borrowed = HashSet::new();
     for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
         if bridge::GLOBALS.contains(&&**name) {
@@ -322,13 +354,17 @@ fn read(path: &Path) -> Flow<File> {
         } else if from.starts_with('.') {
             match resolve(path, from) {
                 Some(found) => drop(imports.insert(Arc::clone(from), Found::File(found))),
-                None => return Err(Stop::error(format!("Cannot find module '{from}'")).at(|| Place { file: path.into(), position: top })),
+                None => {
+                    return Err(
+                        Stop::error(format!("Cannot find module '{from}'")).at(|| Place { file: path.into(), position: top })
+                    );
+                }
             }
         } else {
             imports.insert(Arc::clone(from), Found::Remote);
         }
     }
-    Ok(File { module, imports, declared, methods, obstacles, borrowed, json: None })
+    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, json: None })
 }
 
 /// What `@playwright/test` exports.
@@ -348,28 +384,4 @@ fn playwright(world: &World) -> Fields {
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))
     .collect()
-}
-
-#[cfg(test)]
-mod corpus_tmp {
-    use super::*;
-    #[test]
-    fn corpus() {
-        let list = fs::read_to_string("/tmp/corpus.txt").unwrap();
-        let handle = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
-            let mut out = String::new();
-            for path in list.lines() {
-                let modules = Modules::default();
-                match modules.read(Path::new(path)) {
-                    Ok(gaps) => {
-                        out.push_str(&format!("FILE\t{path}\t{}\n", gaps.len()));
-                        for gap in gaps { out.push_str(&format!("GAP\t{path}\t{}\t{}\t{}\n", gap.file.display(), gap.obstacle.at.line, gap.obstacle.what)); }
-                    }
-                    Err(stop) => out.push_str(&format!("BROKEN\t{path}\t{}\n", stop.message().replace('\n', " "))),
-                }
-            }
-            fs::write("/tmp/corpus.out", out).unwrap();
-        }).unwrap();
-        handle.join().unwrap();
-    }
 }

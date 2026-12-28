@@ -43,9 +43,16 @@ pub enum Imported {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Export {
-    Local { local: Name, exported: Name },
+    Local {
+        local: Name,
+        exported: Name,
+    },
     /// Handed on from another module.
-    From { from: Name, what: Imported, exported: Name },
+    From {
+        from: Name,
+        what: Imported,
+        exported: Name,
+    },
     AllFrom(Name),
 }
 
@@ -60,21 +67,43 @@ pub struct Stmt {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     Expr(Expr),
-    Let { pattern: Pattern, value: Option<Expr> },
+    Let {
+        pattern: Pattern,
+        value: Option<Expr>,
+    },
     /// Known in its whole block, also before this line.
     Function(Arc<Function>),
     Class(Arc<Class>),
-    If { condition: Expr, then: Block, otherwise: Block },
-    ForEach { pattern: Pattern, list: Expr, body: Block },
-    Loop { condition: Option<Expr>, after: Option<Expr>, body: Block },
+    If {
+        condition: Expr,
+        then: Block,
+        otherwise: Block,
+    },
+    ForEach {
+        pattern: Pattern,
+        list: Expr,
+        body: Block,
+    },
+    Loop {
+        condition: Option<Expr>,
+        after: Option<Expr>,
+        body: Block,
+    },
     Block(Block),
     Return(Option<Expr>),
     Break,
     Continue,
     Throw(Expr),
-    Try { body: Block, catch: Option<Catch>, finally: Block },
+    Try {
+        body: Block,
+        catch: Option<Catch>,
+        finally: Block,
+    },
     /// Runs from the case that fits, or the one without a value, until a break.
-    Switch { value: Expr, cases: Vec<(Option<Expr>, Block)> },
+    Switch {
+        value: Expr,
+        cases: Vec<(Option<Expr>, Block)>,
+    },
 }
 
 /// Its functions see the object they belong to as `this`, and what they replace in `super`.
@@ -120,6 +149,21 @@ pub struct Function {
     pub has_this: bool,
     /// Whether its result is a promise, for callers that do not wait.
     pub is_async: bool,
+    /// Where it is in the file, in bytes.
+    pub span: Span,
+}
+
+/// A part of a file. Like a [`Position`], it makes no difference between two programs.
+#[derive(Debug, Clone, Copy, Default, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl PartialEq for Span {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -150,26 +194,51 @@ pub enum ExprKind {
     Number(f64),
     Text(Name),
     /// Text with values in it: one more text than there are values.
-    Template { texts: Vec<Name>, values: Vec<Expr> },
-    Regex { source: Name, flags: Name },
+    Template {
+        texts: Vec<Name>,
+        values: Vec<Expr>,
+    },
+    Regex {
+        source: Name,
+        flags: Name,
+    },
     List(Vec<Item>),
     Object(Vec<Entry>),
     Function(Arc<Function>),
     /// JavaScript that does not run here but in the page it is given to.
     InPage(Name),
     Name(Name),
-    Member { object: Box<Expr>, key: Box<Expr>, optional: bool },
-    Call { callee: Box<Expr>, arguments: Vec<Item>, optional: bool },
+    Member {
+        object: Box<Expr>,
+        key: Box<Expr>,
+        optional: bool,
+    },
+    Call {
+        callee: Box<Expr>,
+        arguments: Vec<Item>,
+        optional: bool,
+    },
     /// The end of what an optional member or call skips.
     Chain(Box<Expr>),
-    New { class: Box<Expr>, arguments: Vec<Item> },
+    New {
+        class: Box<Expr>,
+        arguments: Vec<Item>,
+    },
     Unary(Unary, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
     Logical(Logical, Box<Expr>, Box<Expr>),
     Conditional(Box<[Expr; 3]>),
-    Assign { target: Box<Expr>, value: Box<Expr> },
+    Assign {
+        target: Box<Expr>,
+        value: Box<Expr>,
+    },
     /// `x += y` and the like.
-    Update { target: Box<Expr>, operator: Binary, value: Box<Expr>, answers_old: bool },
+    Update {
+        target: Box<Expr>,
+        operator: Binary,
+        value: Box<Expr>,
+        answers_old: bool,
+    },
     /// Begins a call and goes on without waiting for it.
     Start(Box<Expr>),
     /// The result of what [`ExprKind::Start`] began, or the value itself.

@@ -313,7 +313,10 @@ pub struct Worker {
 enum Body {
     /// Tells when the thread is done.
     Thread(oneshot::Receiver<()>),
-    Process { process: Child, printing: JoinSet<()> },
+    Process {
+        process: Child,
+        printing: JoinSet<()>,
+    },
 }
 
 impl Launcher {

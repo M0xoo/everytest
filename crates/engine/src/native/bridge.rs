@@ -22,6 +22,7 @@ use tokio::{
 use super::{
     World, builtins,
     interpret::{call_and_wait, start},
+    journal::perform,
     steps::record,
     value::{Closure, Fields, Flow, Host, Local, Stop, Thrown, Value},
 };
@@ -29,8 +30,27 @@ use crate::{output::Output, runtime, worker::forward};
 
 /// Global names that lead to the helper.
 pub const GLOBALS: &[&str] = &[
-    "AbortController", "AbortSignal", "Blob", "Buffer", "File", "FormData", "Headers", "Intl", "Request", "Response", "TextDecoder",
-    "TextEncoder", "URL", "URLSearchParams", "Uint8Array", "atob", "btoa", "crypto", "fetch", "performance", "structuredClone",
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "Buffer",
+    "File",
+    "FormData",
+    "Headers",
+    "Intl",
+    "Request",
+    "Response",
+    "TextDecoder",
+    "TextEncoder",
+    "URL",
+    "URLSearchParams",
+    "Uint8Array",
+    "atob",
+    "btoa",
+    "crypto",
+    "fetch",
+    "performance",
+    "structuredClone",
 ];
 
 /// Starts the helper when it is first needed.
@@ -187,6 +207,7 @@ impl Helper {
     /// Takes over what the helper changed.
     fn catch_up(self: &Rc<Self>, world: &World, message: &Json) -> Flow<()> {
         for change in message["shared"].as_array().into_iter().flatten() {
+            self.cannot_repeat(world);
             let id = change[0].as_u64().unwrap_or_default();
             let known = self.shared.borrow().get(&id).map(|(value, _)| value.clone());
             let Some(value) = known else { continue };
@@ -213,7 +234,22 @@ impl Helper {
         Ok(())
     }
 
-    async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, mut message: Json) -> Flow<Value> {
+    /// Something the test does.
+    async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
+        let is_read = matches!(operation, "get" | "list" | "text");
+        let key = || format!("{operation} {message}");
+        let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
+        done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
+    }
+
+    /// What happened cannot be answered again from memory.
+    fn cannot_repeat(&self, world: &World) {
+        if let Some(journal) = &*world.journal.borrow() {
+            journal.cannot_repeat.set(true);
+        }
+    }
+
+    async fn send_and_wait(self: &Rc<Self>, world: &Rc<World>, operation: &str, mut message: Json) -> Flow<Value> {
         let call = self.next.get();
         self.next.set(call + 1);
         message["call"] = call.into();
@@ -261,7 +297,9 @@ impl Helper {
                 let entries = fields.iter().map(|(name, field)| Ok(json!([&**name, self.pack_part(field, depth + 1)?])));
                 json!({ "$": "object", "entries": entries.collect::<Flow<Vec<_>>>()? })
             }
-            Value::Function(function) if function.function.is_async => json!({ "$": "callback", "id": self.callback(value, function) }),
+            Value::Function(function) if function.function.is_async => {
+                json!({ "$": "callback", "id": self.callback(value, function) })
+            }
             Value::Host(_) => {
                 if let Some(remote) = value.as_host::<Remote>() {
                     json!({ "$": "ref", "id": remote.id })
@@ -273,9 +311,13 @@ impl Helper {
                     return Err(Stop::gap(format_args!("giving Node a {}", value.to_text())));
                 }
             }
-            Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_) | Value::Regex(_) | Value::Error(_) => {
-                super::values::pack(value)
-            }
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Text(_)
+            | Value::Regex(_)
+            | Value::Error(_) => super::values::pack(value),
             Value::Function(_) | Value::Native(_) | Value::Class(_) | Value::InPage(_) => {
                 return Err(Stop::gap("giving Node a function that it may not wait for"));
             }
@@ -334,7 +376,12 @@ fn environment_of(world: &World) -> Fields {
 /// An error of the helper, with the place in the project it came from.
 fn thrown(error: &Json) -> Stop {
     let text = |name: &str| error[name].as_str().unwrap_or_default();
-    let is_ours = |line: &&str| line.trim_start().starts_with("at ") && !line.contains("node_modules") && !line.contains("node:") && !line.contains("/runtime-");
+    let is_ours = |line: &&str| {
+        line.trim_start().starts_with("at ")
+            && !line.contains("node_modules")
+            && !line.contains("node:")
+            && !line.contains("/runtime-")
+    };
     let place = text("stack").lines().find(is_ours).map(|line| format!("\n    {}", line.trim())).unwrap_or_default();
     Stop::Thrown(Value::Error(Rc::new(Thrown {
         name: text("name").into(),
@@ -369,6 +416,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<toki
         } else if let Some(fault) = message.get("fault") {
             world.blame(thrown(fault));
         } else if let Some(callback) = message.get("callback") {
+            helper.cannot_repeat(&world);
             let callback = callback.clone();
             super::steps::spawn(async move {
                 let outcome = async {
@@ -422,7 +470,14 @@ impl Remote {
         self.ask_call(world, None, arguments, true, false).await
     }
 
-    async fn ask_call(&self, world: &Rc<World>, name: Option<&str>, arguments: &[Value], is_new: bool, awaited: bool) -> Flow<Value> {
+    async fn ask_call(
+        &self,
+        world: &Rc<World>,
+        name: Option<&str>,
+        arguments: &[Value],
+        is_new: bool,
+        awaited: bool,
+    ) -> Flow<Value> {
         let helper = self.helper()?;
         let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
         let message = json!({ "id": self.id, "name": name, "args": arguments, "is_new": is_new, "awaited": awaited });
@@ -430,7 +485,14 @@ impl Remote {
     }
 
     /// Calls it, or one of its methods. `awaited` says that nothing is meant to happen until it is done.
-    pub async fn invoke(&self, world: &Rc<World>, title: &str, name: Option<&str>, arguments: &[Value], awaited: bool) -> Flow<Value> {
+    pub async fn invoke(
+        &self,
+        world: &Rc<World>,
+        title: &str,
+        name: Option<&str>,
+        arguments: &[Value],
+        awaited: bool,
+    ) -> Flow<Value> {
         if !awaited {
             return self.ask_call(world, name, arguments, false, false).await;
         }

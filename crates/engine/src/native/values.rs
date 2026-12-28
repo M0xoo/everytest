@@ -11,8 +11,12 @@ use super::{
 pub fn pack(value: &Value) -> JsonValue {
     match value {
         Value::Null | Value::Bool(_) | Value::Text(_) => value.to_json().unwrap_or_default(),
-        Value::Number(number) if number.is_finite() && !(*number == 0.0 && number.is_sign_negative()) => value.to_json().unwrap_or_default(),
-        Value::Number(number) => json!({ "$": "number", "value": if *number == 0.0 { "-0".to_owned() } else { value.to_text() } }),
+        Value::Number(number) if number.is_finite() && !(*number == 0.0 && number.is_sign_negative()) => {
+            value.to_json().unwrap_or_default()
+        }
+        Value::Number(number) => {
+            json!({ "$": "number", "value": if *number == 0.0 { "-0".to_owned() } else { value.to_text() } })
+        }
         Value::Regex(regex) => json!({ "$": "regexp", "source": &*regex.source, "flags": &*regex.flags }),
         Value::Error(error) => json!({ "$": "error", "name": &*error.name, "message": error.message, "stack": value.to_text() }),
         Value::List(items) => json!({ "$": "array", "id": 0, "items": items.borrow().iter().map(pack).collect::<Vec<_>>() }),

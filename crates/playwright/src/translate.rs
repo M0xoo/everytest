@@ -1,8 +1,4 @@
-use std::{
-    collections::HashSet,
-    fmt::Display,
-    sync::Arc,
-};
+use std::{collections::HashSet, fmt::Display, sync::Arc};
 
 use everytest_language::{
     Binary, Block, Catch, Class, Entry, Export, Expr, ExprKind, Field, Function, Import, Imported, Item, Logical, Method, Module,
@@ -43,9 +39,8 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
     // An import that is only used as a type is none at all.
     module.imports.retain(|import| translator.used.contains(&import.local));
-    let exported = |name: &Name| {
-        module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name))
-    };
+    let exported =
+        |name: &Name| module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name));
     let mut out = translator.out;
     out.globals.retain(|(name, _)| !out.declared.contains(name) && !exported(name));
     Translation { module, ..out }
@@ -56,6 +51,10 @@ struct Translator<'s> {
     out: Translation,
     /// Names something refers to as a value.
     used: HashSet<Name>,
+}
+
+fn bytes(span: Span) -> everytest_language::Span {
+    everytest_language::Span { start: span.start as usize, end: span.end as usize }
 }
 
 const NOTHING: ExprKind = ExprKind::Undefined;
@@ -136,7 +135,9 @@ impl Translator<'_> {
                         ast::ImportDeclarationSpecifier::ImportSpecifier(one) => {
                             (Imported::Name(one.imported.name().as_str().into()), &one.local)
                         }
-                        ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(one) => (Imported::Name("default".into()), &one.local),
+                        ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(one) => {
+                            (Imported::Name("default".into()), &one.local)
+                        }
                         ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(one) => (Imported::Everything, &one.local),
                     };
                     let local = self.declare(&local.name);
@@ -197,7 +198,9 @@ impl Translator<'_> {
                             return;
                         }
                     }
-                    ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => StmtKind::Class(Arc::new(self.class(class, "default"))),
+                    ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                        StmtKind::Class(Arc::new(self.class(class, "default")))
+                    }
                     ast::ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => return,
                     other => {
                         let value = other.as_expression().map(|value| self.expression(value));
@@ -366,7 +369,15 @@ impl Translator<'_> {
         let name = function.id.as_ref().map(|id| self.declare(&id.name));
         let (parameters, rest, mut start) = self.parameters(&function.params);
         start.extend(self.inner_block(&body.statements));
-        Some(Function { name, parameters, rest, body: start, has_this: true, is_async: function.r#async })
+        Some(Function {
+            name,
+            parameters,
+            rest,
+            body: start,
+            has_this: true,
+            is_async: function.r#async,
+            span: bytes(function.span),
+        })
     }
 
     fn arrow(&mut self, function: &ast::ArrowFunctionExpression) -> Function {
@@ -381,7 +392,7 @@ impl Translator<'_> {
                 })
                 .unwrap_or_default(),
         };
-        Function { name: None, parameters, rest, body, has_this: false, is_async: function.r#async }
+        Function { name: None, parameters, rest, body, has_this: false, is_async: function.r#async, span: bytes(function.span) }
     }
 
     /// Also answers the assignments that `constructor(private page: Page)` stands for.
@@ -498,10 +509,9 @@ impl Translator<'_> {
             ast::Expression::NullLiteral(_) => ExprKind::Null,
             ast::Expression::NumericLiteral(value) => ExprKind::Number(value.value),
             ast::Expression::StringLiteral(value) => ExprKind::Text(self.text(value)),
-            ast::Expression::RegExpLiteral(value) => ExprKind::Regex {
-                source: value.regex.pattern.text.as_str().into(),
-                flags: value.regex.flags.to_string().into(),
-            },
+            ast::Expression::RegExpLiteral(value) => {
+                ExprKind::Regex { source: value.regex.pattern.text.as_str().into(), flags: value.regex.flags.to_string().into() }
+            }
             ast::Expression::TemplateLiteral(template) => self.template(template),
             ast::Expression::Identifier(name) if name.name == "undefined" => ExprKind::Undefined,
             ast::Expression::Identifier(name) => ExprKind::Name(self.refer(&name.name, name.span)),
@@ -556,11 +566,9 @@ impl Translator<'_> {
                 other => self.obstacle(unary.span, format_args!("the operator `{}`", other.as_str())),
             },
             ast::Expression::BinaryExpression(binary) => match binary_operator(binary.operator) {
-                Some(operator) => ExprKind::Binary(
-                    operator,
-                    Box::new(self.expression(&binary.left)),
-                    Box::new(self.expression(&binary.right)),
-                ),
+                Some(operator) => {
+                    ExprKind::Binary(operator, Box::new(self.expression(&binary.left)), Box::new(self.expression(&binary.right)))
+                }
                 None => self.obstacle(binary.span, format_args!("the operator `{}`", binary.operator.as_str())),
             },
             ast::Expression::LogicalExpression(logical) => {
@@ -569,11 +577,7 @@ impl Translator<'_> {
                     LogicalOperator::Or => Logical::Or,
                     LogicalOperator::Coalesce => Logical::Default,
                 };
-                ExprKind::Logical(
-                    operator,
-                    Box::new(self.expression(&logical.left)),
-                    Box::new(self.expression(&logical.right)),
-                )
+                ExprKind::Logical(operator, Box::new(self.expression(&logical.left)), Box::new(self.expression(&logical.right)))
             }
             ast::Expression::ConditionalExpression(choice) => ExprKind::Conditional(Box::new([
                 self.expression(&choice.test),
@@ -716,7 +720,8 @@ impl Translator<'_> {
         let Some(target) = self.target(target) else { return NOTHING };
         let value = self.expression(&assignment.right);
         let logical = |operator| {
-            let value = Expr { at: value.at, kind: ExprKind::Logical(operator, Box::new(target.clone()), Box::new(value.clone())) };
+            let value =
+                Expr { at: value.at, kind: ExprKind::Logical(operator, Box::new(target.clone()), Box::new(value.clone())) };
             ExprKind::Assign { target: Box::new(target.clone()), value: Box::new(value) }
         };
         let operator = match assignment.operator {
@@ -727,9 +732,7 @@ impl Translator<'_> {
             other => other.to_binary_operator().and_then(binary_operator),
         };
         match operator {
-            Some(operator) => {
-                ExprKind::Update { target: Box::new(target), operator, value: Box::new(value), answers_old: false }
-            }
+            Some(operator) => ExprKind::Update { target: Box::new(target), operator, value: Box::new(value), answers_old: false },
             None => self.obstacle(assignment.span, format_args!("the operator `{}`", assignment.operator.as_str())),
         }
     }
@@ -758,7 +761,10 @@ impl Translator<'_> {
                     let at = self.at(property.key.span());
                     let key = match self.static_key(&property.key) {
                         Some(name) => {
-                            if matches!(property.value, ast::Expression::ArrowFunctionExpression(_) | ast::Expression::FunctionExpression(_)) {
+                            if matches!(
+                                property.value,
+                                ast::Expression::ArrowFunctionExpression(_) | ast::Expression::FunctionExpression(_)
+                            ) {
                                 self.out.declared.insert(Arc::clone(&name));
                             }
                             Expr { at, kind: ExprKind::Text(name) }
@@ -790,7 +796,9 @@ impl Translator<'_> {
         let texts = template
             .quasis
             .iter()
-            .map(|part| part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string())))
+            .map(|part| {
+                part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
+            })
             .collect();
         ExprKind::Template { texts, values: template.expressions.iter().map(|value| self.expression(value)).collect() }
     }

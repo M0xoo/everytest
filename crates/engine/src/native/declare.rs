@@ -18,8 +18,25 @@ use super::{
 
 /// Every method below, for telling whether a file can run before it does.
 pub const METHODS: &[&str] = &[
-    "afterAll", "afterEach", "before", "beforeAll", "beforeEach", "configure", "describe", "extend", "fail", "fixme", "info", "only",
-    "parallel", "serial", "setTimeout", "skip", "slow", "step", "use",
+    "afterAll",
+    "afterEach",
+    "before",
+    "beforeAll",
+    "beforeEach",
+    "configure",
+    "describe",
+    "extend",
+    "fail",
+    "fixme",
+    "info",
+    "only",
+    "parallel",
+    "serial",
+    "setTimeout",
+    "skip",
+    "slow",
+    "step",
+    "use",
 ];
 
 /// Fixtures added on top of others.
@@ -149,7 +166,7 @@ pub struct TestFunction {
 }
 
 impl TestFunction {
-    pub fn new(layers: Layers) -> Value {
+    pub fn value(layers: Layers) -> Value {
         Value::Host(Rc::new(Self { layers, path: String::new() }))
     }
 
@@ -201,7 +218,11 @@ impl Host for TestFunction {
                 "skip" | "fixme" | "fail" | "slow" => {
                     let mark = Mark::from_name(&path).unwrap_or(Mark::Skip);
                     let is_declaration = first.as_text().is_some() && arguments[1..].iter().any(Value::is_function);
-                    if is_declaration { self.declare(&world, &arguments, Some(mark), false)? } else { self.mark(&world, mark, &arguments)? }
+                    if is_declaration {
+                        self.declare(&world, &arguments, Some(mark), false)?
+                    } else {
+                        self.mark(&world, mark, &arguments)?
+                    }
                 }
                 "describe.configure" => {
                     let suite = suite_being_declared(&world, "test.describe.configure()")?;
@@ -220,7 +241,8 @@ impl Host for TestFunction {
                 }
                 "before" | "beforeAll" | "beforeEach" | "afterEach" | "afterAll" => {
                     let suite = suite_being_declared(&world, "a hook")?;
-                    let hook = Rc::new(Hook { body: arguments.last().cloned().unwrap_or_default(), layers: Rc::clone(&self.layers) });
+                    let hook =
+                        Rc::new(Hook { body: arguments.last().cloned().unwrap_or_default(), layers: Rc::clone(&self.layers) });
                     let hooks = match &*path {
                         "beforeEach" => &suite.hooks.before_each,
                         "afterEach" => &suite.hooks.after_each,
@@ -230,10 +252,11 @@ impl Host for TestFunction {
                     hooks.borrow_mut().push(hook);
                 }
                 "use" => suite_being_declared(&world, "test.use()")?.uses.borrow_mut().push(first),
-                "extend" => return Ok(Self::new(self.layers.iter().cloned().chain([first]).collect())),
+                "extend" => return Ok(Self::value(self.layers.iter().cloned().chain([first]).collect())),
                 "step" => {
                     let body = arguments.last().cloned().unwrap_or_default();
-                    return record(&world, || first.to_text(), "step", call_and_wait(&world, &body, vec![Value::Undefined])).await;
+                    return record(&world, || first.to_text(), "step", call_and_wait(&world, &body, vec![Value::Undefined]))
+                        .await;
                 }
                 "step.skip" => {}
                 "setTimeout" => match world.test() {
@@ -337,7 +360,7 @@ pub fn merge(tests: &[Value]) -> Flow<Value> {
             }
         }
     }
-    Ok(TestFunction::new(layers.into()))
+    Ok(TestFunction::value(layers.into()))
 }
 
 /// The members of `test.info()` that change nothing but the running test.

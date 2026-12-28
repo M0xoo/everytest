@@ -1,15 +1,6 @@
 //! The values tests work with. They behave like the values of JavaScript, which the tests were written for.
 
-use std::{
-    any::Any,
-    cell::RefCell,
-    collections::HashMap,
-    fmt::Write,
-    path::Path,
-    pin::Pin,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{any::Any, cell::RefCell, collections::HashMap, fmt::Write, path::Path, pin::Pin, rc::Rc, sync::Arc};
 
 use everytest_language::{Class, Function, Name, Position};
 use indexmap::IndexMap;
@@ -50,6 +41,10 @@ thread_local! {
 /// The gaps since this was last asked.
 pub fn missed() -> Vec<String> {
     MISSED.take()
+}
+
+pub fn has_missed_nothing() -> bool {
+    MISSED.with_borrow(Vec::is_empty)
 }
 
 /// Why a program does not simply go on with the next statement.
@@ -469,7 +464,11 @@ impl Value {
                         if index > 0 {
                             out.push_str(", ");
                         }
-                        if is_plain_name(name) { out.push_str(name) } else { write_quoted(out, name) }
+                        if is_plain_name(name) {
+                            out.push_str(name)
+                        } else {
+                            write_quoted(out, name)
+                        }
                         out.push_str(": ");
                         value.write(out, depth + 1);
                     }

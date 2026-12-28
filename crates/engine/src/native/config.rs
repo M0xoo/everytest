@@ -11,14 +11,17 @@ use everytest_language::Name;
 use serde_json::json;
 
 use super::{
-    selector,
+    World, selector,
     value::{Fields, Flow, Host, Local, Regex, Stop, Value},
-    World,
 };
 use crate::{web_server::WebServer, worker};
 
 const NAMES: [&str; 6] = [
-    "playwright.config.ts", "playwright.config.mts", "playwright.config.js", "playwright.config.mjs", "playwright.config.cjs",
+    "playwright.config.ts",
+    "playwright.config.mts",
+    "playwright.config.js",
+    "playwright.config.mjs",
+    "playwright.config.cjs",
     "playwright.config.cts",
 ];
 
@@ -130,7 +133,9 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config
     let projects = projects.iter().map(|project| {
         // What the project does not say, the config says for all of them.
         let either = |name: &str| first_of([project.field(name), config.field(name)]);
-        let path = |value: Value, missing: &str| root.join(value.as_text().map_or(missing, |path| path.strip_prefix("./").unwrap_or(path)));
+        let path = |value: Value, missing: &str| {
+            root.join(value.as_text().map_or(missing, |path| path.strip_prefix("./").unwrap_or(path)))
+        };
         let mut options = merged(&config.field("use"), &project.field("use"));
         if let Some(isolate) = isolate {
             options.insert("isolate".into(), isolate.into());

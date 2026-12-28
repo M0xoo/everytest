@@ -14,24 +14,111 @@ use super::{
     World,
     bridge::only_local,
     interpret::{call, call_and_wait},
+    journal::{Kind, draw},
     value::{Fields, Flow, Host, Local, Native, Promise, Regex, Stop, Thrown, Value},
 };
 
 /// Every method below, for telling whether a file can run before it does.
 pub const METHODS: &[&str] = &[
-    "abs", "add", "assign", "at", "catch", "ceil", "charAt", "charCodeAt", "clear", "concat", "delete", "endsWith", "entries",
-    "error", "every", "exec", "fill", "filter", "finally", "find", "findIndex", "findLast", "flat", "flatMap", "floor", "forEach",
-    "from", "fromEntries", "get", "getTime", "has", "hasOwnProperty", "includes", "indexOf", "info", "isArray", "isFinite",
-    "isInteger", "isNaN", "join", "keys", "lastIndexOf", "localeCompare", "log", "map", "match", "matchAll", "max", "min", "now",
-    "padEnd", "padStart", "parse", "pop", "pow", "push", "random", "reduce", "reject", "repeat", "replace", "replaceAll", "resolve",
-    "reverse", "round", "set", "shift", "slice", "some", "sort", "splice", "split", "sqrt", "startsWith", "stringify", "substring",
-    "test", "then", "toFixed", "toISOString", "toLocaleLowerCase", "toLocaleUpperCase", "toLowerCase", "toString", "toUpperCase",
-    "trim", "trimEnd", "trimStart", "trunc", "unshift", "valueOf", "values", "warn",
+    "abs",
+    "add",
+    "assign",
+    "at",
+    "catch",
+    "ceil",
+    "charAt",
+    "charCodeAt",
+    "clear",
+    "concat",
+    "delete",
+    "endsWith",
+    "entries",
+    "error",
+    "every",
+    "exec",
+    "fill",
+    "filter",
+    "finally",
+    "find",
+    "findIndex",
+    "findLast",
+    "flat",
+    "flatMap",
+    "floor",
+    "forEach",
+    "from",
+    "fromEntries",
+    "get",
+    "getTime",
+    "has",
+    "hasOwnProperty",
+    "includes",
+    "indexOf",
+    "info",
+    "isArray",
+    "isFinite",
+    "isInteger",
+    "isNaN",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "localeCompare",
+    "log",
+    "map",
+    "match",
+    "matchAll",
+    "max",
+    "min",
+    "now",
+    "padEnd",
+    "padStart",
+    "parse",
+    "pop",
+    "pow",
+    "push",
+    "random",
+    "reduce",
+    "reject",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "resolve",
+    "reverse",
+    "round",
+    "set",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "splice",
+    "split",
+    "sqrt",
+    "startsWith",
+    "stringify",
+    "substring",
+    "test",
+    "then",
+    "toFixed",
+    "toISOString",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "toLowerCase",
+    "toString",
+    "toUpperCase",
+    "trim",
+    "trimEnd",
+    "trimStart",
+    "trunc",
+    "unshift",
+    "valueOf",
+    "values",
+    "warn",
 ];
 
 pub fn regex(source: Name, flags: Name) -> Flow<Value> {
     let compiled = Regex::new(Arc::clone(&source), Arc::clone(&flags));
-    let compiled = compiled.map_err(|error| Stop::named("SyntaxError", format!("Invalid regular expression: /{source}/{flags}: {error}")))?;
+    let compiled = compiled
+        .map_err(|error| Stop::named("SyntaxError", format!("Invalid regular expression: /{source}/{flags}: {error}")))?;
     Ok(Value::Regex(Rc::new(compiled)))
 }
 
@@ -165,11 +252,11 @@ fn first_match(regex: &Regex, text: &str) -> Value {
 
 async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Value]) -> Flow<Option<Value>> {
     let first = argument(arguments, 0);
-    let slice = |from: usize, to: usize| -> Value { text.chars().skip(from).take(to.saturating_sub(from)).collect::<String>().into() };
+    let slice =
+        |from: usize, to: usize| -> Value { text.chars().skip(from).take(to.saturating_sub(from)).collect::<String>().into() };
     let length = || text.chars().count();
-    let place = |found: Option<usize>| -> Value {
-        found.map_or(Value::Number(-1.0), |at| text[..at].encode_utf16().count().into())
-    };
+    let place =
+        |found: Option<usize>| -> Value { found.map_or(Value::Number(-1.0), |at| text[..at].encode_utf16().count().into()) };
     Ok(Some(match name {
         "includes" => text.contains(&to_text(&first)).into(),
         "startsWith" => text.starts_with(&to_text(&first)).into(),
@@ -233,13 +320,16 @@ async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Val
         "matchAll" => {
             let Value::Regex(regex) = &first else { return Err(Stop::gap("matchAll() without a regular expression")) };
             Value::list(regex.compiled().find_iter(text).map(|found| {
-                Value::list((0..=found.captures.len()).map(|group| {
-                    found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from)
-                }))
+                Value::list(
+                    (0..=found.captures.len())
+                        .map(|group| found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from)),
+                )
             }))
         }
         "replace" | "replaceAll" => replace(world, text, &first, &argument(arguments, 1), name == "replaceAll").await?.into(),
-        "localeCompare" => order(text.to_lowercase().cmp(&to_text(&first).to_lowercase()).then_with(|| text.cmp(&to_text(&first)))),
+        "localeCompare" => {
+            order(text.to_lowercase().cmp(&to_text(&first).to_lowercase()).then_with(|| text.cmp(&to_text(&first))))
+        }
         _ => return Ok(None),
     }))
 }
@@ -254,13 +344,17 @@ async fn replace(world: &Rc<World>, text: &str, what: &Value, with: &Value, all:
     let found: Vec<Found> = if let Value::Regex(regex) = what {
         let every = regex.compiled().find_iter(text).map(|found| {
             let groups = 1..=found.captures.len();
-            let groups = groups.map(|group| found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from));
+            let groups =
+                groups.map(|group| found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from));
             (found.range(), groups.collect())
         });
         every.take(if regex.is_global() { usize::MAX } else { 1 }).collect()
     } else {
         let what = to_text(what);
-        text.match_indices(&what).take(if all { usize::MAX } else { 1 }).map(|(at, _)| (at..at + what.len(), Vec::new())).collect()
+        text.match_indices(&what)
+            .take(if all { usize::MAX } else { 1 })
+            .map(|(at, _)| (at..at + what.len(), Vec::new()))
+            .collect()
     };
     let mut out = String::new();
     let mut from = 0;
@@ -295,14 +389,21 @@ async fn list_method(
     let first = argument(arguments, 0);
     let length = list.borrow().len();
     let given = list.borrow().clone();
-    let ask = async |index: usize, item: &Value| call(world, &first, None, vec![item.clone(), index.into(), object.clone()]).await;
+    let ask =
+        async |index: usize, item: &Value| call(world, &first, None, vec![item.clone(), index.into(), object.clone()]).await;
     Ok(Some(match name {
         "push" => {
             list.borrow_mut().extend_from_slice(arguments);
             list.borrow().len().into()
         }
         "pop" => list.borrow_mut().pop().unwrap_or_default(),
-        "shift" => if length == 0 { Value::Undefined } else { list.borrow_mut().remove(0) },
+        "shift" => {
+            if length == 0 {
+                Value::Undefined
+            } else {
+                list.borrow_mut().remove(0)
+            }
+        }
         "unshift" => {
             list.borrow_mut().splice(0..0, arguments.iter().cloned());
             list.borrow().len().into()
@@ -529,9 +630,8 @@ pub struct Collection {
 impl Collection {
     fn items(&self) -> Vec<Value> {
         let entries = self.entries.borrow();
-        let entries = entries.iter().map(|(key, value)| {
-            if self.is_map { Value::list([key.clone(), value.clone()]) } else { key.clone() }
-        });
+        let entries =
+            entries.iter().map(|(key, value)| if self.is_map { Value::list([key.clone(), value.clone()]) } else { key.clone() });
         entries.collect()
     }
 
@@ -638,8 +738,10 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
 }
 
 fn now() -> f64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    (since.as_secs_f64() * 1000.0).floor()
+    draw(Kind::Time, || {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        (since.as_secs_f64() * 1000.0).floor()
+    })
 }
 
 // --- global names ---
@@ -649,7 +751,7 @@ fn namespace(name: &'static str, call: Option<Value>, members: Vec<(&'static str
     let body = move |world: Rc<World>, arguments: Vec<Value>| -> Local<Flow<Value>> {
         match &call {
             Some(call) => super::interpret::call(&world, call, None, arguments),
-            None => Box::pin(std::future::ready(Err(Stop::missing(&name)))),
+            None => Box::pin(std::future::ready(Err(Stop::missing(name)))),
         }
     };
     Value::Native(Rc::new(Native { name, body: Box::new(body), members }))
@@ -665,8 +767,12 @@ fn extreme(name: &'static str, start: f64, pick: fn(f64, f64) -> f64) -> (&'stat
 
 fn fields_of(value: &Value) -> Flow<Vec<(Value, Value)>> {
     Ok(match value {
-        Value::Object(object) => object.fields.borrow().iter().map(|(name, value)| (Value::Text(Arc::clone(name)), value.clone())).collect(),
-        Value::List(list) => list.borrow().iter().enumerate().map(|(index, item)| (index.to_string().into(), item.clone())).collect(),
+        Value::Object(object) => {
+            object.fields.borrow().iter().map(|(name, value)| (Value::Text(Arc::clone(name)), value.clone())).collect()
+        }
+        Value::List(list) => {
+            list.borrow().iter().enumerate().map(|(index, item)| (index.to_string().into(), item.clone())).collect()
+        }
         other if other.is_nothing() => return Err(Stop::type_error("Cannot convert undefined or null to object")),
         other => {
             only_local(other, "the fields")?;
@@ -684,7 +790,11 @@ fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     let body = move |world: Rc<World>, arguments: Vec<Value>| {
         let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
         let line = shown.collect::<Vec<_>>().join(" ");
-        if is_error { world.console.error_line(line) } else { world.console.line(line) }
+        if is_error {
+            world.console.error_line(line)
+        } else {
+            world.console.line(line)
+        }
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))
@@ -710,7 +820,9 @@ fn encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => out.push(byte.into()),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
+                out.push(byte.into())
+            }
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -727,64 +839,102 @@ fn leading_number(text: &str, allowed: &str) -> f64 {
 /// Every global name but `process`, which belongs to a run.
 pub fn globals() -> Vec<(&'static str, Value)> {
     let object = vec![
-        ("keys", Value::pure("keys", |arguments| Ok(Value::list(fields_of(&argument(arguments, 0))?.into_iter().map(|(key, _)| key))))),
-        ("values", Value::pure("values", |arguments| Ok(Value::list(fields_of(&argument(arguments, 0))?.into_iter().map(|(_, value)| value))))),
-        ("entries", Value::pure("entries", |arguments| {
-            Ok(Value::list(fields_of(&argument(arguments, 0))?.into_iter().map(|(key, value)| Value::list([key, value]))))
-        })),
-        ("fromEntries", Value::pure("fromEntries", |arguments| {
-            let mut fields = Fields::new();
-            for pair in iterate(&argument(arguments, 0))? {
-                let mut pair = iterate(&pair)?.into_iter();
-                fields.insert(pair.next().unwrap_or_default().to_text().into(), pair.next().unwrap_or_default());
-            }
-            Ok(Value::object(fields))
-        })),
-        ("assign", Value::pure("assign", |arguments| {
-            let target = argument(arguments, 0);
-            if let Value::Object(object) = &target {
-                for more in arguments.iter().skip(1).filter(|more| !more.is_nothing()) {
-                    let more = fields_of(more)?.into_iter().map(|(name, value)| (Name::from(name.to_text()), value));
-                    object.fields.borrow_mut().extend(more);
+        (
+            "keys",
+            Value::pure("keys", |arguments| Ok(Value::list(fields_of(&argument(arguments, 0))?.into_iter().map(|(key, _)| key)))),
+        ),
+        (
+            "values",
+            Value::pure("values", |arguments| {
+                Ok(Value::list(fields_of(&argument(arguments, 0))?.into_iter().map(|(_, value)| value)))
+            }),
+        ),
+        (
+            "entries",
+            Value::pure("entries", |arguments| {
+                Ok(Value::list(fields_of(&argument(arguments, 0))?.into_iter().map(|(key, value)| Value::list([key, value]))))
+            }),
+        ),
+        (
+            "fromEntries",
+            Value::pure("fromEntries", |arguments| {
+                let mut fields = Fields::new();
+                for pair in iterate(&argument(arguments, 0))? {
+                    let mut pair = iterate(&pair)?.into_iter();
+                    fields.insert(pair.next().unwrap_or_default().to_text().into(), pair.next().unwrap_or_default());
                 }
-            }
-            Ok(target)
-        })),
+                Ok(Value::object(fields))
+            }),
+        ),
+        (
+            "assign",
+            Value::pure("assign", |arguments| {
+                let target = argument(arguments, 0);
+                if let Value::Object(object) = &target {
+                    for more in arguments.iter().skip(1).filter(|more| !more.is_nothing()) {
+                        let more = fields_of(more)?.into_iter().map(|(name, value)| (Name::from(name.to_text()), value));
+                        object.fields.borrow_mut().extend(more);
+                    }
+                }
+                Ok(target)
+            }),
+        ),
     ];
     let list = vec![
         ("isArray", Value::pure("isArray", |arguments| Ok(matches!(argument(arguments, 0), Value::List(_)).into()))),
-        ("from", Value::native("from", |world, arguments| async move {
-            let given = argument(&arguments, 0);
-            let items = match &given {
-                Value::Object(_) => vec![Value::Undefined; index(&given.field("length")).unwrap_or(0)],
-                other => iterate(other)?,
-            };
-            let Some(change) = arguments.get(1) else { return Ok(Value::list(items)) };
-            let mut changed = Vec::with_capacity(items.len());
-            for (index, item) in items.into_iter().enumerate() {
-                changed.push(call(&world, change, None, vec![item, index.into()]).await?);
-            }
-            Ok(Value::list(changed))
-        })),
+        (
+            "from",
+            Value::native("from", |world, arguments| async move {
+                let given = argument(&arguments, 0);
+                let items = match &given {
+                    Value::Object(_) => vec![Value::Undefined; index(&given.field("length")).unwrap_or(0)],
+                    other => iterate(other)?,
+                };
+                let Some(change) = arguments.get(1) else { return Ok(Value::list(items)) };
+                let mut changed = Vec::with_capacity(items.len());
+                for (index, item) in items.into_iter().enumerate() {
+                    changed.push(call(&world, change, None, vec![item, index.into()]).await?);
+                }
+                Ok(Value::list(changed))
+            }),
+        ),
     ];
     let json = vec![
-        ("stringify", Value::pure("stringify", |arguments| {
-            if !argument(arguments, 1).is_nothing() {
-                return Err(Stop::gap("JSON.stringify() with a replacer"));
-            }
-            only_local(&argument(arguments, 0), "the JSON")?;
-            Ok(stringify(&argument(arguments, 0), index(&argument(arguments, 2)).unwrap_or(0)))
-        })),
-        ("parse", Value::pure("parse", |arguments| {
-            let text = to_text(&argument(arguments, 0));
-            let parsed = serde_json::from_str(&text).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-            Ok(Value::from_json(&parsed))
-        })),
+        (
+            "stringify",
+            Value::pure("stringify", |arguments| {
+                if !argument(arguments, 1).is_nothing() {
+                    return Err(Stop::gap("JSON.stringify() with a replacer"));
+                }
+                only_local(&argument(arguments, 0), "the JSON")?;
+                Ok(stringify(&argument(arguments, 0), index(&argument(arguments, 2)).unwrap_or(0)))
+            }),
+        ),
+        (
+            "parse",
+            Value::pure("parse", |arguments| {
+                let text = to_text(&argument(arguments, 0));
+                let parsed =
+                    serde_json::from_str(&text).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
+                Ok(Value::from_json(&parsed))
+            }),
+        ),
     ];
     let numbers = vec![
-        math("abs", f64::abs), math("ceil", f64::ceil), math("floor", f64::floor), math("round", round), math("sqrt", f64::sqrt),
-        math("trunc", f64::trunc), extreme("max", f64::NEG_INFINITY, f64::max), extreme("min", f64::INFINITY, f64::min),
-        ("pow", Value::pure("pow", |arguments| Ok(to_number(&argument(arguments, 0)).powf(to_number(&argument(arguments, 1))).into()))),
+        math("abs", f64::abs),
+        math("ceil", f64::ceil),
+        math("floor", f64::floor),
+        math("round", round),
+        math("sqrt", f64::sqrt),
+        math("trunc", f64::trunc),
+        extreme("max", f64::NEG_INFINITY, f64::max),
+        extreme("min", f64::INFINITY, f64::min),
+        (
+            "pow",
+            Value::pure("pow", |arguments| {
+                Ok(to_number(&argument(arguments, 0)).powf(to_number(&argument(arguments, 1))).into())
+            }),
+        ),
         ("random", Value::native("random", |world, _| std::future::ready(Ok(world.random().into())))),
         ("PI", std::f64::consts::PI.into()),
     ];
@@ -792,16 +942,22 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let number = vec![
         ("isInteger", Value::pure("isInteger", move |arguments| Ok(is_whole(&argument(arguments, 0)).into()))),
         ("isNaN", Value::pure("isNaN", |arguments| Ok(argument(arguments, 0).as_number().is_some_and(f64::is_nan).into()))),
-        ("isFinite", Value::pure("isFinite", |arguments| Ok(argument(arguments, 0).as_number().is_some_and(f64::is_finite).into()))),
+        (
+            "isFinite",
+            Value::pure("isFinite", |arguments| Ok(argument(arguments, 0).as_number().is_some_and(f64::is_finite).into())),
+        ),
         ("MAX_SAFE_INTEGER", 9_007_199_254_740_991.0.into()),
     ];
     let promise = vec![
         ("resolve", Value::pure("resolve", |arguments| Ok(argument(arguments, 0)))),
-        ("reject", Value::pure("reject", |arguments| {
-            let promise = Promise::default();
-            promise.settle(Err(Stop::Thrown(argument(arguments, 0))));
-            Ok(Value::Promise(Rc::new(promise)))
-        })),
+        (
+            "reject",
+            Value::pure("reject", |arguments| {
+                let promise = Promise::default();
+                promise.settle(Err(Stop::Thrown(argument(arguments, 0))));
+                Ok(Value::Promise(Rc::new(promise)))
+            }),
+        ),
     ];
     let error = |name: &'static str| {
         let make = Value::native(name, move |world, arguments| async move { construct(&world, name, arguments).await });
@@ -829,20 +985,46 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ("Array", namespace("Array", None, list)),
         ("JSON", namespace("JSON", None, json)),
         ("Math", namespace("Math", None, numbers)),
-        ("Number", namespace("Number", Some(Value::pure("Number", |arguments| Ok(to_number(&argument(arguments, 0)).into()))), number)),
-        ("String", namespace("String", Some(Value::native("String", |world, arguments| async move { Ok(super::bridge::text(&world, &argument(&arguments, 0)).await?.into()) })), Vec::new())),
+        (
+            "Number",
+            namespace("Number", Some(Value::pure("Number", |arguments| Ok(to_number(&argument(arguments, 0)).into()))), number),
+        ),
+        (
+            "String",
+            namespace(
+                "String",
+                Some(Value::native("String", |world, arguments| async move {
+                    Ok(super::bridge::text(&world, &argument(&arguments, 0)).await?.into())
+                })),
+                Vec::new(),
+            ),
+        ),
         ("Boolean", Value::pure("Boolean", |arguments| Ok(argument(arguments, 0).is_true().into()))),
         ("Promise", namespace("Promise", None, promise)),
         ("Date", namespace("Date", None, time)),
-        ("console", namespace("console", None, vec![print("log", false), print("info", false), print("warn", true), print("error", true)])),
+        (
+            "console",
+            namespace(
+                "console",
+                None,
+                vec![print("log", false), print("info", false), print("warn", true), print("error", true)],
+            ),
+        ),
         ("setTimeout", wait),
         ("parseFloat", float),
         ("parseInt", whole),
-        ("encodeURIComponent", Value::pure("encodeURIComponent", |arguments| Ok(encode(&to_text(&argument(arguments, 0))).into()))),
+        (
+            "encodeURIComponent",
+            Value::pure("encodeURIComponent", |arguments| Ok(encode(&to_text(&argument(arguments, 0))).into())),
+        ),
         ("NaN", f64::NAN.into()),
         ("Infinity", f64::INFINITY.into()),
-        error("Error"), error("TypeError"), error("RangeError"),
-        empty("Set"), empty("Map"), empty("RegExp"),
+        error("Error"),
+        error("TypeError"),
+        error("RangeError"),
+        empty("Set"),
+        empty("Map"),
+        empty("RegExp"),
     ]
 }
 

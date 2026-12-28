@@ -8,6 +8,7 @@ mod declare;
 mod expect;
 mod fixtures;
 mod interpret;
+mod journal;
 mod line;
 mod modules;
 mod run;
@@ -40,6 +41,7 @@ use crate::{
 };
 use declare::{Suite, TestFunction};
 use fixtures::{Pool, Table, Tables};
+use journal::{Journal, Kind, draw};
 use line::Line;
 use modules::Modules;
 use steps::RunningTest;
@@ -68,6 +70,8 @@ struct World {
     tables: RefCell<Tables>,
     table: RefCell<Option<Table>>,
     project: RefCell<Option<Rc<config::Project>>>,
+    /// What the running test did, if that is worth knowing.
+    journal: RefCell<Option<Rc<Journal>>>,
 }
 
 impl World {
@@ -78,7 +82,10 @@ impl World {
         }
         let environment = Value::object(Fields::new());
         let process = [("env", environment.clone()), ("platform", platform().into())];
-        globals.declare(&"process".into(), Value::object(process.into_iter().map(|(name, value)| (Name::from(name), value)).collect()));
+        globals.declare(
+            &"process".into(),
+            Value::object(process.into_iter().map(|(name, value)| (Name::from(name), value)).collect()),
+        );
         Rc::new(Self {
             directory,
             bridge: bridge::Bridge::default(),
@@ -87,7 +94,7 @@ impl World {
             modules: Modules::default(),
             globals,
             environment,
-            test_function: TestFunction::new(Rc::new([])),
+            test_function: TestFunction::value(Rc::new([])),
             depth: Cell::default(),
             random: Cell::new(RandomState::new().build_hasher().finish() | 1),
             calling: RefCell::default(),
@@ -96,6 +103,7 @@ impl World {
             tables: RefCell::default(),
             table: RefCell::default(),
             project: RefCell::default(),
+            journal: RefCell::default(),
         })
     }
 
@@ -129,8 +137,12 @@ impl World {
     }
 
     /// At least 0 and below 1.
-    #[expect(clippy::cast_precision_loss, reason = "53 bits fit exactly")]
     fn random(&self) -> f64 {
+        draw(Kind::Random, || self.next_random())
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "53 bits fit exactly")]
+    fn next_random(&self) -> f64 {
         let mut state = self.random.get();
         state ^= state << 13;
         state ^= state >> 7;
@@ -150,7 +162,13 @@ fn platform() -> &'static str {
 }
 
 /// Starts a worker. It ends after a [`ToWorker::Stop`], and says so in both ways.
-pub fn launch(id: WorkerId, directory: PathBuf, plugins: Arc<Plugins>, inbox: Inbox, console: Console) -> std::io::Result<(Outbox, oneshot::Receiver<()>)> {
+pub fn launch(
+    id: WorkerId,
+    directory: PathBuf,
+    plugins: Arc<Plugins>,
+    inbox: Inbox,
+    console: Console,
+) -> std::io::Result<(Outbox, oneshot::Receiver<()>)> {
     let (finished, is_finished) = oneshot::channel();
     let (outbox, mail) = mpsc::unbounded_channel();
     let own = outbox.clone();
@@ -179,7 +197,12 @@ pub fn launch(id: WorkerId, directory: PathBuf, plugins: Arc<Plugins>, inbox: In
 }
 
 /// Hands answers and events on while tests run, and everything else to the one who runs them.
-async fn work(world: Rc<World>, directory: PathBuf, mut mail: mpsc::UnboundedReceiver<ToWorker>, send: impl Fn(FromWorker) + 'static) {
+async fn work(
+    world: Rc<World>,
+    directory: PathBuf,
+    mut mail: mpsc::UnboundedReceiver<ToWorker>,
+    send: impl Fn(FromWorker) + 'static,
+) {
     let (jobs, queue) = mpsc::unbounded_channel();
     let mut running = tokio::task::spawn_local(run::work(Rc::clone(&world), directory, queue, send));
     loop {
@@ -189,7 +212,14 @@ async fn work(world: Rc<World>, directory: PathBuf, mut mail: mpsc::UnboundedRec
         };
         match message {
             Some(ToWorker::Reply { id, result, error }) => world.line.answer(id, error.map_or(Ok(result), Err)),
-            Some(ToWorker::Event { session, event, data, .. }) => world.line.tell(session, &event, data.as_ref()),
+            Some(ToWorker::Event { session, event, data, .. }) => {
+                world.line.tell(session, &event, data.as_ref());
+                if event == "url"
+                    && let Some(journal) = &*world.journal.borrow()
+                {
+                    journal.loaded();
+                }
+            }
             Some(message) => drop(jobs.send(message)),
             None => return,
         }

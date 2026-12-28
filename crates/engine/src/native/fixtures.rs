@@ -16,17 +16,40 @@ use super::{
 
 /// Options that change how tests run or what a page sees.
 pub const OPTIONS: &[&str] = &[
-    "actionTimeout", "baseURL", "browserName", "defaultBrowserType", "deviceScaleFactor", "extraHTTPHeaders", "isMobile", "isolate",
-    "navigationTimeout", "testIdAttribute", "userAgent", "viewport",
+    "actionTimeout",
+    "baseURL",
+    "browserName",
+    "defaultBrowserType",
+    "deviceScaleFactor",
+    "extraHTTPHeaders",
+    "isMobile",
+    "isolate",
+    "navigationTimeout",
+    "testIdAttribute",
+    "userAgent",
+    "viewport",
 ];
 
 /// Options that change nothing a test can see: our own timeline is always recorded, and there is one browser.
-pub const HARMLESS_OPTIONS: &[&str] = &["channel", "contextOptions", "hasTouch", "headless", "launchOptions", "screenshot", "trace", "video"];
+pub const HARMLESS_OPTIONS: &[&str] =
+    &["channel", "contextOptions", "hasTouch", "headless", "launchOptions", "screenshot", "trace", "video"];
 
 /// Options that change what a page sees, which are not built yet. Ignoring one would test something else.
 pub const UNSUPPORTED_OPTIONS: &[&str] = &[
-    "acceptDownloads", "bypassCSP", "clientCertificates", "colorScheme", "geolocation", "httpCredentials", "ignoreHTTPSErrors",
-    "javaScriptEnabled", "locale", "offline", "permissions", "proxy", "storageState", "timezoneId",
+    "acceptDownloads",
+    "bypassCSP",
+    "clientCertificates",
+    "colorScheme",
+    "geolocation",
+    "httpCredentials",
+    "ignoreHTTPSErrors",
+    "javaScriptEnabled",
+    "locale",
+    "offline",
+    "permissions",
+    "proxy",
+    "storageState",
+    "timezoneId",
 ];
 
 /// Fixtures of Playwright that are not built yet.
@@ -70,7 +93,10 @@ fn built_in() -> Table {
     let definition = |name: &str, source, is_option, needs: &[&str]| {
         let needs = needs.iter().map(|name| Name::from(*name)).collect();
         let name = Name::from(name);
-        (Arc::clone(&name), Rc::new(Definition { name, source, previous: None, scope: Scope::Test, is_auto: false, is_option, needs }))
+        (
+            Arc::clone(&name),
+            Rc::new(Definition { name, source, previous: None, scope: Scope::Test, is_auto: false, is_option, needs }),
+        )
     };
     let options = OPTIONS.iter().chain(HARMLESS_OPTIONS).map(|name| {
         let value = match *name {
@@ -137,7 +163,11 @@ impl Tables {
             let known = table.get(name);
             if only_options {
                 if known.is_none_or(|known| known.is_option) && !matches!(value, Value::Undefined) {
-                    let option = Definition { source: Source::Value(value.clone()), needs: Vec::new(), ..define(name, &Value::Undefined, known)? };
+                    let option = Definition {
+                        source: Source::Value(value.clone()),
+                        needs: Vec::new(),
+                        ..define(name, &Value::Undefined, known)?
+                    };
                     next.insert(Arc::clone(name), Rc::new(Definition { is_option: true, ..option }));
                 }
             } else {
@@ -174,7 +204,10 @@ pub enum Life {
 
 enum Ending {
     /// A fixture function that waits inside of `use()`.
-    Function { release: oneshot::Sender<()>, finished: JoinHandle<Flow<()>> },
+    Function {
+        release: oneshot::Sender<()>,
+        finished: JoinHandle<Flow<()>>,
+    },
     Context(Rc<Context>),
     None,
 }
@@ -216,7 +249,8 @@ impl Pool {
     }
 
     pub async fn set_up_automatic(self: &Rc<Self>, world: &Rc<World>, table: &Table, info: &Value) -> Flow<()> {
-        let names: Vec<_> = table.values().filter(|definition| definition.is_auto).map(|definition| Arc::clone(&definition.name)).collect();
+        let names: Vec<_> =
+            table.values().filter(|definition| definition.is_auto).map(|definition| Arc::clone(&definition.name)).collect();
         self.values(world, &names, table, info).await.map(drop)
     }
 
@@ -228,7 +262,13 @@ impl Pool {
         }
     }
 
-    fn get<'a>(self: &'a Rc<Self>, world: &'a Rc<World>, item: &'a Rc<Definition>, table: &'a Table, info: &'a Value) -> Local2<'a, Flow<Value>> {
+    fn get<'a>(
+        self: &'a Rc<Self>,
+        world: &'a Rc<World>,
+        item: &'a Rc<Definition>,
+        table: &'a Table,
+        info: &'a Value,
+    ) -> Local2<'a, Flow<Value>> {
         Box::pin(async move {
             if let (Scope::Worker, Some(parent)) = (item.scope, &self.parent) {
                 return parent.get(world, item, table, info).await;

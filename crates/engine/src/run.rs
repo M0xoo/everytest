@@ -19,8 +19,8 @@ use crate::{
     schedule::{Group, Schedule},
     web_server::{Running, WebServer},
     worker::{
-        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test, TestResult, ToWorker,
-        Worker, WorkerId,
+        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test, TestResult,
+        ToWorker, Worker, WorkerId,
     },
 };
 
@@ -103,12 +103,7 @@ enum Outcome {
 impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
-        let launcher = Launcher {
-            directory,
-            plugins: Arc::default(),
-            inbox,
-            console: Console::default(),
-        };
+        let launcher = Launcher { directory, plugins: Arc::default(), inbox, console: Console::default() };
         Ok(Self {
             crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None },
             kept: None,
@@ -185,7 +180,8 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     crew.send(kept.worker, ToWorker::CarryOn {});
-    let attempt = crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
+    let attempt =
+        crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), saved, .. }) => {
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
@@ -225,8 +221,8 @@ struct Opened {
 async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
-    let is_node = options.env.get("EVERYTEST_RUNTIME").is_some_and(|runtime| runtime == "node");
-    let mut first = crew.hire(if is_node { Runtime::Node } else { Runtime::Native })?;
+    let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
+    let mut first = crew.hire(if asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
     let mut config = crew.ready(first).await?;
     if let Err(reasons) = config {
@@ -266,6 +262,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
                 [first, more @ ..] => Some(format!("{first} (and {} more)", more.len())),
             })
             .collect();
+        if asked == Some("native") {
+            return Err(Error::Setup(format!("EveryTest cannot translate\n    {}", reasons.join("\n    "))));
+        }
         let title = format!("Node runs {} of the test files, as EveryTest cannot translate them yet:", files.len());
         explain(&title, &reasons, &directory, &console);
         for_node.extend(files.into_keys());
@@ -280,6 +279,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         };
         let filters = for_node.iter().flat_map(|file| narrowed(&options.filters, file)).collect();
         collected.add(crew.collect(node, filters, options).await?);
+    }
+    if crew.runtime(first) == Some(Runtime::Node) {
+        for_node.extend(collected.tests.iter().map(|test| test.file.clone()));
     }
     Ok(Opened { idle, config, servers, collected, for_node })
 }
@@ -325,7 +327,8 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     let servers: Vec<Option<Running>> = servers.join_all().await.into_iter().collect::<Result<_>>()?;
     let goal = options.keep_after.and_then(|_| only_goal(&tests, &config.projects)).cloned();
     let global = if config.global_setup || config.global_teardown { Some(crew.set_up(&mut idle).await?) } else { None };
-    let (passed, kept) = execute(crew, idle, &config, &tests, for_node, &options, goal.is_some(), started).await?;
+    let work = Work { idle, config: &config, tests: &tests, for_node, options: &options, has_goal: goal.is_some(), started };
+    let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
         return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, servers })));
     }
@@ -416,17 +419,23 @@ fn runtime_for(for_node: &HashSet<PathBuf>, file: &Path) -> Runtime {
     if for_node.contains(file) { Runtime::Node } else { Runtime::Native }
 }
 
-/// Runs the tests to the end and prints the report. `idle` are workers that already know the config.
-async fn execute(
-    crew: &mut Crew,
-    mut idle: Vec<WorkerId>,
-    config: &Config,
-    tests: &[Test],
-    mut for_node: HashSet<PathBuf>,
-    options: &Options,
+/// What a run has to do once its tests are known.
+struct Work<'r> {
+    /// Workers that already know the config.
+    idle: Vec<WorkerId>,
+    config: &'r Config,
+    tests: &'r [Test],
+    /// Files our own runtime cannot run.
+    for_node: HashSet<PathBuf>,
+    options: &'r Options,
+    /// Whether all of it is about one test.
     has_goal: bool,
     started: Instant,
-) -> Result<(bool, Option<WorkerId>)> {
+}
+
+/// Runs the tests to the end and prints the report.
+async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
+    let Work { mut idle, config, tests, mut for_node, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(&config.root, &config.projects, tests, &console, options.color);
     let mut schedule = Schedule::new(tests, &config.projects)?;
@@ -530,7 +539,12 @@ async fn execute(
             FromWorker::Broken(failure) => return Err(Error::Setup(describe(&failure, &config.root))),
             FromWorker::Untranslatable { reasons } => {
                 let Some(assignment) = busy.remove(&worker) else { return Err(Error::Setup(reasons.join("\n"))) };
-                explain("Node goes on with a test file, as EveryTest cannot translate it yet:", &reasons, &crew.launcher.directory, &console);
+                explain(
+                    "Node goes on with a test file, as EveryTest cannot translate it yet:",
+                    &reasons,
+                    &crew.launcher.directory,
+                    &console,
+                );
                 for_node.insert(assignment.group.file.clone());
                 schedule.finish([assignment.rest()]);
                 crew.send(worker, ToWorker::Stop {});
@@ -589,7 +603,8 @@ impl Assignment {
 
     /// The tests still to run when the worker turns out to be the wrong one.
     fn rest(&self) -> Group {
-        let done = if self.group.serial { 0 } else { self.group.tests.iter().take_while(|test| Some(**test) != self.running).count() };
+        let reached = self.group.tests.iter().position(|test| Some(*test) == self.running);
+        let done = reached.filter(|_| !self.group.serial).unwrap_or(0);
         Group { tests: self.group.tests[done..].to_vec(), ..self.group.clone() }
     }
 }
@@ -703,7 +718,12 @@ impl Crew {
         };
         if let Err(reasons) = self.global(worker, Stage::Setup).await? {
             let console = self.launcher.console.clone();
-            explain("Node runs the global setup, as EveryTest cannot translate it yet:", &reasons, &self.launcher.directory, &console);
+            explain(
+                "Node runs the global setup, as EveryTest cannot translate it yet:",
+                &reasons,
+                &self.launcher.directory,
+                &console,
+            );
             idle.push(worker);
             let in_node = idle.iter().position(|worker| self.runtime(*worker) == Some(Runtime::Node));
             worker = match in_node {
@@ -837,6 +857,14 @@ mod tests {
         let retries = HashMap::from([((0, Path::new("a"), 1), 1)]);
         let again = assignment(false, 1).again(vec![2], true, &retries);
         assert_eq!(again.iter().map(|g| (g.tests.clone(), g.attempt)).collect::<Vec<_>>(), [(vec![2], 0), (vec![1], 1)]);
+    }
+
+    #[test]
+    fn hands_over_what_is_left() {
+        let rest = |serial, running| Assignment { running, ..assignment(serial, 0) }.rest().tests;
+        assert_eq!(rest(false, None), [0, 1, 2]);
+        assert_eq!(rest(false, Some(1)), [1, 2]);
+        assert_eq!(rest(true, Some(1)), [0, 1, 2]);
     }
 
     #[test]

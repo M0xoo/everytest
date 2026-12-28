@@ -17,13 +17,61 @@ use super::{
 
 /// Every method below, for telling whether a file can run before it does.
 pub const METHODS: &[&str] = &[
-    "any", "anything", "arrayContaining", "closeTo", "configure", "objectContaining", "poll", "soft", "stringContaining",
-    "stringMatching", "toBe", "toBeAttached", "toBeChecked", "toBeCloseTo", "toBeDefined", "toBeDisabled", "toBeEditable",
-    "toBeEmpty", "toBeEnabled", "toBeFalsy", "toBeFocused", "toBeGreaterThan", "toBeGreaterThanOrEqual", "toBeHidden",
-    "toBeInViewport", "toBeLessThan", "toBeLessThanOrEqual", "toBeNaN", "toBeNull", "toBeTruthy", "toBeUndefined", "toBeVisible",
-    "toContain", "toContainEqual", "toContainText", "toEqual", "toHaveAccessibleName", "toHaveAttribute", "toHaveCSS",
-    "toHaveClass", "toHaveCount", "toHaveId", "toHaveLength", "toHaveProperty", "toHaveRole", "toHaveText", "toHaveTitle",
-    "toHaveURL", "toHaveValue", "toMatch", "toMatchAriaSnapshot", "toMatchObject", "toPass", "toStrictEqual", "toThrow",
+    "any",
+    "anything",
+    "arrayContaining",
+    "closeTo",
+    "configure",
+    "objectContaining",
+    "poll",
+    "soft",
+    "stringContaining",
+    "stringMatching",
+    "toBe",
+    "toBeAttached",
+    "toBeChecked",
+    "toBeCloseTo",
+    "toBeDefined",
+    "toBeDisabled",
+    "toBeEditable",
+    "toBeEmpty",
+    "toBeEnabled",
+    "toBeFalsy",
+    "toBeFocused",
+    "toBeGreaterThan",
+    "toBeGreaterThanOrEqual",
+    "toBeHidden",
+    "toBeInViewport",
+    "toBeLessThan",
+    "toBeLessThanOrEqual",
+    "toBeNaN",
+    "toBeNull",
+    "toBeTruthy",
+    "toBeUndefined",
+    "toBeVisible",
+    "toContain",
+    "toContainEqual",
+    "toContainText",
+    "toEqual",
+    "toHaveAccessibleName",
+    "toHaveAttribute",
+    "toHaveCSS",
+    "toHaveClass",
+    "toHaveCount",
+    "toHaveId",
+    "toHaveLength",
+    "toHaveProperty",
+    "toHaveRole",
+    "toHaveText",
+    "toHaveTitle",
+    "toHaveURL",
+    "toHaveValue",
+    "toMatch",
+    "toMatchAriaSnapshot",
+    "toMatchObject",
+    "toPass",
+    "toStrictEqual",
+    "toThrow",
     "toThrowError",
 ];
 
@@ -47,7 +95,10 @@ impl Fits {
             "anything" => !value.is_nothing(),
             "any" => match &wanted {
                 Value::Native(native) => match (native.name, value) {
-                    ("String", Value::Text(_)) | ("Number", Value::Number(_)) | ("Boolean", Value::Bool(_)) | ("Array", Value::List(_)) => true,
+                    ("String", Value::Text(_))
+                    | ("Number", Value::Number(_))
+                    | ("Boolean", Value::Bool(_))
+                    | ("Array", Value::List(_)) => true,
                     ("Object", value) => value.type_name() == "object",
                     ("Error", Value::Error(_)) => true,
                     (name, Value::Host(host)) => host.kind() == name,
@@ -65,7 +116,11 @@ impl Fits {
             "objectContaining" => match (value, &wanted) {
                 (Value::Object(object), Value::Object(wanted)) => {
                     let fields = object.fields.borrow();
-                    wanted.fields.borrow().iter().all(|(name, wanted)| fields.get(name).is_some_and(|field| equals(field, wanted, false)))
+                    wanted
+                        .fields
+                        .borrow()
+                        .iter()
+                        .all(|(name, wanted)| fields.get(name).is_some_and(|field| equals(field, wanted, false)))
                 }
                 _ => false,
             },
@@ -85,12 +140,17 @@ impl Host for Fits {
         Box::pin(std::future::ready(Err(Stop::missing(&method))))
     }
     fn describe(&self) -> String {
-        let arguments: Vec<_> = self.arguments.iter().map(|value| if let Value::Native(native) = value { native.name.to_owned() } else { value.show() }).collect();
+        let arguments: Vec<_> = self
+            .arguments
+            .iter()
+            .map(|value| if let Value::Native(native) = value { native.name.to_owned() } else { value.show() })
+            .collect();
         format!("{}{}({})", if self.not { "not." } else { "" }, self.name, arguments.join(", "))
     }
 }
 
-const FITS: [&str; 7] = ["any", "anything", "arrayContaining", "closeTo", "objectContaining", "stringContaining", "stringMatching"];
+const FITS: [&str; 7] =
+    ["any", "anything", "arrayContaining", "closeTo", "objectContaining", "stringContaining", "stringMatching"];
 
 fn fits(name: &str, not: bool, arguments: Vec<Value>) -> Option<Value> {
     let name = FITS.into_iter().find(|known| *known == name)?;
@@ -130,10 +190,14 @@ pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
             let (a, b) = (a.fields.borrow(), b.fields.borrow());
             let counts = |name: &Name, value: &Value| strict || !(matches!(value, Value::Undefined) || name.is_empty());
             let covers = |a: &Fields, b: &Fields| {
-                a.iter().filter(|(name, value)| counts(name, value)).all(|(name, value)| b.get(name).is_some_and(|other| equals(value, other, strict)))
+                a.iter()
+                    .filter(|(name, value)| counts(name, value))
+                    .all(|(name, value)| b.get(name).is_some_and(|other| equals(value, other, strict)))
             };
             // The expected side goes last, as it may hold values that stand for others.
-            let has_all = |a: &Fields, b: &Fields| a.iter().filter(|(name, value)| counts(name, value)).all(|(name, _)| b.contains_key(name));
+            let has_all = |a: &Fields, b: &Fields| {
+                a.iter().filter(|(name, value)| counts(name, value)).all(|(name, _)| b.contains_key(name))
+            };
             (same_class || !strict) && has_all(&b, &a) && covers(&a, &b)
         }
         (Value::Regex(a), Value::Regex(b)) => a.source == b.source && a.flags == b.flags,
@@ -153,7 +217,11 @@ fn contains(received: &Value, expected: &Value) -> bool {
     match (received, expected) {
         (Value::Object(object), Value::Object(expected)) => {
             let fields = object.fields.borrow();
-            expected.fields.borrow().iter().all(|(name, expected)| fields.get(name).is_some_and(|field| contains(field, expected)))
+            expected
+                .fields
+                .borrow()
+                .iter()
+                .all(|(name, expected)| fields.get(name).is_some_and(|field| contains(field, expected)))
         }
         (Value::List(a), Value::List(b)) => {
             let (a, b) = (a.borrow(), b.borrow());
@@ -224,7 +292,9 @@ fn passes(name: &str, received: &Value, arguments: &[Value]) -> Flow<Option<bool
             Value::Text(text) => text.contains(&expected.to_text()),
             other => builtins::iterate(other).map_err(|_| not_iterable())?.iter().any(|item| item.is_same(&expected)),
         },
-        "toContainEqual" => builtins::iterate(received).map_err(|_| not_iterable())?.iter().any(|item| equals(item, &expected, false)),
+        "toContainEqual" => {
+            builtins::iterate(received).map_err(|_| not_iterable())?.iter().any(|item| equals(item, &expected, false))
+        }
         "toEqual" => equals(received, &expected, false),
         "toStrictEqual" => equals(received, &expected, true),
         "toMatchObject" => contains(received, &expected),
@@ -311,7 +381,9 @@ impl Host for Expect {
 enum Mode {
     Value,
     /// Asks again until the answer passes.
-    Poll { intervals: Value },
+    Poll {
+        intervals: Value,
+    },
     Resolves,
     Rejects,
 }
@@ -343,7 +415,13 @@ impl Host for Expectation {
         Box::pin(async move {
             let outcome = match &self.mode {
                 Mode::Poll { intervals } => {
-                    record(&world, || format!("expect.poll().{method}()"), "call", self.poll(&world, &method, &arguments, intervals)).await
+                    record(
+                        &world,
+                        || format!("expect.poll().{method}()"),
+                        "call",
+                        self.poll(&world, &method, &arguments, intervals),
+                    )
+                    .await
                 }
                 _ => self.check(&world, &method, &arguments).await,
             };
@@ -383,11 +461,17 @@ impl Expectation {
         let is_rejection = matches!(self.mode, Mode::Rejects);
         let received = match (&self.mode, &self.received) {
             (Mode::Resolves | Mode::Rejects, received) => {
-                let received = if received.is_function() { call_and_wait(world, received, Vec::new()).await } else { wait(received.clone()).await };
+                let received = if received.is_function() {
+                    call_and_wait(world, received, Vec::new()).await
+                } else {
+                    wait(received.clone()).await
+                };
                 match (received, is_rejection) {
                     (Ok(value), false) => value,
                     (Err(Stop::Thrown(error)), true) => error,
-                    (Ok(value), true) => return Err(Stop::error(format!("expected a rejection, but it resolved to {}", value.show()))),
+                    (Ok(value), true) => {
+                        return Err(Stop::error(format!("expected a rejection, but it resolved to {}", value.show())));
+                    }
                     (Err(stop), _) => return Err(stop),
                 }
             }
@@ -414,7 +498,13 @@ impl Expectation {
         if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {
             let timeout = asked.options.get("timeout").and_then(Value::as_number);
             let timeout = timeout.or(self.settings.timeout).or_else(|| world.expect_timeout());
-            let title = || format!("expect({}){}.{method}()", if is_page { "page".to_owned() } else { received.to_text() }, if self.not { ".not" } else { "" });
+            let title = || {
+                format!(
+                    "expect({}){}.{method}()",
+                    if is_page { "page".to_owned() } else { received.to_text() },
+                    if self.not { ".not" } else { "" }
+                )
+            };
             let work = async {
                 let Err(mismatch) = check(world, &received, asked, timeout).await? else { return Ok(()) };
                 let mut lines = vec![format!("{} failed", mismatch.title), String::new()];
@@ -446,7 +536,10 @@ impl Expectation {
             return Ok(());
         }
         let not = if self.not { ".not" } else { "" };
-        let mut lines = vec![format!("expect(received){not}.{method}({})", if arguments.is_empty() { "" } else { "expected" }), String::new()];
+        let mut lines = vec![
+            format!("expect(received){not}.{method}({})", if arguments.is_empty() { "" } else { "expected" }),
+            String::new(),
+        ];
         if !arguments.is_empty() {
             let expected = arguments.iter().map(Value::show).collect::<Vec<_>>().join(", ");
             lines.push(format!("Expected: {}{expected}", if self.not { "not " } else { "" }));
@@ -517,8 +610,15 @@ fn page_check(name: &Name, not: bool, arguments: &[Value], is_locator: bool, is_
             check.options = options(if is_value { 2 } else { 1 });
             return Some(check);
         }
-        "toContainText" | "toHaveAccessibleName" | "toHaveClass" | "toHaveCount" | "toHaveId" | "toHaveRole" | "toHaveText"
-        | "toHaveValue" | "toMatchAriaSnapshot" => {}
+        "toContainText"
+        | "toHaveAccessibleName"
+        | "toHaveClass"
+        | "toHaveCount"
+        | "toHaveId"
+        | "toHaveRole"
+        | "toHaveText"
+        | "toHaveValue"
+        | "toMatchAriaSnapshot" => {}
         _ => return None,
     }
     check.expected = Some(argument(arguments, 0));

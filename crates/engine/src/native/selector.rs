@@ -133,7 +133,9 @@ fn parse_css(whole: &str) -> Flow<Vec<Part>> {
 pub fn parse(selector: &str) -> Flow<Vec<Part>> {
     let mut parts = Vec::new();
     for piece in selector.split(">>").map(str::trim) {
-        let is_name = |name: &str| !name.is_empty() && name.chars().all(|character| character.is_alphanumeric() || "-_".contains(character));
+        let is_name = |name: &str| {
+            !name.is_empty() && name.chars().all(|character| character.is_alphanumeric() || "-_".contains(character))
+        };
         if piece.starts_with("//") || piece.starts_with("..") || piece.starts_with("(//") {
             parts.push(json!({ "kind": "xpath", "value": piece }));
         } else if let Some((name, value)) = piece.split_once('=').filter(|(name, _)| is_name(name)) {
@@ -153,8 +155,11 @@ fn shown(value: &Value) -> String {
 }
 
 pub fn show_options(options: &Fields) -> String {
-    let shown: Vec<_> =
-        options.iter().filter(|(_, value)| !matches!(value, Value::Undefined)).map(|(name, value)| format!("{name}: {}", shown(value))).collect();
+    let shown: Vec<_> = options
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Undefined))
+        .map(|(name, value)| format!("{name}: {}", shown(value)))
+        .collect();
     if shown.is_empty() { String::new() } else { format!("{{ {} }}", shown.join(", ")) }
 }
 
@@ -226,9 +231,15 @@ mod tests {
     #[test]
     fn reads_selectors() {
         assert_eq!(parts("li.done"), r#"[{"kind":"css","value":"li.done"}]"#);
-        assert_eq!(parts("li:has-text(\"it's\") a"), r#"[{"kind":"css","value":"li"},{"hasText":"it's","kind":"filter"},{"kind":"css","value":"a"}]"#);
+        assert_eq!(
+            parts("li:has-text(\"it's\") a"),
+            r#"[{"kind":"css","value":"li"},{"hasText":"it's","kind":"filter"},{"kind":"css","value":"a"}]"#
+        );
         assert_eq!(parts("ul >> text='Milk'"), r#"[{"kind":"css","value":"ul"},{"exact":true,"kind":"text","value":"Milk"}]"#);
-        assert_eq!(parts("a[href='x=y']:visible"), r#"[{"kind":"css","value":"a[href='x=y']"},{"kind":"filter","visible":true}]"#);
+        assert_eq!(
+            parts("a[href='x=y']:visible"),
+            r#"[{"kind":"css","value":"a[href='x=y']"},{"kind":"filter","visible":true}]"#
+        );
         assert!(parse("a:has-text('b') > c").is_err());
     }
 

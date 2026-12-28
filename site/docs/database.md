@@ -48,10 +48,12 @@ import { test, expect } from 'everytest';
 test.use({ databaseOptions: { file: 'shop.db', fresh: true, setup: ['schema.sql'] } });
 
 test('keeps a new customer', async ({ terminal, database }) => {
-  await terminal.run(`sqlite3 shop.db "INSERT INTO customers (name) VALUES ('Cleo')"`);
+  await terminal.run(`sqlite3 -cmd '.timeout 2000' shop.db "INSERT INTO customers (name) VALUES ('Cleo')"`);
   await expect(database.table('customers')).toContainRow({ name: 'Cleo' });
 });
 ```
+
+If your app says `database is locked`, it wrote while a check was reading and did not wait. Give its connection a busy timeout, as `.timeout` does here.
 
 > `fresh: true` deletes all that is in the file before every test. Use it only with a database made for tests. Keep the tests that share a database in one spec file, so that they do not run at the same time.
 

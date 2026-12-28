@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use everytest_plugin_sdk::{Json, PluginError, Result, to_json};
 use everytest_web::{
-    keys::{self, Key},
+    keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
     params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
 };
 use serde::Serialize;
@@ -423,21 +423,4 @@ impl Page {
         }
         sent
     }
-}
-
-fn unknown_key(name: &str) -> PluginError {
-    PluginError::invalid(format!("unknown key `{name}`"))
-}
-
-/// The modifiers an action asks for. One that names none leaves the held ones alone.
-fn wanted_modifiers(names: &[String]) -> Result<Option<u8>> {
-    let bits = modifier_bits(names)?;
-    Ok((!names.is_empty()).then_some(bits))
-}
-
-fn modifier_bits(names: &[impl AsRef<str>]) -> Result<u8> {
-    names.iter().try_fold(0, |bits, name| {
-        let name = name.as_ref();
-        keys::modifier_bit(name).map(|bit| bits | bit).ok_or_else(|| PluginError::invalid(format!("unknown modifier `{name}`")))
-    })
 }

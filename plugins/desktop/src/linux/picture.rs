@@ -34,7 +34,7 @@ pub fn encode(colors: &[u8], area: &Area) -> Result<Vec<u8>> {
 fn part_of(colors: &[u8], width: usize, across: std::ops::Range<usize>, down: std::ops::Range<usize>) -> Vec<u8> {
     let lines = colors.chunks_exact(width * COLOR).take(down.end).skip(down.start);
     lines
-        .flat_map(|line| line[across.start * COLOR..across.end * COLOR].chunks_exact(COLOR))
+        .flat_map(|line| line[across.start * COLOR..across.end * COLOR].as_chunks::<COLOR>().0)
         .flat_map(|color| [color[2], color[1], color[0]])
         .collect()
 }

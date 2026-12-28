@@ -204,7 +204,9 @@ async fn start_bus(directory: &Path, surroundings: &[(&'static str, String)]) ->
     command.args(["--session", "--nofork", "--nopidfile", "--print-address=1", &address]).stdout(Stdio::piped());
     // What the bus starts belongs to the app as well, and must not change settings of whoever sits there.
     command.envs(surroundings.iter().filter(|(_, value)| !value.is_empty()).map(|(name, value)| (name, value)));
-    surroundings.iter().filter(|(_, value)| value.is_empty()).for_each(|(name, _)| drop(command.env_remove(name)));
+    for (name, _) in surroundings.iter().filter(|(_, value)| value.is_empty()) {
+        command.env_remove(name);
+    }
     command.env("GSETTINGS_BACKEND", "memory").env_remove("AT_SPI_BUS_ADDRESS");
     let mut daemon = serve(&mut command, "dbus-daemon (dbus on Debian and Ubuntu)")?;
     let address = first_line(&mut daemon, "dbus-daemon").await?;

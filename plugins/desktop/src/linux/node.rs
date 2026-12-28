@@ -87,15 +87,12 @@ pub mod state {
     pub const CHECKED: u32 = 4;
     pub const EDITABLE: u32 = 7;
     pub const ENABLED: u32 = 8;
-    pub const EXPANDABLE: u32 = 9;
     pub const FOCUSED: u32 = 12;
     pub const MODAL: u32 = 16;
     pub const PRESSED: u32 = 20;
     pub const SELECTED: u32 = 23;
     pub const SENSITIVE: u32 = 24;
     pub const SHOWING: u32 = 25;
-    pub const VISIBLE: u32 = 30;
-    pub const CHECKABLE: u32 = 41;
     pub const READ_ONLY: u32 = 43;
 }
 

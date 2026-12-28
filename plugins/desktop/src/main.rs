@@ -12,6 +12,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod process;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg_attr(target_os = "linux", expect(dead_code, reason = "a display knows what is in front"))]
 mod seen;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod session;

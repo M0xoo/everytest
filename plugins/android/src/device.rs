@@ -9,7 +9,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Screen};
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{PluginError, Result, Shot};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tokio::{
@@ -17,10 +17,15 @@ use tokio::{
     net::TcpStream,
     process::Child,
     sync::Mutex,
-    time::{Instant, sleep},
+    task::JoinHandle,
+    time::{Instant, sleep, timeout},
 };
 
-use crate::{adb::Adb, keys};
+use crate::{
+    adb::{self, Adb},
+    keys,
+    settings::Hold,
+};
 
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/device.dex");
@@ -30,13 +35,21 @@ pub struct Device {
     helper: Mutex<Option<Helper>>,
     /// The packages of the apps it has, by their file and what was in it.
     installed: Mutex<HashMap<PathBuf, (String, String)>>,
-    /// How it was set up before the tests.
-    before: Mutex<Option<String>>,
+    /// What keeps it set up for tests.
+    hold: Mutex<Option<Hold>>,
+    /// What films the screen right now.
+    film: Mutex<Option<JoinHandle<Result<adb::Output>>>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
     /// Only there if it was started for the tests.
     pub emulator: Option<Emulator>,
 }
+
+/// Where a video is on the device until it is over.
+const FILM: &str = "/data/local/tmp/everytest-film.mp4";
+/// The longest side of a video, unless someone asks for another. Emulators encode it on the processor.
+const FILM_SIDE: f64 = 1280.0;
+const FILM_ENDS_WITHIN: Duration = Duration::from_secs(20);
 
 /// Goes to the keyboard while there is one, and not to the app.
 const BACK: i32 = 4;
@@ -47,14 +60,6 @@ const KEYBOARD_COMES_WITHIN: Duration = Duration::from_secs(1);
 /// Its app may have to be started for it.
 const KEYBOARD_OPENS_WITHIN: Duration = Duration::from_secs(10);
 const KEYBOARD_GOES_WITHIN: Duration = Duration::from_secs(2);
-
-/// Nobody has to see how windows come and go, or answer that something is slow.
-const SETTINGS: &[(&str, &str)] = &[
-    ("global window_animation_scale", "0"),
-    ("global transition_animation_scale", "0"),
-    ("global animator_duration_scale", "0"),
-    ("global hide_error_dialogs", "1"),
-];
 
 /// One that was started here.
 pub struct Emulator {
@@ -110,7 +115,8 @@ impl Device {
             adb: Adb { serial },
             helper: Mutex::default(),
             installed: Mutex::default(),
-            before: Mutex::default(),
+            hold: Mutex::default(),
+            film: Mutex::default(),
             touched: std::sync::Mutex::default(),
             emulator,
         }
@@ -135,17 +141,9 @@ impl Device {
 
     /// Sets it up for tests, until [`restore`](Self::restore).
     pub async fn prepare(&self) -> Result<()> {
-        let mut before = self.before.lock().await;
-        if before.is_none() {
-            let ask: Vec<_> = SETTINGS.iter().map(|(name, _)| format!("settings get {name}")).collect();
-            let known = self.adb.shell(&ask.join("; ")).await?;
-            let restore = SETTINGS.iter().zip(known.lines()).map(|((name, _), value)| match value {
-                "null" => format!("settings delete {name}"),
-                value => format!("settings put {name} {value}"),
-            });
-            *before = Some(restore.collect::<Vec<_>>().join("; "));
-            let set: Vec<_> = SETTINGS.iter().map(|(name, value)| format!("settings put {name} {value}")).collect();
-            self.adb.shell(&set.join("; ")).await?;
+        let mut hold = self.hold.lock().await;
+        if hold.as_ref().is_none_or(Hold::is_gone) {
+            *hold = Some(Hold::take(&self.adb).await?);
         }
         Ok(())
     }
@@ -196,8 +194,8 @@ impl Device {
     }
 
     pub async fn restore(&self) {
-        if let Some(restore) = self.before.lock().await.take() {
-            let _ = self.adb.run(&restore).await;
+        if let Some(hold) = self.hold.lock().await.take() {
+            hold.end().await;
         }
     }
 
@@ -341,10 +339,10 @@ impl Driver for Device {
         self.ask(json!({ "do": "wait", "since": changes, "limit": limit.as_millis() })).await.map(drop)
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
         self.touched();
         let path: Vec<_> = finger.path.iter().map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
-        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(drop)
+        Ok(self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await? != false)
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
@@ -420,6 +418,56 @@ impl Driver for Device {
         let picture = self.ask(json!({ "do": "picture" })).await?;
         STANDARD.decode(picture.as_str().unwrap_or_default()).map_err(PluginError::internal)
     }
+
+    async fn film(&self, shot: Shot) -> Result<()> {
+        self.end_film(None).await?;
+        // One whose test was killed may still be there.
+        self.adb.run(&format!("rm -f {FILM} {FILM}.pid")).await?;
+        let size = self.adb.shell("wm size").await?;
+        let (width, height) = film_size(&size, shot).ok_or_else(|| PluginError::internal(format!("no size in {size:?}")))?;
+        // Older ones stop after three minutes, whatever they are told.
+        let command = format!(
+            "echo $$ > {FILM}.pid; screenrecord --help 2>&1 | grep -q 'Set to 0' && limit='--time-limit 0'; \
+             exec screenrecord $limit --size {width}x{height} {FILM}"
+        );
+        let adb = self.adb.clone();
+        let filming = tokio::spawn(async move { adb.run(&command).await });
+        // It can be stopped once there is a file.
+        let begun = format!("for i in $(seq 200); do [ -e {FILM} ] && exit 0; sleep 0.05; done; exit 1");
+        if self.adb.run(&begun).await?.code != 0 || filming.is_finished() {
+            let said = if filming.is_finished() {
+                filming.await.map_err(PluginError::internal)?.map(|said| said.stderr)
+            } else {
+                Ok(String::new())
+            };
+            return Err(PluginError::internal(format!("the device cannot film its screen: {}", said?.trim())));
+        }
+        *self.film.lock().await = Some(filming);
+        Ok(())
+    }
+
+    async fn end_film(&self, to: Option<&Path>) -> Result<()> {
+        let Some(filming) = self.film.lock().await.take() else { return Ok(()) };
+        self.adb.run(&format!("kill -INT $(cat {FILM}.pid)")).await?;
+        let ended = timeout(FILM_ENDS_WITHIN, filming).await;
+        ended.map_err(|_| PluginError::timeout("the device did not stop filming"))?.map_err(PluginError::internal)??;
+        if let Some(to) = to {
+            let video = self.adb.pull(FILM).await?;
+            tokio::fs::write(to, video).await.map_err(PluginError::internal)?;
+        }
+        self.adb.run(&format!("rm -f {FILM} {FILM}.pid")).await.map(drop)
+    }
+}
+
+/// The size of a video of a screen that `wm size` tells about.
+fn film_size(told: &str, shot: Shot) -> Option<(u64, u64)> {
+    // The last line is the one that counts, if someone changed it.
+    let (width, height) = told.lines().last()?.rsplit_once(' ')?.1.split_once('x')?;
+    let (width, height): (f64, f64) = (width.trim().parse().ok()?, height.trim().parse().ok()?);
+    let scale = (FILM_SIDE / width.max(height)).min(1.0);
+    // Encoders work in blocks of 16.
+    let whole = |side: f64| (side.round() as u64 & !15).max(16);
+    Some((whole(shot.width.unwrap_or(width * scale)), whole(shot.height.unwrap_or(height * scale))))
 }
 
 #[cfg(test)]
@@ -427,6 +475,15 @@ mod tests {
     use everytest_app_sdk::Point;
 
     use super::*;
+
+    #[test]
+    fn films_in_a_size_that_encoders_take() {
+        let said = "Physical size: 1080x2424\n";
+        assert_eq!(film_size(said, Shot::default()), Some((560, 1280)));
+        assert_eq!(film_size("Physical size: 1080x2424\nOverride size: 540x1200\n", Shot::default()), Some((528, 1200)));
+        assert_eq!(film_size(said, Shot { width: Some(320.0), height: Some(640.0) }), Some((320, 640)));
+        assert_eq!(film_size("", Shot::default()), None);
+    }
 
     #[test]
     fn knows_what_the_keys_cover() {

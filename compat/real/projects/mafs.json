@@ -1,0 +1,19 @@
+{
+  "repo": "stevenpetryk/mafs",
+  "commit": "e74a3ef465f4ddc98704814d2ae18b73a6cd9dae",
+  "node": "22",
+  "install": [
+    "corepack pnpm install --frozen-lockfile",
+    "pnpm exec tsx scripts/testgen.ts"
+  ],
+  "projects": [
+    "chromium",
+    "Mobile Chrome"
+  ],
+  "useCases": [
+    "component-tests",
+    "visual-comparison",
+    "canvas",
+    "mobile-emulation"
+  ]
+}

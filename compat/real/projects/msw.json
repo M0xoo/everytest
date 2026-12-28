@@ -1,0 +1,19 @@
+{
+  "repo": "mswjs/msw",
+  "commit": "e78b1ea0ae9bd9470b8ab859b5d50158fececb7b",
+  "node": "24",
+  "install": [
+    "corepack pnpm install --frozen-lockfile",
+    "pnpm build"
+  ],
+  "config": "test/playwright.config.ts",
+  "browsers": "chromium",
+  "useCases": [
+    "service-workers",
+    "web-sockets",
+    "fixtures",
+    "console",
+    "servers-in-tests",
+    "network-mocking"
+  ]
+}

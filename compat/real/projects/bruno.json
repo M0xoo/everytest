@@ -1,0 +1,38 @@
+{
+  "repo": "usebruno/bruno",
+  "commit": "15b65dd8cffaea36faf1e3cb68ff1cbae510b2cd",
+  "node": "24",
+  "install": [
+    "npm ci --legacy-peer-deps --no-audit --no-fund",
+    "for part in graphql-docs bruno-query bruno-common; do npm run build:$part; done",
+    "npm run sandbox:bundle-libraries --workspace=packages/bruno-js",
+    "for part in bruno-converters bruno-requests schema-types bruno-filestore bruno-io bruno-sqlite; do npm run build:$part; done",
+    "npm run generate:script-api-manifest",
+    "npm ci --prefix packages/bruno-tests/collection",
+    "sudo apt-get install -y -q xvfb dbus-x11 > /dev/null",
+    "sudo chown root node_modules/electron/dist/chrome-sandbox 2>/dev/null; sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0"
+  ],
+  "wrap": [
+    "xvfb-run",
+    "-a",
+    "dbus-run-session",
+    "--"
+  ],
+  "projects": [
+    "default"
+  ],
+  "tests": [
+    "e2e/tests/collection",
+    "e2e/tests/environments",
+    "e2e/tests/tabs"
+  ],
+  "rounds": 2,
+  "jobMinutes": 45,
+  "useCases": [
+    "electron",
+    "fixtures",
+    "steps",
+    "page-objects",
+    "context-menus"
+  ]
+}

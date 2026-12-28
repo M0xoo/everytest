@@ -126,7 +126,7 @@ fn result(run: &Run, retry: usize) -> Value {
     told
 }
 
-fn error(failure: &Failure) -> Value {
+pub fn error(failure: &Failure) -> Value {
     let mut told = json!({ "message": failure.message });
     if let Some(location) = &failure.location {
         told["location"] = json!(location);

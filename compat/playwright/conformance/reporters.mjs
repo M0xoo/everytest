@@ -1,6 +1,8 @@
 // Compares the reports for other programs that Playwright and EveryTest write about the same tests.
 // usage: node reporters.mjs <everytest binary>   (with @playwright/test installed here)
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const directory = join(import.meta.dirname, 'reports');
@@ -56,14 +58,39 @@ const FORMATS = {
   },
 };
 
+/** What `playwright merge-reports` makes of the blob reports of two halves of the tests. */
+function merged(command) {
+  const folder = mkdtempSync(join(tmpdir(), 'blobs-'));
+  for (const shard of ['1/2', '2/2']) {
+    run([...command, `--shard=${shard}`], 'blob', { PLAYWRIGHT_BLOB_OUTPUT_FILE: join(folder, `${shard[0]}.zip`) });
+  }
+  const text = run([PLAYWRIGHT[0], 'merge-reports', folder], 'json');
+  rmSync(folder, { recursive: true });
+  return text;
+}
+
+/** Whether there is a page to look at. */
+function page(command) {
+  const folder = mkdtempSync(join(tmpdir(), 'html-'));
+  run(command, 'html', { PLAYWRIGHT_HTML_OUTPUT_DIR: folder, PLAYWRIGHT_HTML_OPEN: 'never' });
+  const is_there = existsSync(join(folder, 'index.html'));
+  rmSync(folder, { recursive: true });
+  return JSON.stringify({ is_there });
+}
+
+const told = (text) => text.replace(/\x1b\[\d+m/g, '').split('\n').filter((line) => line.startsWith('told'));
+
 let differences = 0;
-for (const [reporter, read, environment] of [
+for (const [reporter, read, environment, make = (command) => run(command, reporter, environment)] of [
   ['json', FORMATS.json],
   ['junit', FORMATS.junit],
   ['junit', FORMATS.junit, { PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1', PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME: '1', PLAYWRIGHT_JUNIT_ADD_FILE_ATTRIBUTE: '1', PLAYWRIGHT_JUNIT_SUITE_NAME: 'a & b' }],
   ['github', FORMATS.github],
+  ['./told.ts', told],
+  ['blob', (text) => FORMATS.json(text).suites, undefined, merged],
+  ['html', JSON.parse, undefined, page],
 ]) {
-  const [theirs, ours] = [PLAYWRIGHT, EVERYTEST].map((command) => JSON.stringify(read(run(command, reporter, environment)), undefined, 1).split('\n'));
+  const [theirs, ours] = [PLAYWRIGHT, EVERYTEST].map((command) => JSON.stringify(read(make(command)), undefined, 1).split('\n'));
   let shown = 0;
   for (let at = 0; at < Math.max(theirs.length, ours.length) && shown < 12; at++) {
     if (theirs[at] === ours[at]) continue;

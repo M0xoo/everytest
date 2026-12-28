@@ -2,6 +2,7 @@
 
 pub mod for_node;
 mod native;
+mod node;
 mod output;
 mod plugins;
 mod report;

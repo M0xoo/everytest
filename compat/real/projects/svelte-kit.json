@@ -1,0 +1,23 @@
+{
+  "repo": "sveltejs/kit",
+  "commit": "11552240a30470d68f036c6dcdc57d8ae64b0b37",
+  "folder": "packages/kit/test/apps/basics",
+  "node": "24",
+  "install": [
+    "cd ../../../../.. && corepack pnpm install --frozen-lockfile",
+    "cd ../../../../.. && pnpm run sync-all",
+    "node test/playwright/setup.js"
+  ],
+  "tests": [
+    "test/playwright"
+  ],
+  "useCases": [
+    "javascript-tests",
+    "without-javascript",
+    "fixtures",
+    "parameterised",
+    "shards",
+    "monorepo",
+    "network-mocking"
+  ]
+}

@@ -38,6 +38,10 @@ pub struct Config {
     pub max_failures: usize,
     pub web_servers: Vec<WebServer>,
     pub projects: Vec<Rc<Project>>,
+    pub global_setup: Vec<PathBuf>,
+    pub global_teardown: Vec<PathBuf>,
+    /// As it was written.
+    pub value: Value,
 }
 
 pub struct Project {
@@ -113,11 +117,6 @@ fn merged(below: &Value, above: &Value) -> Fields {
 }
 
 pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config> {
-    for name in ["globalSetup", "globalTeardown"] {
-        if !config.field(name).is_nothing() {
-            return Err(Stop::gap(format_args!("`{name}` in the config")));
-        }
-    }
     let projects = match config.field("projects") {
         Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
         _ => vec![Value::object(Fields::new())],
@@ -176,6 +175,11 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config
         });
         serde_json::from_value(described).map_err(|error| Stop::error(format!("the `webServer` of the config: {error}")))
     });
+    let paths = |value: &Value| match value {
+        Value::List(list) => list.borrow().iter().map(|path| root.join(path.to_text())).collect(),
+        Value::Text(path) => vec![root.join(&**path)],
+        _ => Vec::new(),
+    };
     Ok(Config {
         root: root.to_owned(),
         workers: Some(config.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text()),
@@ -183,6 +187,9 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config
         max_failures: super::builtins::index(&config.field("maxFailures")).unwrap_or(0),
         web_servers: web_servers.collect::<Flow<_>>()?,
         projects: projects.collect::<Flow<_>>()?,
+        global_setup: paths(&config.field("globalSetup")),
+        global_teardown: paths(&config.field("globalTeardown")),
+        value: config.clone(),
     })
 }
 
@@ -202,9 +209,10 @@ impl Config {
             workers: self.workers.clone(),
             forbid_only: self.forbid_only,
             max_failures: self.max_failures,
-            global_setup: false,
-            global_teardown: false,
+            global_setup: !self.global_setup.is_empty(),
+            global_teardown: !self.global_teardown.is_empty(),
             projects: projects.collect(),
+            settled: None,
             web_servers: self.web_servers.clone(),
         }
     }
@@ -251,7 +259,7 @@ impl Host for Devices {
     }
 
     fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
-        Box::pin(std::future::ready(Err(Stop::type_error(format!("{method} is not a function")))))
+        Box::pin(std::future::ready(Err(Stop::missing(&method))))
     }
 }
 

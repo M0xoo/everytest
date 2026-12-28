@@ -434,7 +434,7 @@ async fn sort(world: &Rc<World>, items: Vec<Value>, compare: &Value) -> Flow<Vec
 async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, arguments: Vec<Value>) -> Flow<Value> {
     let (world, promise, name) = (Rc::clone(world), Rc::clone(promise), Name::from(name));
     if !matches!(&*name, "then" | "catch" | "finally") {
-        return Err(Stop::type_error(format!("{name} is not a function")));
+        return Err(Stop::missing(&name));
     }
     let work = async move {
         let outcome = promise.wait().await;
@@ -637,7 +637,7 @@ fn namespace(name: &'static str, call: Option<Value>, members: Vec<(&'static str
     let body = move |world: Rc<World>, arguments: Vec<Value>| -> Local<Flow<Value>> {
         match &call {
             Some(call) => super::interpret::call(&world, call, None, arguments),
-            None => Box::pin(std::future::ready(Err(Stop::type_error(format!("{name} is not a function"))))),
+            None => Box::pin(std::future::ready(Err(Stop::missing(&name)))),
         }
     };
     Value::Native(Rc::new(Native { name, body: Box::new(body), members }))

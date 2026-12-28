@@ -81,7 +81,7 @@ impl Host for Fits {
         self.name
     }
     fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
-        Box::pin(std::future::ready(Err(Stop::type_error(format!("{method} is not a function")))))
+        Box::pin(std::future::ready(Err(Stop::missing(&method))))
     }
     fn describe(&self) -> String {
         let arguments: Vec<_> = self.arguments.iter().map(|value| if let Value::Native(native) = value { native.name.to_owned() } else { value.show() }).collect();

@@ -26,12 +26,16 @@ pub struct Gap {
     pub obstacle: Obstacle,
 }
 
+#[derive(Default)]
 struct File {
     module: Module,
+    /// All there is, when it holds no code.
+    json: Option<serde_json::Value>,
     /// Where each import leads.
     imports: HashMap<Name, Found>,
     declared: HashSet<Name>,
     methods: Vec<(Name, Position)>,
+    obstacles: Vec<Obstacle>,
 }
 
 #[derive(Clone)]
@@ -58,7 +62,15 @@ const PLAYWRIGHT_EXPORTS: [&str; 5] = ["defineConfig", "devices", "expect", "mer
 
 /// The file an import means, trying the endings that may be left out.
 fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
-    let path = from.parent()?.join(name);
+    complete(from.parent()?.join(name))
+}
+
+/// The file at `path`, whose ending may be left out.
+pub fn find(path: &Path) -> PathBuf {
+    complete(path.to_owned()).unwrap_or_else(|| path.to_owned())
+}
+
+fn complete(path: PathBuf) -> Option<PathBuf> {
     let ending = |ending: &str| PathBuf::from(format!("{}{ending}", path.display()));
     // TypeScript files may be imported by the name of the JavaScript they would become.
     let source = path.extension().filter(|extension| *extension == "js").map(|_| path.with_extension("ts"));
@@ -70,30 +82,34 @@ fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
 }
 
 impl Modules {
-    /// Reads `path` and everything it imports, and collects what keeps them from running.
-    pub fn read(&self, path: &Path, gaps: &mut Vec<Gap>) -> Flow<()> {
-        let mut added = Vec::new();
+    /// Reads `path` and everything it imports, and answers what keeps it from running.
+    pub fn read(&self, path: &Path) -> Flow<Vec<Gap>> {
+        let mut read: Vec<(PathBuf, Rc<File>)> = Vec::new();
         let mut pending = vec![path.to_owned()];
         while let Some(path) = pending.pop() {
-            if self.files.borrow().contains_key(&path) {
+            if read.iter().any(|(known, _)| *known == path) {
                 continue;
             }
-            let file = Rc::new(read(&path, gaps)?);
+            let known = self.files.borrow().get(&path).cloned();
+            let file = match known {
+                Some(file) => file,
+                None => Rc::new(self::read(&path)?),
+            };
             pending.extend(file.imports.values().filter_map(|found| if let Found::File(path) = found { Some(path.clone()) } else { None }));
             self.files.borrow_mut().insert(path.clone(), Rc::clone(&file));
-            added.push((path, file));
+            read.push((path, file));
         }
         // What one file calls may be declared in any other.
-        let files = self.files.borrow();
         let is_known = |name: &Name| {
             let known = [builtins::METHODS, browser::METHODS, expect::METHODS, declare::METHODS, &["env", "defineConfig", "mergeTests"]];
-            known.iter().any(|methods| methods.contains(&&**name)) || files.values().any(|file| file.declared.contains(name))
+            known.iter().any(|methods| methods.contains(&&**name)) || read.iter().any(|(_, file)| file.declared.contains(name))
         };
-        for (path, file) in added {
+        let gaps = read.iter().flat_map(|(path, file)| {
             let unknown = file.methods.iter().filter(|(name, _)| !is_known(name));
-            gaps.extend(unknown.map(|(name, at)| Gap { file: path.clone(), obstacle: Obstacle { at: *at, what: format!("{name}()") } }));
-        }
-        Ok(())
+            let unknown = unknown.map(|(name, at)| Obstacle { at: *at, what: format!("{name}()") });
+            file.obstacles.iter().cloned().chain(unknown).map(|obstacle| Gap { file: path.clone(), obstacle })
+        });
+        Ok(gaps.collect())
     }
 
     /// Runs the top level of a file that was read, unless it ran already, and answers what it exports.
@@ -143,6 +159,14 @@ impl Modules {
     async fn evaluate(&self, world: &Rc<World>, path: &Path, exports: &Rc<RefCell<Fields>>) -> Flow<()> {
         let file = self.files.borrow().get(path).cloned();
         let Some(file) = file else { return Err(Stop::error(format!("{} was never read", path.display()))) };
+        if let Some(json) = &file.json {
+            let value = Value::from_json(json);
+            if let Value::Object(object) = &value {
+                exports.borrow_mut().extend(object.fields.borrow().clone());
+            }
+            exports.borrow_mut().insert("default".into(), value);
+            return Ok(());
+        }
         let scope = Scope::of_file(path.into(), Some(Rc::clone(&world.globals)));
         for import in &file.module.imports {
             let value = self.imported(world, &file, &import.from, &import.what).await?;
@@ -174,20 +198,17 @@ impl Modules {
     }
 }
 
-fn read(path: &Path, gaps: &mut Vec<Gap>) -> Flow<File> {
+fn read(path: &Path) -> Flow<File> {
     let source = fs::read_to_string(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
-    let mut gap = |at, what: String| gaps.push(Gap { file: path.to_owned(), obstacle: Obstacle { at, what } });
     if path.extension().is_some_and(|extension| extension == "json") {
-        gap(Position { line: 1, column: 1 }, "importing JSON".to_owned());
-        return Ok(File { module: Module::default(), imports: HashMap::new(), declared: HashSet::new(), methods: Vec::new() });
+        let json = serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
+        return Ok(File { json: Some(json), ..File::default() });
     }
     let translated = translate(&source, path).map_err(|error| {
         Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at })
     })?;
-    let Translation { module, obstacles, globals, methods, declared } = translated;
-    for obstacle in obstacles {
-        gap(obstacle.at, obstacle.what);
-    }
+    let Translation { module, mut obstacles, globals, methods, declared } = translated;
+    let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
     let known: HashSet<_> = builtins::globals().into_iter().map(|(name, _)| name).chain(["process"]).collect();
     for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
         gap(*at, format!("`{name}`"));
@@ -217,7 +238,7 @@ fn read(path: &Path, gaps: &mut Vec<Gap>) -> Flow<File> {
             gap(top, format!("the package \"{from}\""));
         }
     }
-    Ok(File { module, imports, declared, methods })
+    Ok(File { module, imports, declared, methods, obstacles, json: None })
 }
 
 /// What `@playwright/test` exports.

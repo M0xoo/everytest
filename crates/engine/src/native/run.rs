@@ -1,6 +1,7 @@
 //! Finds tests and runs them, as the engine asks.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -15,27 +16,29 @@ use super::{
     config::{self, Config, Patterns, Project},
     declare::{Hook, Order, Suite, Test, apply, info_members},
     fixtures::{Life, Pool, Table, UNSUPPORTED_OPTIONS},
-    interpret::wanted_fixtures,
-    modules::Gap,
+    interpret::{call_and_wait, wanted_fixtures},
+    modules::{self, Gap},
     steps::{RunningTest, record, tenths},
-    value::{Fields, Flow, Stop, Value},
+    value::{self, Fields, Flow, Stop, Value},
+    values::unpack,
 };
 use crate::{
     Filter,
-    worker::{Collected, Failure, FromWorker, LoadError, Location, PageView, Start, Status, TestIndex, TestResult, ToWorker},
+    worker::{Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, TestIndex, TestResult, ToWorker},
     worker,
 };
 
 type Send = dyn Fn(FromWorker);
 
 pub async fn work(world: Rc<World>, directory: PathBuf, mut jobs: mpsc::UnboundedReceiver<ToWorker>, send: impl Fn(FromWorker) + 'static) {
-    let mut worker = Worker { pool: Pool::new(Life::Worker, None), world, directory, config: None, place: (0, 0) };
+    let mut worker = Worker { pool: Pool::new(Life::Worker, None), world, directory, config: None, teardowns: Vec::new(), place: (0, 0) };
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
             ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(config))),
             ToWorker::Collect { filters, grep, grep_invert } => {
                 worker.collect(&filters, grep.as_deref(), grep_invert.as_deref()).await.map(|collected| send(FromWorker::Collected(collected)))
             }
+            ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
             ToWorker::Run { project, file, tests, attempt, .. } => {
                 worker.run(project, &file, &tests, attempt, &send).await;
                 Ok(())
@@ -126,6 +129,8 @@ struct Worker {
     world: Rc<World>,
     directory: PathBuf,
     config: Option<Rc<Config>>,
+    /// What the global setup wants done at the very end.
+    teardowns: Vec<Value>,
     pool: Rc<Pool>,
     /// The worker's index and its parallel index.
     place: (usize, usize),
@@ -148,10 +153,9 @@ impl Worker {
         self.place = (start.worker_index, start.parallel_index);
         let file = config::find(start.config.as_deref(), &self.directory)?;
         let value = match &file {
+            _ if start.settled.is_some() => unpack(start.settled.as_ref()),
             Some(file) => {
-                let mut gaps = Vec::new();
-                self.world.modules.read(file, &mut gaps)?;
-                no_gaps(&gaps)?;
+                no_gaps(&self.world.modules.read(file)?)?;
                 let exports = self.world.modules.exports(&self.world, file).await?;
                 let config = exports.borrow().get("default").cloned();
                 config.unwrap_or_default()
@@ -165,6 +169,36 @@ impl Worker {
         Ok(announced)
     }
 
+    /// Runs the global setup or teardown and answers the environment it leaves for later workers.
+    async fn global(&mut self, stage: Stage) -> Result<HashMap<String, String>, Refusal> {
+        let config = self.config();
+        let files = match stage {
+            Stage::Setup => &config.global_setup,
+            Stage::Teardown => &config.global_teardown,
+        };
+        if let Stage::Setup = stage {
+            // All of them, before the first one leaves anything behind.
+            for file in config.global_setup.iter().chain(&config.global_teardown) {
+                no_gaps(&self.world.modules.read(&modules::find(file))?)?;
+            }
+        } else {
+            for teardown in std::mem::take(&mut self.teardowns).into_iter().rev() {
+                call_and_wait(&self.world, &teardown, Vec::new()).await?;
+            }
+        }
+        for file in files {
+            let file = modules::find(file);
+            let exports = self.world.modules.exports(&self.world, &file).await?;
+            let work = exports.borrow().get("default").cloned().unwrap_or_default();
+            let after = call_and_wait(&self.world, &work, vec![config.value.clone()]).await?;
+            if after.is_function() {
+                self.teardowns.push(after);
+            }
+        }
+        let Value::Object(environment) = &self.world.environment else { return Ok(HashMap::new()) };
+        Ok(environment.fields.borrow().iter().map(|(name, value)| (name.to_string(), value.to_text())).collect())
+    }
+
     // --- finding tests ---
 
     /// The tests of a file, in the order they run. Every worker finds the same ones.
@@ -173,11 +207,16 @@ impl Worker {
         Ok(exports.tests())
     }
 
+    async fn load(&self, file: &Path) -> Result<Vec<Rc<Test>>, Refusal> {
+        no_gaps(&self.world.modules.read(file)?)?;
+        Ok(self.tests(file).await?)
+    }
+
     async fn collect(&self, filters: &[Filter], grep: Option<&str>, grep_invert: Option<&str>) -> Result<Collected, Refusal> {
         let config = self.config();
         let pattern = |text: Option<&str>| Patterns::from_text(text);
         let (grep, grep_invert) = (pattern(grep)?, pattern(grep_invert)?);
-        let mut gaps = Vec::new();
+        let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
         for (index, project) in config.projects.iter().enumerate() {
@@ -188,23 +227,23 @@ impl Worker {
                 }
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
                 let wanted: Vec<_> = filters.iter().filter(|filter| shown.contains(&filter.file)).collect();
-                if !filters.is_empty() && wanted.is_empty() || errors.iter().any(|error| error.file == path) {
+                if !filters.is_empty() && wanted.is_empty() || errors.iter().any(|error| error.file == path) || left.iter().any(|left| left.file == path) {
                     continue;
                 }
-                let found = gaps.len();
-                let loaded = match self.world.modules.read(&path, &mut gaps) {
-                    // One that cannot run here is not even tried.
-                    Ok(()) if gaps.len() > found => continue,
-                    Ok(()) => self.tests(&path).await,
-                    Err(stop) => Err(stop),
+                let loaded = match self.load(&path).await {
+                    Ok(tests) => tests.iter().try_for_each(|test| self.find_gaps(test, project)).map(|()| tests).map_err(Refusal::from),
+                    refused => refused,
                 };
-                let tests = match loaded.map_err(Refusal::from) {
+                let tests = match loaded {
                     Ok(tests) => tests,
                     Err(Refusal::Broken(failure)) => {
                         errors.push(LoadError { file: path, failure });
                         continue;
                     }
-                    Err(gap) => return Err(gap),
+                    Err(Refusal::Gaps(reasons)) => {
+                        left.push(LeftOver { file: path, reasons });
+                        continue;
+                    }
                 };
                 let lines: Vec<_> = wanted.iter().filter_map(|filter| filter.line).collect();
                 for (at, test) in tests.iter().enumerate() {
@@ -219,7 +258,6 @@ impl Worker {
                     {
                         continue;
                     }
-                    self.find_gaps(test, project)?;
                     let (key, serial) = group(test, project, at);
                     let described = worker::Test {
                         project: index,
@@ -235,10 +273,11 @@ impl Worker {
                 }
             }
         }
-        no_gaps(&gaps)?;
+        // It may have been fine in an earlier project.
+        chosen.retain(|(test, _)| !left.iter().any(|left| left.file == test.file));
         let has_only = chosen.iter().any(|(_, is_chosen)| *is_chosen);
         let tests = chosen.into_iter().filter(|(_, is_chosen)| *is_chosen || !has_only).map(|(test, _)| test).collect();
-        Ok(Collected { tests, errors, has_only })
+        Ok(Collected { tests, errors, has_only, left })
     }
 
     /// Whether a test asks for something this worker cannot give it.
@@ -281,13 +320,15 @@ impl Worker {
         *self.world.project.borrow_mut() = Some(Rc::clone(&project));
         let all = match self.load(file).await {
             Ok(all) => all,
-            Err(stop) => {
-                let failed = TestResult { errors: vec![failure(&stop)], ..result(tests[0], Status::Failed, Duration::ZERO) };
+            Err(Refusal::Gaps(reasons)) => return send(FromWorker::Untranslatable { reasons }),
+            Err(Refusal::Broken(failure)) => {
+                let failed = TestResult { errors: vec![failure], ..result(tests[0], Status::Failed, Duration::ZERO) };
                 send(FromWorker::End(failed));
                 return send(FromWorker::Done { remaining: tests[1..].to_vec(), failed: true, kept: false });
             }
         };
         let mut open: Vec<Open> = Vec::new();
+        value::missed();
         for (position, index) in tests.iter().enumerate() {
             let test = &all[*index];
             let shared = open.iter().zip(&test.suites).take_while(|(open, suite)| Rc::ptr_eq(&open.suite, suite)).count();
@@ -304,6 +345,13 @@ impl Worker {
                     result.errors.extend(errors.iter().map(failure));
                 }
             }
+            let reasons = value::missed();
+            if !reasons.is_empty() {
+                // Whatever came of it says nothing about the test.
+                self.leave(&mut open, 0, &project).await;
+                self.pool.tear_down(&self.world).await;
+                return send(FromWorker::Untranslatable { reasons });
+            }
             let has_failed = result.status == Status::Failed;
             send(FromWorker::End(result));
             if has_failed {
@@ -312,11 +360,6 @@ impl Worker {
             }
         }
         send(FromWorker::Done { remaining: Vec::new(), failed: false, kept: false });
-    }
-
-    async fn load(&self, file: &Path) -> Flow<Vec<Rc<Test>>> {
-        self.world.modules.read(file, &mut Vec::new())?;
-        self.tests(file).await
     }
 
     /// Leaves suites until `keep` are open.

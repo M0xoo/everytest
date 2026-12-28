@@ -116,6 +116,9 @@ pub struct Start {
     pub worker_index: usize,
     /// Below the number of workers; tests use it to pick a database or an account.
     pub parallel_index: usize,
+    /// The config, already read.
+    #[serde(skip)]
+    pub settled: Option<Json>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -136,6 +139,9 @@ pub struct Config {
     pub global_teardown: bool,
     pub web_servers: Vec<WebServer>,
     pub projects: Vec<Project>,
+    /// What it says, unless that holds something only Node can use.
+    #[serde(default)]
+    pub settled: Option<Json>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +156,30 @@ pub struct Collected {
     pub tests: Vec<Test>,
     pub errors: Vec<LoadError>,
     pub has_only: bool,
+    /// Files this worker cannot run.
+    #[serde(skip)]
+    pub left: Vec<LeftOver>,
+}
+
+impl Collected {
+    /// Adds what another worker found in other files.
+    pub fn add(&mut self, mut other: Self) {
+        if self.has_only != other.has_only {
+            // Only the side with `test.only` counts.
+            let dropped = if self.has_only { &mut other.tests } else { &mut self.tests };
+            dropped.clear();
+        }
+        self.tests.extend(other.tests);
+        self.has_only |= other.has_only;
+        self.errors.extend(other.errors);
+        self.tests.sort_by(|a, b| (a.project, a.file.as_os_str()).cmp(&(b.project, b.file.as_os_str())));
+    }
+}
+
+#[derive(Debug)]
+pub struct LeftOver {
+    pub file: PathBuf,
+    pub reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

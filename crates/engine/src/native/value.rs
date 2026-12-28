@@ -42,6 +42,16 @@ pub enum Value {
     Host(Rc<dyn Host>),
 }
 
+thread_local! {
+    /// The gaps the worker of this thread ran into. A test may well catch the error of one.
+    static MISSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The gaps since this was last asked.
+pub fn missed() -> Vec<String> {
+    MISSED.take()
+}
+
 /// Why a program does not simply go on with the next statement.
 #[derive(Clone)]
 pub enum Stop {
@@ -537,7 +547,13 @@ impl Stop {
     /// Something a test may expect that is not built yet.
     pub fn gap(what: impl std::fmt::Display) -> Self {
         let message = format!("{what} is not supported by EveryTest yet");
+        MISSED.with_borrow_mut(|missed| missed.push(message.clone()));
         Self::Thrown(Value::Error(Rc::new(Thrown { name: "Error".into(), message, at: None, is_gap: true })))
+    }
+
+    /// A method that one of our own values should perhaps have.
+    pub fn missing(method: &str) -> Self {
+        Self::gap(format_args!("{method}() on this value"))
     }
 
     /// Fills in where it happened, unless something further in already did.

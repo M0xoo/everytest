@@ -19,6 +19,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -160,7 +161,9 @@ pub fn launch(id: WorkerId, directory: PathBuf, plugins: Arc<Plugins>, inbox: In
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_time().build() {
             let world = World::new(console, line);
             let local = LocalSet::new();
-            local.block_on(&runtime, work(world, directory, mail, move |message| drop(inbox.send((id, Notice::Message(message))))));
+            let work = work(world, directory, mail, move |message| drop(inbox.send((id, Notice::Message(message)))));
+            // Rust has told about the panic; the engine only has to know that this worker is gone.
+            let _ = catch_unwind(AssertUnwindSafe(|| local.block_on(&runtime, work)));
         }
         plugins.release(id);
         let _ = done.send((id, Notice::Exited));

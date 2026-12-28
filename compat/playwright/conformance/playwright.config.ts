@@ -12,6 +12,6 @@ export default defineConfig({
   use: { baseURL: 'http://127.0.0.1:4197', ...devices['Desktop Chrome'] },
   projects: [
     { name: 'setup', testMatch: /.*\.setup\.ts/ },
-    { name: 'app', testMatch: /.*\.spec\.ts/, dependencies: ['setup'] },
+    { name: 'app', testMatch: /.*\.spec\.(ts|mjs)/, dependencies: ['setup'] },
   ],
 });

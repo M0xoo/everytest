@@ -6,8 +6,11 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     env, fs,
+    future::poll_fn,
     path::Path,
+    pin::pin,
     rc::{Rc, Weak},
+    task::Poll,
 };
 
 use everytest_language::Name;
@@ -149,6 +152,7 @@ impl Helper {
             .current_dir(&world.directory)
             .env_clear()
             .envs(environment.iter().map(|(name, value)| (name.to_string(), value.to_text())))
+            .env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -303,8 +307,8 @@ impl Helper {
                 let entries = fields.iter().map(|(name, field)| Ok(json!([&**name, self.pack_part(field, depth + 1)?])));
                 json!({ "$": "object", "entries": entries.collect::<Flow<Vec<_>>>()? })
             }
-            Value::Function(function) if function.function.is_async => {
-                json!({ "$": "callback", "id": self.callback(value, function) })
+            Value::Function(function) => {
+                json!({ "$": "callback", "id": self.callback(value, function), "is_async": function.function.is_async })
             }
             Value::Host(_) => {
                 if let Some(remote) = value.as_host::<Remote>() {
@@ -328,8 +332,8 @@ impl Helper {
             | Value::Text(_)
             | Value::Regex(_)
             | Value::Error(_) => super::values::pack(value),
-            Value::Function(_) | Value::Native(_) | Value::Class(_) | Value::InPage(_) => {
-                return Err(Stop::gap("giving Node a function that it may not wait for"));
+            Value::Native(_) | Value::Class(_) | Value::InPage(_) => {
+                return Err(Stop::gap("giving Node a function that is not one of the test"));
             }
             Value::Object(_) => return Err(Stop::gap("giving Node an object of a class")),
             Value::Promise(_) => return Err(Stop::gap("giving Node a promise")),
@@ -438,7 +442,26 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<toki
                     let arguments = arguments.map(|argument| helper.unpack(argument)).collect::<Flow<Vec<_>>>()?;
                     helper.pack(&call_and_wait(&world, &function, arguments).await?)
                 };
-                let answer = match outcome.await {
+                let mut outcome = pin!(tokio::task::unconstrained(outcome));
+                // Whoever called may be holding everything up for the answer, which is fine only while it helps to find it.
+                let asked = helper.waiting.borrow().len();
+                let at_once = poll_fn(|context| match outcome.as_mut().poll(context) {
+                    Poll::Ready(outcome) => Poll::Ready(Some(outcome)),
+                    Poll::Pending if helper.waiting.borrow().len() > asked => Poll::Pending,
+                    Poll::Pending => Poll::Ready(None),
+                });
+                let outcome = match at_once.await {
+                    Some(outcome) => outcome,
+                    None => {
+                        if let Err(stop) =
+                            helper.send(&world, json!({ "answer": { "call": callback["call"], "is_later": true } }))
+                        {
+                            world.blame(stop);
+                        }
+                        outcome.await
+                    }
+                };
+                let answer = match outcome {
                     Ok(value) => json!({ "call": callback["call"], "ok": value }),
                     Err(stop) => json!({ "call": callback["call"], "error": { "name": "Error", "message": stop.message() } }),
                 };

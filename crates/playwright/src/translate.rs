@@ -8,7 +8,7 @@ use oxc_ast::ast;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
-use crate::{Obstacle, Translation, plain};
+use crate::{Obstacle, Translation, jsx, plain};
 
 /// Where the lines of a text begin.
 pub struct Lines<'s> {
@@ -194,7 +194,9 @@ impl Translator<'_> {
                     imports.push(Import { from: Arc::clone(&from), what, local });
                 }
                 if import.specifiers.is_none() {
-                    self.obstacle(import.span, format_args!("importing \"{from}\" only for what it does"));
+                    // Only for what it does when it is loaded.
+                    let local = format!("import {from}").into();
+                    imports.push(Import { from, what: Imported::Everything, local });
                 }
             }
             ast::Statement::ExportNamedDeclaration(export) => {
@@ -522,8 +524,9 @@ impl Translator<'_> {
             Some(id) => self.declare(&id.name),
             None => unnamed.into(),
         };
+        let decorators = self.decorators(&class.decorators);
         let extends = class.heritage.as_ref().map(|heritage| self.expression(&heritage.expression));
-        let mut translated = Class { name, extends, constructor: None, fields: Vec::new(), methods: Vec::new() };
+        let mut translated = Class { name, decorators, extends, constructor: None, fields: Vec::new(), methods: Vec::new() };
         for element in &class.body.body {
             match element {
                 ast::ClassElement::MethodDefinition(method) => {
@@ -533,13 +536,15 @@ impl Translator<'_> {
                     };
                     let name = self.declare(&name);
                     let Some(function) = self.function(&method.value) else { continue };
+                    let decorators = self.decorators(&method.decorators);
                     let function = Arc::new(Function { name: Some(Arc::clone(&name)), ..function });
                     match method.kind {
                         ast::MethodDefinitionKind::Constructor => translated.constructor = Some(function),
                         ast::MethodDefinitionKind::Set => drop(self.obstacle(method.span, "a setter")),
                         kind => {
                             let is_getter = kind == ast::MethodDefinitionKind::Get;
-                            translated.methods.push(Method { name, function, is_getter, is_static: method.r#static });
+                            let is_static = method.r#static;
+                            translated.methods.push(Method { name, decorators, function, is_getter, is_static });
                         }
                     }
                 }
@@ -553,13 +558,18 @@ impl Translator<'_> {
                     };
                     let name = self.declare(&name);
                     let value = field.value.as_ref().map(|value| self.expression(value));
-                    translated.fields.push(Field { name, value, is_static: field.r#static });
+                    let decorators = self.decorators(&field.decorators);
+                    translated.fields.push(Field { name, decorators, value, is_static: field.r#static });
                 }
                 ast::ClassElement::TSIndexSignature(_) => {}
                 other => drop(self.obstacle(other.span(), "this part of a class")),
             }
         }
         translated
+    }
+
+    fn decorators(&mut self, decorators: &[ast::Decorator]) -> Vec<Expr> {
+        decorators.iter().map(|decorator| self.expression(&decorator.expression)).collect()
     }
 
     fn pattern(&mut self, pattern: &ast::BindingPattern) -> Pattern {
@@ -714,6 +724,9 @@ impl Translator<'_> {
                 }
                 _ => self.obstacle(import.span, "importing a file whose name is computed"),
             },
+            ast::Expression::ImportMeta(_) => ExprKind::Name("import.meta".into()),
+            ast::Expression::JSXElement(element) => self.element(element),
+            ast::Expression::JSXFragment(fragment) => self.fragment(fragment),
             ast::Expression::ParenthesizedExpression(inner) => return self.expression(&inner.expression),
             ast::Expression::TSAsExpression(inner) => return self.expression(&inner.expression),
             ast::Expression::TSSatisfiesExpression(inner) => return self.expression(&inner.expression),
@@ -938,12 +951,8 @@ impl Translator<'_> {
                     let at = self.at(property.key.span());
                     let key = match self.static_key(&property.key) {
                         Some(name) => {
-                            if matches!(
-                                property.value,
-                                ast::Expression::ArrowFunctionExpression(_) | ast::Expression::FunctionExpression(_)
-                            ) {
-                                self.out.declared.insert(Arc::clone(&name));
-                            }
+                            // A name with no function yet can still be the plan for one, as keys that become methods.
+                            self.out.declared.insert(Arc::clone(&name));
                             Expr { at, kind: ExprKind::Text(name) }
                         }
                         None => match property.key.as_expression() {
@@ -967,6 +976,109 @@ impl Translator<'_> {
             });
         }
         ExprKind::Object(entries)
+    }
+
+    // --- elements ---
+
+    /// Plain data with the type, the properties and the key, as Playwright has it.
+    fn element(&mut self, element: &ast::JSXElement) -> ExprKind {
+        let opening = &element.opening_element;
+        let at = self.at(opening.name.span());
+        let kind = match &opening.name {
+            ast::JSXElementName::IdentifierReference(name) => ExprKind::Name(self.refer(&name.name, name.span)),
+            ast::JSXElementName::MemberExpression(member) => self.element_member(member).kind,
+            ast::JSXElementName::ThisExpression(_) => ExprKind::Name("this".into()),
+            ast::JSXElementName::Identifier(name) => ExprKind::Text(name.name.as_str().into()),
+            ast::JSXElementName::NamespacedName(name) => {
+                ExprKind::Text(format!("{}:{}", name.namespace.name, name.name.name).into())
+            }
+        };
+        let mut properties = Vec::new();
+        let mut element_key = Expr { at, kind: NOTHING };
+        for item in &opening.attributes {
+            match item {
+                ast::JSXAttributeItem::Attribute(attribute) => {
+                    let at = self.at(attribute.span);
+                    let value = match &attribute.value {
+                        None => Expr { at, kind: ExprKind::Bool(true) },
+                        Some(ast::JSXAttributeValue::StringLiteral(value)) => {
+                            Expr { at, kind: ExprKind::Text(jsx::decode(&self.text(value)).into()) }
+                        }
+                        Some(ast::JSXAttributeValue::ExpressionContainer(container)) => container
+                            .expression
+                            .as_expression()
+                            .map_or(Expr { at, kind: NOTHING }, |value| self.expression(value)),
+                        Some(ast::JSXAttributeValue::Element(element)) => Expr { at, kind: self.element(element) },
+                        Some(ast::JSXAttributeValue::Fragment(fragment)) => Expr { at, kind: self.fragment(fragment) },
+                    };
+                    let name = match &attribute.name {
+                        ast::JSXAttributeName::Identifier(name) => Name::from(name.name.as_str()),
+                        ast::JSXAttributeName::NamespacedName(name) => {
+                            format!("{}:{}", name.namespace.name, name.name.name).into()
+                        }
+                    };
+                    if &*name == "key" {
+                        element_key = value;
+                    } else {
+                        properties.push(Entry::Field { key: Expr { at, kind: ExprKind::Text(name) }, value });
+                    }
+                }
+                ast::JSXAttributeItem::SpreadAttribute(spread) => {
+                    properties.push(Entry::Spread(self.expression(&spread.argument)));
+                }
+            }
+        }
+        self.children(at, &element.children, &mut properties);
+        element_of(at, kind, properties, element_key)
+    }
+
+    fn fragment(&mut self, fragment: &ast::JSXFragment) -> ExprKind {
+        let at = self.at(fragment.span);
+        let mut properties = Vec::new();
+        self.children(at, &fragment.children, &mut properties);
+        let kind = ExprKind::Object(vec![field(at, "__pw_jsx_fragment", ExprKind::Bool(true))]);
+        element_of(at, kind, properties, Expr { at, kind: NOTHING })
+    }
+
+    fn element_member(&mut self, member: &ast::JSXMemberExpression) -> Expr {
+        let at = self.at(member.property.span);
+        let object = match &member.object {
+            ast::JSXMemberExpressionObject::IdentifierReference(name) => {
+                Expr { at: self.at(name.span), kind: ExprKind::Name(self.refer(&name.name, name.span)) }
+            }
+            ast::JSXMemberExpressionObject::MemberExpression(inner) => self.element_member(inner),
+            ast::JSXMemberExpressionObject::ThisExpression(_) => Expr { at, kind: ExprKind::Name("this".into()) },
+        };
+        let key = Box::new(Expr { at, kind: ExprKind::Text(member.property.name.as_str().into()) });
+        Expr { at, kind: ExprKind::Member { object: Box::new(object), key, optional: false } }
+    }
+
+    fn children(&mut self, at: Position, children: &[ast::JSXChild], properties: &mut Vec<Entry>) {
+        let mut items = Vec::new();
+        for child in children.iter().filter(|child| jsx::is_something(child)) {
+            let at = self.at(child.span());
+            items.push(match child {
+                ast::JSXChild::Text(part) => {
+                    Item::One(Expr { at, kind: ExprKind::Text(jsx::text(&part.value).unwrap_or_default().into()) })
+                }
+                ast::JSXChild::Element(element) => Item::One(Expr { at, kind: self.element(element) }),
+                ast::JSXChild::Fragment(fragment) => Item::One(Expr { at, kind: self.fragment(fragment) }),
+                ast::JSXChild::ExpressionContainer(container) => match container.expression.as_expression() {
+                    Some(value) => Item::One(self.expression(value)),
+                    None => continue,
+                },
+                ast::JSXChild::Spread(spread) => Item::Spread(self.expression(&spread.expression)),
+            });
+        }
+        let value = match items.pop() {
+            None => return,
+            Some(Item::One(only)) if items.is_empty() => only.kind,
+            Some(last) => {
+                items.push(last);
+                ExprKind::List(items)
+            }
+        };
+        properties.push(field(at, "children", value));
     }
 
     /// A function called with the texts of a template and the values between them.
@@ -1063,6 +1175,19 @@ fn binary_operator(operator: BinaryOperator) -> Option<Binary> {
         BinaryOperator::ShiftRightZeroFill => Binary::ShiftRightUnsigned,
         _ => return None,
     })
+}
+
+fn field(at: Position, name: &str, value: ExprKind) -> Entry {
+    Entry::Field { key: Expr { at, kind: ExprKind::Text(name.into()) }, value: Expr { at, kind: value } }
+}
+
+fn element_of(at: Position, kind: ExprKind, properties: Vec<Entry>, key: Expr) -> ExprKind {
+    ExprKind::Object(vec![
+        field(at, "__pw_type", ExprKind::Text("jsx".into())),
+        field(at, "type", kind),
+        field(at, "props", ExprKind::Object(properties)),
+        field(at, "key", key.kind),
+    ])
 }
 
 fn texts_of(template: &ast::TemplateLiteral) -> Vec<Name> {

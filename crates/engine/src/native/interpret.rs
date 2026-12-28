@@ -11,7 +11,7 @@ use super::{
     bridge::{self, Remote},
     browser, builtins,
     events::Blame,
-    value::{ClassValue, Closure, Fields, Flow, Local, Object, Promise, Scope, Stop, Value},
+    value::{ClassValue, Closure, Decorated, Fields, Flow, Local, Object, Promise, Scope, Stop, Value},
     web::Address,
 };
 
@@ -77,7 +77,9 @@ pub async fn wait(value: Value) -> Flow<Value> {
 }
 
 /// Runs `work` as far as it gets right now, and the rest of it alongside the test.
-pub async fn start(world: &World, mut work: Local<Flow<Value>>) -> Rc<Promise> {
+pub async fn start(world: &World, work: Local<Flow<Value>>) -> Rc<Promise> {
+    // The runtime makes tasks pause now and then, which is no reason for the test to go on without the work.
+    let mut work = Box::pin(tokio::task::unconstrained(work));
     let promise = Rc::new(Promise::default());
     let blame = Blame::now(world);
     match poll_fn(|context| Poll::Ready(work.as_mut().poll(context))).await {
@@ -364,11 +366,18 @@ async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) 
     };
     // The class sees itself, whatever becomes of its name outside.
     let inner = Scope::inside(scope);
-    let value = Rc::new(ClassValue { class: Arc::clone(class), parent, scope: Rc::clone(&inner), statics: Rc::default() });
+    let value = Rc::new(ClassValue {
+        class: Arc::clone(class),
+        parent,
+        scope: Rc::clone(&inner),
+        statics: Rc::default(),
+        decorated: Decorated::default(),
+    });
     inner.declare(&class.name, Value::Class(Rc::clone(&value)));
     for method in class.methods.iter().filter(|method| method.is_static && !method.is_getter) {
         value.statics.fields.borrow_mut().insert(Arc::clone(&method.name), closure(&method.function, &inner));
     }
+    let made = decorate(world, &value).await?;
     for field in class.fields.iter().filter(|field| field.is_static) {
         let initial = match &field.value {
             Some(initial) => evaluate(world, initial, &inner).await?,
@@ -376,7 +385,80 @@ async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) 
         };
         value.statics.fields.borrow_mut().insert(Arc::clone(&field.name), initial);
     }
-    Ok(Value::Class(value))
+    Ok(made)
+}
+
+/// Lets the decorators of a class change it, and answers what became of it.
+async fn decorate(world: &Rc<World>, class: &Rc<ClassValue>) -> Flow<Value> {
+    let itself = Value::Class(Rc::clone(class));
+    let started: Rc<RefCell<Vec<Value>>> = Rc::default();
+    let mut of_statics = Vec::new();
+    let methods = &class.class.methods;
+    for is_static in [true, false] {
+        for method in methods.iter().filter(|method| method.is_static == is_static && !method.decorators.is_empty()) {
+            // It may use `super`, wherever it is called from.
+            let scope = Scope::inside(&class.scope);
+            scope.declare(&CLASS.into(), itself.clone());
+            scope.declare(&SUPER.into(), class.parent.clone().map_or(Value::Undefined, Value::Class));
+            let mut value = closure(&method.function, &scope);
+            let kind = if method.is_getter { "getter" } else { "method" };
+            for decorator in method.decorators.iter().rev() {
+                let decorator = evaluate(world, decorator, &class.scope).await?;
+                let about = about_part(kind, &method.name, is_static, &started);
+                let made = call(world, &decorator, None, vec![value.clone(), about]).await?;
+                value = if made.is_nothing() { value } else { made };
+            }
+            if is_static && method.is_getter {
+                return Err(Stop::gap("a decorator of a static getter"));
+            }
+            let methods = if is_static { &class.statics.fields } else { &class.decorated.methods };
+            methods.borrow_mut().insert(Arc::clone(&method.name), value);
+        }
+        if is_static {
+            of_statics = started.take();
+        } else {
+            class.decorated.initializers.replace(started.take());
+        }
+    }
+    for field in class.class.fields.iter().filter(|field| !field.decorators.is_empty()) {
+        if field.is_static {
+            return Err(Stop::gap("a decorator of a static field"));
+        }
+        let mut changes = Vec::new();
+        for decorator in field.decorators.iter().rev() {
+            let decorator = evaluate(world, decorator, &class.scope).await?;
+            let about = about_part("field", &field.name, false, &started);
+            changes.push(call(world, &decorator, None, vec![Value::Undefined, about]).await?);
+        }
+        changes.retain(|change| !change.is_nothing());
+        class.decorated.fields.borrow_mut().insert(Arc::clone(&field.name), changes);
+        class.decorated.initializers.borrow_mut().append(&mut started.borrow_mut());
+    }
+    let mut made = itself.clone();
+    for decorator in class.class.decorators.iter().rev() {
+        let decorator = evaluate(world, decorator, &class.scope).await?;
+        let about = about_part("class", &class.class.name, false, &started);
+        let changed = call(world, &decorator, None, vec![made.clone(), about]).await?;
+        made = if changed.is_nothing() { made } else { changed };
+    }
+    for initializer in of_statics.into_iter().chain(started.take()) {
+        call(world, &initializer, Some(itself.clone()), Vec::new()).await?;
+    }
+    Ok(made)
+}
+
+/// What a decorator is told about the part it is written before.
+fn about_part(kind: &str, name: &Name, is_static: bool, started: &Rc<RefCell<Vec<Value>>>) -> Value {
+    let started = Rc::clone(started);
+    let add = Value::native("addInitializer", move |_, arguments| {
+        started.borrow_mut().extend(arguments.into_iter().take(1));
+        std::future::ready(Ok(Value::Undefined))
+    });
+    let mut fields = vec![("kind", kind.into()), ("name", Value::Text(Arc::clone(name))), ("addInitializer", add)];
+    if kind != "class" {
+        fields.extend([("static", is_static.into()), ("private", name.starts_with('#').into())]);
+    }
+    Value::object(fields.into_iter().map(|(name, value)| (name.into(), value)).collect())
 }
 
 fn construct<'a>(
@@ -407,11 +489,20 @@ fn construct<'a>(
 async fn initialize(world: &Rc<World>, class: &Rc<ClassValue>, this: &Rc<Object>) -> Flow<()> {
     let scope = Scope::inside(&class.scope);
     scope.declare(&THIS.into(), Value::Object(Rc::clone(this)));
+    let this_value = || Some(Value::Object(Rc::clone(this)));
+    let initializers = class.decorated.initializers.borrow().clone();
+    for initializer in initializers {
+        call(world, &initializer, this_value(), Vec::new()).await?;
+    }
     for field in class.class.fields.iter().filter(|field| !field.is_static) {
-        let value = match &field.value {
+        let mut value = match &field.value {
             Some(value) => evaluate(world, value, &scope).await?,
             None => Value::Undefined,
         };
+        let changes = class.decorated.fields.borrow().get(&field.name).cloned().unwrap_or_default();
+        for change in changes {
+            value = call(world, &change, this_value(), vec![value]).await?;
+        }
         this.fields.borrow_mut().insert(Arc::clone(&field.name), value);
     }
     Ok(())
@@ -429,6 +520,21 @@ fn inherited(class: &Rc<ClassValue>, name: &str) -> Option<(Rc<ClassValue>, Arc<
     None
 }
 
+/// Calls a method of a class, or what a decorator made of it.
+fn begin_method(
+    world: &Rc<World>,
+    function: &Arc<Function>,
+    owner: Rc<ClassValue>,
+    this: Option<Value>,
+    arguments: Vec<Value>,
+) -> Local<Flow<Value>> {
+    let decorated = function.name.as_ref().and_then(|name| owner.decorated.methods.borrow().get(name).cloned());
+    match decorated {
+        Some(decorated) => call(world, &decorated, this, arguments),
+        None => begin(world, function, &Rc::clone(&owner.scope), this, Some(owner), arguments),
+    }
+}
+
 // --- members ---
 
 /// Reads `object.name`.
@@ -441,11 +547,14 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         if let Some(value) = own.fields.borrow().get(name) {
             return Ok(value.clone());
         }
+        if let (Some(class), "constructor") = (&own.class, name) {
+            return Ok(Value::Class(Rc::clone(class)));
+        }
         let Some((owner, function, is_getter)) = own.class.as_ref().and_then(|class| inherited(class, name)) else {
             return Ok(Value::Undefined);
         };
         if is_getter {
-            return run_function(world, &function, &owner.scope, Some(object.clone()), Some(&owner), Vec::new()).await;
+            return begin_method(world, &function, owner, Some(object.clone()), Vec::new()).await;
         }
         return Ok(bound(object, name));
     }
@@ -482,7 +591,7 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                 }
                 match own.class.as_ref().and_then(|class| inherited(class, name)) {
                     Some((owner, function, false)) => {
-                        begin(world, &function, &owner.scope, Some(object.clone()), Some(Rc::clone(&owner)), arguments).await
+                        begin_method(world, &function, owner, Some(object.clone()), arguments).await
                     }
                     Some((_, _, true)) => {
                         let function = member(world, object, name).await?;
@@ -513,9 +622,34 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
             Value::Native(native) if native.members.contains_key(name) => {
                 call(world, &native.members[name], None, arguments).await
             }
+            Value::Function(_) | Value::Native(_) if let Some(answer) = call_as(world, object, name, &arguments) => answer.await,
             _ => builtins::call_method(world, object, name, arguments).await,
         }
     })
+}
+
+/// `call`, `apply` and `bind` of a function.
+fn call_as(world: &Rc<World>, function: &Value, name: &str, arguments: &[Value]) -> Option<Local<Flow<Value>>> {
+    let (this, given) = arguments.split_first().map_or((None, &[][..]), |(this, given)| (Some(this.clone()), given));
+    let given = given.to_vec();
+    match name {
+        "call" => Some(call(world, function, this, given)),
+        "apply" => {
+            let given = given.first().map_or_else(|| Ok(Vec::new()), builtins::iterate);
+            Some(match given {
+                Ok(given) => call(world, function, this, given),
+                Err(stop) => Box::pin(std::future::ready(Err(stop))),
+            })
+        }
+        "bind" => {
+            let function = function.clone();
+            let bound = Value::native("bound", move |world, arguments| {
+                call(&world, &function, this.clone(), given.iter().cloned().chain(arguments).collect())
+            });
+            Some(Box::pin(std::future::ready(Ok(bound))))
+        }
+        _ => None,
+    }
 }
 
 fn set_member(object: &Value, key: &Value, value: Value) -> Flow<()> {
@@ -815,7 +949,7 @@ async fn evaluate_call(
         let Some((owner, function, _)) = found else {
             return Err(Stop::type_error(format!("(intermediate value).{name} is not a function")));
         };
-        return run_function(world, &function, &owner.scope, scope.get(THIS), Some(&owner), arguments).await;
+        return wait(begin_method(world, &function, owner, scope.get(THIS), arguments).await?).await;
     }
     let object = evaluate(world, object, scope).await?;
     if *optional_member && object.is_nothing() {

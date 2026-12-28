@@ -44,6 +44,7 @@ pub const METHODS: &[&str] = &[
     "toBeGreaterThanOrEqual",
     "toBeHidden",
     "toBeInViewport",
+    "toBeInstanceOf",
     "toBeLessThan",
     "toBeLessThanOrEqual",
     "toBeNaN",
@@ -53,15 +54,19 @@ pub const METHODS: &[&str] = &[
     "toBeUndefined",
     "toBeVisible",
     "toContain",
+    "toContainClass",
     "toContainEqual",
     "toContainText",
     "toEqual",
+    "toHaveAccessibleDescription",
+    "toHaveAccessibleErrorMessage",
     "toHaveAccessibleName",
     "toHaveAttribute",
     "toHaveCSS",
     "toHaveClass",
     "toHaveCount",
     "toHaveId",
+    "toHaveJSProperty",
     "toHaveLength",
     "toHaveProperty",
     "toHaveRole",
@@ -70,6 +75,7 @@ pub const METHODS: &[&str] = &[
     "toHaveTitle",
     "toHaveURL",
     "toHaveValue",
+    "toHaveValues",
     "toMatch",
     "toMatchAriaSnapshot",
     "toMatchObject",
@@ -287,6 +293,9 @@ fn passes(name: &str, received: &Value, arguments: &[Value]) -> Flow<Option<bool
         "toBeDefined" => !matches!(received, Value::Undefined),
         "toBeUndefined" => matches!(received, Value::Undefined),
         "toBeNull" => matches!(received, Value::Null),
+        "toBeInstanceOf" => {
+            is_error_like(received, &expected) || Fits { name: "any", not: false, arguments: vec![expected] }.accepts(received)
+        }
         "toBeNaN" => received.as_number().is_some_and(f64::is_nan),
         "toBeTruthy" => received.is_true(),
         "toBeFalsy" => !received.is_true(),
@@ -512,6 +521,9 @@ impl Expectation {
         if &**method == "toHaveScreenshot" {
             return self.check_screen(world, &received, arguments).await;
         }
+        if let ("toHaveJSProperty", Some(locator)) = (&**method, received.as_host::<Locator>()) {
+            return self.check_property(world, &locator, arguments).await;
+        }
         if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {
             let timeout = asked.options.get("timeout").and_then(Value::as_number);
             let timeout = timeout.or(self.settings.timeout).or_else(|| world.expect_timeout());
@@ -546,6 +558,26 @@ impl Expectation {
             Some(pass) => self.judge(pass, method, arguments, &received.show()),
             None => Err(Stop::gap(format_args!("expect().{method}() of {}", received.show()))),
         }
+    }
+
+    async fn check_property(&self, world: &Rc<World>, locator: &Locator, arguments: &[Value]) -> Flow<()> {
+        const READ: &str = "(element, path) => path.split('.').reduce((value, name) => value?.[name], element)";
+        let title = format!("expect({}){}.toHaveJSProperty()", locator.title, if self.not { ".not" } else { "" });
+        let timeout = argument(arguments, 2).field("timeout").as_number().or(self.settings.timeout);
+        let timeout = timeout.or_else(|| world.expect_timeout());
+        let (name, expected) = (argument(arguments, 0), argument(arguments, 1));
+        let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
+        let work = retry(world.time_left(timeout), &pauses, async || {
+            let left = Some(timeout.unwrap_or(0.0));
+            let received = locator.run_script(world, READ, name.clone(), left).await?;
+            if equals(&received, &expected, false) != self.not {
+                return Ok(());
+            }
+            let not = if self.not { "not " } else { "" };
+            let lines = [format!("{title} failed\n"), format!("Expected: {not}{}", expected.show())];
+            Err(Stop::error(format!("{}\nReceived: {}", lines.join("\n"), received.show())))
+        });
+        record(world, || title.clone(), "call", work).await
     }
 
     async fn check_screen(&self, world: &Rc<World>, received: &Value, arguments: &[Value]) -> Flow<()> {
@@ -642,6 +674,9 @@ fn page_check(name: &Name, not: bool, arguments: &[Value], is_locator: bool, is_
             return Some(check);
         }
         "toContainText"
+        | "toContainClass"
+        | "toHaveAccessibleDescription"
+        | "toHaveAccessibleErrorMessage"
         | "toHaveAccessibleName"
         | "toHaveClass"
         | "toHaveCount"
@@ -649,6 +684,7 @@ fn page_check(name: &Name, not: bool, arguments: &[Value], is_locator: bool, is_
         | "toHaveRole"
         | "toHaveText"
         | "toHaveValue"
+        | "toHaveValues"
         | "toMatchAriaSnapshot" => {}
         _ => return None,
     }

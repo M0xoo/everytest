@@ -17,6 +17,7 @@ mod interpret;
 mod journal;
 mod line;
 mod modules;
+pub use modules::resolve;
 mod network;
 mod promises;
 mod request;

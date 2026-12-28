@@ -107,11 +107,22 @@ pub struct Closure {
     pub scope: Rc<Scope>,
 }
 
+/// What decorators made of the parts of a class that belong to its objects.
+#[derive(Default)]
+pub struct Decorated {
+    pub methods: RefCell<Fields>,
+    /// Change what a field starts with.
+    pub fields: RefCell<HashMap<Name, Vec<Value>>>,
+    /// Called for every new object.
+    pub initializers: RefCell<Vec<Value>>,
+}
+
 pub struct ClassValue {
     pub class: Arc<Class>,
     pub parent: Option<Rc<ClassValue>>,
     pub scope: Rc<Scope>,
     pub statics: Rc<Object>,
+    pub decorated: Decorated,
 }
 
 type Body = dyn Fn(Rc<World>, Vec<Value>) -> Local<Flow<Value>>;

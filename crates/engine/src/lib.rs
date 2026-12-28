@@ -1,5 +1,6 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
+pub mod for_node;
 mod native;
 mod output;
 mod plugins;

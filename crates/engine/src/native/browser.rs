@@ -87,9 +87,13 @@ impl Context {
         let is_isolated = options.get("isolate").is_none_or(Value::is_true);
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
         let settings = settings::from_options(&options);
-        let config = json!({ "isolate": is_isolated, "settings": settings, "downloads": downloads, "holds_windows": true });
+        let mut config = json!({ "isolate": is_isolated, "settings": settings, "downloads": downloads, "holds_windows": true });
+        let about = config.clone();
+        if world.modules.uses_clipboard.get() {
+            config["owner"] = world.line.worker.to_string().into();
+        }
         let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
-        let opened = perform(world, || format!("open {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
+        let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
         let headers = RefCell::new(self::options(options.get("extraHTTPHeaders")));
@@ -1494,6 +1498,14 @@ impl Locator {
         asked.extend(fields);
         asked.insert("target".to_owned(), self.parts.clone().into());
         self.page.step(world, || format!("{}.{name}({shown})", self.title), action, asked, timeout).await
+    }
+
+    /// Runs JavaScript of ours on the element, which is no step of its own.
+    pub async fn run_script(&self, world: &World, code: &str, argument: Value, limit: Option<f64>) -> Flow<Value> {
+        let mut asked = PageCall::new(&Value::InPage(code.into()), "elements[0], argument", argument).params(world)?;
+        asked.insert("target".to_owned(), self.parts.clone().into());
+        let answer = self.page.ask(world, "evaluate", asked, limit).await;
+        Ok(unpack(answer.map_err(|error| failed(&self.title, &error))?.as_ref()))
     }
 
     async fn read(&self, world: &World, name: &str, given: &Fields, extra: Params) -> Flow<Value> {

@@ -57,6 +57,8 @@ pub struct Held {
 
 /// How long a page may take to draw before keys go on without it.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
+/// How long it may also take to load the fonts of what it shows.
+const FONTS_TIMEOUT: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -385,6 +387,13 @@ impl Page {
         if std::mem::take(&mut self.held().is_fresh) {
             let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
         }
+    }
+
+    /// Waits until a script that measures the page sees what a person would.
+    pub async fn load_fonts(&self) {
+        let is_fresh = std::mem::take(&mut self.held().is_fresh);
+        let argument = json!({ "isFresh": is_fresh });
+        let _: Result<()> = self.inject("fonts_loaded", &argument, Instant::now() + FONTS_TIMEOUT).await;
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {

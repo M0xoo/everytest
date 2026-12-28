@@ -322,6 +322,20 @@
    * The accessible name, by the parts of the accname algorithm that pages rely on.
    * `owner` is the element a label is read for: what it holds is not part of its own name.
    */
+  function descriptionOf(element) {
+    const described = referenced(element, 'aria-describedby');
+    if (described.length) return normalize(described.map((part) => nameOf(part, true, element)).join(' '));
+    const description = normalize(element.getAttribute('aria-description'));
+    return description || (normalize(element.title) === nameOf(element) ? '' : normalize(element.title));
+  }
+
+  /** What is said to be wrong with an element, which counts only while something is. */
+  function complaintOf(element) {
+    const isInvalid = !['', 'false', null].includes(element.getAttribute('aria-invalid')) || element.validity?.valid === false;
+    if (!isInvalid) return '';
+    return normalize(referenced(element, 'aria-errormessage').map((part) => part.textContent).join(' '));
+  }
+
   function nameOf(element, nested = false, owner = element) {
     if (nested && element === owner) return '';
     if (!nested) {
@@ -562,6 +576,9 @@
     setTimeout(once, 100); // a page in the background is not drawn
   }
 
+  /** The page was waited for once already, and went on loading. */
+  let areFontsSlow = false;
+
   /** Elements came or went since the page was drawn. */
   let isTreeFresh = false;
   new MutationObserver(() => {
@@ -784,6 +801,14 @@
     }),
     toBeVisible: (elements, check) => (elements.length || !check.options?.inverted ? state(isVisible, 'visible', 'hidden')(elements, check) : { pass: true, received: '<no element>' }),
     toContainText: onText((e) => textOf(e), { contain: true }),
+    toContainClass: (elements, { expected }) => {
+      const has = (element, wanted) => normalize(wanted).split(' ').every((name) => element.classList.contains(name));
+      if (!Array.isArray(expected)) return onOne((e) => ({ pass: has(e, expected), received: e.className }))(elements);
+      const pass = elements.length === expected.length && elements.every((element, at) => has(element, expected[at]));
+      return { pass, received: elements.map((element) => element.className) };
+    },
+    toHaveAccessibleDescription: onText(descriptionOf),
+    toHaveAccessibleErrorMessage: onText(complaintOf),
     toHaveAccessibleName: onText(nameOf),
     toHaveAttribute: (elements, check) =>
       check.expected === undefined
@@ -796,6 +821,12 @@
     toHaveRole: onOne((element, { expected }) => ({ pass: roleOf(element) === expected, received: roleOf(element) })),
     toHaveText: onText((e) => textOf(e)),
     toHaveValue: onText((e) => controlOf(e).value ?? null, { raw: true }),
+    toHaveValues: onOne((element, { expected }) => {
+      const select = controlOf(element);
+      if (!select.multiple) throw new Invalid('Not a select element with a multiple attribute');
+      const received = [...select.selectedOptions].map((option) => option.value);
+      return { pass: listMatches(received, expected, { raw: true }), received };
+    }),
     toMatchAriaSnapshot: onOne((element, { expected }) => {
       const received = ariaTree(element);
       return { pass: ariaContains(received, parseAria(expected)), received: renderAria(received) };
@@ -1307,6 +1338,18 @@
 
     idle: () => new Promise((done) => requestIdleCallback(() => done({ ok: null }))),
     drawn: () => new Promise((done) => whenDrawn(() => done({ ok: null }))),
+
+    /** Text has another size until its font is there, and only drawing it makes a page ask for that font. */
+    fonts_loaded: async ({ isFresh }) => {
+      if (isFresh) await new Promise(whenDrawn);
+      if (document.fonts.status === 'loading' && !areFontsSlow) {
+        areFontsSlow = await Promise.race([
+          document.fonts.ready.then(() => false),
+          new Promise((resolve) => setTimeout(resolve, 400, true)),
+        ]);
+      }
+      return { ok: null };
+    },
 
     wait_for: ({ target, state: wanted }, timeout) =>
       until(() => {

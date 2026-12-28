@@ -481,6 +481,14 @@ async function runGroup({ project: projectIndex, file, tests, attempt, serial, k
 /** The test that stopped and was kept, with everything around it still set up. */
 let stopped = null;
 
+const IMPORTS = /^import\s[^;]*?from\s*['"][^'"]+['"]/gm;
+
+/** A test file without the body of one test. Which imports are left in its JavaScript depends on that body too, so they count as written. */
+function around(path, body) {
+  const source = loaded.get(path);
+  return [...(source.match(IMPORTS) ?? []), toJavaScript(path, source).replace(IMPORTS, '').replace(String(body), '')].join('\n');
+}
+
 /** The test to carry on with, and whether it is another one than before; or why there is none. */
 async function findChanges({ run, index }) {
   const changed = [...loaded].filter(([path, source]) => !existsSync(path) || readFileSync(path, 'utf8') !== source).map(([path]) => path);
@@ -488,12 +496,11 @@ async function findChanges({ run, index }) {
   if (other) return { problem: `${relative(process.cwd(), other)} changed too` };
   if (!changed.length) return { test: run.test, testChanged: false };
 
-  const before = toJavaScript(run.file, loaded.get(run.file));
+  const before = around(run.file, run.test.body);
   const root = await loadAgain(run.file);
   const test = [...testsIn(root)][index];
-  const after = toJavaScript(run.file, loaded.get(run.file));
   // Hooks, fixtures and helpers have already run as they were.
-  if (!test || before.replace(String(run.test.body), '') !== after.replace(String(test.body), '')) return { problem: 'more than the test itself changed' };
+  if (!test || before !== around(run.file, test.body)) return { problem: 'more than the test itself changed' };
   return { test, testChanged: true };
 }
 

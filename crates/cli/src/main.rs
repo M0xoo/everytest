@@ -1,7 +1,7 @@
 use std::{collections::HashMap, env, io::IsTerminal, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Snapshots, session};
+use everytest_engine::{Engine, Filter, Options, Output, Result, Snapshots, for_node, session};
 use tokio::sync::mpsc;
 
 /// Tests anything, fast. Runs Playwright suites as they are.
@@ -21,6 +21,9 @@ enum Command {
     Stop,
     #[command(hide = true)]
     Session,
+    /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
+    #[command(hide = true)]
+    ForNode { file: PathBuf, output: PathBuf },
 }
 
 #[derive(Args)]
@@ -98,6 +101,7 @@ async fn main() -> ExitCode {
             Ok(true)
         }
         Command::Session => session::serve(env::current_dir().unwrap_or_default()).await.map(|()| true),
+        Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
     };
     match passed {
         Ok(true) => ExitCode::SUCCESS,

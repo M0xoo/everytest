@@ -446,3 +446,24 @@ fn keys_wait_until_the_page_heard_where_the_caret_is() {
         assert_eq!(seen[0], "caret", "{action}: {seen}");
     }
 }
+
+#[test]
+fn sessions_with_an_owner_share_no_clipboard_with_others() {
+    const COPY: &str = "(text) => { document.body.innerHTML = `<textarea>${text}</textarea>`; \
+        document.querySelector('textarea').select(); return document.execCommand('copy'); }";
+    let mut plugin = Plugin::start();
+    let mut open = |owner: &str| {
+        let session = plugin.request(json!({ "method": "open", "params": { "owner": owner } })).unwrap().as_u64().unwrap();
+        plugin.call(session, "goto", page("")).unwrap();
+        session
+    };
+    let (a, b) = (open("a"), open("b"));
+    for (session, text) in [(a, "of a"), (b, "of b")] {
+        plugin.call(session, "evaluate", json!({ "function": format!("() => ({COPY})('{text}')") })).unwrap();
+    }
+    plugin
+        .evaluate(a, "() => { document.body.innerHTML = '<textarea></textarea>'; document.querySelector('textarea').focus(); }");
+    let chord = if cfg!(target_os = "macos") { "Meta+v" } else { "Control+v" };
+    plugin.call(a, "press", json!({ "key": chord })).unwrap();
+    assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
+}

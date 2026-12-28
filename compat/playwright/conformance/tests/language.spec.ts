@@ -66,3 +66,22 @@ test('goes through things one by one', () => {
   map.delete(map.keys().next().value!);
   expect(map.size).toBe(1);
 });
+
+test('JSON with changes on the way', () => {
+  const value = { a: 1, b: [1, { a: 'x', c: null }], d: undefined };
+  expect(JSON.stringify(value, null, '\t')).toBe('{\n\t"a": 1,\n\t"b": [\n\t\t1,\n\t\t{\n\t\t\t"a": "x",\n\t\t\t"c": null\n\t\t}\n\t]\n}');
+  expect(JSON.stringify(value, ['b', 'a'])).toBe('{"b":[1,{"a":"x"}],"a":1}');
+  expect(JSON.stringify(value, (key, part) => (typeof part === 'number' ? part + 1 : key === 'c' ? undefined : part))).toBe('{"a":2,"b":[2,{"a":"x"}]}');
+  expect(JSON.stringify({ a: 1 }, function (key, part) { return key ? `${this.a}` : part; })).toBe('{"a":"1"}');
+  expect(JSON.parse('{"a":[1,2],"b":"2"}', (key, part) => (key === 'b' ? undefined : typeof part === 'number' ? part * 2 : part))).toEqual({ a: [2, 4] });
+});
+
+const many = Array.from({ length: 300 }, (_, at) => at);
+let declared = 0;
+test.describe('a long list', () => {
+  for (const _ of many) test.describe('one of many', () => void declared++);
+});
+
+test('all of a long list is declared', () => {
+  expect(declared).toBe(300);
+});

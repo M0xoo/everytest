@@ -128,6 +128,17 @@ pub struct Modules {
     chances: RefCell<HashMap<PathBuf, Rc<Chance>>>,
     /// Files that run in Node.
     in_node: RefCell<HashSet<PathBuf>>,
+    /// Whether the file that was read last, or what it imports, has to do with the clipboard.
+    pub uses_clipboard: Cell<bool>,
+}
+
+/// Whether some code reads or fills the clipboard, or presses the keys that do.
+fn is_about_clipboard(source: &str) -> bool {
+    let is_chord = |(at, _): (usize, _)| {
+        let key = source[at + 1..].chars().next();
+        key.is_some_and(|key| "cCvVxX".contains(key)) && source[at + 2..].starts_with(['\'', '"', '`'])
+    };
+    source.contains("clipboard") || source.contains("Clipboard") || source.match_indices('+').any(is_chord)
 }
 
 impl File {
@@ -202,10 +213,10 @@ const OF_NODE: &[&str] = &[
 ];
 
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
-const PLAYWRIGHT_EXPORTS: [&str; 6] = ["defineConfig", "devices", "expect", "mergeTests", "request", "test"];
+const PLAYWRIGHT_EXPORTS: [&str; 7] = ["default", "defineConfig", "devices", "expect", "mergeTests", "request", "test"];
 
 /// The file an import means, trying the endings that may be left out.
-fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
+pub fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
     complete(from.parent()?.join(name))
 }
 
@@ -255,6 +266,7 @@ impl Modules {
             pending.extend(file.files().filter(|path| !self.in_node.borrow().contains(*path)).map(Path::to_owned));
             reached.push((path, file));
         }
+        self.uses_clipboard.set(reached.iter().any(|(_, file)| is_about_clipboard(&file.source)));
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
@@ -389,6 +401,9 @@ impl Modules {
         let text = |path: Option<&Path>| Value::from(path.unwrap_or(Path::new("/")).display().to_string());
         scope.declare(&"__filename".into(), text(Some(path)));
         scope.declare(&"__dirname".into(), text(path.parent()));
+        let address = url::Url::from_file_path(path).map(|address| address.to_string()).unwrap_or_default();
+        let about = [("url", address.into()), ("filename", text(Some(path))), ("dirname", text(path.parent()))];
+        scope.declare(&"import.meta".into(), Value::object(about.map(|(name, value)| (name.into(), value)).into()));
         for name in &file.borrowed {
             scope.declare(name, world.bridge.global(world, name).await?);
         }
@@ -491,6 +506,7 @@ fn playwright(world: &World) -> Fields {
     });
     let merge = Value::pure("mergeTests", declare::merge);
     [
+        ("default", world.test_function.clone()),
         ("test", world.test_function.clone()),
         ("expect", Value::Host(Rc::new(Expect::default()))),
         ("devices", super::config::devices()),

@@ -28,14 +28,18 @@ pub const METHODS: &[&str] = &[
     "UTC",
     "abs",
     "add",
+    "addInitializer",
     "all",
     "allSettled",
     "alloc",
     "any",
     "append",
+    "apply",
     "assign",
     "at",
+    "bind",
     "byteLength",
+    "call",
     "catch",
     "ceil",
     "charAt",
@@ -289,6 +293,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
             }
             Value::Undefined
         }
+        (Value::Function(closure), "name") => closure.function.name.clone().map_or_else(|| "".into(), Value::Text),
         (Value::Native(native), _) => native.members.get(name).cloned().unwrap_or_default(),
         _ => Value::Undefined,
     })
@@ -842,14 +847,62 @@ fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     (name, Value::native(name, body))
 }
 
-/// `value` as text, indented by `indent` spaces a level unless that is 0.
-fn stringify(value: &Value, indent: usize) -> Value {
+/// Calls `change` with every part of a value, those further in first if `inner_first`, and answers what it makes of them.
+fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_first: bool) -> Local<Flow<Value>> {
+    Box::pin(async move {
+        let itself = match &holder {
+            Value::List(items) => key.parse::<usize>().ok().and_then(|at| items.borrow().get(at).cloned()).unwrap_or_default(),
+            other => other.field(&key),
+        };
+        let own = |value| call(&world, &change, Some(holder.clone()), vec![Value::Text(Arc::clone(&key)), value]);
+        let mut value = if inner_first { itself } else { own(itself).await? };
+        let part = |value: &Value, key: Name| changed(Rc::clone(&world), change.clone(), value.clone(), key, inner_first);
+        match &value {
+            Value::List(items) => {
+                let count = items.borrow().len();
+                let mut made = Vec::with_capacity(count);
+                for at in 0..count {
+                    made.push(part(&value, at.to_string().into()).await?);
+                }
+                value = Value::list(made);
+            }
+            Value::Object(object) => {
+                let names: Vec<_> = object.fields.borrow().keys().cloned().collect();
+                let mut made = Fields::new();
+                for name in names {
+                    let kept = part(&value, Arc::clone(&name)).await?;
+                    if !matches!(kept, Value::Undefined) {
+                        made.insert(name, kept);
+                    }
+                }
+                value = Value::object(made);
+            }
+            _ => {}
+        }
+        if inner_first { own(value).await } else { Ok(value) }
+    })
+}
+
+/// The value with only these fields in its objects.
+fn only_fields(value: &Value, names: &[Value]) -> Value {
+    match value {
+        Value::List(items) => Value::list(items.borrow().iter().map(|item| only_fields(item, names)).collect::<Vec<_>>()),
+        Value::Object(object) => {
+            let fields = object.fields.borrow();
+            let kept = names.iter().map(|name| Name::from(name.to_text()));
+            Value::object(kept.filter_map(|name| Some((Arc::clone(&name), only_fields(fields.get(&name)?, names)))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// `value` as text, with `indent` before each line for every level it is at, unless that is empty.
+fn stringify(value: &Value, indent: &str) -> Value {
     let Some(json) = value.to_json() else { return Value::Undefined };
-    if indent == 0 {
+    if indent.is_empty() {
         return json.to_string().into();
     }
-    let spaces = " ".repeat(indent);
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(spaces.as_bytes());
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
     let mut out = Vec::new();
     let mut writer = serde_json::Serializer::with_formatter(&mut out, formatter);
     if serde::Serialize::serialize(&json, &mut writer).is_err() {
@@ -1020,21 +1073,37 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let json = vec![
         (
             "stringify",
-            Value::pure("stringify", |arguments| {
-                if !argument(arguments, 1).is_nothing() {
-                    return Err(Stop::gap("JSON.stringify() with a replacer"));
-                }
-                only_local(&argument(arguments, 0), "the JSON")?;
-                Ok(stringify(&argument(arguments, 0), index(&argument(arguments, 2)).unwrap_or(0)))
+            Value::native("stringify", |world, arguments| async move {
+                let value = argument(&arguments, 0);
+                only_local(&value, "the JSON")?;
+                let value = match argument(&arguments, 1) {
+                    Value::List(names) => only_fields(&value, &names.borrow()),
+                    change if change.is_function() => {
+                        let holder = Value::object([("".into(), value)].into_iter().collect());
+                        changed(world, change, holder, "".into(), false).await?
+                    }
+                    _ => value,
+                };
+                let indent = match argument(&arguments, 2) {
+                    Value::Text(text) => text.chars().take(10).collect(),
+                    count => " ".repeat(index(&count).unwrap_or(0).min(10)),
+                };
+                Ok(stringify(&value, &indent))
             }),
         ),
         (
             "parse",
-            Value::pure("parse", |arguments| {
-                let text = to_text(&argument(arguments, 0));
+            Value::native("parse", |world, arguments| async move {
+                let text = to_text(&argument(&arguments, 0));
                 let parsed =
                     serde_json::from_str(&text).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-                Ok(Value::from_json(&parsed))
+                let value = Value::from_json(&parsed);
+                let change = argument(&arguments, 1);
+                if !change.is_function() {
+                    return Ok(value);
+                }
+                let holder = Value::object([("".into(), value)].into_iter().collect());
+                changed(world, change, holder, "".into(), true).await
             }),
         ),
     ];

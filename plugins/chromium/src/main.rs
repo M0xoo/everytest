@@ -19,7 +19,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -88,6 +88,22 @@ impl Spares {
 
 #[derive(Default)]
 struct Chromium {
+    /// The browser of all sessions that do not ask for one of their own.
+    shared: Arc<Desk>,
+    owned: Mutex<Vec<Owned>>,
+}
+
+/// A browser for the sessions of one owner, one after the other.
+struct Owned {
+    owner: String,
+    desk: Arc<Desk>,
+}
+
+/// A browser with what is ready for its next sessions.
+#[derive(Default)]
+struct Desk {
+    /// How many sessions it has right now.
+    sessions: AtomicUsize,
     browser: AsyncMutex<Option<Browser>>,
     spares: Mutex<Spares>,
     /// Tabs of sessions that asked not to be isolated, being reset for the next one like them.
@@ -109,11 +125,14 @@ struct Config {
     downloads: Option<PathBuf>,
     /// Whether windows that its pages open wait until `begin_page` sets them up.
     holds_windows: bool,
+    /// Who the session belongs to, if it must not share a browser with those of anyone else. Contexts of one browser
+    /// have one clipboard.
+    owner: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { isolate: true, settings: Settings::default(), holds_windows: false, downloads: None }
+        Self { isolate: true, settings: Settings::default(), holds_windows: false, downloads: None, owner: None }
     }
 }
 
@@ -128,6 +147,26 @@ impl Chromium {
         Box::pin(self.call(session, action, Some(params)))
     }
 
+    /// The browser for a new session, which counts from now on.
+    fn desk(&self, owner: Option<&str>) -> Arc<Desk> {
+        let Some(owner) = owner else {
+            self.shared.sessions.fetch_add(1, Ordering::Relaxed);
+            return Arc::clone(&self.shared);
+        };
+        let mut owned = self.owned.lock().unwrap();
+        let is_free = |known: &Owned| known.desk.sessions.load(Ordering::Relaxed) == 0;
+        let known = owned.iter().position(|known| known.owner == owner).or_else(|| owned.iter().position(is_free));
+        let at = known.unwrap_or_else(|| {
+            owned.push(Owned { owner: String::new(), desk: Arc::default() });
+            owned.len() - 1
+        });
+        owner.clone_into(&mut owned[at].owner);
+        owned[at].desk.sessions.fetch_add(1, Ordering::Relaxed);
+        Arc::clone(&owned[at].desk)
+    }
+}
+
+impl Desk {
     /// A reset tab that was set up the same way.
     async fn reuse(&self, config: &Config) -> Option<Prepared> {
         loop {
@@ -140,6 +179,28 @@ impl Chromium {
                 return Some(prepared);
             }
         }
+    }
+
+    async fn open(self: &Arc<Self>, config: Config, events: Events) -> Result<Session> {
+        let cdp = self.connection().await?;
+        if !config.isolate
+            && let Some(prepared) = self.reuse(&config).await
+        {
+            return Session::begin(self, cdp, prepared, config, events).await;
+        }
+        let spare = {
+            let mut spares = self.spares.lock().unwrap();
+            let spare = spares.ready.pop_front();
+            // Later sessions that share a tab need no new ones.
+            spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
+            spares.stock(&cdp);
+            spare
+        };
+        let prepared = match spare {
+            Some(task) => task.await.map_err(PluginError::internal)??,
+            None => prepare(Arc::clone(&cdp)).await?,
+        };
+        Session::begin(self, cdp, prepared, config, events).await
     }
 
     /// The running browser, started when there is none or the last one died.
@@ -163,6 +224,7 @@ impl Chromium {
 }
 
 struct Session {
+    desk: Arc<Desk>,
     cdp: Arc<Cdp>,
     context: String,
     config: Config,
@@ -195,7 +257,13 @@ impl Pages {
 }
 
 impl Session {
-    async fn begin(cdp: Arc<Cdp>, Prepared { context, page }: Prepared, config: Config, events: Events) -> Result<Self> {
+    async fn begin(
+        desk: &Arc<Desk>,
+        cdp: Arc<Cdp>,
+        Prepared { context, page }: Prepared,
+        config: Config,
+        events: Events,
+    ) -> Result<Self> {
         let pages = Arc::<Mutex<Pages>>::default();
         let watch = Watch {
             cdp: Arc::clone(&cdp),
@@ -205,7 +273,7 @@ impl Session {
         };
         tokio::spawn(watch.run(cdp.watch(&context)));
         keep_downloads(&cdp, &context, config.downloads.as_deref());
-        let session = Self { cdp, context, config, events, pages, is_altered: AtomicBool::default() };
+        let session = Self { desk: Arc::clone(desk), cdp, context, config, events, pages, is_altered: AtomicBool::default() };
         session.add(page).await?;
         Ok(session)
     }
@@ -325,8 +393,8 @@ impl Plugin for Chromium {
 
     async fn prepare(&self, forecast: Forecast) {
         // A browser that cannot start is reported by the first session that needs it.
-        if let Ok(cdp) = self.connection().await {
-            let mut spares = self.spares.lock().unwrap();
+        if let Ok(cdp) = self.shared.connection().await {
+            let mut spares = self.shared.spares.lock().unwrap();
             spares.forecast = forecast;
             spares.stock(&cdp);
         }
@@ -334,25 +402,12 @@ impl Plugin for Chromium {
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
         let config: Config = if config.is_some() { from_json(config)? } else { Config::default() };
-        let cdp = self.connection().await?;
-        if !config.isolate
-            && let Some(prepared) = self.reuse(&config).await
-        {
-            return Session::begin(cdp, prepared, config, events).await;
+        let desk = self.desk(config.owner.as_deref());
+        let session = desk.open(config, events).await;
+        if session.is_err() {
+            desk.sessions.fetch_sub(1, Ordering::Relaxed);
         }
-        let spare = {
-            let mut spares = self.spares.lock().unwrap();
-            let spare = spares.ready.pop_front();
-            // Later sessions that share a tab need no new ones.
-            spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
-            spares.stock(&cdp);
-            spare
-        };
-        let prepared = match spare {
-            Some(task) => task.await.map_err(PluginError::internal)??,
-            None => prepare(Arc::clone(&cdp)).await?,
-        };
-        Session::begin(cdp, prepared, config, events).await
+        session
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -424,6 +479,7 @@ impl Plugin for Chromium {
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
+        session.desk.sessions.fetch_sub(1, Ordering::Relaxed);
         session.cdp.ignore(&session.context);
         if let Some(page) = session.reusable_page() {
             let (cdp, context) = (Arc::clone(&session.cdp), session.context.clone());
@@ -435,7 +491,7 @@ impl Plugin for Chromium {
                 drop(cdp.send(None, "Target.disposeBrowserContext", json!({ "browserContextId": context })));
                 None
             });
-            self.used.lock().unwrap().push(Used { config: session.config.clone(), tab });
+            session.desk.used.lock().unwrap().push(Used { config: session.config.clone(), tab });
             return Ok(());
         }
         let disposal = json!({ "browserContextId": session.context });
@@ -444,8 +500,11 @@ impl Plugin for Chromium {
     }
 
     async fn shutdown(&self) {
-        if let Some(browser) = &*self.browser.lock().await {
-            browser.stop().await;
+        let owned = std::mem::take(&mut *self.owned.lock().unwrap()).into_iter().map(|owned| owned.desk);
+        for desk in owned.chain([Arc::clone(&self.shared)]) {
+            if let Some(browser) = &*desk.browser.lock().await {
+                browser.stop().await;
+            }
         }
     }
 }
@@ -613,7 +672,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             Ok(page.inject_at(&given, action, argument, deadline).await?.0)
         }
         "evaluate" | "wait_for_function" => {
-            page.let_draw().await;
+            page.load_fonts().await;
             let call: Call = from_borrowed(params)?;
             let elements: Elements = from_borrowed(params)?;
             if action == "wait_for_function" {

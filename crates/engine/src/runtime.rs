@@ -18,6 +18,7 @@ const FILES: &[(&str, &str)] = files![
     "config.mjs",
     "connection.mjs",
     "current.mjs",
+    "decorators.mjs",
     "devices.json",
     "devices.mjs",
     "emitter.mjs",
@@ -26,6 +27,7 @@ const FILES: &[(&str, &str)] = files![
     "helper.mjs",
     "index.mjs",
     "journal.mjs",
+    "jsx-runtime.mjs",
     "loader.mjs",
     "locator.mjs",
     "network.mjs",
@@ -35,6 +37,9 @@ const FILES: &[(&str, &str)] = files![
     "values.mjs",
     "worker.mjs",
 ];
+
+/// The variable that tells the runtime where this program is.
+pub const EXECUTABLE: &str = "EVERYTEST_EXECUTABLE";
 
 /// Our own folder in the user's cache.
 pub fn cache() -> Option<PathBuf> {

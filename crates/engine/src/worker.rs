@@ -362,9 +362,10 @@ impl Launcher {
         let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
         let script = runtime::script("worker.mjs")?;
         let mut process = Command::new("node")
-            .arg("--disable-warning=ExperimentalWarning")
+            .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(script)
             .arg(&socket)
+            .env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default())
             .current_dir(&self.directory)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

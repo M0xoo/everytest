@@ -1,8 +1,11 @@
 //! Translates Playwright test files, written in TypeScript or JavaScript, into EveryTest's own language.
 
+mod for_node;
+mod jsx;
 mod plain;
 mod translate;
 
+pub use for_node::WrittenOut;
 pub use plain::function_for_page;
 
 use std::{collections::HashSet, path::Path};
@@ -50,6 +53,12 @@ pub fn translate(source: &str, path: &Path) -> Result<Translation, SyntaxError> 
         return Err(SyntaxError { at: lines.position(offset), message: problem.message.to_string() });
     }
     Ok(translate::program(&parsed.program, lines))
+}
+
+/// The file called `path` for Node to read. Nothing, if that is not possible.
+pub fn for_node(source: &str, path: &Path) -> Option<WrittenOut> {
+    let kind = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    for_node::written_out(source, kind)
 }
 
 #[cfg(test)]

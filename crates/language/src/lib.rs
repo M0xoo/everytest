@@ -112,6 +112,8 @@ pub enum StmtKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
     pub name: Name,
+    /// Functions that change the class, or say what is to happen with it.
+    pub decorators: Vec<Expr>,
     pub extends: Option<Expr>,
     pub constructor: Option<Arc<Function>>,
     pub fields: Vec<Field>,
@@ -121,6 +123,7 @@ pub struct Class {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     pub name: Name,
+    pub decorators: Vec<Expr>,
     pub value: Option<Expr>,
     pub is_static: bool,
 }
@@ -128,6 +131,7 @@ pub struct Field {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Method {
     pub name: Name,
+    pub decorators: Vec<Expr>,
     pub function: Arc<Function>,
     /// Called by reading the member instead of calling it.
     pub is_getter: bool,

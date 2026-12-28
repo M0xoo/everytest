@@ -106,3 +106,50 @@ fn functions_for_the_page_lose_their_types() {
 fn an_enum_in_a_function_for_the_page_needs_more_than_that() {
     assert_eq!(obstacles("page.evaluate(() => { enum A { B } return A.B });"), ["1: TypeScript in a function for the page"]);
 }
+
+#[test]
+fn elements_are_plain_data() {
+    let tsx = |source: &str| translate(source, Path::new("a.spec.tsx")).unwrap();
+    let element = tsx("const a = <A.b key=\"k\" c d='&lt;' {...e}>\n  one\n  two {/* no */}\n  <i>{f}</i>\n</A.b>;");
+    let plain = tsx("const a = { __pw_type: 'jsx', type: A.b, props: { c: true, d: '<', ...e, children: ['one two ', \
+         { __pw_type: 'jsx', type: 'i', props: { children: f }, key: undefined }] }, key: 'k' };");
+    assert!(element.obstacles.is_empty());
+    assert_eq!(element.module, plain.module);
+}
+
+#[test]
+fn elements_become_calls_on_the_lines_they_were_on() {
+    let source =
+        "const a: B = (\n\t<A.b<C>\n\t\tkey=\"k\"\n\t\tc={<i />}\n\t\t{...d}\n\t>\n\t\tone\n\t\t<></>\n\t</A.b>\n);\nlast<T>(a);";
+    let written = crate::for_node(source, Path::new("a.tsx")).unwrap().code;
+    assert_eq!(written.lines().count(), source.lines().count());
+    assert_eq!(written.lines().last(), Some("last<T>(a);"));
+    let code = written.split_once("; ").unwrap().1.split_whitespace().collect::<String>();
+    let expected =
+        "consta:B=(_jsxs(A.b,{\"key\":\"k\",\"c\":(_jsx(\"i\",{})),...(d),children:[\"one\",_jsx(_Fragment,{}),]}));last<T>(a);";
+    assert_eq!(code, expected);
+}
+
+#[test]
+fn decorators_become_calls_on_the_lines_they_were_on() {
+    let source =
+        "@a\nexport abstract class B {\n\t@c(1)\n\tprivate get d() { return 1 }\n\t@e f?: number;\n\t@e static g = 2;\n}\n";
+    let written = crate::for_node(source, Path::new("a.ts")).unwrap().code;
+    assert_eq!(written.lines().count(), source.lines().count());
+    let code = written.split_once("; ").unwrap().1.split_whitespace().collect::<Vec<_>>().join(" ");
+    let expected = "export let B = _decorated(class B { static #_made = _decorate(this, [[\"get\", false, \"d\", [c(1),]],\
+        [\"field\", false, \"f\", [e,]],[\"field\", true, \"g\", [e,]],], [a,], \"B\"); #_begun = _begin(B.#_made, this); private get d() { return 1 } \
+        f?: number = _field(B.#_made, \"f\", this, undefined); static g = _field(this.#_made, \"g\", this, 2); });";
+    assert_eq!(code, expected);
+}
+
+#[test]
+fn imports_of_types_are_gone() {
+    let source = "import a, { b, type c, d as e } from './x';\nimport { f } from './y'; // f\nimport * as g from 'z';\n\
+        import './w';\nexport { h } from './v';\nlet i: f = <e.j k={a as c}></e.j>;\n@g.l class m implements b {}";
+    let written = crate::for_node(source, Path::new("a.tsx")).unwrap();
+    let lines: Vec<_> = written.code.lines().collect();
+    assert!(lines[0].ends_with("import a, { d as e } from './x';"), "{}", lines[0]);
+    assert_eq!(lines[1..5], ["; // f", "import * as g from 'z';", "import './w';", "export { h } from './v';"]);
+    assert_eq!(written.imports, ["./x", "./y", "z", "./w", "./v"]);
+}

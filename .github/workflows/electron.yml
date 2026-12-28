@@ -1,0 +1,37 @@
+name: Electron
+on:
+  pull_request:
+    paths:
+      - crates/engine/src/native/electron.rs
+      - plugins/chromium/**
+      - examples/electron/**
+      - compat/playwright/electron/**
+      - .github/workflows/electron.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: electron-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  electron:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-chromium
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
+        working-directory: compat/playwright/electron
+      # every test judged as Playwright judges it, and how long both take
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/electron

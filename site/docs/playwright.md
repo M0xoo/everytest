@@ -19,6 +19,25 @@ EveryTest translates the TypeScript of your tests and runs it in Rust, without s
 - **Reports:** `html` and `blob` are not there yet. A config that names them still runs. See [what there is](/docs/reports/).
 - **Commands:** `codegen`, `show-report`, `--ui` and `--debug` are Playwright's own. EveryTest does not have them.
 
+## Electron apps
+
+Tests that start an app with `_electron` run as they are:
+
+```ts
+import { _electron as electron, test, expect } from '@playwright/test';
+
+test('adds a task', async () => {
+  const app = await electron.launch({ args: ['app'] });
+  const window = await app.firstWindow();
+  await window.getByLabel('New task').fill('Buy milk');
+  await window.getByRole('button', { name: 'Add' }).click();
+  await expect(window.getByText('Buy milk')).toBeVisible();
+  await app.close();
+});
+```
+
+On a Mac the app's windows stay invisible and do not take the focus. On Linux they are visible: start the tests with `xvfb-run` to keep them off your screen, or if there is none. There is a whole project in [examples/electron](https://github.com/M0xoo/everytest/tree/main/examples/electron).
+
 ## When Node is still used
 
 Some things cannot be translated yet. They still work, if Node 22.15 or newer is installed:

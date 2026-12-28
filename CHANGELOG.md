@@ -14,6 +14,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of iPhone and iPad apps, in simulators.
 - Tests of Mac apps, in the background: several windows, dialogs, menus, tables and web content. With `shown: true` also double
   clicks, drag and drop and file panels.
+- Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
 - Tests of SQLite databases.
 - Maestro's flows run as they are, on Android.
 - Plugins, in any language, for everything else.

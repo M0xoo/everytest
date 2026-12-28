@@ -42,6 +42,8 @@ They open behind the window in front, which stays there.
 
 An Electron app is only started with `shown: true`, because it shows its windows by itself and may take the focus.
 
+Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#electron-apps): they reach the page and the main process, and on a Mac the windows stay invisible.
+
 ## Allow it once
 
 macOS asks once whether your terminal may use other apps. Allow it in Privacy & Security › Accessibility.

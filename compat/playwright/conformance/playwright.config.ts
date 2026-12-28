@@ -9,7 +9,7 @@ export default defineConfig({
   reporter: 'json',
   globalSetup: './global-setup.ts',
   webServer: { command: 'node server.mjs', port: 4197, reuseExistingServer: false },
-  use: { baseURL: 'http://127.0.0.1:4197', ...devices['Desktop Chrome'] },
+  use: { baseURL: 'http://127.0.0.1:4197', ...devices[process.env.COMPARED_DEVICE ?? 'Desktop Chrome'] },
   projects: [
     { name: 'setup', testMatch: /.*\.setup\.ts/ },
     { name: 'app', testMatch: /.*\.spec\.(ts|mjs)/, dependencies: ['setup'] },

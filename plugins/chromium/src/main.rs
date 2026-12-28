@@ -78,7 +78,9 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
     let context = ContextId(Some(created.browser_context_id));
     let page = Page::open(&cdp, &context).await?;
     let warm_up = Call { function: WARM_UP.to_owned(), argument: RawValue::NULL, handles: Vec::new(), keep: false };
-    page.evaluate(&page.root(), &warm_up, Instant::now() + Duration::from_secs(5)).await?;
+    if !log::without("warm_up") {
+        page.evaluate(&page.root(), &warm_up, Instant::now() + Duration::from_secs(5)).await?;
+    }
     Ok(Prepared { context, page })
 }
 

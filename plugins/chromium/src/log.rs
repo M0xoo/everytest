@@ -53,3 +53,9 @@ impl Drop for Call {
         }
     }
 }
+
+/// Trial only: suspects that are switched off, separated by commas.
+pub fn without(name: &str) -> bool {
+    static OFF: LazyLock<String> = LazyLock::new(|| env::var("EVERYTEST_WITHOUT").unwrap_or_default());
+    OFF.split(',').any(|off| off == name)
+}

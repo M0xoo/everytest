@@ -393,7 +393,7 @@ impl Page {
 
     /// Waits until what the test saw appear is drawn. Pages often change once more then.
     pub async fn let_draw(&self) {
-        if std::mem::take(&mut self.held().is_fresh) {
+        if std::mem::take(&mut self.held().is_fresh) && !crate::log::without("drawn") {
             let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
         }
     }

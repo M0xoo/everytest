@@ -309,10 +309,12 @@ impl Page {
 
     /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
     async fn start_up(&self, frame: &str, until: LoadState) {
-        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
+        if !crate::log::without("idle") && matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             let deadline = Instant::now() + START_UP_TIMEOUT;
             // One that stays busy is taken as it is.
-            let _: Result<Option<()>> = self.inject_in(frame, "idle", RawValue::NULL, deadline).await;
+            let _: Result<Option<()>> = self
+                .inject_in(frame, if crate::log::without("idle_period") { "rest" } else { "idle" }, RawValue::NULL, deadline)
+                .await;
         }
     }
 

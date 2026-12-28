@@ -347,7 +347,9 @@ impl Tab {
             ("Target.setAutoAttach", others),
             ("Page.setFontFamilies", FONTS.clone()),
         ];
-        commands.into_iter().map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
+        let commands =
+            commands.into_iter().filter(|(method, _)| *method != "Page.setFontFamilies" || !crate::log::without("fonts"));
+        commands.map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
     }
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {

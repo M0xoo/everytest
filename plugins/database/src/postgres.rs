@@ -58,7 +58,8 @@ END $$;
 CREATE FUNCTION everytest.watch() RETURNS event_trigger LANGUAGE plpgsql AS $$
 DECLARE made regclass;
 BEGIN
-  FOR made IN SELECT objid FROM pg_event_trigger_ddl_commands()
+  -- A table with a foreign key comes up twice.
+  FOR made IN SELECT DISTINCT objid FROM pg_event_trigger_ddl_commands()
     WHERE object_type = 'table' AND schema_name !~ '^pg_' LOOP
     EXECUTE format('CREATE TRIGGER everytest AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON %s
       FOR EACH STATEMENT EXECUTE FUNCTION everytest.tell()', made);

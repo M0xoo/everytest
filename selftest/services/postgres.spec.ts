@@ -6,6 +6,7 @@ const address = process.env.SELFTEST_POSTGRES;
 const image = process.env.SELFTEST_POSTGRES_IMAGE ?? 'postgres:18-alpine';
 
 const SCHEMA = `CREATE TABLE things (id serial PRIMARY KEY, name text UNIQUE);
+CREATE TABLE parts (id serial PRIMARY KEY, thing integer REFERENCES things);
 INSERT INTO things (name) VALUES ('first');
 `;
 
@@ -45,7 +46,7 @@ import { writeFileSync } from 'node:fs';
 test('holds', async ({ database }) => {
   await expect(database.table('things')).toHaveCount(1);
   writeFileSync('open', '');
-  await new Promise((resolve) => setTimeout(resolve, 60_000));
+  await expect(database.table('things')).toHaveCount(2, { timeout: 50_000 });
 });
 `;
 
@@ -176,7 +177,7 @@ test('cannot start', async ({ database, terminal }) => {
     wrong.port = '1';
     project.write({ 'a.spec.ts': ALONE });
     project.env.SERVER = wrong.href;
-    const { said: refused } = await project.check('-g', 'test 1$');
+    const { said: refused } = await project.check('-g', 'test 10');
     expect(refused).toContain(`no connection to ${wrong.hostname}:1`);
     expect(refused).not.toContain(wrong.password);
   });
@@ -233,8 +234,8 @@ test('is held up', async ({ database, terminal }) => {
 
   test('says in which line of the setup it went wrong', async ({ project }) => {
     project.write({ 'a.spec.ts': ALONE, 'schema.sql': `${SCHEMA}\nCREATE TABEL oops (id int);\n` });
-    const { said } = await project.check('-g', 'test 1$');
-    expect(said).toContain('schema.sql:4: syntax error at or near "TABEL"');
+    const { said } = await project.check('-g', 'test 10');
+    expect(said).toContain('schema.sql:5: syntax error at or near "TABEL"');
     await expect.poll(() => made(project)).toBe('0');
   });
 });

@@ -121,7 +121,7 @@ test('the options are there, and those said to be missing are not', async ({ sho
   const help = (await shop.check('--help')).said + (await shop.run(['everytest', 'stop', '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
-  const OTHERS = ['--release'];
+  const OTHERS = ['--release', '--with-deps'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));

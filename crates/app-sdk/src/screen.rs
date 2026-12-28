@@ -104,6 +104,12 @@ impl Screen {
         false
     }
 
+    /// What keys go to. Every window has a focus of its own, and the system's buttons can have one too.
+    pub fn focused(&self) -> Option<&Element> {
+        let mut focused = self.elements.iter().filter(|element| element.is_focused);
+        focused.clone().find(|element| element.is_editable).or_else(|| focused.next())
+    }
+
     pub fn around(&self, element: usize) -> impl Iterator<Item = usize> {
         std::iter::successors(self.elements[element].parent, |element| self.elements[*element].parent)
     }
@@ -345,6 +351,16 @@ mod tests {
         assert_eq!(found(&[("getByRole", json!(["textbox", { "name": "your name" }]))]), [4]);
         assert_eq!(found(&[("getByTestId", json!(["save"]))]), [1]);
         assert_eq!(found(&[("getByRole", json!(["button"])), ("filter", json!([{ "hasText": "all" }]))]), [1]);
+    }
+
+    #[test]
+    fn sends_keys_to_the_field_and_not_to_the_button_before_it() {
+        let mut screen = screen();
+        assert!(screen.focused().is_none());
+        screen.elements[3].is_focused = true;
+        assert_eq!(screen.focused().unwrap().text, "Save");
+        screen.elements[4].is_focused = true;
+        assert_eq!(screen.focused().unwrap().text, "me");
     }
 
     #[test]

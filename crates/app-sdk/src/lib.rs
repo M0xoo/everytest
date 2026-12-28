@@ -361,8 +361,7 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             let count = first.as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or(usize::MAX);
             driver.ready_for_keys().await?;
             let screen = driver.look().await?;
-            let field = screen.elements.iter().find(|element| element.is_focused);
-            let text = &field.ok_or_else(|| PluginError::invalid("nothing has the focus"))?.text;
+            let text = &screen.focused().ok_or_else(|| PluginError::invalid("nothing has the focus"))?.text;
             let kept = text.chars().count().saturating_sub(count);
             driver.set_text(&text.chars().take(kept).collect::<String>()).await?;
         }
@@ -512,8 +511,8 @@ async fn picture(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<Ve
 /// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any.
 async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<()> {
     let has_focus = |screen: &Screen, element: usize| {
-        let inner = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused);
-        inner.is_some_and(|(inner, _)| inner == element || screen.around(inner).any(|outer| outer == element))
+        let mut focused = (0..screen.elements.len()).filter(|inner| screen.elements[*inner].is_focused);
+        focused.any(|inner| inner == element || screen.around(inner).any(|outer| outer == element))
     };
     let mut is_ready = !for_keys;
     loop {

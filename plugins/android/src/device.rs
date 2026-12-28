@@ -380,7 +380,7 @@ impl Driver for Device {
         }
         // There are no keys for some of it.
         let screen = self.look().await?;
-        let before = screen.elements.iter().find(|element| element.is_focused).map(|field| field.text.clone());
+        let before = screen.focused().map(|field| field.text.clone());
         self.set_text(&(before.unwrap_or_default() + text)).await
     }
 

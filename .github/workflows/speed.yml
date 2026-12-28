@@ -2,6 +2,7 @@ name: Speed board
 on:
   push:
     branches: [speed-board-trial]
+    paths: [bench/suites/**, bench/measure.mjs, bench/prepare.mjs]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

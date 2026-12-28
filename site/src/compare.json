@@ -84,6 +84,14 @@
       "effect": null, "app": null
     },
     {
+      "id": "tiptap", "place": "projects",
+      "tests": "tiptap", "about": "722 tests of a text editor. Three of them failed in one round each with Playwright, and passed in its other rounds.",
+      "tool": "Playwright", "versions": { "tool": "1.62.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [719, 722], "planted": [17, 17],
+      "total": { "tool": { "rounds": 3, "median": 397.17, "low": 396.62, "high": 402.08 }, "everytest": { "rounds": 3, "median": 377.4, "low": 374.17, "high": 377.44 } },
+      "effect": null, "app": null
+    },
+    {
       "id": "never", "place": "close", "scope": "without starting and ending",
       "tests": "Waiting for something that never comes", "about": "One web flow that looks for a text that is not there. It has to fail, and does in both. Most of the time is the wait before they give up.",
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",

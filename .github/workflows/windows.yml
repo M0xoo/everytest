@@ -1,0 +1,40 @@
+name: Windows
+on:
+  pull_request:
+    paths: [plugins/desktop/**, crates/**, examples/desktop/windows/**, Cargo.lock, .github/workflows/windows.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --all-targets -p everytest-desktop -- -D warnings
+      - run: cargo test --locked -p everytest-engine -p everytest-app-sdk -p everytest-plugin-sdk -p everytest-desktop
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - name: A test that holds passes, one that does not fails
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/small" && cd "$RUNNER_TEMP/small"
+          everytest="$GITHUB_WORKSPACE/target/release/everytest.exe"
+          echo "import { test, expect } from 'everytest'; test('adds', () => { expect(1 + 1).toBe(2); });" > holds.spec.ts
+          echo "import { test, expect } from 'everytest'; test('adds wrongly', () => { expect(1 + 1).toBe(3); });" > fails.spec.ts
+          "$everytest" check holds.spec.ts
+          code=0; "$everytest" check fails.spec.ts || code=$?
+          test "$code" = 1
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - run: ../../../target/release/everytest check
+        working-directory: examples/desktop/windows
+      # with a server that has to be started and ended
+      - run: ../../target/release/everytest check
+        if: ${{ !cancelled() }}
+        working-directory: examples/api

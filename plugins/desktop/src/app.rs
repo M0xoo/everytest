@@ -19,7 +19,9 @@ use tokio::{
 use crate::{
     ax::{self, Known, Mouse, Node},
     keys::Key,
-    process::{Process, Start},
+    process::Process,
+    seen::{Seen, meet},
+    start::Start,
 };
 
 /// How long an app may take until it shows a window.
@@ -41,33 +43,9 @@ pub struct App {
     /// What was copied. That of the computer belongs to whoever sits there.
     pub clipboard: Mutex<String>,
     /// What the last look found, and what stands for each of its elements.
-    seen: Mutex<Seen>,
+    seen: Mutex<Seen<Node>>,
     /// What was used last, if it is something that takes a value but never the focus.
     used: Mutex<Option<Node>>,
-}
-
-#[derive(Clone, Default)]
-struct Seen {
-    screen: Arc<Screen>,
-    nodes: Arc<Vec<Node>>,
-}
-
-impl Seen {
-    /// What is at a point, from the inside out; only what belongs to `on`, if that is given.
-    fn at(&self, point: Point, on: Option<usize>) -> Vec<Node> {
-        let Self { screen, nodes } = self;
-        let is_there = |element: &usize| {
-            let has_point = screen.elements[*element].is_visible && screen.elements[*element].area.has(point);
-            has_point && on.is_none_or(|on| *element == on || screen.around(*element).any(|outer| outer == on))
-        };
-        let is_in_menu = |element: &usize| screen.around(*element).any(|outer| screen.elements[outer].role == "menu");
-        // An open menu is in front of what comes after it, and so is a window.
-        let front = |element: &usize| std::cmp::Reverse(screen.around(*element).last().unwrap_or(*element));
-        let found = || (0..screen.elements.len()).filter(is_there);
-        let inner = found().rfind(is_in_menu).or_else(|| found().max_by_key(front));
-        let Some(inner) = inner.or(on) else { return Vec::new() };
-        std::iter::once(inner).chain(screen.around(inner)).filter_map(|element| nodes.get(element).cloned()).collect()
-    }
 }
 
 /// Has an app do something, without waiting for what it does then.
@@ -180,7 +158,7 @@ impl App {
         spawn_blocking(find).await.map_err(PluginError::internal)?
     }
 
-    fn last_seen(&self) -> Seen {
+    fn last_seen(&self) -> Seen<Node> {
         self.seen.lock().unwrap().clone()
     }
 
@@ -326,15 +304,6 @@ fn role(known: &Known) -> &'static str {
         ("AXWindow", _) => "window",
         ("AXWebArea", _) => "document",
         _ => "",
-    }
-}
-
-fn meet(one: &Area, other: &Area) -> Area {
-    Area {
-        left: one.left.max(other.left),
-        top: one.top.max(other.top),
-        right: one.right.min(other.right),
-        bottom: one.bottom.min(other.bottom),
     }
 }
 

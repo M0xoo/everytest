@@ -15,7 +15,7 @@ use everytest_plugin_sdk::{
 use serde::Deserialize;
 use tokio::{sync::RwLock, time::Instant};
 
-use crate::{app::App, ax, process::Start};
+use crate::{app::App, start::Start};
 
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "launch", "End the app and start it again"),
@@ -31,11 +31,11 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
-    /// A program, or a directory that ends in `.app`.
+    /// A program, or on a Mac a directory that ends in `.app`.
     app: Option<PathBuf>,
     args: Vec<String>,
     env: HashMap<String, String>,
-    /// Whether its windows are on the screen, behind the one in front.
+    /// Whether its windows are on the screen, behind the one in front. On Windows they never are.
     shown: bool,
 }
 
@@ -69,13 +69,20 @@ impl Plugin for Desktop {
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Session> {
-        if !ax::is_allowed() {
+        #[cfg(target_os = "macos")]
+        if !crate::ax::is_allowed() {
             return Err(PluginError::invalid(
                 "macOS does not let this terminal use other apps; allow it in System Settings › Privacy & Security › Accessibility",
             ));
         }
         let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
         let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
+        #[cfg(windows)]
+        if options.shown {
+            return Err(PluginError::invalid(
+                "on Windows apps run on a desktop that nobody sees, and desktopOptions: { shown: true } cannot change that",
+            ));
+        }
         let app = options.app.as_ref().ok_or_else(|| PluginError::invalid("desktopOptions needs an `app`"))?;
         let app = setup.directory.join(app);
         if !app.exists() {
@@ -150,6 +157,7 @@ impl Session {
             env: &self.options.env,
             directory: &self.directory,
             log: &log,
+            #[cfg(target_os = "macos")]
             shown: self.options.shown,
         };
         *self.app.write().await = Some(App::start(start).await?);

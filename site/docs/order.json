@@ -9,6 +9,7 @@
     "postgres",
     "mysql",
     "redis",
+    "mongodb",
     "terminal",
     "android",
     "ios",

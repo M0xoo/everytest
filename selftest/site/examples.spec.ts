@@ -36,7 +36,7 @@ for (const file of FILES) {
       else if (isConfig) shop.write('everytest.config.ts', code);
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|desktop\./.test(code);
+      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|desktop\./.test(code);
       const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);

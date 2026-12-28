@@ -112,6 +112,7 @@ export default defineConfig({
 | `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
 | `database` (SQLite, Postgres, MySQL, MariaDB) | `insert` `run` `runFile`; `rows` `row` `value` `count` `address` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
 | `redis` (Redis, Valkey) | `set` `run`; `value` `address` read | `key` `keys` | `toExist` `toHaveValue` `toContain` `toHaveCount` |
+| `mongodb` | `insert` `run`; `documents` `document` `count` `address` read | `find` | `toHaveCount` `toBeEmpty` `toHaveDocuments` `toContainDocument` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
 | `desktop` (Mac apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `launch` `stop`; `logs` | as for phones | as for phones |
 

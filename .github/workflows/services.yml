@@ -10,10 +10,12 @@ on:
       - crates/plugin-sdk/**
       - crates/protocol/**
       - crates/service-sdk/**
+      - examples/mongodb/**
       - examples/mysql/**
       - examples/postgres/**
       - examples/redis/**
       - plugins/database/**
+      - plugins/mongodb/**
       - plugins/redis/**
       - selftest/services/**
 permissions:
@@ -28,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p everytest -p everytest-terminal -p everytest-database -p everytest-redis
+      - run: cargo build --release --locked -p everytest -p everytest-terminal -p everytest-database -p everytest-redis -p everytest-mongodb
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -158,3 +160,40 @@ jobs:
           REDIS_URL: ${{ matrix.image }}
       - if: always()
         run: node selftest/run.mjs services -- redis
+  mongodb:
+    needs: [build, runner]
+    name: mongodb (${{ matrix.image }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mongo:6', 'mongo:8']
+    env:
+      SELFTEST_MONGODB: mongodb://root:not-to-be-seen@127.0.0.1:27999/
+      SELFTEST_MONGOSH: docker exec running mongosh
+      SELFTEST_MONGODB_IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: services-runner-${{ hashFiles('selftest/runner') }}
+          fail-on-cache-miss: true
+      - run: docker run -d --name running --network host -e MONGO_INITDB_ROOT_USERNAME=root -e MONGO_INITDB_ROOT_PASSWORD=not-to-be-seen "$SELFTEST_MONGODB_IMAGE" --port 27999
+      # the installed server
+      - run: sudo docker cp running:/usr/bin/mongod /usr/local/bin/mongod
+      - run: ../../target/release/everytest check --no-session
+        working-directory: examples/mongodb
+        env:
+          MONGODB_URL: ${{ matrix.image }}
+          MONGOSH: docker exec running mongosh
+      - if: always()
+        run: node selftest/run.mjs services -- mongodb

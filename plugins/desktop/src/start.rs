@@ -12,4 +12,6 @@ pub struct Start<'a> {
     /// Whether its windows can be seen, behind that of the app in front.
     #[cfg(target_os = "macos")]
     pub shown: bool,
+    #[cfg(target_os = "linux")]
+    pub display: crate::linux::Kind,
 }

@@ -1,4 +1,4 @@
-//! Desktop apps on a Mac and on Windows, used through what they tell to assistive technology. They stay in the background: the
+//! Desktop apps on a Mac, on Windows and on Linux, used through what they tell to assistive technology. They stay in the background: the
 //! mouse, the keyboard and the front window belong to whoever sits there, and tests can use many apps at once.
 
 #[cfg(target_os = "macos")]
@@ -7,21 +7,25 @@ mod app;
 mod ax;
 #[cfg(target_os = "macos")]
 mod keys;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod process;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod seen;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod session;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod start;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+use linux::app;
 #[cfg(windows)]
 use windows::app;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     keys::learn();

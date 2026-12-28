@@ -8,7 +8,7 @@ import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, now, record, trimStack } from './current.mjs';
-import { FixturePool, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
+import { FixturePool, areShared, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
 import { pack } from './values.mjs';
@@ -283,8 +283,7 @@ class TestRun {
 
   /** Whether the answer to a condition is the same for all tests of its suite. */
   isShared({ condition, layers }) {
-    const table = this.#tableFor(layers);
-    return parameterNames(condition).every((name) => table.get(name)?.scope === 'worker');
+    return areShared(this.#tableFor(layers), parameterNames(condition));
   }
 
   /** Marks the test if the condition holds, and answers whether it does. */

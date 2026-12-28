@@ -23,6 +23,16 @@ test('there is a page for everything that is checked here', async ({ site }) => 
   expect(['', ...built].sort()).toEqual([...PATHS].sort());
 });
 
+test('every page names its address on everytest.dev', async ({ site }) => {
+  for (const path of PATHS) {
+    const page = readFileSync(join(site, path, 'index.html'), 'utf8');
+    expect(page).toContain(`<link rel="canonical" href="https://everytest.dev/${path}">`);
+    expect(page).toContain(`<meta property="og:url" content="https://everytest.dev/${path}">`);
+    const [, picture] = page.match(/<meta property="og:image" content="https:\/\/everytest\.dev\/([^"]+)">/)!;
+    expect(existsSync(join(site, picture)), picture).toBe(true);
+  }
+});
+
 const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp' };
 
 for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark']] as const) {

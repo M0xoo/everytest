@@ -180,6 +180,26 @@ while True: listener.accept()";
         assert!(!accepts("127.0.0.1:47319").await);
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ends_what_the_shell_started() {
+        use super::{WebServer, accepts};
+
+        let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
+        let server = WebServer {
+            command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
+            cwd: std::env::temp_dir(),
+            url: Some("http://127.0.0.1:47319".to_owned()),
+            reuse: false,
+            timeout: 20_000,
+            env: std::collections::HashMap::new(),
+        };
+        let running = server.start().await.unwrap().unwrap();
+        assert!(accepts("127.0.0.1:47319").await);
+        running.stop().await;
+        assert!(!accepts("127.0.0.1:47319").await);
+    }
+
     #[test]
     fn reads_addresses() {
         assert_eq!(address_of("http://localhost:3000/health").unwrap(), "localhost:3000");

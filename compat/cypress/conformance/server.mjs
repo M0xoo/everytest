@@ -1,5 +1,6 @@
 // The application under test: pages that the specs write themselves, and an API that says what reached it.
 import { createServer } from 'node:http';
+import { watched, witness } from './witness.mjs';
 
 const counts = new Map();
 
@@ -21,6 +22,14 @@ async function answer(request, response) {
     send(status, 'text/html; charset=utf-8', `<!doctype html><html><head><title>${query.get('title') ?? 'Page'}</title></head><body>${body}</body></html>`);
 
   if (pathname === '/html') return page(query.get('body') ?? '');
+  if (pathname === '/seen' || pathname.startsWith('/effect/')) {
+    const test = query.get('for');
+    witness(request, url, await read(request));
+    if (pathname === '/seen') return send(204, 'text/plain');
+    if (pathname === '/effect/sign-in') return send(200, 'text/plain', 'signed in', { 'set-cookie': `user=${query.get('name')}; Path=/` });
+    if (pathname === '/effect/asked' || pathname === '/effect/later') return send(200, 'text/plain', 'from the server');
+    return send(200, 'text/html; charset=utf-8', `<!doctype html><html><head>${watched(test)}<title>Watched</title></head><body>${query.get('body') ?? ''}</body></html>`);
+  }
   if (pathname === '/echo-page') {
     const { method, headers } = request;
     const said = { method, url: request.url, body: await read(request), x: headers['x-given'], authorization: headers.authorization };

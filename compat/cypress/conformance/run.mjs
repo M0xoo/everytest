@@ -3,12 +3,15 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { serve } from './server.mjs';
+import { begin, seenIn } from './witness.mjs';
 
 const cypress = createRequire(import.meta.url)('cypress');
 const [output, spec = 'cypress/e2e/*.cy.*'] = process.argv.slice(2);
 const facts = `${output}.facts`;
 rmSync(facts, { force: true });
 process.env.FACTS = facts;
+process.env.EFFECTS = `${output}.effects`;
+begin(process.env.EFFECTS);
 process.env.CYPRESS_FROM_SHELL = 'shell';
 const close = await serve([4600, 4601]);
 const result = await cypress.run({ browser: process.env.BROWSER || 'chrome', spec, quiet: true });
@@ -22,6 +25,6 @@ for (const run of result.runs ?? []) {
   }
 }
 const seen = readFileSync(facts, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-writeFileSync(output, JSON.stringify({ version: result.cypressVersion, failure: result.message, tests, seen }, null, 1));
+writeFileSync(output, JSON.stringify({ version: result.cypressVersion, failure: result.message, tests, seen, effects: seenIn(process.env.EFFECTS) }, null, 1));
 const states = Object.values(tests).map(({ state }) => state);
 console.log(result.cypressVersion, result.message ?? '', Object.fromEntries([...new Set(states)].map((state) => [state, states.filter((one) => one === state).length])));

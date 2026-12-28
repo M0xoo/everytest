@@ -1,15 +1,17 @@
 // Runs this suite with Cypress and with EveryTest, and prints every test that ends or sees something differently.
 // usage: node compare.mjs <everytest binary> [--known <file>]   (with Cypress installed here)
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { serve } from './server.mjs';
+import { begin, seenIn } from './witness.mjs';
 
 const directory = import.meta.dirname;
 const [binary, option, known] = process.argv.slice(2);
 if (!binary || (option && option !== '--known')) throw new Error('usage: node compare.mjs <everytest binary> [--known <file>]');
 const output = process.env.OUTPUT ?? tmpdir();
+const cache = join(output, 'cache');
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
 
 // Cypress says "pending" for a test that is marked, and "skipped" for one that a failed hook left out.
@@ -26,23 +28,25 @@ function cypress() {
   const path = join(output, 'cypress.json');
   const { status, stderr } = spawnSync('node', ['run.mjs', path], { cwd: directory, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (!existsSync(path)) throw new Error(`Cypress did not finish (${status}): ${stderr}`);
-  const { version, tests, seen } = read(path);
+  const { version, tests, seen, effects } = read(path);
   const ends = Object.entries(tests).map(([name, { state, error }]) => [name, { state: STATES[state] ?? state, error: said(error) }]);
-  return { version, tests: new Map(ends), seen };
+  return { version, tests: new Map(ends), seen, effects };
 }
 
-async function everytest() {
-  const facts = join(output, 'everytest.facts');
-  const report = join(output, 'everytest.json');
+async function everytest(name = 'everytest', files = []) {
+  const facts = join(output, `${name}.facts`);
+  const report = join(output, `${name}.json`);
+  process.env.EFFECTS = join(output, `${name}.effects`);
+  begin(process.env.EFFECTS);
   for (const path of [facts, report]) rmSync(path, { force: true });
   const close = await serve([4600, 4601]);
-  const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report };
+  const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report, XDG_CACHE_HOME: cache };
   let text = '';
-  const child = spawn(binary, ['check', '--reporter', 'json'], { cwd: directory, env });
+  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: directory, env });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (more) => (text += more));
   await new Promise((resolve) => child.on('close', resolve));
   close();
-  writeFileSync(join(output, 'everytest.txt'), text);
+  writeFileSync(join(output, `${name}.txt`), text);
   if (!existsSync(report)) throw new Error(`EveryTest wrote no report:\n${text}`);
   const { suites, errors } = read(report);
   for (const { message } of errors) console.log(`EveryTest: ${message}`);
@@ -57,11 +61,31 @@ async function everytest() {
   };
   for (const suite of suites) visit(suite, [suite.title.split('/').at(-1)]);
   const lines = existsSync(facts) ? readFileSync(facts, 'utf8').trim().split('\n') : [];
-  return { tests, seen: lines.filter(Boolean).map((line) => JSON.parse(line)) };
+  return { tests, seen: lines.filter(Boolean).map((line) => JSON.parse(line)), effects: seenIn(process.env.EFFECTS) };
+}
+
+/** Makes a command do nothing in the tests that are about it: at all in "once", and from the second time on in "twice". */
+function plant() {
+  const [core] = globSync('everytest/runtime-*/cypress/runtime/core.js', { cwd: cache }).map((path) => join(cache, path));
+  const source = readFileSync(core, 'utf8');
+  const runs = 'let result = definition.run.apply(';
+  if (source.split(runs).length !== 2) throw new Error('the place where commands run is not known any more');
+  const planted = `
+const turns = new Map();
+const isIdle = (name) => {
+  const [about, title] = state.test?.titlePath() ?? [];
+  if (about !== name) return false;
+  turns.set(state.test, (turns.get(state.test) ?? 0) + 1);
+  return title === 'once' || turns.get(state.test) > 1;
+};
+`;
+  writeFileSync(core, planted + source.replace(runs, 'let result = isIdle(name) ? undefined : definition.run.apply('));
 }
 
 const theirs = cypress();
 const mine = await everytest();
+plant();
+const idle = await everytest('planted', ['cypress/e2e/effects.cy.js']);
 
 /** What differs from run to run in Cypress itself. */
 const settled = (value) =>
@@ -101,6 +125,22 @@ for (const [key, facts] of theirSight) {
 }
 for (const key of mySight.keys()) if (!theirSight.has(key)) differ(key, 'only EveryTest got here');
 
+
+// Whether both ended the same says little about a command that changes something: the application has to have seen the same.
+const EFFECTS = 'effects.cy.js › ';
+const proven = new Map();
+for (const name of theirs.tests.keys()) {
+  if (!name.startsWith(EFFECTS)) continue;
+  const [command, title] = name.slice(EFFECTS.length).split(' › ');
+  const [cypress, everytest, without] = [theirs, mine, idle].map(({ effects }) => JSON.stringify(effects[`${command}-${title}`]));
+  if (cypress === undefined) differ(name, 'the application saw nothing of it in Cypress');
+  else if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
+  else if (title === 'twice' && without === undefined) differ(name, 'the build with idle commands did not get here');
+  else if (cypress === without) differ(name, 'a command that does nothing is not noticed');
+  const isProven = theirs.tests.get(name).state === 'passed' && !differs.has(name);
+  proven.set(command, (proven.get(command) ?? true) && isProven);
+}
+
 let unexpected = 0;
 for (const [name, texts] of differs) {
   if (listed[name]) continue;
@@ -113,5 +153,10 @@ const total = theirs.tests.size;
 const same = [...theirs.tests.keys()].filter((name) => !differs.has(name)).length;
 const judged = [...theirs.tests].filter(([name, { state }]) => mine.tests.get(name)?.state === state).length;
 console.log(`Cypress ${theirs.version}: ${total} tests, ${judged} end the same, ${same} also say and see the same (${wordings} fail with other words)`);
+const byEffect = [...proven.values()].filter(Boolean).length;
+const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !proven.get(name.slice(EFFECTS.length).split(' › ')[0]) && mine.tests.get(name)?.state === state).length;
+console.log(`proven by effect: ${byEffect} of ${proven.size} commands that change something`);
+console.log(`same verdict only: ${verdictOnly} tests`);
+console.log(`not proven: ${[...proven].filter(([, isProven]) => !isProven).map(([command]) => command).join(', ') || 'none'}`);
 writeFileSync(join(output, 'differences.json'), JSON.stringify(Object.fromEntries(differs), null, 1));
 process.exitCode = unexpected || gone.length || !total ? 1 : 0;

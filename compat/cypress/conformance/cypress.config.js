@@ -1,5 +1,6 @@
 const { defineConfig } = require('cypress');
 const { appendFileSync } = require('node:fs');
+const { leave } = require('./leave');
 const { major } = require('./version');
 
 const seen = [];
@@ -17,6 +18,7 @@ module.exports = defineConfig({
       on('task', {
         // What a test saw, for the comparison.
         facts: (entry) => (appendFileSync(process.env.FACTS, `${JSON.stringify(entry)}\n`), null),
+        leave: ({ test, value }) => (leave(test, value), null),
         double: (value) => value * 2,
         remember: (value) => (seen.push(value), seen.length),
         remembered: () => seen,

@@ -29,9 +29,13 @@ class Phone {
   }
 
   /** All that a test could have changed. */
-  state() {
+  async state() {
     const settings = 'for name in global system secure; do settings list $name; done | grep -v -E "^(boot_count|.*time|.*_ms|.*token.*)="';
-    return this.shell(`${settings}; cmd uimode night; pm list packages | sort; ls -A /data/local/tmp`);
+    return (await this.shell(`${settings}; cmd uimode night; pm list packages | sort; ls -A /data/local/tmp`)) + (await this.ports());
+  }
+
+  async ports() {
+    return (await this.project.run([adb, '-s', address!, 'reverse', '--list'])).stdout;
   }
 
   /** The state once it is `wanted`, or as it still is after a while. */
@@ -67,7 +71,7 @@ const CHANGES = `
 
 test('a run leaves the phone as it was', async ({ project, phone }) => {
   const before = await phone.state();
-  phone.write({ app: phone.apk }, CHANGES);
+  phone.write({ app: phone.apk, ports: [18081] }, CHANGES);
   const { exitCode, said } = await project.check();
   expect(said).toContain('1 passed');
   expect(exitCode).toBe(0);
@@ -76,11 +80,12 @@ test('a run leaves the phone as it was', async ({ project, phone }) => {
 
 test('so does one that is killed', async ({ project, phone }) => {
   const before = await phone.state();
-  phone.write({ app: phone.apk }, `${CHANGES}\n  await new Promise((resolve) => setTimeout(resolve, 80_000));`, { video: 'on' });
+  phone.write({ app: phone.apk, ports: [18082] }, `${CHANGES}\n  await new Promise((resolve) => setTimeout(resolve, 80_000));`, { video: 'on' });
   const isDark = `${adb} -s ${address} shell cmd uimode night | grep -q yes`;
   const kill = `${everytest} check --no-session > run.log 2>&1 & run=$!
     for i in $(seq 160); do ${isDark} && break; sleep 0.5; done
     ${isDark} || { cat run.log; exit 1; }
+    ${adb} -s ${address} reverse --list | grep -q 18082 || echo no port
     pkill -9 -P $run; kill -9 $run`;
   const { exitCode, said } = await project.run(['bash', '-c', kill]);
   expect(said).toBe('');

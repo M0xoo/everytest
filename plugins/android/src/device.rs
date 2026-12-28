@@ -24,6 +24,7 @@ use tokio::{
 use crate::{
     adb::{self, Adb},
     keys,
+    ports::Ports,
     settings::{self, FOLDER, Hold},
 };
 
@@ -37,6 +38,8 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, (String, String)>>,
     /// What keeps it set up for tests.
     hold: Mutex<Option<Hold>>,
+    /// Only for a real device.
+    ports: Mutex<Option<Ports>>,
     /// What films the screen right now.
     film: Mutex<Option<JoinHandle<Result<adb::Output>>>>,
     /// When something was last done to it.
@@ -118,6 +121,7 @@ impl Device {
             helper: Mutex::default(),
             installed: Mutex::default(),
             hold: Mutex::default(),
+            ports: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
             uses: AtomicU64::default(),
@@ -226,8 +230,33 @@ impl Device {
         )))
     }
 
+    /// Lets `localhost:port` on the device lead to this computer. Whoever had it before keeps it on a real device.
+    pub async fn reverse(&self, port: u16) -> Result<()> {
+        if self.is_real() {
+            let mut ports = self.ports.lock().await;
+            match self.adb.reversed(port).await? {
+                Some(to) if to == format!("tcp:{port}") => return Ok(()),
+                Some(to) => {
+                    let why = format!("port {port} of {} leads to {to} already; see `adb reverse --list`", self.adb.serial);
+                    return Err(PluginError::invalid(why));
+                }
+                None => {}
+            }
+            if ports.is_none() {
+                *ports = Some(Ports::of(&self.adb)?);
+            }
+            if let Some(ports) = ports.as_mut() {
+                ports.take(port).await?;
+            }
+        }
+        self.adb.reverse(port).await
+    }
+
     pub async fn restore(&self) {
         if self.is_real() {
+            if let Some(ports) = self.ports.lock().await.take() {
+                ports.end().await;
+            }
             self.helper.lock().await.take();
             self.installed.lock().await.clear();
         }

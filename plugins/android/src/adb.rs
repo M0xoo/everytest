@@ -246,4 +246,18 @@ impl Adb {
         let mut stream = self.open(&format!("reverse:forward:tcp:{port};tcp:{port}")).await?;
         accepted(&mut stream).await
     }
+
+    pub async fn end_reverse(&self, port: u16) -> Result<()> {
+        let mut stream = self.open(&format!("reverse:killforward:tcp:{port}")).await?;
+        accepted(&mut stream).await
+    }
+
+    /// The port of this computer that `localhost:port` on the device leads to.
+    pub async fn reversed(&self, port: u16) -> Result<Option<String>> {
+        let mut stream = self.open("reverse:list-forward").await?;
+        let list = counted(&mut stream).await?;
+        let there = format!("tcp:{port}");
+        let ways = list.lines().filter_map(|line| line.rsplit_once(' '));
+        Ok(ways.into_iter().find(|(from, _)| from.ends_with(&format!(" {there}"))).map(|(_, to)| to.to_owned()))
+    }
 }

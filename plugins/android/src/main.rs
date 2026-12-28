@@ -4,6 +4,7 @@ mod adb;
 mod device;
 mod keys;
 mod pool;
+mod ports;
 mod settings;
 
 use std::{path::PathBuf, sync::Arc};
@@ -175,7 +176,7 @@ impl Phone {
             None => options.package,
         };
         for port in options.ports {
-            device.adb.reverse(port).await?;
+            device.reverse(port).await?;
         }
         let since = device.adb.shell("date '+%m-%d %H:%M:%S.000'").await?.trim().to_owned();
         let phone = Self {
@@ -382,5 +383,10 @@ impl Phone {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    let mut arguments = std::env::args().skip(1);
+    if let (Some(ports::KEEPER), Some(serial)) = (arguments.next().as_deref(), arguments.next()) {
+        ports::keep(serial).await;
+        return Ok(());
+    }
     serve(Android::default()).await
 }

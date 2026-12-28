@@ -111,7 +111,7 @@ test('no privileges', async ({ page }) => {
   await page.goto('${place.url}');
   const seen = await page.evaluate(() => [typeof (globalThis as any).ChromeUtils?.importESModule, typeof (globalThis as any).Services]);
   expect(seen).toEqual(['undefined', 'undefined']);
-  await expect(page.goto('chrome://browser/content/browser.xhtml')).rejects.toThrow();
+  await expect(page.goto('chrome://browser/content/browser.xhtml')).rejects.toThrow('is a page of the browser itself');
 });`,
   });
   const { said, exitCode } = await project.check();

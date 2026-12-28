@@ -123,6 +123,10 @@ impl Page {
     // --- navigation ---
 
     pub async fn goto(&self, frame: &str, url: &str, until: LoadState, deadline: Instant) -> Result<()> {
+        let (scheme, rest) = url.split_once(':').unwrap_or_default();
+        if matches!(scheme, "chrome" | "resource") || scheme == "about" && rest != "blank" {
+            return Err(PluginError::invalid(format!("{url} is a page of the browser itself, which tests cannot open")));
+        }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let asked =
             self.tab.bidi.send("browsingContext.navigate", json!({ "context": frame, "url": url, "wait": readiness(until) }));

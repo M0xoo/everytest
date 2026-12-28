@@ -51,6 +51,8 @@ pub struct Held {
     drag: Option<Json>,
     /// The caret was moved since the page was last known to have drawn.
     is_ahead: bool,
+    /// What the test waited for appeared since then.
+    pub is_fresh: bool,
 }
 
 /// How long a page may take to draw before keys go on without it.
@@ -371,7 +373,16 @@ impl Page {
 
     /// A page hears that its caret moved when it draws next, which no person could type ahead of.
     pub async fn catch_up(&self) {
-        if std::mem::take(&mut self.held().is_ahead) {
+        let is_ahead = std::mem::take(&mut self.held().is_ahead);
+        if is_ahead {
+            self.held().is_fresh = true;
+        }
+        self.let_draw().await;
+    }
+
+    /// Waits until what the test saw appear is drawn. Pages often change once more then.
+    pub async fn let_draw(&self) {
+        if std::mem::take(&mut self.held().is_fresh) {
             let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
         }
     }

@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -21,8 +21,13 @@ use crate::{
 
 const INJECTED: &str = include_str!("injected.js");
 const WORLD: &str = "everytest";
-/// Our own event, for when it is certain that a frame did not move back to its parent's process.
+/// The fonts that Chrome itself starts with. Without a window it knows none of them, and texts get other widths.
+static FONTS: LazyLock<Value> = LazyLock::new(|| {
+    let all: Value = serde_json::from_str(include_str!("fonts.json")).unwrap_or_default();
+    all[std::env::consts::OS].clone()
+});
 const LET_GO: &str = "Runtime.runIfWaitingForDebugger";
+/// Our own event, for when it is certain that a frame did not move back to its parent's process.
 const FRAME_GONE: &str = "everytest.frameGone";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -226,6 +231,7 @@ impl Tab {
             ("Log.enable", json!({})),
             ("Page.addScriptToEvaluateOnNewDocument", script),
             ("Target.setAutoAttach", frames),
+            ("Page.setFontFamilies", FONTS.clone()),
         ];
         commands.into_iter().map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
     }

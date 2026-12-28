@@ -1637,6 +1637,11 @@ impl Host for Locator {
                     let given = if matches!(name, "isVisible" | "isHidden") { Fields::new() } else { own };
                     self.read(&world, name, &given, none()).await?
                 }
+                "screenshot" => {
+                    let title = || format!("{}.screenshot()", self.title);
+                    let first = argument(&arguments, 0);
+                    scripts::screenshot(&self.page, &world, title, Some(self.parts.clone().into()), &first).await?
+                }
                 "setInputFiles" => {
                     let place = params([("target", self.parts.clone().into()), ("control", true.into())]);
                     let limit = second.get("timeout").and_then(Value::as_number);

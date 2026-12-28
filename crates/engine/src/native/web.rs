@@ -66,6 +66,32 @@ impl Bytes {
     }
 }
 
+impl Bytes {
+    /// Reads a number of a kind such as `UInt32BE`.
+    fn number(&self, kind: &str, at: &Value) -> Flow<Value> {
+        let missing = || Stop::gap(format_args!("read{kind}() of a buffer"));
+        let is_big = !kind.ends_with("LE");
+        let (is_signed, bits) = match kind.trim_end_matches("BE").trim_end_matches("LE") {
+            "UInt8" | "Uint8" => (false, 8),
+            "UInt16" | "Uint16" => (false, 16),
+            "UInt32" | "Uint32" => (false, 32),
+            "Int8" => (true, 8),
+            "Int16" => (true, 16),
+            "Int32" => (true, 32),
+            _ => return Err(missing()),
+        };
+        let at = builtins::index(at).unwrap_or(0);
+        let Some(bytes) = self.0.get(at..at + bits / 8) else {
+            return Err(Stop::named("RangeError", format!("there are not {} bytes at {at}", bits / 8)));
+        };
+        let push = |number: i64, byte: &u8| number << 8 | i64::from(*byte);
+        let number = if is_big { bytes.iter().fold(0, push) } else { bytes.iter().rev().fold(0, push) };
+        let is_negative = is_signed && number >> (bits - 1) == 1;
+        #[expect(clippy::cast_precision_loss, reason = "at most 32 bits")]
+        Ok((if is_negative { number - (1 << bits) } else { number } as f64).into())
+    }
+}
+
 fn decode(text: &str, encoding: &str) -> Flow<Vec<u8>> {
     Ok(match encoding {
         "utf8" | "utf-8" => text.as_bytes().to_vec(),
@@ -115,6 +141,7 @@ impl Host for Bytes {
                 let to = builtins::position(&argument(&arguments, 1), length, length);
                 Ok(Self::value(self.0.get(from..to).unwrap_or_default().to_vec()))
             }
+            name if let Some(number) = name.strip_prefix("read") => self.number(number, &first),
             _ => Err(Stop::gap(format_args!("{method}() of a buffer"))),
         };
         Box::pin(std::future::ready(outcome))

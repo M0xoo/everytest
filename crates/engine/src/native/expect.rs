@@ -1,6 +1,6 @@
 //! `expect` and everything it can check.
 
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{any::Any, rc::Rc, sync::Arc, time::Duration};
 
 use everytest_language::Name;
 use tokio::time::{Instant, sleep};
@@ -12,6 +12,7 @@ use super::{
     builtins,
     interpret::{call_and_wait, wait},
     request::ApiResponse,
+    snapshots,
     steps::record,
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
@@ -64,6 +65,7 @@ pub const METHODS: &[&str] = &[
     "toHaveLength",
     "toHaveProperty",
     "toHaveRole",
+    "toHaveScreenshot",
     "toHaveText",
     "toHaveTitle",
     "toHaveURL",
@@ -71,6 +73,7 @@ pub const METHODS: &[&str] = &[
     "toMatch",
     "toMatchAriaSnapshot",
     "toMatchObject",
+    "toMatchSnapshot",
     "toPass",
     "toStrictEqual",
     "toThrow",
@@ -502,7 +505,13 @@ impl Expectation {
             let title = || format!("expect(response){}.toBeOK()", if self.not { ".not" } else { "" });
             return record(world, title, "call", async { response.check(self.not) }).await;
         }
+        if &**method == "toMatchSnapshot" {
+            return snapshots::check_value(world, &received, self.not, arguments);
+        }
         let is_page = received.as_host::<Page>().is_some();
+        if &**method == "toHaveScreenshot" {
+            return self.check_screen(world, &received, arguments).await;
+        }
         if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {
             let timeout = asked.options.get("timeout").and_then(Value::as_number);
             let timeout = timeout.or(self.settings.timeout).or_else(|| world.expect_timeout());
@@ -537,6 +546,20 @@ impl Expectation {
             Some(pass) => self.judge(pass, method, arguments, &received.show()),
             None => Err(Stop::gap(format_args!("expect().{method}() of {}", received.show()))),
         }
+    }
+
+    async fn check_screen(&self, world: &Rc<World>, received: &Value, arguments: &[Value]) -> Flow<()> {
+        let locator = received.as_host::<Locator>();
+        let page = match (&locator, received) {
+            (Some(locator), _) => Rc::clone(&locator.page),
+            (_, Value::Host(host)) if let Ok(page) = Rc::downcast::<Page>(Rc::clone(host) as Rc<dyn Any>) => page,
+            _ => return Err(Stop::type_error("toHaveScreenshot() needs a page or a locator")),
+        };
+        let shown = locator.as_ref().map_or_else(|| "page".to_owned(), |locator| locator.title.clone());
+        let title = format!("expect({shown}){}.toHaveScreenshot()", if self.not { ".not" } else { "" });
+        let timeout = self.settings.timeout.or_else(|| world.expect_timeout());
+        let work = snapshots::check_screen(world, &title, &page, locator.as_deref(), self.not, timeout, arguments);
+        record(world, || title.clone(), "call", work).await
     }
 
     fn judge(&self, pass: bool, method: &str, arguments: &[Value], received: &str) -> Flow<()> {

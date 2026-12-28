@@ -25,6 +25,8 @@ const visit = (suite, titles) => {
   }
   for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);
 };
+// Pictures look different on every system, so Playwright stores the ones that both compare with.
+run('node_modules/.bin/playwright', ['test', 'pictures', '--update-snapshots=missing']);
 const theirs = run('node_modules/.bin/playwright', ['test']);
 for (const file of JSON.parse(theirs.stdout).suites) visit(file, []);
 
@@ -38,7 +40,7 @@ const verdicts = new Map(
 // Only the engine itself is built further, not the way tests run in Node.
 const onlyNative =
   process.env.EVERYTEST_RUNTIME === 'node'
-    ? ['answers', 'aria', 'cdp', 'frames', 'handles', 'selectors', 'slow', 'text', 'windows'].map((name) => `${name}.spec.ts`)
+    ? ['answers', 'aria', 'cdp', 'frames', 'handles', 'pictures', 'selectors', 'slow', 'text', 'windows'].map((name) => `${name}.spec.ts`)
     : [];
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {

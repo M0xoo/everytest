@@ -506,7 +506,7 @@
   const WAKE_EVENTS = ['input', 'change', 'focusin', 'focusout', 'transitionend', 'animationend', 'load', 'scroll', 'hashchange', 'popstate'];
 
   /** Resolves with the first value `attempt` returns as `{ value }`. Until then it returns why not. */
-  function until(attempt, timeout) {
+  function until(attempt, timeout, isWatched) {
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
@@ -521,7 +521,8 @@
         }
         if (typeof result === 'object') {
           stop();
-          return resolve({ ok: result.value ?? null });
+          const value = result.value ?? null;
+          return resolve(isWatched && (reason !== undefined || isTreeFresh) ? { fresh: value } : { ok: value });
         }
         reason = result;
       };
@@ -677,6 +678,37 @@
     event.stopImmediatePropagation();
   }
   for (const name of PRESS_EVENTS) addEventListener(name, guard, { capture: true, passive: false });
+
+  // --- pictures ---
+
+  /** What to undo once a picture is taken. */
+  const restored = [];
+  const restore = () => {
+    for (const undo of restored.splice(0)) undo();
+  };
+
+  /** Ends what is animated under `root`, and what starts to be. Endless ones begin anew later. */
+  function stopAnimations(root) {
+    const endless = new Set();
+    const stop = () => {
+      for (const animation of root.getAnimations()) {
+        if (!animation.effect || animation.playbackRate === 0 || endless.has(animation)) continue;
+        if (globalThis.ScrollTimeline && animation.timeline instanceof ScrollTimeline) continue;
+        if (Number.isFinite(animation.effect.getComputedTiming().endTime)) {
+          animation.finish();
+        } else {
+          animation.cancel();
+          endless.add(animation);
+        }
+      }
+    };
+    stop();
+    for (const event of ['transitionrun', 'animationstart']) root.addEventListener(event, stop);
+    restored.push(() => {
+      for (const event of ['transitionrun', 'animationstart']) root.removeEventListener(event, stop);
+      for (const animation of endless) animation.play();
+    });
+  }
 
   // --- the caret ---
 
@@ -1120,6 +1152,68 @@
         return { value: null };
       }, timeout),
 
+    /** Holds still what would differ from one picture to the next, until `after_picture`. */
+    before_picture: async ({ settle, style, hidesCaret, stopsAnimations }) => {
+      if (settle !== null) {
+        for (let frame = 0; frame < 2; frame++) await new Promise(whenDrawn);
+        if (settle) await new Promise((done) => setTimeout(done, settle));
+      }
+      restore();
+      const roots = (root) => [root, ...[...root.querySelectorAll('*')].flatMap((e) => (e.shadowRoot ? roots(e.shadowRoot) : []))];
+      for (const root of roots(document)) {
+        if (style) {
+          const added = Object.assign(document.createElement('style'), { textContent: style });
+          (root === document ? document.documentElement : root).append(added);
+          restored.push(() => added.remove());
+        }
+        if (hidesCaret) {
+          for (const { style } of root.querySelectorAll('input, textarea, [contenteditable]')) {
+            const before = [style.getPropertyValue('caret-color'), style.getPropertyPriority('caret-color')];
+            style.setProperty('caret-color', 'transparent', 'important');
+            restored.push(() => style.setProperty('caret-color', ...before));
+          }
+        }
+        if (stopsAnimations) stopAnimations(root);
+      }
+      await document.fonts.ready;
+      return { ok: null };
+    },
+    after_picture: () => {
+      restore();
+      return { ok: null };
+    },
+    mask: ({ target, color }) => {
+      const cover = document.createElement('div');
+      cover.style.cssText = 'all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; overflow: hidden';
+      for (const element of query(target)) {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        const box = document.createElement('div');
+        box.style.cssText = `all: initial; position: absolute; left: ${x}px; top: ${y}px; width: ${width}px; height: ${height}px; background-color: ${color}`;
+        cover.append(box);
+      }
+      document.documentElement.append(cover);
+      restored.push(() => cover.remove());
+      return { ok: null };
+    },
+    picture_place: (target, timeout) =>
+      until(() => {
+        const element = one(target);
+        if (!element) return 'no element matches';
+        if (!isVisible(element)) return `${describe(element)} is not visible`;
+        if (isMoving(element)) return `${describe(element)} is still moving`;
+        element.scrollIntoViewIfNeeded(true);
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { value: { x, y, width, height } };
+      }, timeout),
+    extent: () => {
+      const { documentElement: root, body } = document;
+      const longest = (name) => Math.max(...['scroll', 'offset', 'client'].flatMap((kind) => [root[kind + name], body?.[kind + name] ?? 0]));
+      const { pageLeft, pageTop, scale } = visualViewport;
+      return {
+        ok: { seen: { x: pageLeft, y: pageTop }, scale, window: [innerWidth, innerHeight], page: [longest('Width'), longest('Height')] },
+      };
+    },
+
     select_text: (target, timeout) =>
       until(() => {
         const found = one(target);
@@ -1220,7 +1314,7 @@
         const visible = found.some(isVisible);
         const reached = { attached: found.length > 0, detached: !found.length, visible, hidden: !visible }[wanted];
         return reached ? { value: null } : `waiting for it to be ${wanted}; ${found.length} elements match`;
-      }, timeout),
+      }, timeout, true),
 
     expect: ({ target, matcher, not, ...check }, timeout) =>
       until(() => {
@@ -1229,7 +1323,7 @@
         const { pass, received, missing } = target ? run(query(target), check) : run(check);
         const holds = not ? !pass && (!missing || ['toBeVisible', 'toBeAttached', 'toBeInViewport'].includes(matcher)) : pass;
         return holds ? { value: null } : JSON.stringify({ received });
-      }, timeout),
+      }, timeout, true),
 
     /** Reads now for `count` and `state`; other properties wait for the element. */
     read: ({ target, property, name }, timeout) => {

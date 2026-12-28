@@ -12,6 +12,7 @@ use everytest_language::Name;
 use super::{
     World,
     interpret::{call, call_and_wait},
+    snapshots,
     steps::record,
     value::{Flow, Host, Local, Place, Stop, Value},
 };
@@ -380,5 +381,6 @@ pub fn info_members() -> Vec<(Name, Value)> {
         }
         std::future::ready(Ok(Value::Undefined))
     });
-    marks.into_iter().chain([(Arc::from("setTimeout"), limit)]).collect()
+    let snapshot = Value::native("snapshotPath", |world, arguments| std::future::ready(snapshots::path(&world, &arguments)));
+    marks.into_iter().chain([(Arc::from("setTimeout"), limit), (Arc::from("snapshotPath"), snapshot)]).collect()
 }

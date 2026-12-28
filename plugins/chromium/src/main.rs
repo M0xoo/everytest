@@ -6,6 +6,7 @@ mod input;
 mod keys;
 mod network;
 mod page;
+mod picture;
 mod scripts;
 mod settings;
 mod tab;
@@ -29,6 +30,7 @@ use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, 
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
 use page::Page;
+use picture::Area;
 use scripts::{Call, Elements};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
@@ -303,7 +305,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("tap_at", "Touch the page at `x`, `y`"),
     ("set_viewport", "Resize the page to `width` by `height`"),
     ("bring_to_front", "Make the tab the one in front"),
-    ("screenshot", "A PNG of the page, base64 encoded"),
+    ("screenshot", "A picture of the page or of `target`, base64 encoded"),
 ];
 
 impl Plugin for Chromium {
@@ -582,6 +584,9 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
         "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
         "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
+            if action == "read" {
+                page.let_draw().await;
+            }
             let mut asked: serde_json::Map<String, serde_json::Value> = from_json(params)?;
             // Without a target it is about a whole document.
             let Some(given) = asked.remove("target").filter(|target| !target.is_null()) else {
@@ -597,9 +602,18 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 asked.insert("target".to_owned(), serde_json::from_str(target.get()).unwrap_or_default());
                 asked
             };
-            Ok(page.inject_at(&to_json(&given)?, action, argument, deadline).await?.0)
+            let given = to_json(&given)?;
+            if asked.get("property").is_some_and(|property| property == "box") {
+                let (area, frame) = page.inject_at::<Option<Area>, _>(&given, action, argument, deadline).await?;
+                return match area {
+                    Some(area) => to_json(&page.in_window(area, &frame).await?),
+                    None => to_json(&()),
+                };
+            }
+            Ok(page.inject_at(&given, action, argument, deadline).await?.0)
         }
         "evaluate" | "wait_for_function" => {
+            page.let_draw().await;
             let call: Call = from_borrowed(params)?;
             let elements: Elements = from_borrowed(params)?;
             if action == "wait_for_function" {
@@ -704,15 +718,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
         "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await?),
-        "screenshot" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Screenshot {
-                #[serde(default)]
-                full_page: bool,
-            }
-            page.screenshot(from_json::<Screenshot>(params)?.full_page).await
-        }
+        "screenshot" => page.take_picture(&from_json(params)?, deadline).await,
         _ => Err(PluginError::unsupported(action)),
     }
 }

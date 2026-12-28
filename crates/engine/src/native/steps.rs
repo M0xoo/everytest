@@ -113,6 +113,10 @@ pub struct RunningTest {
     given_up: RefCell<Option<Stop>>,
     pub soft_errors: RefCell<Vec<Stop>>,
     pub should_fail: Cell<bool>,
+    /// How many snapshots without a name it compared with.
+    pub snapshots: Cell<u32>,
+    /// Trying again would say nothing.
+    pub is_final: Cell<bool>,
     pub contexts: RefCell<Vec<Rc<Context>>>,
     pub last_call: RefCell<Option<LastCall>>,
 }
@@ -128,6 +132,8 @@ impl RunningTest {
             given_up: RefCell::default(),
             soft_errors: RefCell::default(),
             should_fail: Cell::default(),
+            snapshots: Cell::default(),
+            is_final: Cell::default(),
             contexts: RefCell::default(),
             last_call: RefCell::default(),
         })

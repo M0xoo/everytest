@@ -13,7 +13,10 @@ use super::{
     selector,
     value::{Fields, Flow, Regex, Stop, Value},
 };
-use crate::{web_server::WebServer, worker};
+use crate::{
+    web_server::WebServer,
+    worker::{self, Snapshots},
+};
 
 const NAMES: [&str; 6] = [
     "playwright.config.ts",
@@ -60,6 +63,13 @@ pub struct Project {
     pub expect_timeout: f64,
     pub output_dir: PathBuf,
     pub metadata: Value,
+    pub root: PathBuf,
+    /// What the config says about `expect`.
+    pub expect: Fields,
+    pub snapshot_dir: PathBuf,
+    pub snapshot_template: Option<String>,
+    pub update_snapshots: Option<Snapshots>,
+    pub ignores_snapshots: bool,
     /// The options its tests run with.
     pub options: Value,
 }
@@ -118,7 +128,8 @@ fn merged(below: &Value, above: &Value) -> Fields {
     fields
 }
 
-pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config> {
+/// `isolate` and `snapshots` are what was asked for on the command line.
+pub fn settle(config: &Value, root: &Path, isolate: Option<bool>, snapshots: Option<Snapshots>) -> Flow<Config> {
     let projects = match config.field("projects") {
         Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
         _ => vec![Value::object(Fields::new())],
@@ -145,9 +156,19 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config
             Value::List(list) => list.borrow().iter().map(Value::to_text).collect(),
             _ => Vec::new(),
         };
+        let project_dir = path(first_of([project.field("testDir"), test_dir.clone()]), "");
         Ok(Rc::new(Project {
             name: project.field("name").as_text().map(ToString::to_string).unwrap_or_default(),
-            test_dir: path(first_of([project.field("testDir"), test_dir.clone()]), ""),
+            snapshot_dir: match either("snapshotDir") {
+                Value::Text(path) => root.join(&*path),
+                _ => project_dir.clone(),
+            },
+            test_dir: project_dir,
+            root: root.to_owned(),
+            snapshot_template: either("snapshotPathTemplate").as_text().map(ToString::to_string),
+            update_snapshots: snapshots
+                .or_else(|| config.field("updateSnapshots").as_text().and_then(|mode| Snapshots::read(mode))),
+            ignores_snapshots: either("ignoreSnapshots").is_true(),
             matches: Patterns::read(&first_of([either("testMatch"), usual_match]))?,
             ignores: Patterns::read(&either("testIgnore"))?,
             grep: Patterns::read(&either("grep"))?,
@@ -157,6 +178,7 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config
             timeout: Duration::from_millis(whole(&either("timeout")).unwrap_or(30_000).into()),
             is_fully_parallel: either("fullyParallel").is_true(),
             expect_timeout: expect.get("timeout").and_then(Value::as_number).unwrap_or(5000.0),
+            expect,
             output_dir: path(either("outputDir"), "test-results"),
             metadata: first_of([either("metadata"), Value::object(Fields::new())]),
             options: Value::object(options),
@@ -165,7 +187,7 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config
     let web_servers = servers.iter().map(|server| {
         let url = match (server.field("url"), server.field("port")) {
             (Value::Text(url), _) => Some(url.to_string()),
-            (_, port @ Value::Number(_)) => Some(format!("http://127.0.0.1:{}", port.to_text())),
+            (_, port @ Value::Number(_)) => Some(format!("http://localhost:{}", port.to_text())),
             _ => None,
         };
         let directory = server.field("cwd").as_text().map_or_else(|| root.to_owned(), |path| root.join(&**path));

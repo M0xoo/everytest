@@ -19,8 +19,8 @@ use crate::{
     schedule::{Group, Schedule},
     web_server::{Running, WebServer},
     worker::{
-        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test, TestResult,
-        ToWorker, Worker, WorkerId,
+        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Snapshots, Stage, Start, Status, Test,
+        TestResult, ToWorker, Worker, WorkerId,
     },
 };
 
@@ -56,6 +56,7 @@ pub struct Options {
     pub list: bool,
     /// Replaces the `isolate` option of every project.
     pub isolate: Option<bool>,
+    pub snapshots: Option<Snapshots>,
     /// Keeps a single test that fails after this many milliseconds, so that the next run can carry on from there.
     pub keep_after: Option<u32>,
     /// The environment tests see.
@@ -142,6 +143,7 @@ impl Engine {
         self.crew.run = Some(Run {
             config: options.config.clone(),
             isolate: options.isolate,
+            snapshots: options.snapshots,
             keep_after: options.keep_after,
             env: options.env.clone(),
             started: 0,
@@ -512,7 +514,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
             FromWorker::End(result) => {
                 let Some(assignment) = busy.get_mut(&worker) else { continue };
-                if result.status == Status::Failed {
+                if result.status == Status::Failed && !result.is_final {
                     assignment.failed = Some(result.index);
                 }
                 report.record(assignment.group.project, &assignment.group.file, result);
@@ -595,6 +597,7 @@ impl Assignment {
             steps: Vec::new(),
             page_errors: Vec::new(),
             page: None,
+            is_final: false,
             kept: false,
         };
         let remaining = self.group.tests.iter().copied().skip_while(|test| *test != index).skip(1).collect();
@@ -631,6 +634,7 @@ struct Hired {
 struct Run {
     config: Option<PathBuf>,
     isolate: Option<bool>,
+    snapshots: Option<Snapshots>,
     keep_after: Option<u32>,
     env: HashMap<String, String>,
     started: usize,
@@ -665,6 +669,7 @@ impl Crew {
         let start = Start {
             config: run.config.clone(),
             isolate: run.isolate,
+            snapshots: run.snapshots,
             keep_after: run.keep_after,
             env: run.env.clone(),
             worker_index: run.started,

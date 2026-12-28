@@ -75,7 +75,7 @@ async function collectAll({ filters, grep, grepInvert }) {
   const tests = [];
   const errors = [];
   for (const [projectIndex, project] of config.projects.entries()) {
-    for (const path of [...walk(project.testDir)].sort()) {
+    for (const path of [...walk(project.testDir)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
       if (filters.length && !filters.some(({ file }) => local.includes(file) || path.includes(file))) continue;

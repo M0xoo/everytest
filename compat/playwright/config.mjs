@@ -42,7 +42,7 @@ function settle(config, root) {
     webServers: [config.webServer ?? []].flat().map((server) => ({
       command: server.command,
       cwd: server.cwd ? absolute(server.cwd) : root,
-      url: server.url ?? (server.port ? `http://127.0.0.1:${server.port}` : null),
+      url: server.url ?? (server.port ? `http://localhost:${server.port}` : null),
       reuse: server.reuseExistingServer ?? false,
       timeout: server.timeout ?? 60_000,
       env: server.env ?? {},

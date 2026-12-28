@@ -112,6 +112,8 @@ struct Remote {
 #[serde(rename_all = "lowercase")]
 enum Outcome {
     Ok(Json),
+    /// It came about just now, so the page may not listen to what it shows yet.
+    Fresh(Json),
     Timeout(String),
     Invalid(String),
 }
@@ -180,6 +182,10 @@ impl Page {
         let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
         match from_json(Some(&*result))? {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
+            Outcome::Fresh(value) => {
+                self.held().is_fresh = true;
+                from_json(Some(&*value)).map(Some)
+            }
             Outcome::Timeout(message) => Err(PluginError::timeout(message)),
             Outcome::Invalid(message) => Err(PluginError::invalid(message)),
         }

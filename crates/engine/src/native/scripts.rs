@@ -1,7 +1,9 @@
 //! What tests put into a page: scripts, styles, content and files.
 
-use std::{fs, rc::Rc};
+use std::{borrow::Cow, fs, rc::Rc};
 
+use everytest_protocol::Json;
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{
@@ -9,9 +11,10 @@ use super::{
     browser::{Page, Params, argument, failed, params},
     handles::{JsHandle, PageCall, in_page},
     request::read_file,
+    snapshots,
     steps::record,
-    value::{Flow, Stop, Value},
-    values::{pack, unpack},
+    value::{Fields, Flow, Stop, Value},
+    values::pack,
     web::{self, Bytes},
 };
 
@@ -79,25 +82,50 @@ pub async fn call(page: &Rc<Page>, world: &Rc<World>, method: &str, arguments: &
             page.step(world, title, "add_init_script", params([("source", source.into())]), None).await?;
         }
         _ => {
-            let known = ["path", "fullPage", "timeout", "animations", "caret", "type"];
-            if let Value::Object(given) = &first
-                && let Some(name) = given.fields.borrow().keys().find(|name| !known.contains(&&***name))
-            {
-                return Err(Stop::gap(format_args!("the option \"{name}\" of page.screenshot()")));
-            }
-            let asked = params([("fullPage", first.field("fullPage").is_true().into())]);
-            let image = page.step(world, title, "screenshot", asked, None).await?;
-            let image = unpack(image.as_ref());
-            let image = web::from_base64(image.field("data").as_text().map_or("", |data| data));
-            if let Some(path) = first.field("path").as_text() {
-                let path = world.directory.join(&**path);
-                let saved = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&path, &image));
-                saved.map_err(|error| Stop::error(format!("page.screenshot(): cannot write {}: {error}", path.display())))?;
-            }
-            return Ok(Bytes::value(image));
+            return screenshot(page, world, title, None, &first).await;
         }
     }
     Ok(Value::Undefined)
+}
+
+/// The picture in the plugin's answer.
+pub fn picture_in(reply: Option<&Json>) -> Vec<u8> {
+    #[derive(Deserialize)]
+    struct Taken<'a> {
+        #[serde(borrow)]
+        data: Cow<'a, str>,
+    }
+    let taken = reply.and_then(|reply| serde_json::from_str::<Taken>(reply.get()).ok());
+    web::from_base64(&taken.map_or_else(Cow::default, |taken| taken.data))
+}
+
+/// Takes a picture of the page, or of what `target` finds.
+pub async fn screenshot(
+    page: &Rc<Page>,
+    world: &World,
+    title: impl Fn() -> String,
+    target: Option<serde_json::Value>,
+    given: &Value,
+) -> Flow<Value> {
+    let options = match given {
+        Value::Object(given) => given.fields.borrow().clone(),
+        _ => Fields::new(),
+    };
+    let path = options.get("path").and_then(Value::as_text).map(|path| world.directory.join(&**path));
+    let mut asked = snapshots::picture(world, &options, &[])?;
+    if let Some(format) = path.as_ref().and_then(|path| path.extension()).filter(|_| !asked.contains_key("type")) {
+        let format = if format == "jpg" { "jpeg".into() } else { format.to_string_lossy() };
+        asked.insert("type".to_owned(), format.into());
+    }
+    asked.extend(target.map(|target| ("target".to_owned(), target)));
+    let timeout = options.get("timeout").and_then(Value::as_number);
+    let image = page.step(world, title, "screenshot", asked, timeout).await?;
+    let image = picture_in(image.as_ref());
+    if let Some(path) = path {
+        let saved = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&path, &image));
+        saved.map_err(|error| Stop::error(format!("page.screenshot(): cannot write {}: {error}", path.display())))?;
+    }
+    Ok(Bytes::value(image))
 }
 
 /// Does what one of [`IN_FRAMES`] asks for, in the frame that `within` adds to a request.

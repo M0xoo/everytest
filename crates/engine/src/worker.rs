@@ -110,6 +110,7 @@ pub enum ToWorker {
 pub struct Start {
     pub config: Option<PathBuf>,
     pub isolate: Option<bool>,
+    pub snapshots: Option<Snapshots>,
     pub keep_after: Option<u32>,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.
@@ -119,6 +120,28 @@ pub struct Start {
     /// The config, already read.
     #[serde(skip)]
     pub settled: Option<Json>,
+}
+
+/// Which snapshots to write. Without it, missing ones are written and the test fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Snapshots {
+    All,
+    Changed,
+    Missing,
+    None,
+}
+
+impl Snapshots {
+    pub fn read(name: &str) -> Option<Self> {
+        Some(match name {
+            "all" => Self::All,
+            "changed" => Self::Changed,
+            "missing" => Self::Missing,
+            "none" => Self::None,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -245,6 +268,9 @@ pub struct TestResult {
     /// The page the test used last, as it was when the test failed.
     #[serde(default)]
     pub page: Option<Box<PageView>>,
+    /// Trying again would say nothing.
+    #[serde(default)]
+    pub is_final: bool,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,

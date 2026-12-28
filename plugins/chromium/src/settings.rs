@@ -73,6 +73,7 @@ impl Settings {
             page.set_viewport(viewport, self.screen.as_ref()).await?;
         }
         if self.has_touch {
+            page.set_touched();
             sent.push(page.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
         }
         if self.user_agent.is_some() || self.locale.is_some() {

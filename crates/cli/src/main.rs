@@ -1,7 +1,7 @@
 use std::{collections::HashMap, env, io::IsTerminal, path::PathBuf, process::ExitCode};
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, session};
+use everytest_engine::{Engine, Filter, Options, Output, Result, Snapshots, session};
 use tokio::sync::mpsc;
 
 /// Tests anything, fast. Runs Playwright suites as they are.
@@ -58,6 +58,9 @@ struct CheckArgs {
     /// `auto` does so when it took a second or more to get there
     #[arg(long = "continue", value_name = "WHEN", default_value = "auto")]
     carry_on: CarryOn,
+    /// Which snapshots to write; `changed` if nothing is said. Without the flag, missing ones are written and the test fails
+    #[arg(short, long, value_name = "WHICH", num_args = 0..=1, default_missing_value = "changed", value_parser = ["all", "changed", "missing", "none"])]
+    update_snapshots: Option<String>,
     /// Print the tests without running them
     #[arg(long)]
     list: bool,
@@ -152,6 +155,7 @@ fn options(args: CheckArgs) -> Options {
         max_failures: if args.fail_fast { Some(1) } else { args.max_failures },
         list: args.list,
         isolate: args.isolate,
+        snapshots: args.update_snapshots.as_deref().and_then(Snapshots::read),
         keep_after: args.carry_on.keep_after(),
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),

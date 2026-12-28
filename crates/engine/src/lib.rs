@@ -13,6 +13,7 @@ mod worker;
 
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
+pub use worker::Snapshots;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

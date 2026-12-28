@@ -3,6 +3,7 @@
 use std::{
     cell::Cell,
     collections::HashMap,
+    ffi::OsStr,
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -129,7 +130,7 @@ fn snippet(location: &Location) -> Option<String> {
     Some(shown.join("\n"))
 }
 
-/// Every file below a directory, in the order of their paths.
+/// Every script below a directory, in the order of their paths.
 fn files(directory: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![directory.to_owned()];
@@ -141,13 +142,18 @@ fn files(directory: &Path) -> Vec<PathBuf> {
             }
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => pending.push(entry.path()),
-                Ok(_) => found.push(entry.path()),
-                Err(_) => {}
+                Ok(_) if is_script(&entry.path()) => found.push(entry.path()),
+                _ => {}
             }
         }
     }
     found.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     found
+}
+
+fn is_script(path: &Path) -> bool {
+    let extension = path.extension().and_then(OsStr::to_str);
+    matches!(extension, Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts" | "jsx" | "tsx" | "mjsx" | "mtsx" | "cjsx" | "ctsx"))
 }
 
 struct Worker {
@@ -191,7 +197,7 @@ impl Worker {
             None => Value::object(Fields::new()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
-        let config = config::settle(&value, root, start.isolate)?;
+        let config = config::settle(&value, root, start.isolate, start.snapshots)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));
         Ok(announced)
@@ -328,7 +334,7 @@ impl Worker {
         self.config.clone().unwrap_or_else(|| {
             let nothing = Value::object(Fields::new());
             Rc::new(
-                config::settle(&nothing, &self.directory, None)
+                config::settle(&nothing, &self.directory, None, None)
                     .unwrap_or_else(|_| unreachable!("an empty config is a valid one")),
             )
         })
@@ -563,6 +569,7 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
         steps: Vec::new(),
         page_errors: Vec::new(),
         page: None,
+        is_final: false,
         kept: false,
     }
 }
@@ -847,6 +854,7 @@ impl Attempt<'_> {
             steps: self.running.timeline.steps(),
             page_errors: if is_failure { self.page_errors.clone() } else { Vec::new() },
             page: self.page.clone().filter(|_| is_failure),
+            is_final: self.running.is_final.get(),
             kept: is_kept,
             ..result(index, self.status, self.running.started.elapsed())
         }

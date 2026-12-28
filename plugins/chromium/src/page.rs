@@ -1,11 +1,14 @@
 //! One browser tab: opening, navigating and resetting it.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-use everytest_plugin_sdk::{Events, Json, PluginError, Result, from_json};
+use everytest_plugin_sdk::{Events, PluginError, Result, from_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
@@ -28,6 +31,9 @@ pub struct Page {
     init_scripts: Mutex<Vec<String>>,
     /// How many dots a pixel has, and whether it is that of a phone or tablet.
     screen: Mutex<(f64, bool)>,
+    /// The size it was given.
+    viewport: Mutex<Option<(f64, f64)>>,
+    is_touched: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -65,7 +71,15 @@ impl Page {
     }
 
     fn of(target: String, tab: Arc<Tab>) -> Self {
-        Self { target, tab, held: Mutex::default(), init_scripts: Mutex::default(), screen: Mutex::new((1.0, false)) }
+        Self {
+            target,
+            tab,
+            held: Mutex::default(),
+            init_scripts: Mutex::default(),
+            screen: Mutex::new((1.0, false)),
+            viewport: Mutex::default(),
+            is_touched: AtomicBool::default(),
+        }
     }
 
     /// Lets the page load what it was opened for, and answers whether it is still there when that begins to show.
@@ -86,6 +100,7 @@ impl Page {
     pub async fn set_viewport(&self, viewport: &Viewport, screen: Option<&Viewport>) -> Result<()> {
         let (scale, is_mobile) = *self.screen.lock().unwrap();
         let Viewport { width, height } = viewport;
+        *self.viewport.lock().unwrap() = Some((f64::from(*width), f64::from(*height)));
         let screen = screen.unwrap_or(viewport);
         let kind = if is_mobile && height >= width { "portraitPrimary" } else { "landscapePrimary" };
         let metrics = json!({
@@ -98,6 +113,23 @@ impl Page {
 
     pub fn set_screen(&self, scale: f64, is_mobile: bool) {
         *self.screen.lock().unwrap() = (scale, is_mobile);
+    }
+
+    pub fn viewport(&self) -> Option<(f64, f64)> {
+        *self.viewport.lock().unwrap()
+    }
+
+    /// How many dots a pixel has.
+    pub fn dots(&self) -> f64 {
+        self.screen.lock().unwrap().0
+    }
+
+    pub fn is_touched(&self) -> bool {
+        self.is_touched.load(Ordering::Relaxed)
+    }
+
+    pub fn set_touched(&self) {
+        self.is_touched.store(true, Ordering::Relaxed);
     }
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {
@@ -331,9 +363,5 @@ impl Page {
         let added: Option<Added> = from_json(Some(&*added))?;
         self.init_scripts.lock().unwrap().extend(added.map(|added| added.identifier));
         Ok(())
-    }
-
-    pub async fn screenshot(&self, full_page: bool) -> Result<Json> {
-        self.send("Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": full_page })).await
     }
 }

@@ -79,3 +79,24 @@ for (const [title, run] of Object.entries(scenarios)) {
     expect((await page.locator('#log').textContent())!.trim().split('\n').map((line) => line.trim())).toEqual(heard[title]);
   });
 }
+
+test('reads and keys come after what appeared is drawn', async ({ page }) => {
+  await page.goto('/form');
+  await page.evaluate(() => {
+    document.body.innerHTML = '<div id="box"></div><input>';
+    const box = document.querySelector<HTMLElement>('#box')!;
+    const input = document.querySelector('input')!;
+    input.focus();
+    setTimeout(() => {
+      box.innerHTML = '<p>Here</p>';
+      requestAnimationFrame(() => {
+        box.style.height = '300px';
+        input.addEventListener('keydown', () => (box.title = 'heard'));
+      });
+    }, 100);
+  });
+  await expect(page.getByText('Here')).toBeVisible();
+  expect((await page.locator('#box').boundingBox())!.height).toBe(300);
+  await page.keyboard.press('a');
+  await expect(page.locator('#box')).toHaveAttribute('title', 'heard');
+});

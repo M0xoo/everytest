@@ -15,7 +15,7 @@ The [skill](https://github.com/M0xoo/everytest/blob/main/skills/everytest/SKILL.
 
 ## Build it
 
-EveryTest is written in Rust. You need [Rust](https://rustup.rs) to build it.
+The first release is on its way. Until then, you build EveryTest from source. You need [Rust](https://rustup.rs) for that.
 
 ```sh
 git clone https://github.com/M0xoo/everytest

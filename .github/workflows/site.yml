@@ -9,9 +9,25 @@ permissions:
 concurrency:
   group: site
 jobs:
+  # Pages shows either what a branch has or what a workflow gives it, and the settings say which.
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pages: read
+    outputs:
+      is-workflow: ${{ steps.ask.outputs.is-workflow }}
+    steps:
+      - id: ask
+        run: |
+          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type) || source=none
+          echo "Pages is built from: $source"
+          if [ "$source" = workflow ]; then echo "is-workflow=true" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
   deploy:
-    # Until Pages is turned on in the settings, there is nowhere to put it.
-    if: github.event.repository.has_pages
+    needs: source
+    if: needs.source.outputs.is-workflow == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

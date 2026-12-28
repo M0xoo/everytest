@@ -9,7 +9,7 @@ Runs Playwright suites unchanged, without starting Node, and tests terminal prog
 
 ## Set up
 
-It is built from source and needs Rust (`cargo`). Ask before you install Rust. Clone it outside the project you test:
+There is no release yet, so it is built from source and needs Rust (`cargo`). Ask before you install Rust. Clone it outside the project you test:
 
 ```sh
 git clone https://github.com/M0xoo/everytest

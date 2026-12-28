@@ -9,7 +9,7 @@ use everytest_language::{
 use super::{
     World,
     bridge::{self, Remote},
-    builtins,
+    browser, builtins,
     events::Blame,
     value::{ClassValue, Closure, Fields, Flow, Local, Object, Promise, Scope, Stop, Value},
     web::Address,
@@ -487,7 +487,11 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                     None => Err(Stop::type_error(format!("{name} is not a function"))),
                 }
             }
-            Value::Host(host) => Rc::clone(host).call(Rc::clone(world), Arc::clone(name), arguments).await,
+            Value::Host(host) => {
+                let answer = Rc::clone(host).call(Rc::clone(world), Arc::clone(name), arguments).await?;
+                browser::slow_down(world, host.kind(), name).await;
+                Ok(answer)
+            }
             Value::Class(class) => {
                 let mut class = Some(class);
                 while let Some(here) = class {

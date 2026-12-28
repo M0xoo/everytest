@@ -15,6 +15,7 @@ use super::{
     bridge::only_local,
     interpret::{call, call_and_wait},
     journal::{Kind, draw},
+    promises,
     value::{Fields, Flow, Host, Local, Native, Promise, Regex, Stop, Thrown, Value},
     web::{Address, Query},
 };
@@ -23,8 +24,14 @@ use super::{
 pub const METHODS: &[&str] = &[
     "abs",
     "add",
+    "all",
+    "allSettled",
+    "alloc",
+    "any",
+    "append",
     "assign",
     "at",
+    "byteLength",
     "catch",
     "ceil",
     "charAt",
@@ -34,6 +41,7 @@ pub const METHODS: &[&str] = &[
     "delete",
     "endsWith",
     "entries",
+    "equals",
     "error",
     "every",
     "exec",
@@ -50,6 +58,7 @@ pub const METHODS: &[&str] = &[
     "from",
     "fromEntries",
     "get",
+    "getAll",
     "getTime",
     "has",
     "hasOwnProperty",
@@ -57,6 +66,7 @@ pub const METHODS: &[&str] = &[
     "indexOf",
     "info",
     "isArray",
+    "isBuffer",
     "isFinite",
     "isInteger",
     "isNaN",
@@ -77,6 +87,7 @@ pub const METHODS: &[&str] = &[
     "pop",
     "pow",
     "push",
+    "race",
     "random",
     "reduce",
     "reject",
@@ -96,6 +107,7 @@ pub const METHODS: &[&str] = &[
     "sqrt",
     "startsWith",
     "stringify",
+    "subarray",
     "substring",
     "test",
     "then",
@@ -114,13 +126,7 @@ pub const METHODS: &[&str] = &[
     "valueOf",
     "values",
     "warn",
-    "alloc",
-    "append",
-    "byteLength",
-    "equals",
-    "getAll",
-    "isBuffer",
-    "subarray",
+    "withResolvers",
 ];
 
 pub fn regex(source: Name, flags: Name) -> Flow<Value> {
@@ -206,7 +212,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
     })
 }
 
-fn argument(arguments: &[Value], at: usize) -> Value {
+pub fn argument(arguments: &[Value], at: usize) -> Value {
     arguments.get(at).cloned().unwrap_or_default()
 }
 
@@ -560,7 +566,7 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
     }
     let begun = Rc::clone(&world);
     let work = async move {
-        let outcome = promise.wait().await;
+        let outcome = super::interpret::wait(Value::Promise(promise)).await;
         let handler = |at: usize| arguments.get(at).filter(|handler| handler.is_function());
         match (&*name, outcome) {
             ("finally", outcome) => {
@@ -732,19 +738,7 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
                 regex(other.to_text().into(), if flags.is_nothing() { "".into() } else { flags.to_text().into() })?
             }
         },
-        "Promise" => {
-            let promise = Rc::new(Promise::default());
-            let settle = |make: fn(Value) -> Flow<Value>| {
-                let promise = Rc::clone(&promise);
-                Value::pure("settle", move |arguments| {
-                    promise.settle(make(argument(arguments, 0)));
-                    Ok(Value::Undefined)
-                })
-            };
-            let (resolve, reject) = (settle(Ok), settle(|error| Err(Stop::Thrown(error))));
-            call(world, &first, None, vec![resolve, reject]).await?;
-            Value::Promise(promise)
-        }
+        "Promise" => promises::construct(world, &first).await?,
         other => return Err(Stop::gap(format_args!("`new {other}()`"))),
     })
 }
@@ -883,6 +877,23 @@ fn leading_number(text: &str, allowed: &str) -> f64 {
     (0..=end).rev().find_map(|end| text.get(..end)?.parse().ok()).unwrap_or(f64::NAN)
 }
 
+fn whole_number(text: &str, base: &Value) -> f64 {
+    let text = text.trim_start();
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let hexadecimal = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X"));
+    let (base, digits) = match (base.as_number().unwrap_or_default(), hexadecimal) {
+        (0.0 | 16.0, Some(digits)) => (16, digits),
+        (0.0, None) => (10, digits),
+        (base, _) if (2.0..=36.0).contains(&base) => (base as u32, digits),
+        _ => return f64::NAN,
+    };
+    let known = digits.chars().map_while(|digit| digit.to_digit(base)).map(f64::from);
+    known.reduce(|number, digit| number * f64::from(base) + digit).map_or(f64::NAN, |number| sign * number)
+}
+
 fn decoder(name: &'static str, keep: &'static str) -> Value {
     Value::pure(name, move |arguments| {
         let decoded = decode(&to_text(&argument(arguments, 0)), keep);
@@ -1002,26 +1013,13 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ),
         ("MAX_SAFE_INTEGER", 9_007_199_254_740_991.0.into()),
     ];
-    let promise = vec![
-        ("resolve", Value::pure("resolve", |arguments| Ok(argument(arguments, 0)))),
-        (
-            "reject",
-            Value::pure("reject", |arguments| {
-                let promise = Promise::default();
-                promise.settle(Err(Stop::Thrown(argument(arguments, 0))));
-                Ok(Value::Promise(Rc::new(promise)))
-            }),
-        ),
-    ];
     let error = |name: &'static str| {
         let make = Value::native(name, move |world, arguments| async move { construct(&world, name, arguments).await });
         (name, namespace(name, Some(make), Vec::new()))
     };
     let float = Value::pure("parseFloat", |arguments| Ok(leading_number(&to_text(&argument(arguments, 0)), "+-.eE").into()));
-    let whole = Value::pure("parseInt", |arguments| match argument(arguments, 1) {
-        Value::Undefined | Value::Number(10.0) => Ok(leading_number(&to_text(&argument(arguments, 0)), "+-").into()),
-        _ => Err(Stop::gap("parseInt() with another base than 10")),
-    });
+    let whole =
+        Value::pure("parseInt", |arguments| Ok(whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)).into()));
     let wait = Value::native("setTimeout", |world, arguments| async move {
         let delay = Duration::from_secs_f64(to_number(&argument(&arguments, 1)).max(0.0) / 1000.0);
         super::steps::spawn(async move {
@@ -1054,7 +1052,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("Boolean", Value::pure("Boolean", |arguments| Ok(argument(arguments, 0).is_true().into()))),
-        ("Promise", namespace("Promise", None, promise)),
+        ("Promise", namespace("Promise", None, promises::members())),
         ("Date", namespace("Date", None, time)),
         (
             "console",

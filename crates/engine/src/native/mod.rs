@@ -17,6 +17,7 @@ mod line;
 mod modules;
 mod network;
 mod request;
+mod promises;
 mod run;
 mod scripts;
 mod selector;

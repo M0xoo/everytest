@@ -697,6 +697,55 @@ impl Emitter for Page {
     }
 }
 
+/// What `launchOptions.slowMo` makes slower.
+const SLOWED: &[&str] = &[
+    "blur",
+    "check",
+    "clear",
+    "click",
+    "dblclick",
+    "dispatchEvent",
+    "down",
+    "dragAndDrop",
+    "dragTo",
+    "fill",
+    "focus",
+    "goBack",
+    "goForward",
+    "goto",
+    "hover",
+    "insertText",
+    "move",
+    "press",
+    "pressSequentially",
+    "reload",
+    "scrollIntoViewIfNeeded",
+    "selectOption",
+    "selectText",
+    "setChecked",
+    "setInputFiles",
+    "tap",
+    "type",
+    "uncheck",
+    "up",
+    "wheel",
+];
+
+/// Waits after an action for as long as the project wants, so that a person can follow, or a slow page.
+pub async fn slow_down(world: &World, kind: &str, method: &str) {
+    let is_action = matches!(kind, "page" | "frame" | "locator" | "elementHandle" | "keyboard" | "mouse" | "touchscreen");
+    if is_action
+        && SLOWED.contains(&method)
+        && let Some(pause) = world.option("launchOptions").field("slowMo").as_number().filter(|pause| *pause > 0.0)
+    {
+        let work = async {
+            sleep(milliseconds(pause)).await;
+            Flow::Ok(())
+        };
+        let _ = perform(world, || "slowMo".into(), false, None, work).await;
+    }
+}
+
 /// The fields of an options argument.
 pub fn options(value: Option<&Value>) -> Fields {
     match value {

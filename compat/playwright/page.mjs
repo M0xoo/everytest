@@ -263,7 +263,7 @@ export class Page extends Emitter(Finders(Object)) {
       const decide = (id, decision) => this.#ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
-    if (event === 'page_gone') return;
+    if (['crash', 'dialog_closed', 'page_gone'].includes(event)) return;
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));

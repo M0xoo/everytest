@@ -11,11 +11,13 @@ license = "Apache-2.0"
 everytest-app-sdk = { path = "crates/app-sdk" }
 everytest-engine = { path = "crates/engine" }
 everytest-language = { path = "crates/language" }
+everytest-maestro = { path = "crates/maestro" }
 everytest-playwright = { path = "crates/playwright" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 base64 = "0.22"
 brotli = "9"
+core-foundation = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 gif = "0.14"
@@ -28,6 +30,7 @@ memmap2 = "0.9"
 num-bigint = "0.5"
 png = "0.18"
 regress = "0.12"
+rusqlite = { version = "0.41", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rmcp = { version = "3", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }

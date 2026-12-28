@@ -1,0 +1,20 @@
+appId: com.android.settings
+---
+- launchApp
+- pressKey: Home
+- assertNotVisible: "Network & internet"
+- launchApp:
+    stopApp: false
+- assertVisible: "Network & internet"
+- stopApp
+- assertNotVisible: "Network & internet"
+- launchApp: com.android.settings
+- killApp
+- openLink: "https://example.org"
+- assertNotVisible: "Network & internet"
+- launchApp:
+    appId: com.android.settings
+    label: "Back to the settings"
+- extendedWaitUntil:
+    visible: "Network & internet"
+    timeout: 10000

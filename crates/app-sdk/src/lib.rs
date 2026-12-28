@@ -4,6 +4,7 @@
 mod check;
 mod gesture;
 mod lock;
+mod matching;
 mod screen;
 
 use std::{
@@ -18,7 +19,7 @@ pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
 pub use screen::{Area, Element, Point, Screen, find};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout_at};
 
 /// How a platform does what every app needs.
@@ -38,12 +39,20 @@ pub trait Driver: Send + Sync {
     /// Puts the keyboard away that is on the screen, or answers false where only the app can.
     fn hide_keyboard(&self) -> impl Future<Output = Result<bool>> + Send;
     fn press(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
+    /// How long ago it was last touched.
+    fn idle(&self) -> Duration {
+        Duration::ZERO
+    }
     /// The screen as a PNG.
     fn picture(&self) -> impl Future<Output = Result<Vec<u8>>> + Send;
-    /// Films the screen until [`end_film`](Self::end_film).
-    fn film(&self, shot: Shot) -> impl Future<Output = Result<()>> + Send;
+    /// Films the screen until [`end_film`](Self::end_film). A platform that can lists [`FILM`] and [`END_FILM`].
+    fn film(&self, _: Shot) -> impl Future<Output = Result<()>> + Send {
+        async { Err(PluginError::invalid("this platform cannot film")) }
+    }
     /// Writes what was filmed to `to` as an MP4, or forgets it.
-    fn end_film(&self, to: Option<&Path>) -> impl Future<Output = Result<()>> + Send;
+    fn end_film(&self, _: Option<&Path>) -> impl Future<Output = Result<()>> + Send {
+        async { Err(PluginError::invalid("this platform cannot film")) }
+    }
 }
 
 /// The actions that [`answer`] knows.
@@ -58,6 +67,19 @@ pub fn actions() -> Vec<Action> {
             "swipe",
             "Move a finger `up`, `down`, `left` or `right` over it, or over the screen; { distance } from 0 to 1",
         ),
+        (
+            ActionKind::Act,
+            "drag",
+            "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
+        ),
+        (
+            ActionKind::Act,
+            "tapAt",
+            "Tap a place; { x, y, held } as parts of the screen, or of what was selected, or { pixels: true } to count those",
+        ),
+        (ActionKind::Act, "eraseText", "Remove so many characters from the end of the field that has the focus"),
+        (ActionKind::Act, "hideKeyboard", "Put the keyboard away"),
+        (ActionKind::Act, "waitUntilStill", "Wait until nothing has moved for { still } milliseconds, for { limit } at most"),
         (ActionKind::Act, "scrollIntoView", "Scroll until it can be seen; { direction: 'down' | 'up' | 'left' | 'right' }"),
         (ActionKind::Act, "fill", "Replace the text of a field"),
         (ActionKind::Act, "clear", "Empty a field"),
@@ -65,11 +87,10 @@ pub fn actions() -> Vec<Action> {
         (ActionKind::Act, "press", "Press a key such as `Enter` or `Back`"),
         (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
         (ActionKind::Read, "textContent", "The text of what was selected, or of the whole screen"),
+        (ActionKind::Read, "area", "Where it is: { left, top, right, bottom } as parts of the screen"),
         (ActionKind::Read, "count", "How many elements match"),
         (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
         (ActionKind::Read, VIEW, "What there is to see"),
-        (ActionKind::Act, FILM, "Film the screen"),
-        (ActionKind::Act, END_FILM, "Stop filming, and write the video if there is a path for it"),
         (ActionKind::Read, "outline", "What is on the screen, one element per line"),
         (
             ActionKind::Select,
@@ -80,6 +101,11 @@ pub fn actions() -> Vec<Action> {
         (ActionKind::Select, "getByLabel", "By its label for accessibility"),
         (ActionKind::Select, "getByPlaceholder", "By the hint of an empty field"),
         (ActionKind::Select, "getByTestId", "By its identifier"),
+        (
+            ActionKind::Select,
+            "matching",
+            "The first one that is like { text, id, enabled, below, childOf, index, … }, all as in Maestro",
+        ),
         (ActionKind::Select, "filter", "Of the matches, those with { hasText, hasNotText }"),
         (ActionKind::Select, "first", "The first match"),
         (ActionKind::Select, "last", "The last match"),
@@ -112,6 +138,8 @@ const LONGEST_WAIT: Duration = Duration::from_millis(250);
 /// Something that has not moved for this long can be hit.
 const SCROLLS_WITHIN: Duration = Duration::from_secs(1);
 const STILL_FOR: Duration = Duration::from_millis(20);
+/// A whole screen on which nothing has changed for this long is done with its animations.
+const STANDS_FOR: Duration = Duration::from_millis(200);
 
 /// Looks whenever something changes, until `seen` is content.
 pub async fn until<T>(driver: &impl Driver, end: Instant, seen: impl Fn(&Screen) -> Result<Outcome<T>>) -> Result<T> {
@@ -258,6 +286,11 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
     }
 }
 
+fn place(told: &Value) -> Result<(f64, f64)> {
+    let side = |name: &str| told[name].as_f64().ok_or_else(|| PluginError::invalid("a place needs { x, y }"));
+    Ok((side("x")?, side("y")?))
+}
+
 /// What there is to see when a test fails.
 pub async fn view(driver: &impl Driver, title: &str) -> Result<View> {
     let screen = driver.look().await?;
@@ -267,8 +300,11 @@ pub async fn view(driver: &impl Driver, title: &str) -> Result<View> {
 
 /// Answers an action that [`actions`] lists.
 pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
-    let end = Instant::now() + Duration::from_millis(usage.timeout);
     let first = usage.args.first().unwrap_or(&Value::Null);
+    // What was there in the meantime counts as well.
+    let since_touch = usage.args.last().is_some_and(|options| options["sinceTouch"] == true);
+    let gone_by = if since_touch { driver.idle() } else { Duration::ZERO };
+    let end = Instant::now() + Duration::from_millis(usage.timeout).saturating_sub(gone_by);
     let text = || first.as_str().ok_or_else(|| PluginError::invalid("expected a text"));
     let has_target = !usage.target.is_empty();
     match action {
@@ -281,6 +317,79 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
         "longPress" => {
             let duration = Duration::from_millis(first["duration"].as_u64().unwrap_or(600));
             driver.touch(&Finger { held: duration, ..Finger::tap(reach(driver, usage, end).await?) }).await?;
+        }
+        "tapAt" => {
+            let (x, y) = place(first)?;
+            let area = || {
+                until(driver, end, |screen| {
+                    if has_target {
+                        return Ok(only_one(screen, usage)?.map(|element| screen.elements[element].area));
+                    }
+                    Ok(screen.whole().ok_or_else(nothing))
+                })
+            };
+            let mut seen = area().await?;
+            while has_target && Instant::now() < end {
+                sleep(STILL_FOR).await;
+                let now = area().await?;
+                if std::mem::replace(&mut seen, now) == now {
+                    break;
+                }
+            }
+            let point = match first["pixels"] == true {
+                true => Point { x: seen.left + x, y: seen.top + y },
+                false => seen.at(x, y),
+            };
+            let held = Duration::from_millis(first["held"].as_u64().unwrap_or_default());
+            driver.touch(&Finger { held, ..Finger::tap(point) }).await?;
+        }
+        "drag" => {
+            let (from, to) = (place(&first["from"])?, place(&first["to"])?);
+            let duration = Duration::from_millis(first["duration"].as_u64().unwrap_or(400));
+            let whole = until(driver, end, |screen| Ok(screen.whole().ok_or_else(nothing))).await?;
+            let start =
+                match has_target {
+                    true => {
+                        until(driver, end, |screen| {
+                            Ok(only_one(screen, usage)?.map(|element| screen.elements[element].area.middle()))
+                        })
+                        .await?
+                    }
+                    false => whole.at(from.0, from.1),
+                };
+            // One that starts on an element only keeps to its direction.
+            let goal = whole.at(to.0, to.1);
+            let goal = match has_target {
+                true if from.0 == to.0 => Point { x: start.x, ..goal },
+                true => Point { y: start.y, ..goal },
+                false => goal,
+            };
+            driver.touch(&gesture::line(start, goal, duration)).await?;
+        }
+        "eraseText" => {
+            let count = first.as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or(usize::MAX);
+            driver.ready_for_keys().await?;
+            let screen = driver.look().await?;
+            let field = screen.elements.iter().find(|element| element.is_focused);
+            let text = &field.ok_or_else(|| PluginError::invalid("nothing has the focus"))?.text;
+            let kept = text.chars().count().saturating_sub(count);
+            driver.set_text(&text.chars().take(kept).collect::<String>()).await?;
+        }
+        "hideKeyboard" => drop(driver.hide_keyboard().await?),
+        "waitUntilStill" => {
+            let limit = Instant::now() + Duration::from_millis(first["limit"].as_u64().unwrap_or(15_000));
+            let still = first["still"].as_u64().map_or(STANDS_FOR, Duration::from_millis);
+            let mut before = driver.look().await?;
+            let mut since = Instant::now();
+            while since.elapsed() < still && Instant::now() < limit {
+                // Something that changes ends this early.
+                driver.wait(before.changes, still.saturating_sub(since.elapsed())).await?;
+                let now = driver.look().await?;
+                if now.elements != before.elements {
+                    since = Instant::now();
+                }
+                before = now;
+            }
         }
         "swipe" => {
             let direction = Direction::parse(text()?)?;
@@ -343,12 +452,42 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             let texts = screen.elements.iter().filter(|element| element.is_visible).map(Element::shown);
             return Ok(texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n").into());
         }
+        "area" => {
+            let area = |screen: &Screen| {
+                Ok(only_one(screen, usage)?.and_then(|element| {
+                    let (whole, area) = (screen.whole().ok_or_else(nothing)?, screen.elements[element].area);
+                    let across = |x: f64| (x - whole.left) / (whole.right - whole.left);
+                    let down = |y: f64| (y - whole.top) / (whole.bottom - whole.top);
+                    Ok(json!({
+                        "left": across(area.left), "top": down(area.top), "right": across(area.right), "bottom": down(area.bottom),
+                    }))
+                }))
+            };
+            return until(driver, end, area).await;
+        }
         "count" => return Ok(find(&driver.look().await?, &usage.target)?.len().into()),
         "isVisible" => {
             let screen = driver.look().await?;
             return Ok(find(&screen, &usage.target)?.iter().any(|element| screen.elements[*element].is_visible).into());
         }
         "outline" => return Ok(driver.look().await?.outline().join("\n").into()),
+        "toBeHidden" if first["for"].is_u64() && !usage.not => {
+            let quiet = Duration::from_millis(first["for"].as_u64().unwrap_or_default());
+            let is_there = |screen: &Screen| -> Result<bool> {
+                Ok(find(screen, &usage.target)?.iter().any(|element| screen.elements[*element].is_visible))
+            };
+            loop {
+                let hidden = |screen: &Screen| Ok(if is_there(screen)? { Err("it can be seen".to_owned()) } else { Ok(()) });
+                until(driver, end, hidden).await?;
+                // It may only just be about to come.
+                let soon = Instant::now() + quiet.saturating_sub(driver.idle());
+                let comes = |screen: &Screen| Ok(if is_there(screen)? { Ok(()) } else { Err(nothing()) });
+                match until(driver, soon, comes).await {
+                    Err(PluginError { code: ErrorCode::Timeout, .. }) => break,
+                    outcome => outcome?,
+                }
+            }
+        }
         matcher => {
             let check = check::matcher(matcher, usage)?;
             until(driver, end, |screen| {
@@ -409,7 +548,6 @@ mod tests {
     use std::sync::Mutex;
 
     use everytest_plugin_sdk::Selected;
-    use serde_json::json;
 
     use super::*;
 
@@ -477,14 +615,6 @@ mod tests {
         }
 
         async fn press(&self, _: &str) -> Result<()> {
-            unreachable!()
-        }
-
-        async fn film(&self, _: Shot) -> Result<()> {
-            unreachable!()
-        }
-
-        async fn end_film(&self, _: Option<&Path>) -> Result<()> {
             unreachable!()
         }
 

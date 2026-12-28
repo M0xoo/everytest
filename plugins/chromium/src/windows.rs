@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     Pages,
-    cdp::{Cdp, Event, Newcomer, News, Service},
+    cdp::{Cdp, ContextId, Event, Newcomer, News, Service},
     page::Page,
 };
 
@@ -27,11 +27,30 @@ impl Watch {
     pub async fn run(self, mut news: mpsc::UnboundedReceiver<News>) {
         while let Some(news) = news.recv().await {
             match news {
-                News::Window(window) => self.welcome(window),
+                News::Window(window) => self.welcome(window).await,
                 News::Service(service) => self.meet(service),
                 News::Download(event) => drop(self.follow_download(&event)),
             }
         }
+        if self.cdp.is_closed() {
+            self.emit("browser_gone", &Value::Null);
+        }
+    }
+
+    /// Takes in what was there before anyone looked, without telling of it.
+    pub async fn catch_up(&self, news: &mut mpsc::UnboundedReceiver<News>) -> Vec<Page> {
+        let mut found = Vec::new();
+        while let Ok(news) = news.try_recv() {
+            match news {
+                // One that is gone again is nobody's concern.
+                News::Window(Newcomer { target, session, .. }) => found.extend(Page::old(&self.cdp, target, session).await),
+                News::Service(Service { target, session, url }) => {
+                    found.push(Page::service(&self.cdp, target, session, url));
+                }
+                News::Download(_) => {}
+            }
+        }
+        found
     }
 
     fn emit(&self, event: &str, data: &Value) {
@@ -41,13 +60,18 @@ impl Watch {
     }
 
     /// The window waits until the engine has said how it is to be set up, if the engine wants to.
-    fn welcome(&self, Newcomer { target, session, opener }: Newcomer) {
-        let page = Page::waiting(&self.cdp, target, session);
+    async fn welcome(&self, Newcomer { target, session, opener, is_old }: Newcomer) {
+        let page = if is_old {
+            let Ok(page) = Page::old(&self.cdp, target, session).await else { return };
+            page
+        } else {
+            Page::waiting(&self.cdp, target, session)
+        };
         if !self.holds_windows {
             page.tab.let_go();
         }
         let mut pages = self.pages.lock().unwrap();
-        let opener = pages.find(|page| page.target == opener);
+        let opener = opener.and_then(|opener| pages.find(|page| page.target == opener));
         let id = pages.add(page, &self.events);
         if self.holds_windows {
             self.emit("window", &json!({ "page": id, "opener": opener }));
@@ -55,7 +79,7 @@ impl Watch {
     }
 
     fn meet(&self, Service { target, session, url }: Service) {
-        let worker = Page::service(&self.cdp, target, session);
+        let worker = Page::service(&self.cdp, target, session, url.clone());
         let id = self.pages.lock().unwrap().add(worker, &self.events);
         self.emit("service_worker", &json!({ "page": id, "url": url }));
     }
@@ -93,12 +117,11 @@ impl Watch {
 }
 
 /// Has the browser keep what the pages of `context` download in `directory`, under names of its own.
-pub fn keep_downloads(cdp: &Cdp, context: &str, directory: Option<&Path>) {
-    let behavior = json!({
+pub fn keep_downloads(cdp: &Cdp, context: &ContextId, directory: Option<&Path>) {
+    let behavior = context.of(json!({
         "behavior": if directory.is_some() { "allowAndName" } else { "deny" },
-        "browserContextId": context,
         "downloadPath": directory.unwrap_or(Path::new("/")),
         "eventsEnabled": true,
-    });
+    }));
     drop(cdp.send(None, "Browser.setDownloadBehavior", behavior));
 }

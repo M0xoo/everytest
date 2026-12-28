@@ -35,6 +35,15 @@ test('checks, chooses and slides', async ({ desktop }) => {
   await expect(desktop.getByText('📌 Important')).toBeVisible();
 });
 
+test('chooses again from a list that opens', async ({ desktop }) => {
+  for (const color of ['Blue', 'Green', 'Blue']) {
+    await desktop.getByRole('combobox', { name: 'Color' }).click();
+    await desktop.getByRole('option', { name: color }).click();
+    await expect(desktop.getByTestId('summary')).toHaveText(`0 notes, ${color.toLowerCase()}, size 12`);
+    await expect(desktop.getByRole('option', { name: color })).toBeHidden();
+  }
+});
+
 test('uses the menu bar and its shortcuts', async ({ desktop }) => {
   await desktop.getByTestId('title').fill('Old');
   await desktop.getByRole('button', { name: 'Add' }).click();

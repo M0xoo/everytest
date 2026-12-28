@@ -359,7 +359,10 @@ fn address(directory: &Path) -> Option<PathBuf> {
     fs::metadata(&executable).ok()?.modified().ok()?.hash(&mut hasher);
     executable.hash(&mut hasher);
     let mut settings: Vec<_> = env::vars_os()
-        .filter(|(name, _)| name == "PATH" || name == "NODE_OPTIONS" || name.to_string_lossy().starts_with("EVERYTEST_"))
+        .filter(|(name, _)| {
+            let is_known = ["PATH", "NODE_OPTIONS", "PLAYWRIGHT_BROWSERS_PATH"].iter().any(|known| name == known);
+            is_known || name.to_string_lossy().starts_with("EVERYTEST_")
+        })
         .collect();
     settings.sort_unstable();
     settings.hash(&mut hasher);

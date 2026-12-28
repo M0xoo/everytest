@@ -30,7 +30,9 @@ const stop = (problem) => {
   process.exit(1);
 };
 
+/** Every new process on a machine that is thrown away is ours. Elsewhere others work too, so there we look for none. */
 const processes = () => {
+  if (process.platform !== 'linux') return new Map();
   const lines = spawnSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' }).stdout.split('\n');
   return new Map(lines.map((line) => line.trim().match(/^(\d+)\s+\d+\s+(.*)$/)).filter(Boolean).map(([, pid, args]) => [pid, args]));
 };
@@ -71,8 +73,9 @@ const shell = async (command, cwd, log) => {
 };
 
 const steps = (value) => [value ?? []].flat();
+const source = recipe.repo.includes('://') ? recipe.repo : `https://github.com/${recipe.repo}`;
 await shell(
-  `git init -q '${checkout}' && cd '${checkout}' && git fetch -q --depth 1 https://github.com/${recipe.repo} ${recipe.commit} && git checkout -q FETCH_HEAD`,
+  `git init -q '${checkout}' && cd '${checkout}' && git fetch -q --depth 1 '${source}' ${recipe.commit} && git checkout -q FETCH_HEAD`,
   work,
 );
 for (const [index, command] of steps(recipe.install).entries()) await shell(command, folder, `install-${index}`);

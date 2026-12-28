@@ -6,6 +6,8 @@ suites of open source projects.
 - `projects/<name>.json` says where a project is, at which commit, how it is installed and which of its tests run.
 - `run.mjs` runs that suite in turns with the Playwright the project pins and with EveryTest, and compares every test.
   Then it turns around one expectation in a few tests that pass, and looks whether both see them fail.
+- `machine.sh` does all of that for one project on a bare Linux machine that is thrown away, Node included, and always
+  leaves one JSON file: `machine.sh <everytest> <name> <result.json> [minutes]`.
 - `judge.mjs` compares. A test that Playwright itself judges in two ways counts as flaky by itself, and proves nothing.
 - `table.mjs` makes one table of all projects.
 - `USE-CASES.md` lists what people do in end-to-end tests, and which project proves each.

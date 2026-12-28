@@ -32,6 +32,11 @@ for (let tries = 0; spawnSync('curl', ['-sk', '-o', '/dev/null', url]).status !=
 const VARIANTS = {
   playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', all: 'idle,drawn,warm_up,fonts,observer',
 };
+const FLAGS = {
+  trials: '--disable-field-trial-config', shm: '--disable-dev-shm-usage', input: '--allow-pre-commit-input', cache: '--disable-back-forward-cache',
+};
+FLAGS.flags = `${Object.values(FLAGS).join(' ')} --disable-ipc-flooding-protection --metrics-recording-only --enable-unsafe-swiftshader`;
+for (const name of Object.keys(FLAGS)) VARIANTS[name] = '';
 const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
   const report = join(results, 'report.json');
   rmSync(report, { force: true });
@@ -39,7 +44,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
   const visit = (suite, path) => {

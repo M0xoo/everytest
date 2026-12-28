@@ -1,7 +1,7 @@
-name: App time
+name: Flags
 on:
   push:
-    branches: [app-time-trial]
+    branches: [flags-trial]
 permissions:
   contents: read
   actions: read
@@ -14,9 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: quill, node: 22, run: "quill 3 time" }
-          - { name: tiptap, node: 24, run: "tiptap 3 time src/Examples/Default/index", grep: React }
-          - { name: tiptap closely, node: 24, run: "tiptap 1 time src/Examples/Default/index", grep: "React should set the correct type when H", all: "1" }
+          - { name: tiptap flags, node: 24, run: "tiptap 10 playwright,everytest,trials,shm,input,cache,flags src/Examples/Default/index", grep: "React should set the correct type" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

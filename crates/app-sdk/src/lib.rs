@@ -636,11 +636,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_field_nobody_can_see_may_be_for_a_password() {
-        for is_focused in [true, false] {
-            let app = App { is_focused: Mutex::new(is_focused), ..App::default() };
+        for (blank, is_secret) in [(0, false), (usize::MAX, true)] {
+            let app = App { is_focused: Mutex::new(true), blank: Mutex::new(blank), ..App::default() };
             let usage = Usage { target: Vec::new(), args: vec![json!("x")], not: false, timeout: 5000 };
             let typed = answer(&app, "type", &usage, std::path::Path::new(".")).await.unwrap();
-            assert_eq!(typed["is_secret"], !is_focused);
+            assert_eq!(typed["is_secret"], is_secret);
         }
     }
 

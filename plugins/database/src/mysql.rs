@@ -189,14 +189,18 @@ async fn follow(options: &Opts) -> Option<Listeners> {
         while let Some(Ok(event)) = events.next().await {
             let Some(listeners) = known.upgrade() else { return };
             let listeners = listeners.lock().unwrap();
-            let tell = |database: &str| listeners.get(database).map(|listener| listener.send_replace(()));
-            match event.read_data() {
-                Ok(Some(EventData::TableMapEvent(table))) => drop(tell(&table.database_name())),
-                Ok(Some(EventData::QueryEvent(query))) => drop(tell(&query.schema())),
-                // A compressed transaction does not say whose it is.
-                Ok(Some(EventData::TransactionPayloadEvent(_))) => {
-                    listeners.values().for_each(|listener| drop(listener.send_replace(())))
+            let tell = |database: &str| {
+                if let Some(listener) = listeners.get(database) {
+                    listener.send_replace(());
                 }
+            };
+            match event.read_data() {
+                Ok(Some(EventData::TableMapEvent(table))) => tell(&table.database_name()),
+                Ok(Some(EventData::QueryEvent(query))) => tell(&query.schema()),
+                // A compressed transaction does not say whose it is.
+                Ok(Some(EventData::TransactionPayloadEvent(_))) => listeners.values().for_each(|listener| {
+                    listener.send_replace(());
+                }),
                 _ => {}
             }
         }

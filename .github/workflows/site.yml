@@ -1,42 +1,19 @@
 name: Site
 on:
-  push:
-    branches: [main]
+  pull_request:
     paths: ['site/**', '.github/workflows/site.yml']
+  # Not on a push to main: what the site says has to be there for everybody.
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: site
+  group: site-${{ github.event.pull_request.number }}
 jobs:
-  # Pages shows either what a branch has or what a workflow gives it, and the settings say which.
-  source:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      pages: read
-    outputs:
-      is-workflow: ${{ steps.ask.outputs.is-workflow }}
-    steps:
-      - id: ask
-        run: |
-          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type) || source=none
-          echo "Pages is built from: $source"
-          if [ "$source" = workflow ]; then echo "is-workflow=true" >> "$GITHUB_OUTPUT"; fi
-        env:
-          GH_TOKEN: ${{ github.token }}
-  deploy:
-    needs: source
-    if: needs.source.outputs.is-workflow == 'true'
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,9 +25,20 @@ jobs:
         working-directory: site
       - run: npm run build
         working-directory: site
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site/dist
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

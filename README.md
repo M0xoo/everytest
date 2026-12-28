@@ -84,7 +84,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
 | `desktop` | [A Mac app](site/docs/desktop.md), in the background | A Mac |
-| `database` | [A SQLite database](examples/database): fill it, ask it, wait for what an app writes | |
+| `database` | [A SQLite database](site/docs/database.md): fill it, ask it, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
 One test can ask for several.

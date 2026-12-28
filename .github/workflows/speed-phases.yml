@@ -1,0 +1,78 @@
+name: Phases
+# Where the time of a run without a browser goes, from runs that differ in one thing.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-phases.yml]
+permissions:
+  contents: read
+jobs:
+  api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - run: |
+          sudo apt-get install -qy strace > /dev/null
+          version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
+          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
+          echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
+          tar -xzf hurl.tar.gz; echo "HURL=$PWD/$name/bin/hurl" >> "$GITHUB_ENV"
+      - run: |
+          cat > phases.mjs <<'END'
+          import { spawn, spawnSync } from 'node:child_process';
+          import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join, resolve } from 'node:path';
+          const suites = resolve('bench/suites/api'), e = resolve('target/release/everytest'), hurl = process.env.HURL;
+          const effects = resolve('fx'); mkdirSync(effects);
+          const env = { ...process.env, EFFECTS: effects, NO_COLOR: '1' }; delete env.CI; delete env.GITHUB_ACTIONS;
+          const server = spawn('node', [join(suites, 'server.mjs')], { env, stdio: 'ignore' });
+          await new Promise((done) => setTimeout(done, 500));
+          for (const copies of [1, 25, 125]) {
+            for (const [folder, end] of [['playwright', '.spec.ts'], ['hurl', '.hurl']]) {
+              const at = `${folder}-${copies}`; cpSync(join(suites, folder), at, { recursive: true });
+              const files = folder === 'hurl' ? spawnSync('ls', [at], { encoding: 'utf8' }).stdout.trim().split('\n').filter((f) => f.endsWith(end)) : ['todos.spec.ts'];
+              for (const file of files) for (let i = 2; i <= copies; i++) writeFileSync(join(at, file.replace(end, `-${i}${end}`)), readFileSync(join(at, file)));
+            }
+          }
+          const E = (copies, ...more) => [`playwright-${copies}`, [e, 'check', '--no-session', ...more]];
+          const H = (copies, more = '') => [`hurl-${copies}`, ['sh', '-c', `exec ${hurl} --test ${more} *.hurl`]];
+          const cases = {
+            'everytest --version': ['.', [e, '--version']], 'hurl --version': ['.', [hurl, '--version']],
+            'everytest, lists 8 tests': E(1, '--list'), 'everytest, no test matches': E(1, '-g', 'nothing', '--pass-with-no-tests'),
+            'everytest, 1 test': E(1, '-j', '1', '-g', 'answers in JSON'), 'hurl, 1 test': ['hurl-1', [hurl, '--test', 'answers-in-json.hurl']],
+            'everytest, 1 test, null': E(1, '-j', '1', '-g', 'answers in JSON', '--reporter', 'null'),
+          };
+          for (const j of [1, 4]) for (const copies of [1, 25, 125]) {
+            cases[`everytest, ${copies * 8} tests, ${j} at once`] = E(copies, '-j', String(j));
+            cases[`everytest, ${copies * 8} tests, ${j} at once, null`] = E(copies, '-j', String(j), '--reporter', 'null');
+            cases[`everytest, ${copies * 8} tests, ${j} at once, session`] = [`playwright-${copies}`, [e, 'check', '-j', String(j)]];
+            cases[`hurl, ${copies * 8} tests, ${j} at once`] = H(copies, `--jobs ${j}`);
+          }
+          const times = Object.fromEntries(Object.keys(cases).map((name) => [name, []]));
+          for (let round = 0; round <= 20; round++) for (const [name, [cwd, [program, ...args]]] of Object.entries(cases)) {
+            const began = process.hrtime.bigint();
+            const { status, stdout } = spawnSync(program, args, { cwd, env, encoding: 'utf8' });
+            const ms = Number(process.hrtime.bigint() - began) / 1e6;
+            if (status) { console.log(name, status, stdout.slice(-1500)); process.exit(1); }
+            if (round) times[name].push(ms);
+          }
+          for (const [name, all] of Object.entries(times)) { all.sort((a, b) => a - b); console.log(`${name.padEnd(48)} ${all[10].toFixed(1).padStart(7)} ms  (${all[0].toFixed(1)} to ${all.at(-1).toFixed(1)})`); }
+          for (const [name, file] of [['playwright-1', 'us'], ['hurl-1', 'them']]) {
+            const command = file === 'us' ? [e, 'check', '--no-session', '-j', '1'] : ['sh', '-c', `exec ${hurl} --test --jobs 1 *.hurl`];
+            spawnSync('strace', ['-f', '-r', '-tt', '-e', 'trace=execve,clone,clone3,connect,openat,exit_group,sendto,recvfrom,write,futex', '-o', resolve(`${file}.strace`), ...command], { cwd: name, env });
+          }
+          spawnSync(e, ['stop'], { env }); server.kill();
+          END
+          node phases.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phases
+          path: "*.strace"

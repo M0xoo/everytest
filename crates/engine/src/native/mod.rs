@@ -11,6 +11,7 @@ mod config;
 mod coverage;
 mod date;
 mod declare;
+mod electron;
 mod events;
 mod expect;
 mod exposed;

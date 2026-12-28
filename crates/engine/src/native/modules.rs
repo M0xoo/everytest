@@ -17,6 +17,7 @@ use everytest_playwright::{Obstacle, Translation, translate};
 use super::{
     World, artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
+    electron::{self, Electron},
     expect::{self, Expect},
     history,
     interpret::{call_and_wait, hoist, statement},
@@ -229,9 +230,12 @@ const OF_NODE: &[&str] = &[
 ];
 
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
+/// The same without its test runner. Tests get apps made with Electron from there too.
+const LIBRARY: [&str; 2] = ["playwright", "playwright-core"];
 /// What tests import that were written for EveryTest. It has everything Playwright has.
 const OURS: &str = "everytest";
 const PLAYWRIGHT_EXPORTS: &[&str] = &[
+    "_electron",
     "chromium",
     "default",
     "defineConfig",
@@ -330,6 +334,7 @@ impl Modules {
                 workers::METHODS,
                 browser::METHODS,
                 launched::METHODS,
+                electron::METHODS,
                 clock::METHODS,
                 sockets::METHODS,
                 tracing::METHODS,
@@ -561,7 +566,13 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
         Export::Local { .. } => None,
     });
     for (from, what) in wanted.chain(handed_on) {
-        if PLAYWRIGHT.contains(&&**from) || &**from == OURS {
+        let is_for_electron = LIBRARY.contains(&&**from)
+            && module
+                .imports
+                .iter()
+                .filter(|import| import.from == *from)
+                .all(|import| matches!(&import.what, Imported::Name(name) if &**name == "_electron"));
+        if PLAYWRIGHT.contains(&&**from) || &**from == OURS || is_for_electron {
             if let Some(Imported::Name(name)) = what
                 && !PLAYWRIGHT_EXPORTS.contains(&&**name)
             {
@@ -613,6 +624,7 @@ fn playwright(world: &World) -> Fields {
         ("mergeExpects", Value::pure("mergeExpects", expect::merge)),
         ("request", Value::Host(Rc::new(RequestFactory))),
         ("chromium", Value::Host(Rc::new(BrowserType))),
+        ("_electron", Value::Host(Rc::new(Electron))),
     ]
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))

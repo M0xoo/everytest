@@ -102,7 +102,10 @@ function closing(text, from) {
   return -1;
 }
 
-/** Turns around the first expectation of some tests, each in another file, and says which. */
+/**
+ * Repeats the first expectation of some tests the other way around, each in another file, and says which. The first one
+ * stays, as one for something that is not there yet would hold at once.
+ */
 export function flip(tests, dependencies, path, wanted) {
   const planted = [];
   const files = new Set();
@@ -113,15 +116,20 @@ export function flip(tests, dependencies, path, wanted) {
     const start = source.split('\n').slice(0, line - 1).join('\n').length;
     const later = tests.filter((test) => test.file === file && test.line > line).map((test) => test.line);
     const end = later.length ? source.split('\n').slice(0, Math.min(...later) - 1).join('\n').length : source.length;
-    const at = source.slice(start, end).search(/await expect\(/);
-    if (at < 0) continue;
-    const close = closing(source, start + at + 'await expect'.length);
+    const at = source.slice(start, end).match(/(?:await )?(?<![\w.$])expect\(/);
+    if (!at) continue;
+    const begin = start + at.index;
+    const close = closing(source, begin + at[0].length - 1);
     if (close < 0 || close > end) continue;
     const rest = source.slice(close + 1);
-    const matcher = rest.match(/^\s*\.(not\.)?to[A-Z]/);
+    const matcher = rest.match(/^\s*\.(not\.)?to[A-Z]\w*(?=\()/);
     if (!matcher) continue;
-    const turned = matcher[1] ? rest.replace(/^(\s*\.)not\./, '$1') : rest.replace(/^(\s*\.)/, '$1not.');
-    writeFileSync(path(file), source.slice(0, close + 1) + turned);
+    const over = closing(source, close + 1 + matcher[0].length);
+    if (over < 0 || over > end) continue;
+    const matched = source.slice(close + 1, over + 1);
+    const turned = matcher[1] ? matched.replace(/^(\s*\.)not\./, '$1') : matched.replace(/^(\s*\.)/, '$1not.');
+    const twice = `void (${source.slice(begin, over + 1)}, ${source.slice(begin, close + 1)}${turned})`;
+    writeFileSync(path(file), source.slice(0, begin) + twice + source.slice(over + 1));
     files.add(file);
     planted.push({ file, line });
   }

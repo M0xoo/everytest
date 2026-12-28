@@ -363,14 +363,14 @@ impl Driver for Device {
         self.ask(json!({ "do": "wait", "since": changes, "limit": limit.as_millis() })).await.map(drop)
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
         self.touched();
         let asked = *self.asked_since.lock().await;
         if let Some(since) = asked {
             sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
         }
         let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
-        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(drop)
+        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(|_| true)
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {

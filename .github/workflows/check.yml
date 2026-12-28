@@ -5,6 +5,9 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -152,7 +155,7 @@ jobs:
           # the processor draws the screen: the same layout, in a quarter of the pixels
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
           grep hw.lcd "$ANDROID_AVD_HOME/phone.avd/config.ini"
-      # what sessions that share a device leave behind
-      - run: cargo test --release --locked -p everytest-android -- --ignored
+      # what sessions that share a device leave behind, and what it refuses
+      - run: cargo test --release --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
         working-directory: examples/android

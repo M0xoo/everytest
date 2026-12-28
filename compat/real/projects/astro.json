@@ -1,0 +1,29 @@
+{
+  "repo": "withastro/astro",
+  "commit": "505f182b2cf2e5ca47ddd5c24f75fad05c61dd34",
+  "folder": "packages/astro",
+  "node": "24",
+  "install": [
+    "cd ../.. && corepack pnpm install",
+    "cd ../.. && pnpm run build"
+  ],
+  "browsers": "chrome",
+  "tests": [
+    "e2e/astro-component",
+    "e2e/client-only",
+    "e2e/css",
+    "e2e/view-transitions",
+    "e2e/actions-blog",
+    "e2e/dev-toolbar",
+    "e2e/i18n",
+    "e2e/prefetch"
+  ],
+  "rounds": 2,
+  "jobMinutes": 40,
+  "useCases": [
+    "chrome-channel",
+    "servers-in-tests",
+    "worker-fixtures",
+    "hot-reload"
+  ]
+}

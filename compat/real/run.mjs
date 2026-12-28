@@ -107,7 +107,8 @@ const once = async (tool, tests, log) => {
   const [command, verb] = tools[tool];
   const args = [verb, ...tests, ...config, ...projects, '--retries', '0', '--reporter', 'json', ...steps(recipe.options)];
   const env = { PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report };
-  const ran = await run(command, args, { env, log, limit: (recipe.minutes ?? 8) * minutes });
+  const [first, ...more] = [...steps(recipe.wrap), command, ...args];
+  const ran = await run(first, more, { env, log, limit: (recipe.minutes ?? 8) * minutes });
   const text = existsSync(report) ? readFileSync(report, 'utf8') : '';
   let tests_ = new Map();
   let problem = ran.timedOut ? 'took too long' : undefined;

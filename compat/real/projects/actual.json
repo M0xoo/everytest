@@ -1,0 +1,20 @@
+{
+  "repo": "actualbudget/actual",
+  "commit": "d4778fe392d8cbe0a8e368f1375e9e9df80b9b89",
+  "folder": "packages/desktop-client",
+  "node": "24",
+  "env": {
+    "E2E_USE_BUILD": "1"
+  },
+  "install": [
+    "cd ../.. && corepack yarn install --immutable",
+    "cd ../.. && yarn build:browser --skip-translations"
+  ],
+  "useCases": [
+    "page-objects",
+    "uploads",
+    "keyboard",
+    "mobile-emulation",
+    "custom-matchers"
+  ]
+}

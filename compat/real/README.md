@@ -33,6 +33,7 @@ secrets. Do not run it on your own computer. Nothing of these projects is copied
 | `env` | Variables for everything that runs |
 | `start` | Servers to start by hand before the tests: `[{ "command": "…", "url": "…" }]` |
 | `reset` | Commands before every run, such as emptying a database |
+| `wrap` | What both tools run inside of, such as `["xvfb-run", "-a"]` for apps with windows |
 | `tests` | Filters, where all tests would take too long |
 | `options` | More options for both tools |
 | `rounds` | How often each tool runs the suite; 3 if nothing is said |

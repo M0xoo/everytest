@@ -1,0 +1,19 @@
+{
+  "repo": "TanStack/router",
+  "commit": "ccf2ba870cf57b0260f87536491fdf6612a05a55",
+  "folder": "e2e/react-router/basic-file-based",
+  "node": "24",
+  "install": [
+    "cd ../../.. && corepack pnpm install --frozen-lockfile",
+    "cd ../../.. && pnpm exec nx run tanstack-router-e2e-react-basic-file-based:build --skipRemoteCache"
+  ],
+  "projects": [
+    "chromium"
+  ],
+  "useCases": [
+    "server-with-a-random-port",
+    "monorepo",
+    "console",
+    "history"
+  ]
+}

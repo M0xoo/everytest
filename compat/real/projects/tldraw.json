@@ -1,0 +1,26 @@
+{
+  "repo": "tldraw/tldraw",
+  "commit": "4ef85f2787670b6eaaf5e4f94786dac1bac9bd93",
+  "folder": "apps/examples",
+  "node": "24",
+  "install": [
+    "cd ../.. && corepack pnpm install --frozen-lockfile",
+    "cd ../.. && pnpm exec turbo run refresh-assets",
+    "pnpm build"
+  ],
+  "config": "e2e/playwright.config.ts",
+  "projects": [
+    "chromium",
+    "Mobile Chrome"
+  ],
+  "useCases": [
+    "canvas",
+    "drag-and-drop",
+    "clipboard",
+    "global-setup",
+    "mobile-emulation",
+    "fixtures",
+    "downloads",
+    "visual-comparison"
+  ]
+}

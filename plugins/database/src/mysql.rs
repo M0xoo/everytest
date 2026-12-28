@@ -11,6 +11,7 @@ use std::{
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
+use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random};
 use mysql_async::{
     BinlogStreamRequest, Column, Conn, Error, Opts, OptsBuilder, SslOpts, Value as Stored, binlog::events::EventData,
     consts::ColumnType, prelude::Queryable,
@@ -25,8 +26,7 @@ use url::Url;
 
 use crate::{
     Row,
-    pool::{ANSWERS_WITHIN, CONNECTS_WITHIN, COUNTED, Changes, Host, Hosts, STARTS, Setup},
-    server::{self, Server},
+    pool::{COUNTED, Host, Hosts, Setup},
 };
 
 /// What is lost in a crash is not needed after it. MariaDB writes no log of changes unless it is told to.
@@ -178,7 +178,7 @@ async fn follow(options: &Opts) -> Option<Listeners> {
     };
     let place = place?;
     let (file, position): (Vec<u8>, u64) = (place.get(0)?, place.get(1)?);
-    let id = u32::from_str_radix(&server::random()[..8], 16).ok()?.max(2);
+    let id = u32::from_str_radix(&random()[..8], 16).ok()?.max(2);
     let request = BinlogStreamRequest::new(id).with_filename(&file).with_pos(position);
     let mut events = connection.get_binlog_stream(request).await.ok()?;
     // It begins with where it is, unless it is refused.
@@ -214,13 +214,13 @@ async fn follow(options: &Opts) -> Option<Listeners> {
 
 /// The first of these programs that is installed.
 fn program(names: &[&str]) -> Option<PathBuf> {
-    let mut folders = server::path();
-    folders.extend(["/usr/sbin", "/usr/libexec", "/usr/local/mysql/bin"].map(PathBuf::from));
+    let mut places = path();
+    places.extend(["/usr/sbin", "/usr/libexec", "/usr/local/mysql/bin"].map(PathBuf::from));
     for start in ["mysql", "mariadb"] {
-        folders.extend(server::folders("/opt/homebrew/opt", start, "bin"));
-        folders.extend(server::folders("/usr/local/opt", start, "bin"));
+        places.extend(folders("/opt/homebrew/opt", start, "bin"));
+        places.extend(folders("/usr/local/opt", start, "bin"));
     }
-    let find = |name: &&str| folders.iter().map(|folder| folder.join(name)).find(|file| file.is_file());
+    let find = |name: &&str| places.iter().map(|folder| folder.join(name)).find(|file| file.is_file());
     names.iter().find_map(find)
 }
 
@@ -232,7 +232,7 @@ fn start_installed(wanted: &str, environment: &[(&str, &str)]) -> Result<Server>
     };
     let server = program(&[if is_mariadb { "mariadbd" } else { "mysqld" }]).ok_or_else(missing)?;
     let install = if is_mariadb { program(&["mariadb-install-db"]).ok_or_else(missing)? } else { PathBuf::new() };
-    let data = std::env::temp_dir().join(format!("everytest-mysql-{}", server::random()));
+    let data = std::env::temp_dir().join(format!("everytest-mysql-{}", random()));
     let arguments: Vec<_> = [&*server, &*install, &*data].into_iter().chain(SETTINGS.map(Path::new)).collect();
     Server::from_script(INSTALLED, &arguments, environment)
 }
@@ -242,7 +242,7 @@ impl Host for Mysql {
     type Template = Vec<(PathBuf, String)>;
 
     async fn open(wanted: &str) -> Result<Self> {
-        let password = server::random() + &server::random();
+        let password = random() + &random();
         let environment = [
             ("MYSQL_ROOT_PASSWORD", &*password),
             ("MARIADB_ROOT_PASSWORD", &*password),
@@ -274,7 +274,7 @@ impl Host for Mysql {
                 }
             }
         };
-        let name = format!("everytest_{}", server::random());
+        let name = format!("everytest_{}", random());
         holds.exec_drop("DO GET_LOCK(?, 0)", (&name,)).await.map_err(|error| told(&error))?;
         let left: Vec<String> = match server {
             Some(_) => Vec::new(),

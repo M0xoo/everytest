@@ -181,7 +181,8 @@ impl Host {
             match connect(&address, None).await {
                 Ok(connection) => break connection,
                 Err(error) => {
-                    let is_starting = error.is_io_error() || error.kind() == ErrorKind::Server(redis::ServerErrorKind::BusyLoading);
+                    let is_starting =
+                        error.is_io_error() || error.kind() == ErrorKind::Server(redis::ServerErrorKind::BusyLoading);
                     let Some(server) = server.as_ref().filter(|_| is_starting) else {
                         return Err(unreachable(&address, &error));
                     };
@@ -258,7 +259,8 @@ impl Host {
             let failed = |error: RedisError| told(&error);
             let mine: u64 = cmd("CLIENT").arg("ID").query_async(&mut connection).await.map_err(failed)?;
             let clients: String = cmd("CLIENT").arg("LIST").query_async(&mut connection).await.map_err(failed)?;
-            let others = clients.lines().map(Other::read).filter(|other| other.database == Some(number) && other.id != Some(mine));
+            let others =
+                clients.lines().map(Other::read).filter(|other| other.database == Some(number) && other.id != Some(mine));
             // Of two that come at once, both see each other, and the first one stays.
             let others: Vec<_> = others.filter(|other| !other.is_ours || other.id < Some(mine)).collect();
             if !others.is_empty() {
@@ -280,12 +282,7 @@ impl Host {
                 }
             });
         }
-        Ok(Ok(Space {
-            connection,
-            changes: Changes::new(changes, false),
-            address,
-            claimed: Some((Arc::clone(self), number)),
-        }))
+        Ok(Ok(Space { connection, changes: Changes::new(changes, false), address, claimed: Some((Arc::clone(self), number)) }))
     }
 
     /// Empties a database, and lets another test have it.

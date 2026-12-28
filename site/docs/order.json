@@ -8,6 +8,7 @@
     "database",
     "postgres",
     "mysql",
+    "redis",
     "terminal",
     "android",
     "ios",

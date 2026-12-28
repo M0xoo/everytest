@@ -9,6 +9,7 @@ description = "SQLite, Postgres, MySQL and MariaDB databases, for EveryTest"
 [dependencies]
 bytes.workspace = true
 everytest-plugin-sdk.workspace = true
+everytest-service-sdk.workspace = true
 mysql_async.workspace = true
 percent-encoding.workspace = true
 rusqlite.workspace = true

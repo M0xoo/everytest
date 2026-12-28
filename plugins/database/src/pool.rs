@@ -8,25 +8,14 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
-    sync::{Mutex as AsyncMutex, OnceCell, watch},
+    sync::{Mutex as AsyncMutex, OnceCell},
     task::JoinHandle,
-    time::{Instant, sleep, timeout},
 };
 
-/// How long to wait before looking again at a database that cannot tell when it changes.
-pub const PAUSE: Duration = Duration::from_millis(15);
-/// The same for one that can. What a statement answers can also depend on the time of day.
-const SELDOM: Duration = Duration::from_millis(500);
-/// How long to wait before trying a server again that is starting.
-pub const STARTS: Duration = Duration::from_millis(20);
-pub const CONNECTS_WITHIN: Duration = Duration::from_secs(10);
-/// A statement gets at least this long, also when the time of a check is up.
-pub const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
 /// How many rows of a table are counted for the report of a failure.
 pub const COUNTED: usize = 1000;
 
@@ -143,36 +132,6 @@ impl<H: Host> Hosts<H> {
     pub async fn shutdown(&self) {
         for known in self.known.lock().await.values() {
             known.host.stop().await;
-        }
-    }
-}
-
-/// Tells when a database may have changed.
-#[derive(Clone)]
-pub struct Changes {
-    told: Option<watch::Receiver<()>>,
-    /// Whether it has to look again soon: a server can tell of a write just before others see it.
-    is_early: bool,
-    looks_again: bool,
-}
-
-impl Changes {
-    /// Without `told`, it looks again and again.
-    pub fn new(told: Option<watch::Receiver<()>>, is_early: bool) -> Self {
-        Self { told, is_early, looks_again: false }
-    }
-
-    /// Waits until something was written, or until it is time to look anyway.
-    pub async fn wait(&mut self, end: Instant) {
-        let left = end.saturating_duration_since(Instant::now());
-        let pause = if self.told.is_none() || self.looks_again { PAUSE } else { SELDOM };
-        self.looks_again = false;
-        let Some(told) = &mut self.told else { return sleep(pause.min(left)).await };
-        match timeout(pause.min(left), told.changed()).await {
-            Ok(Ok(())) => self.looks_again = self.is_early,
-            // Nobody will tell any more.
-            Ok(Err(_)) => self.told = None,
-            Err(_) => {}
         }
     }
 }

@@ -20,7 +20,11 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "set", "Put a value at a key: a text or number, a list, or an object, which becomes a hash"),
     (ActionKind::Select, "key", "What is at a key"),
     (ActionKind::Select, "keys", "The names of the keys that fit a pattern such as `cart:*`, sorted"),
-    (ActionKind::Read, "value", "The value: a text, a list, or an object with the fields of a hash or the scores of a sorted set"),
+    (
+        ActionKind::Read,
+        "value",
+        "The value: a text, a list, or an object with the fields of a hash or the scores of a sorted set",
+    ),
     (ActionKind::Read, "address", "Where the server is, for the app to connect to"),
     (ActionKind::Read, VIEW, "The keys, and what kind of value they have"),
     (ActionKind::Expect, "toExist", "There is something at the key"),
@@ -277,6 +281,28 @@ async fn expect(space: &Space, matcher: &str, usage: &Usage) -> Result<()> {
     }
 }
 
+/// Whether this is what a test wants: Redis keeps numbers, truth values and JSON as texts.
+fn has(wanted: &Value, value: &Value) -> bool {
+    match (wanted, value) {
+        (Value::Number(_) | Value::Bool(_), Value::String(text)) => {
+            serde_json::from_str(text).is_ok_and(|value| is_same(wanted, &value))
+        }
+        (Value::Array(wanted), Value::Array(items)) => {
+            wanted.len() == items.len() && wanted.iter().zip(items).all(|(wanted, item)| has(wanted, item))
+        }
+        (Value::Object(all), Value::Object(fields)) => all.len() == fields.len() && has_fields(wanted, value),
+        _ => is_same(wanted, value),
+    }
+}
+
+/// Whether an object, or a text that is one in JSON, has the fields of `wanted`. It can have more.
+fn has_fields(wanted: &Value, value: &Value) -> bool {
+    let Some(wanted) = wanted.as_object().filter(|fields| !fields.contains_key("regex")) else { return false };
+    let parsed = value.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let fields = parsed.as_ref().unwrap_or(value).as_object();
+    fields.is_some_and(|fields| wanted.iter().all(|(name, wanted)| fields.get(name).is_some_and(|value| has(wanted, value))))
+}
+
 /// Whether `value` is as it should be, and what that is.
 fn check(matcher: &str, wanted: Option<&Value>, value: &Value) -> Result<(bool, String)> {
     let needs = |what: &str| PluginError::invalid(format!("{matcher}() needs {what}"));
@@ -284,17 +310,15 @@ fn check(matcher: &str, wanted: Option<&Value>, value: &Value) -> Result<(bool, 
         "toExist" => (!value.is_null(), "something at this key".to_owned()),
         "toHaveValue" => {
             let wanted = wanted.ok_or_else(|| needs("a value"))?;
-            (is_same(wanted, value), wanted.to_string())
+            (has(wanted, value), wanted.to_string())
         }
         "toContain" => {
             let wanted = wanted.ok_or_else(|| needs("an item or fields"))?;
-            let has_fields = |of: &Value| {
-                let fields = wanted.as_object().filter(|fields| !fields.contains_key("regex"));
-                fields.is_some_and(|fields| fields.iter().all(|(name, wanted)| of.get(name).is_some_and(|of| is_same(wanted, of))))
-            };
             let pass = match value {
-                Value::Array(items) => items.iter().any(|item| is_same(wanted, item) || has_fields(item)),
-                Value::Object(fields) => has_fields(value) || wanted.as_str().is_some_and(|name| fields.contains_key(name)),
+                Value::Array(items) => items.iter().any(|item| has(wanted, item) || has_fields(wanted, item)),
+                Value::Object(fields) => {
+                    has_fields(wanted, value) || wanted.as_str().is_some_and(|name| fields.contains_key(name))
+                }
                 _ => false,
             };
             (pass, format!("something with {wanted}"))
@@ -345,7 +369,8 @@ mod tests {
         assert!(pass("toHaveValue", json!({ "items": 2, "about": { "gift": true } }), &cart));
         assert!(!pass("toHaveValue", json!({ "items": 2 }), &cart));
         assert!(pass("toContain", json!({ "items": 2 }), &cart));
-        assert!(pass("toContain", json!({ "id": 7 }), &json!(["{\"id\":6}", "{\"id\":7}"])));
+        assert!(pass("toContain", json!({ "id": 7 }), &json!(["{\"id\":6}", "{\"id\":7,\"to\":\"ann\"}"])));
+        assert!(!pass("toHaveValue", json!([1, 2]), &json!(["1", "2", "3"])));
         assert!(!pass("toContain", json!("a"), &json!(["ab"])));
     }
 }

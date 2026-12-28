@@ -48,6 +48,14 @@
       "needs": "macOS, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('adds a customer', async ({ database }) => {", "  await database.run('CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)');", "  await database.insert('customers', { name: 'Ada' });", "  await expect(database.table('customers')).toContainRow({ name: 'Ada' });", "});"],
       "options": { "under": "databaseOptions", "list": [["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
+    },
+    {
+      "id": "redis", "picture": "database", "name": "Redis", "program": "everytest-redis", "fixture": "redis", "guide": "redis", "actions": true, "tags": ["redis", "valkey", "cache", "queue", "keys", "storage"],
+      "summary": "What your app keeps in Redis or Valkey.",
+      "about": "Puts keys into Redis or Valkey, runs commands, and waits until your app has written a value. Every test gets an empty database.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('counts what is in the cart', async ({ redis }) => {", "  await redis.set('cart:1', { items: 2 });", "  await redis.run('HINCRBY', 'cart:1', 'items', 1);", "  await expect(redis.key('cart:1')).toHaveValue({ items: 3 });", "});"],
+      "options": { "under": "redisOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>redis</code> or <code>valkey</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all that is at the url before each test"]] }
     }
   ],
   "ideas": [

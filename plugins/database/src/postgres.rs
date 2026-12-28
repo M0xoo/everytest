@@ -13,6 +13,7 @@ use std::{
 
 use bytes::BytesMut;
 use everytest_plugin_sdk::{PluginError, Result};
+use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random};
 use serde_json::{Map, Value};
 use tokio::{
     sync::watch,
@@ -27,8 +28,7 @@ use url::Url;
 
 use crate::{
     Row,
-    pool::{ANSWERS_WITHIN, CONNECTS_WITHIN, COUNTED, Changes, Host, Hosts, STARTS, Setup},
-    server::{self, Server},
+    pool::{COUNTED, Host, Hosts, Setup},
     tls,
 };
 
@@ -190,13 +190,13 @@ impl Host for Postgres {
     type Template = Template;
 
     async fn open(wanted: &str) -> Result<Self> {
-        let password = server::random() + &server::random();
+        let password = random() + &random();
         let environment =
             [("POSTGRES_PASSWORD", &*password), ("PGDATA", "/everytest/data"), ("POSTGRES_INITDB_ARGS", "--no-sync")];
         let server = if wanted.contains("://") {
             None
         } else if wanted == "postgres" {
-            let data = std::env::temp_dir().join(format!("everytest-postgres-{}", server::random()));
+            let data = std::env::temp_dir().join(format!("everytest-postgres-{}", random()));
             let settings = SETTINGS.map(Path::new);
             let programs = programs()?;
             let arguments: Vec<_> = [&*programs, &*data].into_iter().chain(settings).collect();
@@ -212,7 +212,7 @@ impl Host for Postgres {
             Some(server) => read_address(&format!("postgres://postgres:{password}@127.0.0.1:{}/postgres", server.port))?,
             None => read_address(wanted)?,
         };
-        let name = format!("everytest_{}", server::random());
+        let name = format!("everytest_{}", random());
         let makes = loop {
             match connect(&address, &name).await {
                 Ok((client, _)) => break client,
@@ -315,19 +315,17 @@ impl Postgres {
 
 /// The folder of an installed Postgres: the one on the path, or else the newest.
 fn programs() -> Result<PathBuf> {
-    let mut others = server::folders("/usr/lib/postgresql", "", "bin");
-    others.extend(server::folders("/usr", "pgsql-", "bin"));
-    others.extend(server::folders("/opt/homebrew/opt", "postgresql", "bin"));
-    others.extend(server::folders("/usr/local/opt", "postgresql", "bin"));
+    let mut others = folders("/usr/lib/postgresql", "", "bin");
+    others.extend(folders("/usr", "pgsql-", "bin"));
+    others.extend(folders("/opt/homebrew/opt", "postgresql", "bin"));
+    others.extend(folders("/usr/local/opt", "postgresql", "bin"));
     let version = |folder: &PathBuf| {
         let digits: String = folder.to_string_lossy().chars().filter(char::is_ascii_digit).collect();
         digits.parse::<u32>().unwrap_or_default()
     };
     others.sort_by_key(|folder| std::cmp::Reverse(version(folder)));
-    let found = server::path()
-        .into_iter()
-        .chain(others)
-        .find(|folder| ["initdb", "postgres"].iter().all(|name| folder.join(name).is_file()));
+    let found =
+        path().into_iter().chain(others).find(|folder| ["initdb", "postgres"].iter().all(|name| folder.join(name).is_file()));
     found.ok_or_else(|| PluginError::invalid("no Postgres is installed here; server: 'postgres:18' starts one in a container"))
 }
 

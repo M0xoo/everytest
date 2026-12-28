@@ -4,7 +4,6 @@ mod mysql;
 mod pool;
 mod postgres;
 mod served;
-mod server;
 mod sqlite;
 mod tls;
 
@@ -16,9 +15,9 @@ use std::{
 };
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Forecast, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve,
-    to_json,
+    Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
 };
+use everytest_service_sdk::is_same;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::time::{Instant, sleep};
@@ -325,21 +324,6 @@ fn only_value(rows: Vec<Row>) -> std::result::Result<Value, String> {
 fn is_like(wanted: &Value, row: &Row) -> bool {
     let columns = wanted.as_object();
     columns.is_some_and(|columns| columns.iter().all(|(name, wanted)| row.get(name).is_some_and(|value| is_same(wanted, value))))
-}
-
-/// Not every database has truth values and JSON of its own, and some tell whole numbers from others.
-fn is_same(wanted: &Value, value: &Value) -> bool {
-    match (wanted, value) {
-        (Value::Bool(wanted), Value::Number(_)) => value.as_i64() == Some(i64::from(*wanted)),
-        (Value::Number(wanted), Value::Number(value)) => wanted == value || wanted.as_f64() == value.as_f64(),
-        (Value::Object(pattern), Value::String(text)) if pattern.contains_key("regex") => {
-            Pattern::parse(wanted, false).is_ok_and(|pattern| !pattern.find(text).is_empty())
-        }
-        (Value::Array(_) | Value::Object(_), Value::String(text)) => {
-            serde_json::from_str::<Value>(text).is_ok_and(|value| *wanted == value)
-        }
-        _ => wanted == value,
-    }
 }
 
 fn shown(rows: &[Row]) -> String {

@@ -3,11 +3,12 @@
 use std::{path::Path, time::Duration};
 
 use everytest_plugin_sdk::Result;
+use everytest_service_sdk::Changes;
 use serde_json::{Map, Value};
 
 use crate::{
     Row, mysql,
-    pool::{Changes, Hosts, Setup},
+    pool::{Hosts, Setup},
     postgres,
 };
 

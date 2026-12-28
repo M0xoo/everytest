@@ -32,11 +32,11 @@ export async function containers(project) {
 }
 
 /** Kills the plugin of a run in which a test is open. */
-export async function killed(project) {
+export async function killed(project, plugin = 'everytest-database') {
   const run = project.check();
   await expect.poll(() => project.has('open'), { timeout: 60_000 }).toBe(true);
   await project.run(['sh', '-c', `for p in /proc/[0-9]*; do
-    tr '\\0' '\\n' <$p/environ 2>/dev/null | grep -qx "XDG_CACHE_HOME=${project.at('cache')}" && grep -qx everytest-datab $p/comm && kill -9 \${p#/proc/}
+    tr '\\0' '\\n' <$p/environ 2>/dev/null | grep -qx "XDG_CACHE_HOME=${project.at('cache')}" && grep -qx ${plugin.slice(0, 15)} $p/comm && kill -9 \${p#/proc/}
   done; true`]);
   return run;
 }

@@ -93,6 +93,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
 | `desktop` | [A Mac app](site/docs/desktop.md), in the background | A Mac |
 | `database` | An [SQLite](site/docs/database.md), [Postgres](site/docs/postgres.md) or [MySQL](site/docs/mysql.md) database: fill it, ask it, wait for what an app writes | |
+| `redis` | [Redis and Valkey](site/docs/redis.md): put keys in, read them, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
 One test can ask for several.

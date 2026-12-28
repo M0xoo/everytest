@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Effects</title>
+    <style>
+      body { font-family: sans-serif; margin: 20px }
+      .row { height: 60px }
+    </style>
+  </head>
+  <body>
+    <button onclick="state.taps++; tell()">Tap me</button>
+    <button ondblclick="state.doubles++; tell()">Double me</button>
+    <button onmousedown="began = Date.now()" onmouseup="if (Date.now() - began > 500) state.holds++; tell()">Hold me</button>
+    <input placeholder="Write here" oninput="state.text = this.value; tell()">
+    <div id="rows"></div>
+    <script>
+      const dark = matchMedia("(prefers-color-scheme: dark)");
+      const state = { taps: 0, doubles: 0, holds: 0, text: "", scrolled: 0, link: location.search, "is dark": dark.matches };
+      const tell = () => navigator.sendBeacon("/did", JSON.stringify(state));
+      let began;
+      localStorage.starts = state.starts = Number(localStorage.starts || 0) + 1;
+      rows.innerHTML = Array.from({ length: 60 }, (_, at) => `<div class="row">Row ${at + 1}</div>`).join("");
+      onscroll = () => { state.scrolled = Math.round(scrollY); tell(); };
+      dark.onchange = () => { state["is dark"] = dark.matches; tell(); };
+      tell();
+    </script>
+  </body>
+</html>

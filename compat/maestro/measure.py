@@ -6,7 +6,8 @@
 
 The tools take turns. The first round warms both up and does not count. A group of flows runs in one process, which is how
 Maestro is at its fastest, and "a start for every flow" is what somebody waits for who runs one flow at a time. All that was
-measured goes to --output, with the round it is from, after every round.
+measured goes to --output, with the round it is from, after every round. The time of a group is without the flows that the
+tools did not agree on, or that did not end as they have to.
 """
 
 import argparse
@@ -78,12 +79,21 @@ def keep(options, folder, name):
         shutil.copy(report, kept)
 
 
+def in_gallery(options):
+    """How many pictures an Android phone knows, which neither tool is asked for."""
+    if options.platform != "android":
+        return None
+    asked = "content query --uri content://media/external/images/media --projection _id"
+    said = subprocess.run(["adb", "-s", options.device, "shell", asked], check=True, capture_output=True, text=True).stdout
+    return said.count("Row: ")
+
+
 def run_round(options, number):
     runs = []
     for group, flows, alone in groups(options):
         order = list(TOOLS)[:: 1 if number % 2 == 0 else -1]
         for tool in order:
-            took, found = 0, {}
+            took, found, before = 0, {}, in_gallery(options)
             # Maestro only finds the media of a flow in the folder that it is given.
             whole = [flows[0].parent] if not alone and flows == sorted(flows[0].parent.glob("*.yaml")) else flows
             for part in [[flow] for flow in flows] if alone else [whole]:
@@ -97,6 +107,9 @@ def run_round(options, number):
                 found |= cases or {}
             flows_said = {name: {"passed": why is None, "why": why, "seconds": time} for name, (why, time) in found.items()}
             runs.append({"round": number, "group": group, "tool": tool, "seconds": round(took, 2), "load": os.getloadavg()[0], "flows": flows_said})
+            if before is not None:
+                runs[-1]["pictures added"] = in_gallery(options) - before
+                print(f"{tool} added {runs[-1]['pictures added']} pictures")
             print(f"round {number}, {group}, {tool}: {took:.1f}s, {sum(flow['passed'] for flow in flows_said.values())} of {len(flows_said)} pass", flush=True)
     return runs
 
@@ -122,21 +135,22 @@ def told(known, runs):
     for group in dict.fromkeys(run["group"] for run in runs):
         of = {tool: [run for run in counted if (run["group"], run["tool"]) == (group, tool)] for tool in TOOLS}
         names = sorted({name for run in of["Maestro"] + of["EveryTest"] for name in run["flows"]})
-        wrong = 0
+        wrong = set()
         for name in names:
             verdicts = [verdict(of[tool], name) for tool in TOOLS]
             meant = "fails" if name.startswith("fails-") else "passes"
             note = "different" if verdicts[0] != verdicts[1] else f"has to be: {meant}" if verdicts[0] != meant else ""
-            wrong += bool(note)
+            if note:
+                wrong.add(name)
             shown = [f"{said} {times([run['flows'][name]['seconds'] for run in of[tool] if name in run['flows']])}" for tool, said in zip(TOOLS, verdicts)]
             if "a start for every flow" not in group:
                 details.append(f"| {name} | {shown[0]} | {shown[1]} | {note} |")
             for tool in TOOLS if note else []:
                 for why in sorted({run["flows"][name]["why"] for run in of[tool] if name in run["flows"] and run["flows"][name]["why"]}):
                     reasons.append(f"- {name}, {tool}: {' '.join(why.split())[:300]}")
-        whole = [[run["seconds"] for run in of[tool] if run["flows"]] for tool in TOOLS]
+        whole = [[run["seconds"] - sum(flow["seconds"] for name, flow in run["flows"].items() if name in wrong) for run in of[tool] if run["flows"]] for tool in TOOLS]
         faster = f"{statistics.median(whole[0]) / statistics.median(whole[1]):.1f}" if all(whole) else "-"
-        lines.append(f"| {group} ({len(names)}) | {times(whole[0])} | {times(whole[1])} | {faster} | {len(names) - wrong} of {len(names)} |")
+        lines.append(f"| {group} ({len(names)}) | {times(whole[0])} | {times(whole[1])} | {faster} | {len(names) - len(wrong)} of {len(names)} |")
     return "\n".join(lines + details + ([""] + list(dict.fromkeys(reasons)) if reasons else []))
 
 

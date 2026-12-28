@@ -115,6 +115,11 @@ const pause = (time) => new Promise((done) => setTimeout(done, time));
 const isTrue = (value) => String(value) === "true";
 /** How long to look for what a command is about. What happened since the last touch counts. */
 const patience = (given) => ({ timeout: isTrue(given.optional) ? OPTIONAL_LOOKUP : LOOKUP, sinceTouch: true });
+const shareInWindow = ({ left, top, right, bottom }) => {
+  if (left <= 0 && top <= 0 && right >= 1 && bottom >= 1) return 1;
+  const inside = (from, to) => Math.max(0, Math.min(to, 1) - Math.max(from, 0));
+  return (inside(left, right) * inside(top, bottom)) / ((right - left) * (bottom - top));
+};
 const count = (value, missing) => (value === undefined ? missing : Math.max(1, Number(value) || missing));
 
 /** A place such as `50%,20%`, or `120,300` in pixels. */
@@ -418,18 +423,22 @@ class Flow {
     await this.settle();
   }
 
-  async scrollUntilVisible({ element, direction = "down", timeout = 20_000, speed = 40, centerElement, waitToSettleTimeoutMs }) {
+  async scrollUntilVisible({ element, direction = "down", timeout = 20_000, speed = 40, visibilityPercentage = 100, centerElement, waitToSettleTimeoutMs }) {
     const towards = OPPOSITES[direction.toLowerCase()];
     const end = Date.now() + Number(timeout);
     const duration = Math.trunc((1000 * (100 - Number(speed))) / 100) + 1;
     let tries = 0;
     for (;;) {
       if (await this.find(element).isVisible()) {
-        if (!isTrue(centerElement) || tries > 4) return;
         const area = await this.find(element).area();
-        const middle = ["up", "down"].includes(towards) ? (area.top + area.bottom) / 2 : (area.left + area.right) / 2;
-        if (["up", "left"].includes(towards) ? middle <= 0.5 : middle >= 0.5) return;
-        tries++;
+        if (!isTrue(centerElement) || tries > 4) {
+          // Anything below 100 is 0 for Maestro.
+          if (Number(visibilityPercentage) < 100 || shareInWindow(area) > 0.99) return;
+        } else {
+          const middle = ["up", "down"].includes(towards) ? (area.top + area.bottom) / 2 : (area.left + area.right) / 2;
+          if (["up", "left"].includes(towards) ? middle < 0.7 : middle > 0.3) return;
+          tries++;
+        }
       }
       if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
       if (this.platform === "web") await this.swipe({ direction: towards, waitToSettleTimeoutMs });

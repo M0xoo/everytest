@@ -11,19 +11,23 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::Event;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Output {
     Out(String),
     Err(String),
+    Event(Box<Event>),
 }
 
 impl Output {
-    /// Writes this to our own stdout or stderr.
+    /// Writes this to our own stdout or stderr. An event is a line of JSON.
     pub fn print(&self) {
         match self {
             Self::Out(text) => print!("{text}"),
             Self::Err(text) => eprint!("{text}"),
+            Self::Event(event) => println!("{}", serde_json::to_string(event).unwrap_or_default()),
         }
     }
 }
@@ -41,6 +45,8 @@ struct Shared {
     reader: Mutex<Option<mpsc::UnboundedSender<Output>>>,
     /// Whether what tests print is left out.
     is_quiet: AtomicBool,
+    /// Whether the reader wants events.
+    is_watched: AtomicBool,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
 }
@@ -51,6 +57,11 @@ impl Console {
     }
 
     pub fn send(&self, output: Output) {
+        let output = match output {
+            Output::Out(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: false })),
+            Output::Err(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: true })),
+            output => output,
+        };
         if let Some(reader) = &*self.shared.reader.lock().unwrap() {
             let _ = reader.send(output);
         }
@@ -65,6 +76,21 @@ impl Console {
     pub fn take(&self) -> Vec<Output> {
         let told = self.worker.and_then(|worker| self.shared.told.lock().unwrap().remove(&worker));
         told.unwrap_or_default()
+    }
+
+    pub fn set_watched(&self, is_watched: bool) {
+        self.shared.is_watched.store(is_watched, Ordering::Relaxed);
+    }
+
+    pub fn is_watched(&self) -> bool {
+        self.shared.is_watched.load(Ordering::Relaxed)
+    }
+
+    /// Tells the reader, if it wants to know.
+    pub fn happened(&self, event: impl FnOnce() -> Event) {
+        if self.is_watched() {
+            self.send(Output::Event(Box::new(event())));
+        }
     }
 
     pub fn set_quiet(&self, is_quiet: bool) {

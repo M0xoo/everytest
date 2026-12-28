@@ -252,7 +252,10 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
 pub async fn view(driver: &impl Driver, title: &str) -> Result<View> {
     let screen = driver.look().await?;
     let app = if screen.title.is_empty() { String::new() } else { format!(": {}", screen.title) };
-    Ok(View { title: format!("{title}{app}"), lines: screen.outline() })
+    let (lines, areas) = screen.lines().into_iter().unzip();
+    let end = |side: fn(&Area) -> f64| screen.windows.iter().map(side).fold(0.0, f64::max);
+    let size = [end(|window| window.right), end(|window| window.bottom)];
+    Ok(View { title: format!("{title}{app}"), lines, areas, size: Some(size).filter(|[width, _]| *width > 0.0) })
 }
 
 /// Answers an action that [`actions`] lists.

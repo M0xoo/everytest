@@ -25,6 +25,7 @@ use super::{
     events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners, WebError},
     exposed::{self, Exposed, Source},
     frames::{self, Frame, FrameLocator, Frames},
+    glance,
     handles::{self, JsHandle, PageCall},
     har::{self, Plan, Recorder},
     journal::{is_read, perform},
@@ -171,6 +172,9 @@ impl Context {
             context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
         }
         artifacts::trace_context(world, &context).await?;
+        if world.console.is_watched() {
+            context.expect(world, "request")?;
+        }
         Ok(context)
     }
 
@@ -1237,6 +1241,9 @@ impl Page {
     /// Tells whoever listens to the page or its context; answers whether anyone did.
     fn emit(self: &Rc<Self>, world: &Rc<World>, event: &str, value: Value) -> bool {
         self.context.recorders.borrow().iter().for_each(|recorder| recorder.hear(world, self, event, &value));
+        if let ("requestfinished" | "requestfailed", Some(request)) = (event, value.as_host::<network::Request>()) {
+            glance::request(world, &request);
+        }
         self.context.tracing.hear(world, self, event, &value);
         const SHARED: &[&str] = &["console", "dialog", "request", "requestfailed", "requestfinished", "response"];
         let is_heard = self.listeners.emit(world, event, &value);
@@ -1341,6 +1348,11 @@ impl Page {
     pub async fn look(&self, world: &World, target: Option<serde_json::Value>) -> Option<PageView> {
         let asked = json!({ "page": self.id, "target": target, "timeout": 1000 });
         parsed(self.context.ask(world, "look", &asked).await.ok()?.as_ref()).ok()
+    }
+
+    /// The window as it is right now, as a JPEG in base64.
+    pub async fn glance(&self, world: &World) -> Option<String> {
+        parsed(self.context.ask(world, "glance", &json!({ "page": self.id, "timeout": 1000 })).await.ok()?.as_ref()).ok()
     }
 
     pub fn url(&self) -> String {

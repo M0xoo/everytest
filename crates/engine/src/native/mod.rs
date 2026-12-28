@@ -16,6 +16,7 @@ mod expect;
 mod exposed;
 mod fixtures;
 mod frames;
+mod glance;
 mod handles;
 mod har;
 mod images;

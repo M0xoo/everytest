@@ -32,7 +32,7 @@ use super::{
     web::{Bytes, to_base64},
 };
 use crate::{
-    Filter,
+    Event, Filter, event,
     plugins::Need,
     worker,
     worker::{
@@ -443,6 +443,11 @@ impl Worker {
                     return ControlFlow::Continue(());
                 }
             };
+            self.world.console.happened(|| Event::Began {
+                test: attempt.running.id.clone(),
+                attempt: turn.attempt,
+                carries_on: false,
+            });
             let set_up = attempt.guard(attempt.set_up(&project, &mut open)).await;
             attempt.is_ready = attempt.note(set_up);
             attempt.body_start = attempt.running.elapsed();
@@ -859,15 +864,25 @@ impl Attempt<'_> {
 
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
-        if !self.has_failed() || self.is_skipped {
+        let console = &self.worker.world.console;
+        if self.is_skipped || !self.has_failed() && !console.is_watched() {
             return;
         }
         let connections = self.running.connections.borrow().clone();
         for connection in connections {
-            self.views.extend(timeout(Duration::from_secs(2), connection.look(self.world())).await.ok().flatten());
+            let mut view = timeout(Duration::from_secs(2), connection.look(self.world())).await.ok().flatten();
+            if let Some(view) = &mut view {
+                let view = event::of_subject(view);
+                console.happened(|| Event::Seen { test: self.running.id.clone(), view });
+            }
+            self.views.extend(view);
         }
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
+        if let Some(page) = &mut self.page {
+            let view = event::of_page(page);
+            console.happened(|| Event::Seen { test: self.running.id.clone(), view });
+        }
     }
 
     /// Whether the test stopped in a way, and late enough, that carrying on from there is worth something.

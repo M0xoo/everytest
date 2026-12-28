@@ -400,6 +400,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("wait_for", "Wait until `target` is attached, detached, visible or hidden"),
     ("expect", "Wait until `matcher` holds for `target`, or for the page"),
     ("read", "Read a `property` of `target`"),
+    ("glance", "The window as it is right now, as a base64 encoded JPEG"),
     ("look", "The page as an outline, and what is similar when nothing matches `target`"),
     ("set_files", "Choose the files at `paths` in the file input `target`"),
     ("forget_history", "Make the current document the only one in the history"),
@@ -553,6 +554,9 @@ impl Plugin for Chromium {
             let film = Film::new(width, height, fps.unwrap_or(film::SPEED));
             session.pages.lock().unwrap().films.insert(scope.page, Arc::clone(&film));
             return to_json(&page.film(&film).await?);
+        }
+        if action == "glance" {
+            return to_json(&page.glance().await?);
         }
         if action == "begin_page" {
             #[derive(Deserialize)]

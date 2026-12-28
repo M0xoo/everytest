@@ -125,6 +125,9 @@ struct CheckArgs {
     /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
+    /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
+    #[arg(long)]
+    watch: bool,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -248,6 +251,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         keep_after: args.carry_on.keep_after(),
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        watch: args.watch,
     }
 }
 

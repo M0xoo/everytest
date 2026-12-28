@@ -115,6 +115,14 @@ The page then: http://localhost/ "Shop"
 
 The whole page and every step are in `.everytest/last-run.json`. What is typed into password fields is left out of the page.
 
+## Studio
+
+`studio/` is a desktop app for the same tests: the screen as it changes, the steps in plain words or in the code, and a time
+line to go back in. A failed step shows what it may have meant, or you pick it on the screen; Studio changes the test and
+carries on. `cargo run --release --manifest-path studio/Cargo.toml -- <folder>` opens it.
+
+It reads what `everytest check --watch` prints: everything that happens, as lines of JSON. Your own programs can do the same.
+
 ## Command line
 
 `everytest check` takes what `playwright test` does: `--last-failed`, `--only-changed`, `--shard=2/5`, `--repeat-each`,

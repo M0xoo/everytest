@@ -16,7 +16,7 @@ use super::{
     steps::record,
     value::{Flow, Host, Local, Stop, Value},
 };
-use crate::{plugins, worker::SubjectView};
+use crate::{event::Shown, plugins, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -119,6 +119,17 @@ impl Connection {
         let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(VIEW), &json!(Usage::default())).await;
         let view = parsed(answer.ok()?.as_ref()).ok()?;
         Some(SubjectView { name: self.name.to_string(), view })
+    }
+
+    /// How its screen looks, for those who watch.
+    pub async fn glance(&self, world: &World) -> Option<Shown> {
+        let (action, shown): (_, fn(String) -> Shown) = match self.action("screenshot") {
+            Some(action) => (action, Shown::Picture),
+            None => (self.action("text").filter(|action| action.kind == ActionKind::Read)?, Shown::Text),
+        };
+        let usage = json!(Usage { timeout: 1000, ..Usage::default() });
+        let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
+        parsed(answer.ok()?.as_ref()).ok().map(shown)
     }
 
     fn known(&self, wanted: impl Fn(ActionKind) -> bool) -> String {

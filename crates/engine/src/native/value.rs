@@ -151,6 +151,11 @@ pub trait Host: Any {
     fn describe(&self) -> String {
         self.kind().to_owned()
     }
+
+    /// Whether `other` has the same content, for things that are compared by it.
+    fn is_equal(&self, _other: &Value) -> bool {
+        false
+    }
 }
 
 /// Variables by name, in the block they belong to and those around it.

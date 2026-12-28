@@ -30,8 +30,8 @@ import { word } from './helper';
 const started = Date.now();
 test.beforeEach(() => appendFileSync('log', 'beforeEach\\n'));
 test.afterEach(() => appendFileSync('log', 'afterEach\\n'));
-test('buys', async ({ page, baseURL }) => {
-  await fetch(baseURL + '/api', { method: 'POST', body: JSON.stringify({ id: Math.random(), started, uuid: crypto.randomUUID(), at: new Date() }) });
+test('buys', async ({ page, request }) => {
+  await request.post('/api', { data: { id: Math.random(), started, uuid: crypto.randomUUID(), at: new Date() } });
   await page.goto('/');
   await page.locator('#name').fill('user ' + Date.now() + Math.random());
   await page.waitForTimeout(1100);

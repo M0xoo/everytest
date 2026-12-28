@@ -16,6 +16,7 @@ use super::{
     interpret::{call, call_and_wait},
     journal::{Kind, draw},
     value::{Fields, Flow, Host, Local, Native, Promise, Regex, Stop, Thrown, Value},
+    web::{Address, Query},
 };
 
 /// Every method below, for telling whether a file can run before it does.
@@ -113,6 +114,13 @@ pub const METHODS: &[&str] = &[
     "valueOf",
     "values",
     "warn",
+    "alloc",
+    "append",
+    "byteLength",
+    "equals",
+    "getAll",
+    "isBuffer",
+    "subarray",
 ];
 
 pub fn regex(source: Name, flags: Name) -> Flow<Value> {
@@ -163,6 +171,7 @@ pub fn iterate(value: &Value) -> Flow<Vec<Value>> {
             Some(collection) => Ok(collection.items()),
             None => Err(Stop::type_error(format!("{} is not iterable", value.show()))),
         },
+        other if let Some(query) = other.as_host::<Query>() => Ok(query.items()),
         other if super::bridge::holds_remote(other) => Err(Stop::gap("going through something that lives in Node")),
         other => Err(Stop::type_error(format!("{} is not iterable", other.show()))),
     }
@@ -203,7 +212,7 @@ fn argument(arguments: &[Value], at: usize) -> Value {
 
 /// A position counted from the start, or from the end if it is negative.
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "clamped to the length")]
-fn position(value: &Value, length: usize, missing: usize) -> usize {
+pub fn position(value: &Value, length: usize, missing: usize) -> usize {
     if matches!(value, Value::Undefined) {
         return missing;
     }
@@ -713,6 +722,8 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
             }
             Value::Host(Rc::new(collection))
         }
+        "URL" => Address::value(Address::parse(&first, &argument(&arguments, 1))?),
+        "URLSearchParams" => Query::value(Query::read(&first)?),
         "RegExp" => match first {
             Value::Regex(other) => regex(Arc::clone(&other.source), Arc::clone(&other.flags))?,
             other => {
@@ -1022,6 +1033,9 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         error("Error"),
         error("TypeError"),
         error("RangeError"),
+        ("Buffer", namespace("Buffer", None, super::web::buffer())),
+        empty("URL"),
+        empty("URLSearchParams"),
         empty("Set"),
         empty("Map"),
         empty("RegExp"),

@@ -10,6 +10,7 @@ use super::{
     World,
     browser::Context,
     interpret::{call_and_wait, wanted_fixtures},
+    request::{self, RequestFactory, Requests},
     steps,
     value::{Fields, Flow, Local, Stop, Value},
 };
@@ -22,9 +23,12 @@ pub const OPTIONS: &[&str] = &[
     "defaultBrowserType",
     "deviceScaleFactor",
     "extraHTTPHeaders",
+    "httpCredentials",
+    "ignoreHTTPSErrors",
     "isMobile",
     "isolate",
     "navigationTimeout",
+    "storageState",
     "testIdAttribute",
     "userAgent",
     "viewport",
@@ -41,19 +45,16 @@ pub const UNSUPPORTED_OPTIONS: &[&str] = &[
     "clientCertificates",
     "colorScheme",
     "geolocation",
-    "httpCredentials",
-    "ignoreHTTPSErrors",
     "javaScriptEnabled",
     "locale",
     "offline",
     "permissions",
     "proxy",
-    "storageState",
     "timezoneId",
 ];
 
 /// Fixtures of Playwright that are not built yet.
-const MISSING: &[&str] = &["browser", "playwright", "request"];
+const MISSING: &[&str] = &["browser"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -66,6 +67,9 @@ enum Source {
     Value(Value),
     Context,
     Page,
+    /// Requests of their own.
+    Request,
+    Playwright,
 }
 
 pub struct Definition {
@@ -108,7 +112,12 @@ fn built_in() -> Table {
         definition(name, Source::Value(value), true, &[])
     });
     let mut table: IndexMap<_, _> = options.collect();
-    table.extend([definition("context", Source::Context, false, OPTIONS), definition("page", Source::Page, false, &["context"])]);
+    table.extend([
+        definition("context", Source::Context, false, OPTIONS),
+        definition("page", Source::Page, false, &["context"]),
+        definition("request", Source::Request, false, request::OPTIONS),
+        definition("playwright", Source::Playwright, false, &[]),
+    ]);
     Rc::new(table)
 }
 
@@ -311,6 +320,11 @@ impl Pool {
                         return Err(Stop::gap("a page from a context of another kind"));
                     };
                     (Value::Host(context.new_page(world).await?), Ending::None)
+                }
+                Source::Request => (Requests::open(world, needs)?, Ending::None),
+                Source::Playwright => {
+                    let factory = [(Name::from("request"), Value::Host(Rc::new(RequestFactory)))];
+                    (Value::object(factory.into_iter().collect()), Ending::None)
                 }
                 Source::Value(function) => run(world, &item.name, function, Value::object(needs), info).await?,
             };

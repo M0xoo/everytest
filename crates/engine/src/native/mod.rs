@@ -11,11 +11,13 @@ mod interpret;
 mod journal;
 mod line;
 mod modules;
+mod request;
 mod run;
 mod selector;
 mod steps;
 mod value;
 mod values;
+mod web;
 
 use std::{
     cell::{Cell, RefCell},
@@ -55,6 +57,7 @@ struct World {
     /// Where the project is.
     directory: PathBuf,
     bridge: bridge::Bridge,
+    clients: request::Clients,
     console: Console,
     line: Line,
     modules: Modules,
@@ -89,6 +92,7 @@ impl World {
         Rc::new(Self {
             directory,
             bridge: bridge::Bridge::default(),
+            clients: request::Clients::default(),
             console,
             line,
             modules: Modules::default(),

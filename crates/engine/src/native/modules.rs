@@ -19,6 +19,7 @@ use super::{
     expect::{self, Expect},
     interpret::{hoist, statement},
     journal::Chance,
+    request::{self, RequestFactory},
     value::{Fields, Flow, Place, Scope, Stop, Value},
 };
 
@@ -89,7 +90,7 @@ impl File {
 }
 
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
-const PLAYWRIGHT_EXPORTS: [&str; 5] = ["defineConfig", "devices", "expect", "mergeTests", "test"];
+const PLAYWRIGHT_EXPORTS: [&str; 6] = ["defineConfig", "devices", "expect", "mergeTests", "request", "test"];
 
 /// The file an import means, trying the endings that may be left out.
 fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
@@ -145,8 +146,14 @@ impl Modules {
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
-            let known =
-                [builtins::METHODS, browser::METHODS, expect::METHODS, declare::METHODS, &["env", "defineConfig", "mergeTests"]];
+            let known = [
+                builtins::METHODS,
+                browser::METHODS,
+                request::METHODS,
+                expect::METHODS,
+                declare::METHODS,
+                &["env", "defineConfig", "mergeTests"],
+            ];
             known.iter().any(|methods| methods.contains(&&**name))
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
@@ -380,6 +387,7 @@ fn playwright(world: &World) -> Fields {
         ("devices", super::config::devices()),
         ("defineConfig", config),
         ("mergeTests", merge),
+        ("request", Value::Host(Rc::new(RequestFactory))),
     ]
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))

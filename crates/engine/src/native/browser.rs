@@ -2,13 +2,13 @@
 
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 
 use everytest_language::Name;
 use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, from_json};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::time::sleep;
@@ -17,6 +17,7 @@ use url::Url;
 use super::{
     World,
     journal::{is_read, perform},
+    request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     selector,
     steps::{LastCall, record},
     value::{Fields, Flow, Host, Local, Stop, Value},
@@ -43,17 +44,25 @@ fn parsed<T: serde::de::DeserializeOwned>(json: Option<&Json>) -> Result<T, Plug
 
 /// A browser context: one session of the plugin.
 pub struct Context {
+    this: Weak<Self>,
     session: SessionId,
     options: Fields,
     urls: RefCell<IndexMap<u64, String>>,
     pages: RefCell<Vec<Rc<Page>>>,
     /// Errors no script on its pages caught.
     pub errors: RefCell<Vec<String>>,
+    /// Where its pages have been, which is where they can have stored something.
+    origins: RefCell<IndexSet<String>>,
     has_first_page: Cell<bool>,
 }
 
 impl Context {
     pub async fn open(world: &Rc<World>, options: Fields) -> Flow<Rc<Self>> {
+        for name in ["httpCredentials", "ignoreHTTPSErrors"] {
+            if options.get(name).is_some_and(Value::is_true) {
+                return Err(Stop::gap(format_args!("the option \"{name}\" for pages")));
+            }
+        }
         let config = CONTEXT_OPTIONS.iter().filter_map(|name| {
             let value = options.get(*name).filter(|value| !value.is_nothing())?;
             Some(((*name).to_owned(), value.to_json()?))
@@ -63,17 +72,29 @@ impl Context {
         let opened = perform(world, || format!("open {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
-        let context = Rc::new(Self {
+        let context = Rc::new_cyclic(|this| Self {
+            this: Weak::clone(this),
             session,
             options,
             urls: RefCell::default(),
             pages: RefCell::default(),
             errors: RefCell::default(),
+            origins: RefCell::default(),
             has_first_page: Cell::new(true),
         });
         world.line.contexts.borrow_mut().insert(session, Rc::downgrade(&context));
         if let Some(test) = world.test() {
             test.contexts.borrow_mut().push(Rc::clone(&context));
+        }
+        let stored = context.options.get("storageState").cloned().unwrap_or_default();
+        if !stored.is_nothing() {
+            let stored = read_state(world, &stored)?;
+            if let Value::List(origins) = stored.field("origins")
+                && !origins.borrow().is_empty()
+            {
+                return Err(Stop::gap("a stored session with local storage"));
+            }
+            context.add_cookies(world, cookies_of(&stored)?).await?;
         }
         Ok(context)
     }
@@ -88,6 +109,9 @@ impl Context {
             "page_error" => self.errors.borrow_mut().extend(parsed::<String>(data)),
             "url" => {
                 if let Ok(Moved { page, url }) = parsed(data) {
+                    if let Some(origin) = Url::parse(&url).ok().map(|url| url.origin()).filter(url::Origin::is_tuple) {
+                        self.origins.borrow_mut().insert(origin.ascii_serialization());
+                    }
                     self.urls.borrow_mut().insert(page, url);
                 }
             }
@@ -112,6 +136,62 @@ impl Context {
     /// Straight to the plugin, as no part of what the test does.
     async fn ask(&self, world: &World, action: &str, params: &serde_json::Value) -> Reply {
         world.line.request(PLUGIN, Method::Call, Some(self.session), Some(action), params).await
+    }
+
+    /// For requests that share the cookies of the pages.
+    pub async fn read_cookies(&self, world: &World) -> Flow<Vec<Cookie>> {
+        let cookies = self.ask(world, "cookies", &json!({})).await;
+        cookies.and_then(|cookies| parsed(cookies.as_ref())).map_err(|error| failed("reading the cookies", &error))
+    }
+
+    pub async fn write_cookie(&self, world: &World, cookie: &Cookie) {
+        // A browser drops a cookie it does not accept without a word.
+        let _ = self.ask(world, "add_cookie", &json!({ "cookie": cookie })).await;
+    }
+
+    async fn cookies(self: &Rc<Self>, world: &World) -> Flow<Vec<Cookie>> {
+        let cookies = self.request(world, "cookies", json!({})).await;
+        cookies.and_then(|cookies| parsed(cookies.as_ref())).map_err(|error| failed("context.cookies()", &error))
+    }
+
+    async fn add_cookies(self: &Rc<Self>, world: &World, cookies: Vec<Cookie>) -> Flow<()> {
+        for cookie in cookies {
+            let added = self.request(world, "add_cookie", json!({ "cookie": cookie })).await;
+            added.map_err(|error| failed("context.addCookies()", &error))?;
+        }
+        Ok(())
+    }
+
+    async fn clear_cookies(self: &Rc<Self>, world: &World, only: &Value) -> Flow<()> {
+        let [name, domain, path] = ["name", "domain", "path"].map(|part| only.field(part));
+        for cookie in self.cookies(world).await? {
+            if matches(&name, &cookie.name)? && matches(&domain, &cookie.domain)? && matches(&path, &cookie.path)? {
+                // One that expired long ago replaces it, and is gone.
+                self.add_cookies(world, vec![Cookie { value: String::new(), expires: 1.0, ..cookie }]).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn storage_state(self: &Rc<Self>, world: &World) -> Flow<Value> {
+        const READ: &str = "() => Object.entries({ ...localStorage }).map(([name, value]) => ({ name, value }))";
+        let cookies = self.cookies(world).await?;
+        let mut origins = Vec::new();
+        let visited = self.origins.borrow().clone();
+        for origin in visited {
+            let is_there = |page: &&Rc<Page>| {
+                !page.is_closed.get() && Url::parse(&page.url()).is_ok_and(|url| url.origin().ascii_serialization() == origin)
+            };
+            let page = self.pages.borrow().iter().find(is_there).cloned();
+            let Some(page) = page else { return Err(Stop::gap("storageState() after leaving a site")) };
+            let stored = page.ask(world, "evaluate", params([("function", READ.into())]), None).await;
+            let stored: Vec<serde_json::Value> =
+                stored.and_then(|stored| parsed(stored.as_ref())).map_err(|error| failed("context.storageState()", &error))?;
+            if !stored.is_empty() {
+                origins.push(json!({ "origin": origin, "localStorage": stored }));
+            }
+        }
+        Ok(Value::from_json(&json!({ "cookies": cookies, "origins": origins })))
     }
 
     pub async fn new_page(self: &Rc<Self>, world: &Rc<World>) -> Flow<Rc<Page>> {
@@ -172,6 +252,39 @@ impl Context {
         };
         super::builtins::regex(format!("^{}$", selector::glob(&glob)).into(), "".into())
     }
+}
+
+/// Whether `text` is what a filter asks for: a text, a pattern, or nothing in particular.
+fn matches(wanted: &Value, text: &str) -> Flow<bool> {
+    match wanted {
+        Value::Undefined => Ok(true),
+        Value::Text(wanted) => Ok(&**wanted == text),
+        Value::Regex(regex) => Ok(regex.matches(text)),
+        _ => Err(Stop::type_error("expected a text or a pattern")),
+    }
+}
+
+/// The cookies a test adds, each with a url or a domain and a path.
+fn placed_cookies(cookies: &Value) -> Flow<Vec<Cookie>> {
+    let Value::List(cookies) = cookies else { return Err(Stop::type_error("expected a list of cookies")) };
+    let place = |cookie: &Value| {
+        let mut given = cookie.to_json().unwrap_or_default();
+        let is_placed = ["domain", "path"].iter().all(|part| given[part].as_str().is_some_and(|part| !part.is_empty()));
+        if let Some(url) = cookie.field("url").as_text() {
+            let url = Url::parse(url).map_err(|_| Stop::error(format!("{url} is not an address")))?;
+            let folder = &url.path()[..=url.path().rfind('/').unwrap_or(0)];
+            let place = [("domain", json!(url.host_str())), ("path", json!(folder)), ("secure", json!(url.scheme() == "https"))];
+            for (name, value) in place {
+                if given[name].is_null() {
+                    given[name] = value;
+                }
+            }
+        } else if !is_placed {
+            return Err(Stop::error("context.addCookies(): Cookie should have a url or a domain/path pair"));
+        }
+        serde_json::from_value(given).map_err(|error| Stop::error(format!("context.addCookies(): {error}")))
+    };
+    cookies.borrow().iter().map(place).collect()
 }
 
 /// The answer to a call that no longer matches the one it repeats. The run is given up, so nobody reads it.
@@ -236,6 +349,13 @@ impl Host for Context {
         "context"
     }
 
+    fn get(&self, name: &str) -> Option<Value> {
+        if name != "request" {
+            return None;
+        }
+        Requests::with(self.options.clone(), Jar::Browser(self.this.upgrade()?)).ok()
+    }
+
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
             Ok(match &*method {
@@ -253,6 +373,32 @@ impl Host for Context {
                 "close" => {
                     self.close(&world).await?;
                     Value::Undefined
+                }
+                "cookies" => {
+                    let first = argument(&arguments, 0);
+                    let urls = match &first {
+                        Value::List(urls) => urls.borrow().iter().map(Value::to_text).collect(),
+                        Value::Undefined => Vec::new(),
+                        url => vec![url.to_text()],
+                    };
+                    let urls: Vec<_> = urls.iter().filter_map(|url| Url::parse(url).ok()).collect();
+                    let mut cookies = record(&world, || "context.cookies()".into(), "call", self.cookies(&world)).await?;
+                    cookies.retain(|cookie| first.is_nothing() || urls.iter().any(|url| cookie.is_sent_to(url)));
+                    Value::from_json(&json!(cookies))
+                }
+                "addCookies" => {
+                    let added = async { self.add_cookies(&world, placed_cookies(&argument(&arguments, 0))?).await };
+                    record(&world, || "context.addCookies()".into(), "call", added).await?;
+                    Value::Undefined
+                }
+                "clearCookies" => {
+                    let only = argument(&arguments, 0);
+                    record(&world, || "context.clearCookies()".into(), "call", self.clear_cookies(&world, &only)).await?;
+                    Value::Undefined
+                }
+                "storageState" => {
+                    let state = record(&world, || "context.storageState()".into(), "call", self.storage_state(&world)).await?;
+                    save_state(&world, state, &argument(&arguments, 0).field("path"))?
                 }
                 _ => return Err(Stop::gap(format_args!("context.{method}()"))),
             })
@@ -383,6 +529,7 @@ impl Host for Page {
         // The page has to outlive what is taken from it, so it is looked up again.
         let this = self.context.pages.borrow().iter().find(|page| page.id == self.id).cloned();
         match name {
+            "request" => self.context.get("request"),
             "keyboard" => Some(Value::Host(Rc::new(Keyboard(this?)))),
             "mouse" => Some(Value::Host(Rc::new(Mouse(this?)))),
             _ => None,
@@ -621,22 +768,22 @@ pub const METHODS: &[&str] = &[
     "waitForTimeout",
     "waitForURL",
     "wheel",
+    "addCookies",
+    "clearCookies",
+    "cookies",
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
 pub const MISSING_METHODS: &[&str] = &[
     "$",
     "$$",
-    "addCookies",
     "addInitScript",
     "addLocatorHandler",
     "addScriptTag",
     "addStyleTag",
     "ariaSnapshot",
     "bringToFront",
-    "clearCookies",
     "contentFrame",
-    "cookies",
     "dragAndDrop",
     "elementHandle",
     "elementHandles",
@@ -671,9 +818,7 @@ pub const MISSING_METHODS: &[&str] = &[
     "setGeolocation",
     "setInputFiles",
     "setOffline",
-    "storageState",
     "tap",
-    "toBeOK",
     "toHaveScreenshot",
     "toMatchSnapshot",
     "unroute",

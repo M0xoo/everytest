@@ -25,6 +25,7 @@ use super::{
     journal::perform,
     steps::record,
     value::{Closure, Fields, Flow, Host, Local, Stop, Thrown, Value},
+    web::{self, Address, Bytes},
 };
 use crate::{output::Output, runtime, worker::forward};
 
@@ -33,7 +34,6 @@ pub const GLOBALS: &[&str] = &[
     "AbortController",
     "AbortSignal",
     "Blob",
-    "Buffer",
     "File",
     "FormData",
     "Headers",
@@ -42,8 +42,6 @@ pub const GLOBALS: &[&str] = &[
     "Response",
     "TextDecoder",
     "TextEncoder",
-    "URL",
-    "URLSearchParams",
     "Uint8Array",
     "atob",
     "btoa",
@@ -307,6 +305,10 @@ impl Helper {
                     json!({ "$": "date", "value": time })
                 } else if let Some((kind, items)) = builtins::items_of(value) {
                     json!({ "$": kind, "items": all(&items)? })
+                } else if let Some(bytes) = value.as_host::<Bytes>() {
+                    json!({ "$": "bytes", "value": web::to_base64(&bytes.0) })
+                } else if value.as_host::<Address>().is_some() {
+                    json!({ "$": "url", "value": value.to_text() })
                 } else {
                     return Err(Stop::gap(format_args!("giving Node a {}", value.to_text())));
                 }

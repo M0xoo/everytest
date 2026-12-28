@@ -58,6 +58,8 @@ function pack(value) {
     if (seen.has(item)) return { $: 'seen', id: seen.get(item) };
     if (item instanceof Date) return { $: 'date', value: item.getTime() };
     if (item instanceof RegExp) return { $: 'regexp', source: item.source, flags: item.flags };
+    if (Buffer.isBuffer(item)) return { $: 'bytes', value: item.toString('base64') };
+    if (item instanceof URL) return { $: 'url', value: item.href };
     const isList = Array.isArray(item);
     if (isThenable(item) || !(isList || isPlain(item))) return reference(item);
     const id = seen.size;
@@ -81,6 +83,8 @@ function unpack(packed) {
       case 'ref': return things.get(item.id);
       case 'shared': return shared.get(item.id).value;
       case 'callback': return (...given) => callBack(item.id, given);
+      case 'bytes': return Buffer.from(item.value, 'base64');
+      case 'url': return new URL(item.value);
       case 'set': return new Set(item.items.map(visit));
       case 'map': return new Map(item.items.map(visit));
       case 'seen': return seen[item.id];

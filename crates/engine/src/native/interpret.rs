@@ -11,6 +11,7 @@ use super::{
     bridge::{self, Remote},
     builtins,
     value::{ClassValue, Closure, Fields, Flow, Local, Object, Promise, Scope, Stop, Value},
+    web::Address,
 };
 
 type Running<'a, T> = std::pin::Pin<Box<dyn Future<Output = Flow<T>> + 'a>>;
@@ -504,6 +505,7 @@ fn set_member(object: &Value, key: &Value, value: Value) -> Flow<()> {
             let message = format!("Cannot set properties of {} (setting '{}')", object.to_text(), key.to_text());
             Err(Stop::type_error(message))
         }
+        Value::Host(_) if let Some(address) = object.as_host::<Address>() => address.set(&key.to_text(), &value),
         other => Err(Stop::gap(format_args!("setting a member of {}", other.show()))),
     }
 }

@@ -11,6 +11,7 @@ use super::{
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call_and_wait, wait},
+    request::ApiResponse,
     steps::record,
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
@@ -46,6 +47,7 @@ pub const METHODS: &[&str] = &[
     "toBeLessThanOrEqual",
     "toBeNaN",
     "toBeNull",
+    "toBeOK",
     "toBeTruthy",
     "toBeUndefined",
     "toBeVisible",
@@ -208,6 +210,7 @@ pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
                 _ => a.describe() == b.describe(),
             }
         }
+        (Value::Host(a), _) => received.is_identical(expected) || a.is_equal(expected),
         _ => received.is_identical(expected),
     }
 }
@@ -493,6 +496,11 @@ impl Expectation {
             };
             let pass = thrown.as_ref().is_some_and(|error| is_error_like(error, &expected));
             return self.judge(pass, method, arguments, &thrown.map_or_else(|| "no error".to_owned(), |error| error.to_text()));
+        }
+        if &**method == "toBeOK" {
+            let Some(response) = received.as_host::<ApiResponse>() else { return Err(Stop::gap("toBeOK() of this")) };
+            let title = || format!("expect(response){}.toBeOK()", if self.not { ".not" } else { "" });
+            return record(world, title, "call", async { response.check(self.not) }).await;
         }
         let is_page = received.as_host::<Page>().is_some();
         if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {

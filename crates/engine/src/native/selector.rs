@@ -233,9 +233,9 @@ mod tests {
         assert_eq!(parts("li.done"), r#"[{"kind":"css","value":"li.done"}]"#);
         assert_eq!(
             parts("li:has-text(\"it's\") a"),
-            r#"[{"kind":"css","value":"li"},{"hasText":"it's","kind":"filter"},{"kind":"css","value":"a"}]"#
+            r#"[{"kind":"css","value":"li"},{"kind":"filter","hasText":"it's"},{"kind":"css","value":"a"}]"#
         );
-        assert_eq!(parts("ul >> text='Milk'"), r#"[{"kind":"css","value":"ul"},{"exact":true,"kind":"text","value":"Milk"}]"#);
+        assert_eq!(parts("ul >> text='Milk'"), r#"[{"kind":"css","value":"ul"},{"kind":"text","value":"Milk","exact":true}]"#);
         assert_eq!(
             parts("a[href='x=y']:visible"),
             r#"[{"kind":"css","value":"a[href='x=y']"},{"kind":"filter","visible":true}]"#

@@ -6,6 +6,7 @@ use serde_json::{Map, Value as JsonValue, json};
 use super::{
     builtins,
     value::{Fields, Flow, Stop, Value},
+    web::{self, Address, Bytes},
 };
 
 pub fn pack(value: &Value) -> JsonValue {
@@ -24,6 +25,7 @@ pub fn pack(value: &Value) -> JsonValue {
             let entries: Vec<_> = object.fields.borrow().iter().map(|(name, value)| json!([&**name, pack(value)])).collect();
             json!({ "$": "object", "id": 0, "entries": entries })
         }
+        Value::Host(_) if value.as_host::<Address>().is_some() => json!({ "$": "url", "value": value.to_text() }),
         _ => json!({ "$": "undefined" }),
     }
 }
@@ -54,7 +56,8 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
         }
         "date" => builtins::date(fields.get("value").and_then(JsonValue::as_f64).unwrap_or(f64::NAN)),
         "regexp" => builtins::regex(text("source").into(), text("flags").into())?,
-        "url" => text("value").into(),
+        "url" => Address::value(Address::parse(&text("value").into(), &Value::Undefined)?),
+        "bytes" => Bytes::value(web::from_base64(text("value"))),
         "typed" => Value::list(list("items").iter().map(|item| visit(item, seen, foreign)).collect::<Flow<Vec<_>>>()?),
         "array" => {
             let value = Value::list([]);

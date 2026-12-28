@@ -13,12 +13,18 @@ everytest-language = { path = "crates/language" }
 everytest-playwright = { path = "crates/playwright" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
+base64 = "0.22"
+brotli = "9"
 clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
+httpdate = "1"
+hyper = "1"
 indexmap = "2"
 libc = "0.2"
 regress = "0.12"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "time", "fs"] }
 url = "2"

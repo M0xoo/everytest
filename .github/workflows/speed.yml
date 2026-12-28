@@ -30,7 +30,7 @@ jobs:
       - id: suites
         run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
         env:
-          SUITES: ${{ inputs.suites || 'web terminal commands api terminal-long commands-long api-long database-long web-long@playwright web-long@puppeteer,selenium web-long@cypress,webdriverio' }}
+          SUITES: ${{ inputs.suites || 'android web terminal commands api terminal-long commands-long api-long database-long web-long@playwright web-long@puppeteer,selenium web-long@cypress,webdriverio' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*

@@ -27,16 +27,20 @@ const readers = {
       // `media` passes in both, but does not do the same in both yet.
       if (runs.some(({ flows }) => 'media' in flows)) continue;
       const of = (tool) => runs.filter((run) => run.tool === tool);
-      const names = namesOf(runs, ({ flows }) => flows);
+      const all = namesOf(runs, ({ flows }) => flows);
       const isMeantToFail = (name) => name.startsWith('fails-');
+      // Flows that do not end as they should in both are taken off both times, and the row names them.
+      const names = all.filter((name) => runs.every(({ flows }) => flows[name] && flows[name].passed !== isMeantToFail(name)));
+      const without = all.filter((name) => !names.includes(name));
+      const seconds = (tool) => range(of(tool).map((run) => without.reduce((left, name) => left - (run.flows[name]?.seconds ?? 0), run.seconds)));
       const [suite, alone] = group.split(', a start for');
       yield {
         platform: { ios: 'iphone' }[found.platform] ?? found.platform, suite, tool: 'Maestro', mode: 'first', atOnce: 1,
-        how: alone ? 'a start for every flow' : 'all flows in one process', count: names.length,
+        how: `${alone ? 'a start for every flow' : 'all flows in one process'}${without.length ? `, without ${without.join(' and ')}, on which the two differ` : ''}`, count: names.length,
         versions: { tool: version(found.versions.Maestro), everytest: version(found.versions.EveryTest) }, commit: found.commit.slice(0, 7),
         same: same(names, runs, (run, name) => run.flows[name]?.passed, (name) => !isMeantToFail(name)),
         ...(names.some(isMeantToFail) && { planted: same(names.filter(isMeantToFail), runs, (run, name) => run.flows[name]?.passed, () => false) }),
-        total: { tool: range(of('Maestro').map(({ seconds }) => seconds)), everytest: range(of('EveryTest').map(({ seconds }) => seconds)) },
+        total: { tool: seconds('Maestro'), everytest: seconds('EveryTest') },
       };
     }
   },

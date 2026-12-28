@@ -4,6 +4,8 @@ import { test, type Desktop } from 'everytest';
 type Act = (desktop: Desktop, time: number) => Promise<unknown>;
 const run = (act: Act, times: number) => async ({ desktop }: { desktop: Desktop }) => {
   for (let time = 0; time < times; time++) await act(desktop, time);
+  // An app writes some of it down only after what it was asked for, and ends with the test.
+  await new Promise((done) => setTimeout(done, 300));
 };
 const each = (actions: Record<string, Act>) => {
   for (const [name, act] of Object.entries(actions)) {

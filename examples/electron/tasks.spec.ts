@@ -83,8 +83,9 @@ test('takes a picture', async ({ window }) => {
 });
 
 test('hears when the app is closed', async ({ app }) => {
+  const main = app.process();
   const closed = app.waitForEvent('close');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   await closed;
-  expect(app.process().pid).toBeGreaterThan(0);
+  expect(main.pid).toBeGreaterThan(0);
 });

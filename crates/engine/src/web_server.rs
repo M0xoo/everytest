@@ -29,15 +29,51 @@ pub struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        signal(self.process.id(), libc::SIGTERM);
+        end(self.process.id(), Ending::Asked);
     }
 }
 
-fn signal(group: Option<u32>, signal: i32) {
+#[derive(Clone, Copy)]
+enum Ending {
+    Asked,
+    Forced,
+}
+
+#[cfg(unix)]
+fn end(group: Option<u32>, ending: Ending) {
+    let signal = match ending {
+        Ending::Asked => libc::SIGTERM,
+        Ending::Forced => libc::SIGKILL,
+    };
     if let Some(group) = group.and_then(|id| i32::try_from(id).ok()) {
         // SAFETY: signals the group a server leads, which we created for it.
         unsafe { libc::killpg(group, signal) };
     }
+}
+
+/// Ends the shell and what it started. Windows has no way to ask programs without a window, so that both are the same.
+#[cfg(windows)]
+fn end(leader: Option<u32>, _: Ending) {
+    if let Some(leader) = leader {
+        let mut command = std::process::Command::new("taskkill");
+        command.args(["/T", "/F", "/PID", &leader.to_string()]);
+        let _ = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+#[cfg(unix)]
+fn shell(command: &str) -> Command {
+    let mut shell = Command::new("sh");
+    shell.args(["-c", command]).process_group(0);
+    shell
+}
+
+#[cfg(windows)]
+fn shell(command: &str) -> Command {
+    let mut shell = Command::new("cmd");
+    // The shell has rules of its own for quotes, and takes off the outer ones.
+    shell.args(["/D", "/S", "/C"]).raw_arg(format!("\"{command}\""));
+    shell
 }
 
 impl Running {
@@ -46,9 +82,9 @@ impl Running {
         const PATIENCE: Duration = Duration::from_secs(5);
         // Once the leader has ended it no longer has an id, but others of its group may go on.
         let group = self.process.id();
-        signal(group, libc::SIGTERM);
+        end(group, Ending::Asked);
         if timeout(PATIENCE, self.ended()).await.is_err() {
-            signal(group, libc::SIGKILL);
+            end(group, Ending::Forced);
             let _ = timeout(PATIENCE, self.ended()).await;
         }
     }
@@ -76,13 +112,11 @@ impl WebServer {
             }
             return Err(Error::Setup(format!("{address} is already in use; stop that server or set reuseExistingServer")));
         }
-        let process = Command::new("sh")
-            .args(["-c", &self.command])
+        let process = shell(&self.command)
             .current_dir(&self.cwd)
             .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .process_group(0)
             .spawn()
             .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
         let mut running = Running { process, address: address.clone() };

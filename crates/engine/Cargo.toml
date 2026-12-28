@@ -16,7 +16,6 @@ httpdate.workspace = true
 hyper.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
-libc.workspace = true
 num-bigint.workspace = true
 png.workspace = true
 regress.workspace = true
@@ -27,6 +26,9 @@ sha1.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

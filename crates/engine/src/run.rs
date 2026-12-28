@@ -165,10 +165,16 @@ impl Engine {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         console.mask().begin(self.kept.is_some(), &options.env);
+        let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
+        if !goes_on && let Some(kept) = self.kept.take() {
+            console.leave(&options);
+            self.crew.let_go(kept).await;
+            console.mask().begin(false, &options.env);
+        }
         let directory = &self.crew.launcher.directory;
         let config = options.config.as_ref().map(|config| directory.join(config));
         let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
-        console.begin(root, &options, self.kept.as_ref().is_some_and(|kept| kept.is_for(&options))).await;
+        console.begin(root, &options, goes_on).await;
         let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
         console.finish(&outcome, self.kept.is_some()).await;
         console.connect(None);
@@ -178,15 +184,11 @@ impl Engine {
     async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         if let Some(kept) = self.kept.take() {
-            let goes_on = kept.is_for(&options);
-            if goes_on && carry_on(&mut self.crew, &kept, &options).await? {
+            if carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
                 return Ok(false);
             }
             self.crew.let_go(kept).await;
-            if !goes_on {
-                self.crew.launcher.console.mask().begin(false, &options.env);
-            }
         }
         self.crew.run = Some(Run {
             config: options.config.clone(),

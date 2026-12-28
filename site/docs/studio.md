@@ -21,7 +21,7 @@ Pick a test and press `⌘R`. You see its screen as it changes, its steps in pla
 
 ## Open an earlier run
 
-The line at the bottom left, such as `11 passed, 1 failed`, opens the list of earlier runs, also those from the command line and from agents. A run opens as it was: the steps, the requests, the text of terminals, the code that ran, and the screen where a test failed. Runs from Studio have the screen at every moment. So do others with `everytest check --record pictures`, which takes longer. `Back to now` leaves it, and `Run again` runs the same test as it is now.
+The line at the bottom left, such as `11 passed, 1 failed`, opens the list of earlier runs, also those from the command line and from agents. A run opens as it was: the steps, the requests, the text of terminals, the code that ran, and the screen where a test failed. There is no picture of a test that runs in Node, or of a fixture that fails as it is torn down. Runs from Studio have the screen at every moment. So do others with `everytest check --record pictures`, which takes longer. `Back to now` leaves it, and `Run again` runs the same test as it is now.
 
 Runs are kept in `.everytest/runs` of the project, which git ignores. All together they take up to 256 MB, then the oldest go. `everytest check --record false` keeps nothing, which is the default when `CI` is set.
 

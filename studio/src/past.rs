@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -91,6 +91,12 @@ impl Past {
             End::Finished { failed, problem, .. } => !failed.is_empty() || problem.is_some(),
             End::Stopped { .. } | End::Problem(_) | End::Unreadable(_) => true,
         }
+    }
+
+    /// When something happened, `at` milliseconds after the run began.
+    pub fn since(&self, at: f64) -> Option<Instant> {
+        let ago = Timestamp::now().as_millisecond() - self.at.timestamp().as_millisecond();
+        Instant::now().checked_sub(Duration::from_secs_f64((ago as f64 - at).max(0.0) / 1000.0))
     }
 
     pub fn time(&self) -> String {

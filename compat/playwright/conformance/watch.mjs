@@ -126,12 +126,34 @@ try {
   const pictures = record.filter(({ event }) => event === 'screen').map(({ shows }) => shows.file);
   // No step waits for one, unless asked to.
   assert.equal(pictures.length, byNode ? 0 : 1);
+  if (!byNode) {
+    const failed = record.find(({ event, title }) => event === 'step_began' && title.includes("'Send'"));
+    assert(record.find(({ event }) => event === 'screen').at >= failed.start + 900);
+  }
   for (const picture of pictures) assert.equal(readFileSync(join(runs, unwatched, 'pictures', picture)).toString('hex', 0, 2), 'ffd8');
   await check('--record', 'pictures');
   // Then there is one before the step that fails, and not only at the end.
   const early = (name) => read(name).findIndex(({ event }) => event === 'screen') < read(name).findIndex(({ error }) => error);
   if (!byNode) assert.deepEqual([early(unwatched), early(kept().at(-1))], [false, true]);
   rmSync(join(runs, kept().at(-1)), { recursive: true });
+  // A test that is carried on with stays in the run it began in.
+  const waits = events(await check('a.spec.ts:2', '--watch', '--continue=always'));
+  const goesOn = events(await check('a.spec.ts:2', '--watch', '--continue=always'));
+  if (!byNode) {
+    assert(waits.some(({ event, kept }) => event === 'ended' && kept));
+    assert.equal(goesOn[0].id, waits[0].id);
+    assert.equal(kept().length, 3);
+    assert.equal(read(kept().at(-1)).filter(({ event }) => event === 'finished').length, 2);
+  }
+  // So does what follows a test.
+  writeFileSync(at('b.spec.ts'), `import { test } from '@playwright/test';
+    test.afterEach(() => { throw new Error('untidy'); });
+    test('leaves', async ({ page }) => { await page.goto('/'); });`);
+  assert.equal(events(await check('b.spec.ts', '--watch'))[0].event, 'run');
+  await check('b.spec.ts');
+  assert.equal(read(kept().at(-1)).filter(({ event }) => event === 'screen').length, byNode ? 0 : 1);
+  rmSync(at('b.spec.ts'));
+  for (const name of kept().slice(2)) rmSync(join(runs, name), { recursive: true });
   await check('--record', 'false');
   assert.equal(kept().length, 2);
   // The code that is kept is not taken for tests.

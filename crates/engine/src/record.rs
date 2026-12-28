@@ -120,7 +120,9 @@ impl Writer {
                         fs::remove_dir_all(&self.folder)?;
                     }
                     if self.is_locked {
+                        // It can be read from now on, and is not removed as long as a test waits.
                         self.events.get_ref().unlock()?;
+                        self.events.get_ref().lock_shared()?;
                         self.is_locked = false;
                     }
                     let _ = told.send(());
@@ -135,6 +137,7 @@ impl Writer {
     fn take_in(&mut self, mut event: Event) -> io::Result<()> {
         if !self.is_locked {
             // A kept test is carried on with.
+            self.events.get_ref().unlock()?;
             self.events.get_ref().lock()?;
             self.is_locked = true;
         }
@@ -222,8 +225,8 @@ fn make_room(runs: &Path, most: u64) -> io::Result<()> {
             continue;
         }
         let events = folder.join(EVENTS);
-        if File::open(&events).is_ok_and(|events| events.try_lock_shared().is_err()) {
-            // Someone still writes it.
+        if File::open(&events).is_ok_and(|events| events.try_lock().is_err()) {
+            // Someone still writes it, or may go on with it.
             continue;
         }
         // Without these it is no run any more, even if we are stopped before the rest is gone.
@@ -325,6 +328,11 @@ mod tests {
             fs::write(runs.join(name).join(EVENTS), [0; 10]).unwrap();
         }
         let left = || names.map(|name| runs.join(name).exists());
+        let waiting = File::open(runs.join(names[0]).join(EVENTS)).unwrap();
+        waiting.lock_shared().unwrap();
+        make_room(&runs, 20).unwrap();
+        assert_eq!(left(), [true; 4]);
+        drop(waiting);
         make_room(&runs, 20).unwrap();
         assert_eq!(left(), [false, true, true, true]);
         make_room(&runs, 5).unwrap();

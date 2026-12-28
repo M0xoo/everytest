@@ -1162,8 +1162,12 @@ impl Attempt<'_> {
             let suites = self.test.suites.iter().rev();
             let hooks: Vec<_> = suites.flat_map(|suite| suite.hooks.after_each.borrow().clone()).collect();
             for hook in hooks {
+                let had_failed = self.has_failed();
                 let outcome = self.call(&hook, project).await;
                 self.note(outcome);
+                if !had_failed && self.has_failed() && self.worker.world.console.is_followed() {
+                    glance::take_last(self.world(), &self.running).await;
+                }
             }
         }
         self.take_page_errors();

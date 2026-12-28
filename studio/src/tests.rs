@@ -267,6 +267,11 @@ fn an_earlier_run_opens_as_it_was() {
     window.pointer_up(left + wide / 2.0, top + 10.0);
     window.frame(1.3);
     assert!((window.state.at.unwrap() - 1600.0).abs() < 5.0, "{:?}", window.state.at);
+    assert!(window.presented("screen").is_some());
+    // The first picture is from later.
+    window.update(|state, _| state.at = Some(50.0));
+    window.frame(1.4);
+    assert!(window.presented("screen").is_none());
 
     click(&mut window, "button", "Back to now");
     assert!(window.state.opened.is_none() && shows(&window, "option", "saves for later"));

@@ -147,6 +147,7 @@ try {
     assert(names.includes(name), `${name} is not in ${names.join(', ')}`);
     return [name, readFileSync(at(name), 'utf8')];
   }));
+  assert(names.some((name) => name.endsWith('events.jsonl')), names.join(', '));
   told.setup = await runIn({ SHOP_CASE: 'setup' }, 'check');
   told.load = await runIn({ SHOP_CASE: 'load' }, 'check');
   // The kept test writes its trace again when another run lets go of it.

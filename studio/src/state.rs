@@ -615,9 +615,17 @@ impl State {
                 if is_new && about(&event) == self.selected.as_deref() {
                     (self.pointed, self.picked, self.picks) = (None, None, false);
                 }
+                // One that someone else runs began before it was opened.
+                let since = match (&event, &self.opened) {
+                    (Event::Began { at, carries_on: false, .. }, Some(opened)) => opened.past.since(*at),
+                    _ => None,
+                };
                 let test = about(&event).and_then(|id| self.tests.iter_mut().find(|test| test.listed.id == id));
                 if let Some(test) = test {
                     test.hear(event);
+                    if since.is_some() {
+                        test.heard = since;
+                    }
                 }
             }
         }
@@ -649,6 +657,9 @@ impl State {
             self.forget_place();
         }
         self.selected = Some(id.to_owned());
+        if self.selected().is_some_and(|test| matches!(test.status, Status::Passed | Status::Failed)) {
+            self.problem = None;
+        }
         self.load_source();
     }
 

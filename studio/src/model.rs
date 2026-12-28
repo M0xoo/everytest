@@ -124,8 +124,7 @@ impl Test {
 
     /// The place in the list of the last picture from before `at`.
     pub fn frame_at(&self, at: f64) -> Option<usize> {
-        let after = self.frames.partition_point(|frame| frame.at <= at);
-        (!self.frames.is_empty()).then(|| after.saturating_sub(1))
+        self.frames.partition_point(|frame| frame.at <= at).checked_sub(1)
     }
 
     /// The line of `problem`, if it is in the file of the test.

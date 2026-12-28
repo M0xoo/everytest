@@ -60,8 +60,8 @@ async fn tell(world: &World, test: &RunningTest, wants_picture: bool) {
 
 async fn look(world: &World, test: &RunningTest, wants_picture: bool) -> Option<Shown> {
     let last = test.last_call.borrow().clone();
-    if let Some(last) = last.filter(|last| !last.page.is_closed()) {
-        return if wants_picture { last.page.glance(world).await.map(Shown::Picture) } else { None };
+    if let Some(last) = last.filter(|last| wants_picture && !last.page.is_closed()) {
+        return last.page.glance(world).await.map(Shown::Picture);
     }
     let connection = test.connections.borrow().last().cloned()?;
     connection.glance(world, wants_picture).await

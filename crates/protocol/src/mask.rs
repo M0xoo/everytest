@@ -41,6 +41,11 @@ impl Mask {
         self.insert(title, instead, false);
     }
 
+    /// Whether something was typed that may turn out to be a secret.
+    pub fn is_waiting(&self) -> bool {
+        self.entries.iter().any(|entry| !entry.is_sure)
+    }
+
     /// Settles what [`Mask::hide`] began.
     pub fn know(&mut self, title: &str, is_secret: bool) {
         let Some(at) = self.entries.iter().position(|entry| !entry.is_sure && entry.text == title) else { return };

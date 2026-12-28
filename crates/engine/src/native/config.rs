@@ -1,6 +1,7 @@
 //! What a Playwright config says, settled for each project.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -154,7 +155,43 @@ pub fn replaced(config: &Value, overrides: &Json) -> Value {
     Value::object(fields)
 }
 
-pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
+/// The address tests start from when the config names none: the one server that is known by its port. The server and the
+/// tests find it in the environment, too.
+fn usual_address(config: &Value, environment: &Value) -> Fields {
+    const NAME: &str = "PLAYWRIGHT_TEST_BASE_URL";
+    if let (port @ Value::Number(_), Value::Object(variables)) = (config.field("webServer").field("port"), environment) {
+        let address = format!("http://localhost:{}", port.to_text());
+        variables.fields.borrow_mut().insert(NAME.into(), address.as_str().into());
+    }
+    let given = environment.field(NAME);
+    if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
+}
+
+/// The variables a server gets from the config, beside those it names.
+fn variables(environment: &Value, server: &Value) -> HashMap<String, String> {
+    let usual = [("BROWSER", "none"), ("FORCE_COLOR", "1"), ("DEBUG_COLORS", "1")];
+    let mut all: HashMap<_, _> = usual.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    let given = merged(environment, &server.field("env")).into_iter().filter(|(name, value)| {
+        !matches!(value, Value::Undefined) && !matches!(&**name, "TEST_WORKER_INDEX" | "TEST_PARALLEL_INDEX")
+    });
+    all.extend(given.map(|(name, value)| (name.to_string(), value.to_text().to_string())));
+    all
+}
+
+fn pattern(value: &Value) -> Option<Json> {
+    let Value::Regex(regex) = value else { return None };
+    Some(json!({ "source": &*regex.source, "flags": &*regex.flags }))
+}
+
+/// How a server is asked to end.
+fn shutdown(given: &Value) -> Option<Json> {
+    given
+        .is_true()
+        .then(|| json!({ "signal": given.field("signal").to_text(), "timeout": whole(&given.field("timeout")).unwrap_or(0) }))
+}
+
+/// What a config says, with the variables that were there once it was read.
+pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> {
     let projects = match config.field("projects") {
         Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
         _ => vec![Value::object(Fields::new())],
@@ -165,13 +202,15 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
         server => vec![server],
     };
     let test_dir = config.field("testDir");
+    let usual = Value::object(usual_address(config, environment));
+    let shared = Value::object(merged(&usual, &config.field("use")));
     let projects = projects.iter().map(|project| {
         // What the project does not say, the config says for all of them.
         let either = |name: &str| first_of([project.field(name), config.field(name)]);
         let path = |value: Value, missing: &str| {
             root.join(value.as_text().map_or(missing, |path| path.strip_prefix("./").unwrap_or(path)))
         };
-        let options = merged(&config.field("use"), &project.field("use"));
+        let options = merged(&shared, &project.field("use"));
         let usual_match = super::builtins::regex(r".*\.(spec|test)\.[cm]?[jt]sx?$".into(), "".into())?;
         let expect = merged(&config.field("expect"), &project.field("expect"));
         let texts = |value: Value| match value {
@@ -214,13 +253,22 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
             _ => None,
         };
         let directory = server.field("cwd").as_text().map_or_else(|| root.to_owned(), |path| root.join(&**path));
+        let is = |name: &str, wanted: &str| server.field(name).as_text().is_some_and(|text| &**text == wanted);
         let described = json!({
             "command": server.field("command").to_text(),
             "cwd": directory,
             "url": url,
+            "by_port": matches!(server.field("port"), Value::Number(_)),
+            "ignore_https_errors": server.field("ignoreHTTPSErrors").is_true(),
             "reuse": server.field("reuseExistingServer").is_true(),
-            "timeout": whole(&server.field("timeout")).unwrap_or(60_000),
-            "env": server.field("env").to_json().unwrap_or_else(|| json!({})),
+            "timeout": whole(&server.field("timeout")).filter(|limit| *limit > 0).unwrap_or(60_000),
+            "env": variables(environment, server),
+            "name": server.field("name").as_text().map(ToString::to_string),
+            "prints_out": is("stdout", "pipe"),
+            "prints_err": !is("stderr", "ignore"),
+            "out_when_ready": pattern(&server.field("wait").field("stdout")),
+            "err_when_ready": pattern(&server.field("wait").field("stderr")),
+            "shutdown": shutdown(&server.field("gracefulShutdown")),
         });
         serde_json::from_value(described).map_err(|error| Stop::error(format!("the `webServer` of the config: {error}")))
     });

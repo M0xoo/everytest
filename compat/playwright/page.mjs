@@ -413,6 +413,18 @@ export class Page extends Emitter(Finders(Object)) {
   content() {
     return apiCall('page.content()', () => this._call('content', {}));
   }
+  setContent(html, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
+    const replace = (text) => {
+      window.stop();
+      document.open();
+      document.write(text);
+      document.close();
+    };
+    return apiCall('page.setContent()', async () => {
+      await this._call('evaluate', { function: inPage(replace), argument: pack(html) }, timeout);
+      if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
+    });
+  }
   async evaluate(fn, argument) {
     return unpack(await apiCall('page.evaluate()', () => this._call('evaluate', { function: inPage(fn), argument: pack(argument) })));
   }

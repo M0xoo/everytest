@@ -20,9 +20,21 @@ function replaced(config, overrides) {
   return { ...replace(config), ...(config.projects && { projects: config.projects.map(replace) }) };
 }
 
+/** Variables as a process takes them, without those of the worker. */
+function texts({ TEST_WORKER_INDEX, TEST_PARALLEL_INDEX, ...variables }) {
+  return Object.fromEntries(Object.entries(variables).filter(([, value]) => value !== undefined).map(([name, value]) => [name, String(value)]));
+}
+
+const pattern = (value) => (value ? { source: value.source, flags: value.flags } : null);
+
 function settle(config, root) {
   const absolute = (path) => (isAbsolute(path) ? path : resolve(root, path));
   const testDir = absolute(config.testDir ?? '.');
+  // the address of the one server that is known by its port; the server and the tests are told, too
+  const port = config.webServer?.port;
+  if (port) process.env.PLAYWRIGHT_TEST_BASE_URL = `http://localhost:${port}`;
+  const baseURL = process.env.PLAYWRIGHT_TEST_BASE_URL;
+  const shared = { ...(baseURL && { baseURL }), ...config.use };
   const projects = (config.projects?.length ? config.projects : [{ name: '' }]).map((project) => ({
     name: project.name ?? '',
     testDir: project.testDir ? absolute(project.testDir) : testDir,
@@ -39,7 +51,7 @@ function settle(config, root) {
     expect: { ...config.expect, ...project.expect },
     metadata: project.metadata ?? config.metadata ?? {},
     outputDir: absolute(project.outputDir ?? config.outputDir ?? 'test-results'),
-    use: { ...config.use, ...project.use },
+    use: { ...shared, ...project.use },
   }));
   return {
     root, projects, testDir,
@@ -57,9 +69,17 @@ function settle(config, root) {
       command: server.command,
       cwd: server.cwd ? absolute(server.cwd) : root,
       url: server.url ?? (server.port ? `http://localhost:${server.port}` : null),
+      by_port: server.port !== undefined,
+      ignore_https_errors: server.ignoreHTTPSErrors ?? false,
       reuse: server.reuseExistingServer ?? false,
-      timeout: server.timeout ?? 60_000,
-      env: server.env ?? {},
+      timeout: server.timeout || 60_000,
+      env: texts({ BROWSER: 'none', FORCE_COLOR: '1', DEBUG_COLORS: '1', ...process.env, ...server.env }),
+      name: server.name ?? null,
+      prints_out: server.stdout === 'pipe',
+      prints_err: (server.stderr ?? 'pipe') === 'pipe',
+      out_when_ready: pattern(server.wait?.stdout),
+      err_when_ready: pattern(server.wait?.stderr),
+      shutdown: server.gracefulShutdown ? { timeout: 0, ...server.gracefulShutdown } : null,
     })),
   };
 }

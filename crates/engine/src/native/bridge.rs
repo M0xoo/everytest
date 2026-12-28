@@ -32,7 +32,7 @@ use super::{
     value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
     web::{self, Address, Bytes},
 };
-use crate::{output::Output, runtime, worker::forward};
+use crate::{node, output::Output, runtime, worker::forward};
 
 /// Global names that lead to the helper.
 pub const GLOBALS: &[&str] = &[
@@ -154,10 +154,14 @@ impl Helper {
         let socket = env::temp_dir().join(format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker));
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(failed("listen for the helper"))?;
-        let script = runtime::script("helper.mjs").map_err(|error| Stop::error(error.to_string()))?;
+        let ours = |name| runtime::script(name).map_err(|error| Stop::error(error.to_string()));
+        let (start, script) = (ours("start.cjs")?, ours("helper.mjs")?);
         let environment = environment_of(world);
-        let mut process = Command::new("node")
+        let named = environment.get(node::NAMED).map(Value::to_text);
+        let program = node::program(named.as_deref());
+        let mut process = Command::new(&program)
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
+            .arg(start)
             .arg(script)
             .arg(&socket)
             .current_dir(&world.directory)
@@ -169,14 +173,14 @@ impl Helper {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(failed("start Node, which this test needs for its imports"))?;
+            .map_err(|_| Stop::error(node::complaint(&program)))?;
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             tokio::task::spawn_local(forward(out, Output::Out, world.console.clone()));
             tokio::task::spawn_local(forward(err, Output::Err, world.console.clone()));
         }
         let stream = tokio::select! {
             accepted = listener.accept() => accepted.map_err(failed("reach the helper"))?.0,
-            _ = process.wait() => return Err(Stop::error("Node stopped before it could help; is it 22.15 or newer?")),
+            _ = process.wait() => return Err(Stop::error(node::complaint(&program))),
         };
         let _ = fs::remove_file(&socket);
 

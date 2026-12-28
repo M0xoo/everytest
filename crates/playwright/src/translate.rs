@@ -224,7 +224,8 @@ impl Translator<'_> {
                 }
                 if import.specifiers.is_none() {
                     // Only for what it does when it is loaded.
-                    let local = format!("import {from}").into();
+                    let local: Name = format!("import {from}").into();
+                    self.used.insert(Arc::clone(&local));
                     imports.push(Import { from, what: Imported::Everything, local });
                 }
             }
@@ -828,7 +829,23 @@ impl Translator<'_> {
         Expr { at: called.at, kind: ExprKind::Wait(Box::new(called)) }
     }
 
+    /// The file that `require('…')` names, unless the file says itself what `require` is.
+    fn required(&mut self, found: &ast::CallExpression) -> Option<Name> {
+        let ast::Expression::Identifier(callee) = &found.callee else { return None };
+        let [ast::Argument::StringLiteral(from)] = &found.arguments[..] else { return None };
+        let is_own =
+            ["const", "let", "var", "function"].iter().any(|word| self.lines.source.contains(&format!("{word} require")));
+        (callee.name == "require" && !is_own).then(|| self.text(from))
+    }
+
     fn call(&mut self, found: &ast::CallExpression) -> Expr {
+        if let Some(from) = self.required(found) {
+            // As with `import()`, the file is there already.
+            let local = Name::from(format!("require {from}"));
+            self.used.insert(Arc::clone(&local));
+            self.imports.push(Import { from, what: Imported::Required, local: Arc::clone(&local) });
+            return Expr { at: self.at(found.span), kind: ExprKind::Name(local) };
+        }
         let mut callee = self.expression(&found.callee);
         let at = callee.at;
         let method = method_of(&callee).cloned();

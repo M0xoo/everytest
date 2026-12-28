@@ -85,6 +85,12 @@ export function resolveFixtures(layers, projectUse, suiteUses) {
   return suiteUses.reduce((below, uses) => extend(below, uses, declare), table);
 }
 
+/** Options that are the same for all tests of a worker, in Playwright. */
+const WORKER_OPTIONS = ['browserName', 'channel', 'connectOptions', 'defaultBrowserType', 'headless', 'launchOptions', 'screenshot', 'trace', 'video'];
+
+/** Whether all of these are the same for all tests of a worker. */
+export const areShared = (table, names) => names.every((name) => table.get(name)?.scope === 'worker' || (table.has(name) && WORKER_OPTIONS.includes(name)));
+
 /** The options of a test that `playwright.request.newContext()` starts from. */
 export function requestDefaults(table) {
   return Object.fromEntries(REQUEST_OPTIONS.map((name) => [name, table.get(name).value]).filter(([, value]) => typeof value !== 'function'));

@@ -16,7 +16,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of SQLite databases.
 - Maestro's flows run as they are, on Android.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
-  the connection breaks. `everytest attach` picks a run up again.
+  the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
 - Plugins, in any language, for everything else.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - Failures with the closest matches, the steps so far and the page as text.

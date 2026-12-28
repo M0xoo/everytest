@@ -56,6 +56,8 @@ enum Done {
 pub struct Session {
     pub plugin: Arc<Plugin>,
     pub phone: SessionId,
+    /// Whether the client may run commands on the device.
+    pub allows_shell: bool,
     /// What the client is told that it got.
     pub capabilities: Value,
     pub settings: Map<String, Value>,
@@ -81,10 +83,11 @@ fn typed(body: &Value) -> Result<String> {
 }
 
 impl Session {
-    pub fn new(plugin: Arc<Plugin>, phone: SessionId) -> Self {
+    pub fn new(plugin: Arc<Plugin>, phone: SessionId, allows_shell: bool) -> Self {
         Self {
             plugin,
             phone,
+            allows_shell,
             capabilities: Value::Null,
             settings: Map::new(),
             package: None,
@@ -460,6 +463,7 @@ impl Session {
                 let name = name.ok_or_else(|| {
                     Failure::new(Kind::UnsupportedOperation, "JavaScript only runs in web views, which are not supported yet")
                 })?;
+                android::check(name, &arguments)?;
                 return self.execute(name, &arguments).await;
             }
             _ => return self.device(method, path, body).await,

@@ -249,7 +249,7 @@ impl Server {
         let setup = to_json(&setup).map_err(Failure::from)?;
         let phone = plugin.request(Ask::Open, None, None, Some(setup)).await.map_err(|error| not_created(error.into()))?;
         let phone = phone.as_u64().ok_or_else(|| Failure::new(Kind::SessionNotCreated, "the plugin did not open a session"))?;
-        let mut session = Session::new(plugin, phone);
+        let mut session = Session::new(plugin, phone, self.options.address.is_loopback());
         if let Err(failure) = session.begin(&wanted).await {
             let _ = session.close().await;
             return Err(not_created(failure));

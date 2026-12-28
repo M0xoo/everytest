@@ -1,8 +1,15 @@
 package org.everytest.shop;
 
-import android.app.Activity;
 import android.app.AlertDialog;
+import android.Manifest;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.location.LocationManager;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.widget.AbsListView;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -20,7 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** One screen with everything that tests do to an app. */
-public final class Main extends Activity {
+public final class Main extends Page {
     private final List<String> items = new ArrayList<>();
     private TextView status;
     private EditText item;
@@ -38,6 +45,13 @@ public final class Main extends Activity {
         item = add(page, new EditText(this), R.id.item);
         item.setHint("What do you need?");
         item.setSingleLine(true);
+        item.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable text) {
+                log("the field has <" + text + ">");
+            }
+        });
         item.setImeOptions(EditorInfo.IME_ACTION_DONE);
         item.setOnEditorActionListener((view, action, event) -> {
             if (event != null && event.getAction() != KeyEvent.ACTION_DOWN) return true;
@@ -62,9 +76,11 @@ public final class Main extends Activity {
 
         CheckBox organic = add(page, new CheckBox(this), R.id.organic);
         organic.setText("Organic only");
+        organic.setOnCheckedChangeListener((box, is) -> log("organic only: " + is));
         status = add(page, new TextView(this), R.id.status);
         SharedPreferences kept = getPreferences(MODE_PRIVATE);
         status.setText("Started " + kept.getInt("starts", 0));
+        log("started " + kept.getInt("starts", 0));
         kept.edit().putInt("starts", kept.getInt("starts", 0) + 1).commit();
 
         TextView pad = add(page, new TextView(this), R.id.pad);
@@ -80,7 +96,17 @@ public final class Main extends Activity {
             public View getView(int position, View old, ViewGroup parent) {
                 View row = super.getView(position, old, parent);
                 row.setId(R.id.row);
+                row.setContentDescription("Row " + (position + 1));
                 return row;
+            }
+        });
+        list.setOnScrollListener(new AbsListView.OnScrollListener() {
+            private int first;
+            @Override public void onScroll(AbsListView view, int first, int shown, int all) { }
+            @Override public void onScrollStateChanged(AbsListView view, int state) {
+                if (state != SCROLL_STATE_IDLE || view.getFirstVisiblePosition() == first) return;
+                first = view.getFirstVisiblePosition();
+                log("the list begins with " + items.get(first));
             }
         });
         list.setOnItemClickListener((parent, view, position, id) -> say("Chose " + items.get(position)));
@@ -90,6 +116,19 @@ public final class Main extends Activity {
         });
         setContentView(page);
         open(getIntent());
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        clipboard.addPrimaryClipChangedListener(() -> {
+            ClipData clip = clipboard.getPrimaryClip();
+            log("the clipboard has <" + (clip == null ? "" : clip.getItemAt(0).coerceToText(this)) + ">");
+        });
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            String[] last = {""};
+            getSystemService(LocationManager.class).requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, place -> {
+                String here = String.format(java.util.Locale.ROOT, "%.3f %.3f", place.getLatitude(), place.getLongitude());
+                if (!here.equals(last[0])) log("the place is " + here);
+                last[0] = here;
+            });
+        }
     }
 
     @Override
@@ -127,6 +166,7 @@ public final class Main extends Activity {
 
     private void say(String text) {
         status.setText(text);
+        log(text);
     }
 
     private static <T extends View> T add(ViewGroup page, T view, int id) {

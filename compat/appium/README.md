@@ -33,6 +33,14 @@ runs inside of Appium. JavaScript that starts Appium itself through its Node API
 Running WebdriverIO's specs inside of EveryTest's engine was looked at and left out for now: nearly all the time goes into the
 device and the waiting, which the server already saves for every language.
 
+## How it is compared
+
+`compare.py` runs the same tests of Appium's client with both servers on one emulator. That a test passes with both proves little, so
+each command that changes something is judged by its effect: the log of the app, its files, the permissions, what is in front, the
+rotation and the keyboard, all read with `adb` and not through the server. The effect has to be the same with both, after the first
+and after the second time, and an EveryTest that says "done" and does nothing has to be caught. How fast a finger moves is not
+compared, only where it goes and whether it is held.
+
 ## What tests use
 
 Counted in the end-to-end tests of 35 open source projects, by how many of them use something.

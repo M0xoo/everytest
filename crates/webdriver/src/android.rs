@@ -326,6 +326,45 @@ pub fn special(character: char) -> Result<Option<i64>> {
     }))
 }
 
+/// Refuses a parameter of a `mobile:` command that would be passed over in silence.
+pub fn check(name: &str, arguments: &Value) -> Result<()> {
+    const PLACE: &[&str] = &["elementId", ELEMENT, "x", "y"];
+    const AREA: &[&str] = &["elementId", ELEMENT, "left", "top", "width", "height", "percent"];
+    const APP: &[&str] = &["appId", "bundleId"];
+    let more: (&[&str], &[&str]) = match name {
+        "clickGesture" | "doubleClickGesture" => (PLACE, &[]),
+        "longClickGesture" => (PLACE, &["duration"]),
+        "dragGesture" => (PLACE, &["startX", "startY", "endX", "endY"]),
+        "pinchOpenGesture" | "pinchCloseGesture" => (AREA, &[]),
+        "swipeGesture" | "scrollGesture" | "flingGesture" => (AREA, &["direction"]),
+        "activateApp" | "clearApp" | "isAppInstalled" | "queryAppState" => (APP, &[]),
+        // How long to wait for it changes nothing about what is done.
+        "terminateApp" | "removeApp" => (APP, &["timeout"]),
+        "installApp" => (&["app", "appPath", "grantPermissions"], &["timeout"]),
+        "backgroundApp" => (&["seconds"], &[]),
+        "deepLink" => (&["url", "package"], &["waitForLaunch"]),
+        "startActivity" => {
+            (&["intent", "component", "appPackage", "appActivity"], &["stop", "wait", "action", "uri", "mimeType"])
+        }
+        "shell" => (&["command", "args", "includeStderr"], &["timeout"]),
+        "pressKey" => (&["keycode", "metastate", "isLongPress"], &[]),
+        "type" => (&["text"], &[]),
+        "setGeolocation" => (&["latitude", "longitude"], &[]),
+        "scroll" => (&["strategy", "selector", "maxSwipes"], &[]),
+        "pullFile" => (&["remotePath", "path"], &[]),
+        "pushFile" => (&["remotePath", "path"], &["payload", "data"]),
+        // Those without any, and those that are not there, which say so themselves.
+        _ => return Ok(()),
+    };
+    let given =
+        arguments.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null() && **value != Value::Bool(false));
+    let other: Vec<_> = given.map(|(name, _)| &**name).filter(|name| !more.0.contains(name) && !more.1.contains(name)).collect();
+    if other.is_empty() {
+        return Ok(());
+    }
+    Err(Failure::argument(format!("`mobile: {name}` does not support {} yet", other.join(", "))))
+}
+
 /// Makes one word of it for the shell on the device.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -631,7 +670,7 @@ impl Session {
                 let package = self.front().await?.0;
                 self.key(HOME, 0).await?;
                 let seconds = number(arguments, "seconds").unwrap_or(-1.0);
-                if seconds >= 0.0 {
+                if seconds > 0.0 {
                     sleep(Duration::from_secs_f64(seconds)).await;
                     self.start(&package, None, "").await?;
                 }
@@ -646,16 +685,34 @@ impl Session {
                 }
             }
             "startActivity" => {
-                let intent = arguments["component"].as_str().or(arguments["intent"].as_str());
-                let (package, activity) = match intent.and_then(|intent| intent.split_once('/')) {
-                    Some((package, activity)) => (package, activity),
-                    None => (text(arguments, "appPackage")?, text(arguments, "appActivity")?),
-                };
-                let stop = if arguments["stop"] == true { "-S" } else { "" };
-                self.start(package, Some(activity), stop).await?;
+                let old = || Ok::<_, Failure>(format!("{}/{}", text(arguments, "appPackage")?, text(arguments, "appActivity")?));
+                let component = arguments["intent"].as_str().or(arguments["component"].as_str());
+                let component = component.map_or_else(old, |component| Ok(component.to_owned()))?;
+                let mut command = format!("am start -n {}", quoted(&component));
+                for (name, flag) in [("stop", "-S"), ("wait", "-W")] {
+                    if arguments[name] == true {
+                        command += &format!(" {flag}");
+                    }
+                }
+                for (name, flag) in [("action", "-a"), ("uri", "-d"), ("mimeType", "-t")] {
+                    if let Some(value) = arguments[name].as_str() {
+                        command += &format!(" {flag} {}", quoted(value));
+                    }
+                }
+                self.is_about_to_touch().await?;
+                let (stdout, stderr, code) = self.run(&command).await?;
+                if code != 0 || stdout.contains("Error") || stderr.contains("Error") {
+                    return Err(Failure::unknown(format!("{component} did not start: {}{}", stdout.trim(), stderr.trim())));
+                }
             }
             "getCurrentPackage" => return Ok(self.front().await?.0.into()),
             "getCurrentActivity" => return Ok(self.front().await?.1.into()),
+            "shell" if !self.allows_shell => {
+                return Err(Failure::new(
+                    Kind::UnsupportedOperation,
+                    "`mobile: shell` is only there while no other computer can use this server",
+                ));
+            }
             "shell" => {
                 let mut command = text(arguments, "command")?.to_owned();
                 match &arguments["args"] {
@@ -1133,6 +1190,13 @@ mod tests {
         for wrong in [json!({ "autoWebview": true }), json!({ "automationName": "Espresso" }), json!({ "app": "/nowhere.apk" })] {
             assert_eq!(told(wrong).unwrap_err().kind, Kind::SessionNotCreated);
         }
+    }
+
+    #[test]
+    fn refuses_parameters_that_it_would_pass_over() {
+        assert!(check("startActivity", &json!({ "intent": "a/.B", "stop": false, "user": null })).is_ok());
+        assert!(check("startActivity", &json!({ "intent": "a/.B", "extras": [["s", "a", "b"]] })).is_err());
+        assert!(check("swipeGesture", &json!({ "elementId": "a", "direction": "up", "speed": 500 })).is_err());
     }
 
     #[test]

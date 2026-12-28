@@ -1,18 +1,21 @@
 """Runs the same tests of Appium's client with Appium's server and with EveryTest, and compares what both say.
 
-    compare.py --device emulator-5554 --everytest PATH --appium PATH [--rounds 1] [--only everytest] [PYTEST ARGUMENT...]
+    compare.py --device emulator-5554 --everytest PATH --appium PATH [--rounds 1]
 
-A test has to end the same way with both, and to hear the same answers. With several rounds the servers take turns, and the
-time of the tests is compared as well: both servers and their sessions are warm.
+A test has to end the same way with both, and to hear the same answers. That does not show that anything happened, so every
+command that changes something is also proven by its effect, which is read from outside of both: it is the same each time, and
+an EveryTest that says it did it and does nothing is caught. With several rounds the servers take turns.
 """
 
 import argparse
+import http.client
+import http.server
 import json
 import os
-import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as xml
@@ -20,6 +23,56 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORTS = {"Appium": 4723, "EveryTest": 4733}
+
+
+SWALLOWING = 4743
+# These come first, as their sessions need the device for themselves.
+TESTS = ["test_sessions.py", "test_effects.py", "test_android.py"]
+PROVEN_BY_EFFECT = ("test_session[", "test_effect[")
+# These are right when nothing happens, so a server that does nothing cannot be caught with them.
+LEAVES_ALONE = "[leaves alone: "
+READS = ("queryAppState", "isAppInstalled", "isKeyboardShown", "isLocked", "getCurrent", "pullFile")
+
+
+class Swallowing(http.server.BaseHTTPRequestHandler):
+    """Stands before EveryTest, and while it is told to, answers what would change something without doing it."""
+
+    protocol_version = "HTTP/1.1"
+    is_on = False
+
+    def answer(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/swallow":
+            Swallowing.is_on = json.loads(body)
+            return self.say(200, b"{}")
+        asked = json.loads(body) if body else {}
+        if self.is_on and self.command == "POST":
+            if self.path == "/session":
+                # A session that leaves the app alone.
+                wanted = asked["capabilities"]["alwaysMatch"] | asked["capabilities"]["firstMatch"][0]
+                kept = {name: value for name, value in wanted.items() if name in ("platformName", "appium:automationName", "appium:udid")}
+                body = json.dumps({"capabilities": {"alwaysMatch": kept, "firstMatch": [{}]}}).encode()
+            else:
+                is_read = self.path.endswith(("/element", "/elements")) and "UiScrollable" not in str(asked.get("value"))
+                is_read = is_read or str(asked.get("script", "")).removeprefix("mobile:").strip().startswith(READS)
+                if not is_read:
+                    return self.say(200, b'{"value": null}')
+        server = http.client.HTTPConnection("127.0.0.1", PORTS["EveryTest"], timeout=300)
+        server.request(self.command, self.path, body, {"Content-Type": "application/json"})
+        said = server.getresponse()
+        self.say(said.status, said.read())
+
+    do_GET = do_POST = do_DELETE = answer
+
+    def say(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
 
 
 def start(name, options, folder):
@@ -37,15 +90,15 @@ def start(name, options, folder):
     raise SystemExit(f"{name} did not start:\n" + (folder / f"{name}.log").read_text())
 
 
-def run(name, options, folder):
+def run(name, options, folder, tests, swallows=False):
     report, said = folder / "report.xml", folder / "said.jsonl"
     report.unlink(missing_ok=True)
     said.unlink(missing_ok=True)
-    env = {**os.environ, "SERVER": f"http://127.0.0.1:{PORTS[name]}", "DEVICE": options.device, "SAID": str(said)}
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", *options.tests]
+    env = {**os.environ, "SERVER": f"http://127.0.0.1:{SWALLOWING if swallows else PORTS[name]}", "SWALLOWS": str(int(swallows)), "DEVICE": options.device, "SAID": str(said)}
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", *tests]
     server = start(name, options, folder)
     try:
-        done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, text=True, timeout=1500)
+        done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, text=True, timeout=2400)
     finally:
         server.terminate()
         server.wait(30)
@@ -64,42 +117,80 @@ def run(name, options, folder):
     return found
 
 
+def is_nothing(said, time):
+    """Whether what is there after a command is what was there before, and nothing was logged."""
+    return said.get(time) == said.get(f"before the {time}")
+
+
+def unproven(test, rounds, swallowed):
+    """Why the effect of a command is not proven, or nothing."""
+    said = [(name, tests[name][test]["said"]) for tests in rounds for name in tests]
+    first = said[0][1]
+    for name, other in said:
+        for key in {**first, **other}:
+            if first.get(key) != other.get(key):
+                return f"{key}\n    {said[0][0]:9} {json.dumps(first.get(key))}\n    {name:9} {json.dumps(other.get(key))}"
+    if not first:
+        return "nothing was read"
+    if LEAVES_ALONE in test:
+        is_alone = is_nothing(first, "first") and is_nothing(first, "second")
+        return None if is_alone else f"it changes something: {json.dumps(first)}"
+    if is_nothing(first, "first"):
+        return f"it changes nothing that can be seen: {json.dumps(first.get('first'))}"
+    nothing = swallowed.get(test, {}).get("said", {})
+    if not nothing:
+        return "it did not run with an EveryTest that does nothing"
+    if nothing.get("first") == first.get("first") or nothing.get("second") == first.get("second"):
+        return "an EveryTest that does nothing is not caught"
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--device", required=True)
     parser.add_argument("--everytest", required=True)
     parser.add_argument("--appium", required=True)
     parser.add_argument("--rounds", type=int, default=1)
-    parser.add_argument("--only", choices=PORTS)
-    options, options.tests = parser.parse_known_args()
-    names = [options.only] if options.only else list(PORTS)
-    rounds = []
+    options = parser.parse_args()
+    names = list(PORTS)
+    proxy = http.server.ThreadingHTTPServer(("127.0.0.1", SWALLOWING), Swallowing)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as folder:
-        for index in range(options.rounds):
-            order = names if index % 2 == 0 else names[::-1]
-            rounds.append({name: run(name, options, Path(folder)) for name in order})
-    differences = []
+        folder = Path(folder)
+        orders = [names if index % 2 == 0 else names[::-1] for index in range(options.rounds)]
+        rounds = [{name: run(name, options, folder, TESTS) for name in order} for order in orders]
+        swallowed = run("EveryTest", options, folder, TESTS[:2], swallows=True)
+    different = {}
     for tests in rounds:
         for test in sorted(set().union(*tests.values())):
             both = {name: tests[name].get(test) for name in names}
+            should = "fails" if test.startswith("test_fails_") else "passes"
             for name, found in both.items():
-                should = "fails" if test.startswith("test_fails_") else "passes"
                 if found is None or found["ends"] != should:
-                    differences.append(f"{test}: with {name} it {found['ends'] + ': ' + found['why'] if found else 'did not run'}")
-            if len(names) == 2 and None not in both.values() and both["Appium"]["said"] != both["EveryTest"]["said"]:
-                for key in {**both["Appium"]["said"], **both["EveryTest"]["said"]}:
-                    answers = [both[name]["said"].get(key) for name in names]
-                    if answers[0] != answers[1]:
-                        differences.append(f"{test}: {key}\n    Appium    {json.dumps(answers[0])[:1500]}\n    EveryTest {json.dumps(answers[1])[:1500]}")
-    differences = list(dict.fromkeys(differences))
-    print("\n".join(differences))
-    names_of = {line.split(":")[0] for line in differences}
-    count = len(set().union(*(tests[name] for tests in rounds for name in names)))
-    print(f"\n{count - len(names_of)} of {count} tests are the same")
-    for name in names:
-        totals = [sum(test["seconds"] for test in tests[name].values()) for tests in rounds]
-        print(f"{name:10} {statistics.median(totals):7.1f} s   rounds: {', '.join(f'{total:.1f}' for total in totals)}")
-    return 1 if differences else 0
+                    different.setdefault(test, f"with {name} it {found['ends'] + ': ' + found['why'] if found else 'did not run'}")
+            if test in different or test.startswith(PROVEN_BY_EFFECT):
+                continue
+            answers = [both[name]["said"] for name in names]
+            for key in {**answers[0], **answers[1]}:
+                if answers[0].get(key) != answers[1].get(key):
+                    told = [json.dumps(answer.get(key))[:1500] for answer in answers]
+                    different[test] = f"{key}\n    Appium    {told[0]}\n    EveryTest {told[1]}"
+                    break
+    all = sorted(set().union(*(tests[name] for tests in rounds for name in names)))
+    changing = [test for test in all if test.startswith(PROVEN_BY_EFFECT)]
+    others = [test for test in all if test not in changing]
+    alone = [test for test in changing if LEAVES_ALONE in test]
+    same_verdict = {test: why for test in changing if test not in different and (why := unproven(test, rounds, swallowed))}
+    for title, tests in [("Different", different), ("The same verdict only", same_verdict)]:
+        if tests:
+            print(f"\n{title}:\n" + "\n".join(f"  {test}: {why}" for test, why in tests.items()))
+    changing = [test for test in changing if test not in alone]
+    good = lambda tests: len([test for test in tests if test not in different and test not in same_verdict])
+    print(f"\nCommands that change something, proven by effect: {good(changing)} of {len(changing)}")
+    print(f"Commands that change something, the same verdict only: {len([test for test in same_verdict if test not in alone])}")
+    print(f"Commands that have to leave the app alone, and do with both: {good(alone)} of {len(alone)}")
+    print(f"Other tests, the same end and the same answers: {len([test for test in others if test not in different])} of {len(others)}")
+    return 1 if different or same_verdict else 0
 
 
 if __name__ == "__main__":

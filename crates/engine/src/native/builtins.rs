@@ -1324,7 +1324,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let empty = |name: &'static str| (name, namespace(name, None, Vec::new()));
     vec![
         ("Object", namespace("Object", None, object)),
-        ("Array", namespace("Array", Some(Value::pure("Array", |arguments| array(arguments))), list)),
+        ("Array", namespace("Array", Some(Value::pure("Array", array)), list)),
         ("JSON", namespace("JSON", None, json)),
         ("Math", namespace("Math", None, numbers)),
         (

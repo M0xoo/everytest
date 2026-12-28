@@ -39,6 +39,13 @@ test('a flow that does not, with the line that is to blame', async ({ check }) =
   expect(said).not.toContain('assertVisible Never reached');
 });
 
+test('a flow for a page nobody serves', async ({ check }) => {
+  const { exitCode, said } = await check(flow('nobody'));
+  expect(exitCode).toBe(1);
+  expect(said).toContain('cannot open http://127.0.0.1:9/');
+  expect(said).toContain('nobody.yaml:6:3');
+});
+
 for (const [name, what] of [
   ['optional', 'an optional step that does not work out'],
   ['when', 'conditions that hold and that do not'],

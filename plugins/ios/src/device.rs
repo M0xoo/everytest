@@ -320,15 +320,20 @@ impl Device {
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
         let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
         let end = Instant::now() + STARTS_WITHIN;
+        let mut in_front = None;
         while Instant::now() < end {
             let seen = self.see().await?;
             // It may begin by asking for a permission.
             if seen["pid"].as_u64() == Some(pid) || !screen::buttons_of_alert(&seen["root"]).is_empty() {
                 return Ok(pid);
             }
+            in_front = seen["pid"].as_u64();
             sleep(Duration::from_millis(20)).await;
         }
-        Err(PluginError::timeout(format!("{bundle} did not come to the front; it may have crashed")))
+        let instead = in_front.map_or("nothing that answers".to_owned(), |other| format!("process {other}"));
+        Err(PluginError::timeout(format!(
+            "{bundle} (process {pid}) did not come to the front; it may have crashed. In front is {instead}"
+        )))
     }
 }
 

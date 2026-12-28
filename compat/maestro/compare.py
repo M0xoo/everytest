@@ -26,12 +26,13 @@ VARIABLES = ["-e", "GIVEN=given", "-e", f"PORT={PORT}"]
 
 
 def cases(report):
-    """What a JUnit report says about each flow: whether it passed, and its seconds."""
+    """What a JUnit report says about each flow: why it failed, if it did, and its seconds."""
     found = {}
     for case in xml.parse(report).getroot().iter("testcase"):
         name = re.sub(r"\s+@.*", "", case.get("name").split(" › ")[-1])
-        passed = case.find("failure") is None and case.find("error") is None
-        found[name] = (passed, float(case.get("time")))
+        failure = next((part for part in case if part.tag in ("failure", "error")), None)
+        why = None if failure is None else (failure.get("message") or failure.text or "").strip()
+        found[name] = (why, float(case.get("time")))
     return found
 
 
@@ -84,6 +85,7 @@ def main():
             times = {tool: {} for tool in tools}
             totals = {tool: [] for tool in tools}
             verdicts = {tool: {} for tool in tools}
+            reasons = {}
             for _ in range(options.rounds):
                 for flows in [[flow] for flow in options.flows] if options.rounds > 1 else [options.flows]:
                     for tool, check in tools.items():
@@ -91,9 +93,11 @@ def main():
                         if found is None:
                             sys.exit(f"{tool} did not run:\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}")
                         totals[tool].append(took)
-                        for name, (passed, seconds) in found.items():
+                        for name, (why, seconds) in found.items():
                             times[tool].setdefault(name, []).append(seconds)
-                            verdicts[tool].setdefault(name, set()).add("passes" if passed else "fails")
+                            verdicts[tool].setdefault(name, set()).add("passes" if why is None else "fails")
+                            if why is not None and not name.startswith("fails-"):
+                                reasons.setdefault((name, tool), " ".join(why.split())[:300])
             names = sorted(set(verdicts["Maestro"]) | set(verdicts["EveryTest"]))
             print(f"{'flow':32}{'Maestro':>22}{'EveryTest':>22}")
             for name in names:
@@ -105,6 +109,8 @@ def main():
                 print(f"{name[:31]:32}{shown[0]:>22}{shown[1]:>22}{wrong and f'   <- {wrong}'}")
             whole = [f"{sum(totals[tool]) / options.rounds:.1f}s" for tool in tools]
             print(f"{'all commands, with their start':32}{whole[0]:>22}{whole[1]:>22}")
+            for (name, tool), why in sorted(reasons.items()):
+                print(f"{name}, {tool}: {why}")
             if is_all and options.platform == "android":
                 for flow in sorted((HERE / "broken").glob("*.yaml")):
                     refused = [check(options, [str(flow)], folder)[0].returncode != 0 for check in tools.values()]

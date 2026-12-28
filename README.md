@@ -136,6 +136,23 @@ The page then: http://localhost/ "Shop"
 
 The whole page and every step are in `.everytest/last-run.json`. What is typed into password fields is left out of the page.
 
+## Maestro flows
+
+Flows of [Maestro](https://maestro.dev) run unchanged, without Java and without installing an app of ours on the phone:
+
+```sh
+everytest check flow.yaml                        # on the Android device that runs
+everytest check --platform ios flows/            # in an iPhone simulator
+everytest check -e USER=ada --include-tags smoke flows/
+```
+
+A flow with `url:` runs in Chromium. `--device` names a phone; `--exclude-tags`, `config.yaml` with its order of flows,
+`runFlow`, `repeat`, `retry`, hooks and JavaScript (`evalScript`, `runScript`, `http`, `output`, `faker`) work as in Maestro.
+A mistake in a flow is reported with its line before anything runs.
+
+Not supported: the commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) are an
+error. `startRecording` records nothing and says so. On the web, commands that only phones know are skipped with a warning.
+
 ## Command line
 
 `everytest check` takes what `playwright test` does: `--last-failed`, `--only-changed`, `--shard=2/5`, `--repeat-each`,
@@ -159,7 +176,8 @@ use: { isolate: false } // or for one run: everytest check --isolate false
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
 - `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
 - `crates/language`, `crates/playwright`: what tests are translated into, and the translation
-- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`, `plugins/ios`: apps on phones; `plugins/desktop`: Mac apps; `plugins/database`: SQLite
+- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`, `plugins/ios`: apps on phones; `plugins/desktop`: Mac apps; `plugins/web`: pages for Maestro flows; `plugins/database`: SQLite
 - `crates/app-sdk`: finding, touching and checking elements, for plugins that drive apps
+- `crates/maestro`: the translation of Maestro flows; `compat/maestro` compares verdicts and times with Maestro's
 - `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
 - `bench`: the same suite timed under Playwright, Flashwright and EveryTest

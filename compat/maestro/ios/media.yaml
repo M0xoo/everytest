@@ -1,0 +1,16 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- tapOn: "General"
+- tapOn: "About"
+- copyTextFrom: "Photos, .*"
+- evalScript: ${output.before = Number(maestro.copiedText.replace(/[^0-9]/g, ''))}
+- addMedia:
+    - ../flows/parts/media/teal.png
+    - ../flows/parts/media/gold.png
+- launchApp
+- tapOn: "General"
+- tapOn: "About"
+- extendedWaitUntil:
+    visible: ${'Photos, ' + (output.before + 2)}
+    timeout: 20000

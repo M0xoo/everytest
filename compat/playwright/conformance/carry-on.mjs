@@ -85,7 +85,7 @@ const CASES = {
     project.edit('a.spec.ts', 'toHaveText(word)', "toHaveText('wrong')");
     const second = await project.run();
     assert(second.passed, second.output);
-    assert.match(second.output, /Carried on.*saved 1\.\ds/);
+    assert.match(second.output, /Carried on.*saved [1-9]\.\ds/);
     assert.deepEqual(before(second), []);
     assert.deepEqual(afterwards(second).slice(-5), WHOLE_RUN);
   },

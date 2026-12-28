@@ -697,6 +697,12 @@ impl Host for RequestFactory {
     }
 }
 
+/// The content of a file a test names.
+pub fn read_file(world: &World, path: &str) -> Flow<Vec<u8>> {
+    let path = world.directory.join(path);
+    fs::read(&path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

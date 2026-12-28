@@ -558,6 +558,7 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
     if !matches!(&*name, "then" | "catch" | "finally") {
         return Err(Stop::missing(&name));
     }
+    let begun = Rc::clone(&world);
     let work = async move {
         let outcome = promise.wait().await;
         let handler = |at: usize| arguments.get(at).filter(|handler| handler.is_function());
@@ -579,7 +580,7 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
             (_, outcome) => outcome,
         }
     };
-    Ok(Value::Promise(super::interpret::start(Box::pin(work)).await))
+    Ok(Value::Promise(super::interpret::start(&begun, Box::pin(work)).await))
 }
 
 // --- objects made with `new` ---

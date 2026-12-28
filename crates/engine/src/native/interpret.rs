@@ -1,6 +1,6 @@
 //! Runs programs.
 
-use std::{cell::RefCell, future::poll_fn, rc::Rc, sync::Arc, task::Poll};
+use std::{cell::RefCell, future::poll_fn, rc::Rc, sync::Arc, task::Poll, time::Duration};
 
 use everytest_language::{
     Binary, Class, Entry, Expr, ExprKind, Function, Item, Logical, Name, Parameter, Pattern, Stmt, StmtKind, Unary,
@@ -10,6 +10,7 @@ use super::{
     World,
     bridge::{self, Remote},
     builtins,
+    events::Blame,
     value::{ClassValue, Closure, Fields, Flow, Local, Object, Promise, Scope, Stop, Value},
     web::Address,
 };
@@ -46,10 +47,11 @@ fn begin(
     owner: Option<Rc<ClassValue>>,
     arguments: Vec<Value>,
 ) -> Local<Flow<Value>> {
+    let begun = Rc::clone(world);
     let (world, function, scope) = (Rc::clone(world), Arc::clone(function), Rc::clone(scope));
     let is_async = function.is_async;
     let work = Box::pin(async move { run_function(&world, &function, &scope, this, owner.as_ref(), arguments).await });
-    if is_async { Box::pin(async move { Ok(Value::Promise(start(work).await)) }) } else { work }
+    if is_async { Box::pin(async move { Ok(Value::Promise(start(&begun, work).await)) }) } else { work }
 }
 
 /// Calls a function and waits for all of it.
@@ -75,16 +77,36 @@ pub async fn wait(value: Value) -> Flow<Value> {
 }
 
 /// Runs `work` as far as it gets right now, and the rest of it alongside the test.
-pub async fn start(mut work: Local<Flow<Value>>) -> Rc<Promise> {
+pub async fn start(world: &World, mut work: Local<Flow<Value>>) -> Rc<Promise> {
     let promise = Rc::new(Promise::default());
+    let blame = Blame::now(world);
     match poll_fn(|context| Poll::Ready(work.as_mut().poll(context))).await {
-        Poll::Ready(outcome) => promise.settle(outcome),
+        Poll::Ready(outcome) => {
+            let has_failed = outcome.is_err();
+            promise.settle(outcome);
+            if has_failed {
+                tokio::task::spawn_local(report_unheard(Rc::clone(&promise), blame));
+            }
+        }
         Poll::Pending => {
             let settled = Rc::clone(&promise);
-            super::steps::spawn(async move { settled.settle(work.await) });
+            super::steps::spawn(async move {
+                settled.settle(work.await);
+                report_unheard(settled, blame).await;
+            });
         }
     }
     promise
+}
+
+/// A failure nobody waits for fails the test.
+async fn report_unheard(promise: Rc<Promise>, blame: Blame) {
+    // Whoever is about to wait for it gets there first.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let outcome = promise.outcome.borrow().clone();
+    if let Some(Err(stop)) = outcome.filter(|_| !promise.is_awaited.get()) {
+        blame.take(Err(stop));
+    }
 }
 
 struct Depth<'w>(&'w World);
@@ -665,7 +687,8 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         }
         ExprKind::Start(work) => {
             let (world, work, scope) = (Rc::clone(world), work.clone(), Rc::clone(scope));
-            Value::Promise(start(Box::pin(async move { evaluate(&world, &work, &scope).await })).await)
+            let begun = Rc::clone(&world);
+            Value::Promise(start(&begun, Box::pin(async move { evaluate(&world, &work, &scope).await })).await)
         }
         ExprKind::Wait(value) => match &value.kind {
             ExprKind::Call { callee, arguments, optional } => {
@@ -681,6 +704,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                         Item::One(value) => Ok(vec![finish(world, evaluate(world, value, scope).await?).await?]),
                         Item::Spread(list) => {
                             let list = builtins::iterate(&evaluate(world, list, scope).await?)?;
+                            for item in &list {
+                                if let Value::Promise(promise) = item {
+                                    promise.is_awaited.set(true);
+                                }
+                            }
                             let mut values = Vec::with_capacity(list.len());
                             for item in list {
                                 values.push(finish(world, item).await?);
@@ -770,6 +798,16 @@ async fn evaluate_call(
     if let Some(remote) = object.as_host::<Remote>() {
         let found = remote.invoke(world, &name, Some(&name), &arguments, awaited).await?;
         return Ok(bridge::as_promise(world, found).await);
+    }
+    if matches!(object, Value::Host(_)) && !awaited {
+        // What takes time goes on while the test does something else.
+        let (world, object) = (Rc::clone(world), object.clone());
+        let begun = Rc::clone(&world);
+        let promise = start(&begun, Box::pin(async move { call_member(&world, &object, &name, arguments).await })).await;
+        let outcome = promise.outcome.borrow().clone();
+        // One that is over already is heard right here.
+        promise.is_awaited.set(outcome.is_some());
+        return outcome.unwrap_or(Ok(Value::Promise(promise)));
     }
     call_member(world, &object, &name, arguments).await
 }

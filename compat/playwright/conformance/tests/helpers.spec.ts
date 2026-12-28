@@ -80,3 +80,15 @@ test('uses the classes of Node', async () => {
   expect(answer.ok).toBe(true);
   expect(await answer.text()).toContain('<');
 });
+
+test('lets a call go on while the test does something else', async ({ page }) => {
+  await page.goto('/');
+  const waiting = page.locator('#late').click();
+  await expect(page.getByRole('heading')).toBeVisible();
+  await waiting;
+});
+test('fails: a call nobody waits for', async ({ page }) => {
+  await page.goto('/');
+  page.locator('#nowhere').click({ timeout: 100 });
+  await page.waitForTimeout(400);
+});

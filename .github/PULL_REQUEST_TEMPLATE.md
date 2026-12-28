@@ -1,4 +1,4 @@
-<!-- The title becomes the commit on main: a sentence that says what is different now. -->
+<!-- The title names the change on main: a sentence that says what is different now. -->
 
 **What was wrong or missing, and what is different now**
 

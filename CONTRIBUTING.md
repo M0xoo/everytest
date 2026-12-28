@@ -77,7 +77,7 @@ A plugin does not have to live here. It is a program named `everytest-<name>` on
 
 ## Pull requests
 
-One change for each. Say what was wrong or missing, and how you checked it. The title becomes the commit on `main`, so make it a
+One change for each. Say what was wrong or missing, and how you checked it. The title names the change on `main`, so make it a
 sentence that says what is different now. Add a line to [CHANGELOG.md](CHANGELOG.md) if users will notice.
 
 Your contribution is under the [Apache License 2.0](LICENSE), like the rest.

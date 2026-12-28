@@ -284,9 +284,10 @@ impl Page {
             encoded: bool,
         }
         let session = self.tab.who_answered(id);
-        let reply = self.tab.cdp.send(Some(&session), "Network.getResponseBody", json!({ "requestId": id })).await.map_err(|error| {
-            PluginError::internal(format!("the browser no longer has the body of this response: {}", error.message))
-        })?;
+        let reply =
+            self.tab.cdp.send(Some(&session), "Network.getResponseBody", json!({ "requestId": id })).await.map_err(|error| {
+                PluginError::internal(format!("the browser no longer has the body of this response: {}", error.message))
+            })?;
         to_json(&from_json::<Body>(Some(&*reply))?)
     }
 

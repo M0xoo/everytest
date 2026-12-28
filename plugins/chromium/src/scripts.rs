@@ -8,6 +8,7 @@ use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::{
+    cdp::SESSION_GONE,
     input::Point,
     page::Page,
     tab::{ExceptionDetails, State, World},
@@ -41,7 +42,10 @@ pub struct Elements<'a> {
 
 /// Where a target leads: a frame, and what to find in it.
 enum Place {
-    Here { frame: String, target: Box<RawValue> },
+    Here {
+        frame: String,
+        target: Box<RawValue>,
+    },
     /// The frame is not there yet, and why.
     Missing(String),
 }
@@ -72,7 +76,7 @@ enum Outcome {
 impl Page {
     /// The id of the main frame.
     pub fn root(&self) -> String {
-        self.tab.state.borrow().root.clone()
+        self.tab.root.clone()
     }
 
     /// Calls a function of the injected script in the main frame. It waits inside the page until it can answer or
@@ -431,9 +435,7 @@ impl Page {
                 }
             }
             Err(error) if error.code == ErrorCode::Internal && document_gone(&error.message) => {
-                self.tab
-                    .state
-                    .send_if_modified(|state| state.frames.get_mut(frame).is_some_and(|frame| frame.forget(context)));
+                self.tab.state.send_if_modified(|state| state.frames.get_mut(frame).is_some_and(|frame| frame.forget(context)));
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -450,7 +452,7 @@ fn navigated_away() -> PluginError {
 }
 
 fn document_gone(message: &str) -> bool {
-    ["Execution context was destroyed", "Cannot find context", "Inspected target navigated or closed", "Session with given id"]
+    ["Execution context was destroyed", "Cannot find context", "Inspected target navigated or closed", SESSION_GONE]
         .iter()
         .any(|gone| message.contains(gone))
 }

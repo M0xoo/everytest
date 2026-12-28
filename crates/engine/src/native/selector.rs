@@ -2,13 +2,16 @@
 
 use std::rc::Rc;
 
-use serde_json::{Value as Part, json};
+use serde_json::json;
 
 use super::{
     World,
     browser::Locator,
     value::{Fields, Flow, Stop, Value},
 };
+
+/// One part of a target, as the browser plugin takes it.
+pub type Part = serde_json::Value;
 
 /// A glob as the source of a regular expression.
 pub fn glob(glob: &str) -> String {
@@ -175,6 +178,36 @@ pub fn filter(options: &Fields) -> Part {
     part.into()
 }
 
+/// Goes on from `base` with `added`. Locators that `added` was made of say which frame they belong to, which has to
+/// be the one of `base`.
+pub fn join(base: &[Part], added: Vec<Part>) -> Flow<Vec<Part>> {
+    let frame_of = |parts: &[Part]| parts.first().and_then(|part| part.get("id")).cloned();
+    let frame = frame_of(base);
+    let belongs = |parts: &mut Vec<Part>| {
+        match frame_of(parts) {
+            Some(own) if Some(&own) == frame.as_ref() => drop(parts.remove(0)),
+            None if frame.is_none() => {}
+            _ => return Err(Stop::error("Locators must belong to the same frame.")),
+        }
+        Ok(())
+    };
+    let mut parts = base.to_vec();
+    for mut part in added {
+        for name in ["has", "hasNot", "other", "locator"] {
+            if let Some(Part::Array(inner)) = part.get_mut(name) {
+                belongs(inner)?;
+            }
+        }
+        match part {
+            Part::Object(mut fields) if fields.contains_key("locator") => {
+                parts.extend(fields.remove("locator").and_then(|inner| inner.as_array().cloned()).unwrap_or_default());
+            }
+            part => parts.push(part),
+        }
+    }
+    Ok(parts)
+}
+
 /// The methods that pages and locators share for finding elements: the parts they add, and how a report calls them.
 pub fn find(world: &World, method: &str, arguments: &[Value]) -> Flow<Option<(Vec<Part>, String)>> {
     let first = arguments.first().cloned().unwrap_or_default();
@@ -187,7 +220,10 @@ pub fn find(world: &World, method: &str, arguments: &[Value]) -> Flow<Option<(Ve
     let attribute = |name: &str| json!({ "kind": "attribute", "name": name, "value": value, "exact": exact });
     let parts = match method {
         "locator" => match (&first, first.as_host::<Locator>()) {
-            (_, Some(locator)) => return Ok(Some((locator.parts.clone(), format!("locator({})", locator.title)))),
+            (_, Some(locator)) => {
+                let part = json!({ "locator": locator.parts });
+                return Ok(Some((vec![part], format!("locator({})", locator.title))));
+            }
             (Value::Text(selector), _) => {
                 let mut parts = parse(selector)?;
                 if !options.is_empty() {

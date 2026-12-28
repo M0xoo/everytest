@@ -15,7 +15,10 @@ use super::{
     web::{self, Bytes},
 };
 
-pub const METHODS: &[&str] = &["addInitScript", "addScriptTag", "addStyleTag", "screenshot", "setContent", "waitForFunction"];
+/// What a page does as a whole.
+pub const METHODS: &[&str] = &["addInitScript", "screenshot"];
+/// What each of its frames can do.
+pub const IN_FRAMES: &[&str] = &["addScriptTag", "addStyleTag", "setContent", "waitForFunction"];
 
 const INSERT_TAG: &str = "({ kind, url, text, type }) => new Promise((resolve, reject) => {
     const tag = document.createElement(kind === 'style' && url ? 'link' : kind);
@@ -101,40 +104,6 @@ pub async fn call(page: &Rc<Page>, world: &Rc<World>, method: &str, arguments: &
             let source = init_script(world, &first, &second)?;
             page.step(world, title, "add_init_script", params([("source", source.into())]), None).await?;
         }
-        "addScriptTag" | "addStyleTag" => {
-            let [url, path, content, kind] = ["url", "path", "content", "type"].map(|name| first.field(name));
-            let text = match path.as_text() {
-                Some(path) => String::from_utf8_lossy(&read_file(world, path)?).into_owned().into(),
-                None => content,
-            };
-            let tag = if method == "addStyleTag" { "style" } else { "script" };
-            let fields = [("kind", tag.into()), ("url", url), ("text", text), ("type", kind)];
-            let tag = Value::object(fields.into_iter().map(|(name, value)| (name.into(), value)).collect());
-            let asked = params([("function", own(INSERT_TAG, "argument")?), ("argument", pack(&tag))]);
-            page.step(world, title, "evaluate", asked, None).await?;
-        }
-        "setContent" => {
-            let limit = second.field("timeout").as_number().or(page.navigation_timeout.get());
-            let until = second.field("waitUntil").to_json().unwrap_or_else(|| "load".into());
-            let work = async {
-                let asked = params([("function", own(REPLACE_CONTENT, "argument")?), ("argument", pack(&first))]);
-                page.ask(world, "evaluate", asked, limit).await.map_err(|error| failed(&title(), &error))?;
-                if until != "commit" {
-                    let loaded = page.ask(world, "wait_for_load", params([("until", until)]), limit).await;
-                    loaded.map_err(|error| failed(&title(), &error))?;
-                }
-                Ok(())
-            };
-            record(world, title, "call", work).await?;
-        }
-        "waitForFunction" => {
-            let options = argument(arguments, 2);
-            let limit = options.field("timeout").as_number().or(page.action_timeout.get());
-            let function = until(&first, &options.field("polling"))?;
-            let asked = params([("function", function.into()), ("argument", pack(&second))]);
-            let value = unpack(page.step(world, title, "wait_for_function", asked, limit).await?.as_ref());
-            return Ok(Value::Host(Rc::new(Handle(value))));
-        }
         _ => {
             let known = ["path", "fullPage", "timeout", "animations", "caret", "type"];
             if let Value::Object(given) = &first
@@ -152,6 +121,56 @@ pub async fn call(page: &Rc<Page>, world: &Rc<World>, method: &str, arguments: &
                 saved.map_err(|error| Stop::error(format!("page.screenshot(): cannot write {}: {error}", path.display())))?;
             }
             return Ok(Bytes::value(image));
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// Does what one of [`IN_FRAMES`] asks for, in the frame that `within` adds to a request.
+pub async fn call_in_frame(
+    page: &Rc<Page>,
+    world: &Rc<World>,
+    kind: &str,
+    within: impl Fn(Params) -> Params,
+    method: &str,
+    arguments: &[Value],
+) -> Flow<Value> {
+    let (first, second) = (argument(arguments, 0), argument(arguments, 1));
+    let title = || format!("{kind}.{method}()");
+    match method {
+        "addScriptTag" | "addStyleTag" => {
+            let [url, path, content, kind] = ["url", "path", "content", "type"].map(|name| first.field(name));
+            let text = match path.as_text() {
+                Some(path) => String::from_utf8_lossy(&read_file(world, path)?).into_owned().into(),
+                None => content,
+            };
+            let tag = if method == "addStyleTag" { "style" } else { "script" };
+            let fields = [("kind", tag.into()), ("url", url), ("text", text), ("type", kind)];
+            let tag = Value::object(fields.into_iter().map(|(name, value)| (name.into(), value)).collect());
+            let asked = params([("function", own(INSERT_TAG, "argument")?), ("argument", pack(&tag))]);
+            page.step(world, title, "evaluate", within(asked), None).await?;
+        }
+        "setContent" => {
+            let limit = second.field("timeout").as_number().or(page.navigation_timeout.get());
+            let until = second.field("waitUntil").to_json().unwrap_or_else(|| "load".into());
+            let work = async {
+                let asked = params([("function", own(REPLACE_CONTENT, "argument")?), ("argument", pack(&first))]);
+                page.ask(world, "evaluate", within(asked), limit).await.map_err(|error| failed(&title(), &error))?;
+                if until != "commit" {
+                    let loaded = page.ask(world, "wait_for_load", within(params([("until", until)])), limit).await;
+                    loaded.map_err(|error| failed(&title(), &error))?;
+                }
+                Ok(())
+            };
+            record(world, title, "call", work).await?;
+        }
+        _ => {
+            let options = argument(arguments, 2);
+            let limit = options.field("timeout").as_number().or(page.action_timeout.get());
+            let function = until(&first, &options.field("polling"))?;
+            let asked = params([("function", function.into()), ("argument", pack(&second))]);
+            let value = unpack(page.step(world, title, "wait_for_function", within(asked), limit).await?.as_ref());
+            return Ok(Value::Host(Rc::new(Handle(value))));
         }
     }
     Ok(Value::Undefined)

@@ -11,7 +11,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 use super::{
     World,
-    browser::Page,
+    browser::{Page, params},
     builtins,
     interpret::call_and_wait,
     journal::perform,
@@ -26,7 +26,7 @@ pub fn topic_of(event: &str) -> Flow<Option<&'static str>> {
         "console" | "pageerror" => "console",
         "dialog" => "dialog",
         "filechooser" => "filechooser",
-        "close" => return Ok(None),
+        "close" | "frameattached" | "framedetached" | "framenavigated" => return Ok(None),
         _ => return Err(Stop::gap(format_args!("the event \"{event}\""))),
     }))
 }
@@ -334,7 +334,7 @@ impl Host for FileChooser {
                 "page" => page_value(&self.page),
                 "setFiles" => {
                     let page = self.page.upgrade().ok_or_else(|| Stop::error("fileChooser.setFiles(): the page is closed"))?;
-                    let place = serde_json::Map::from_iter([("node".to_owned(), self.sent["backendNodeId"].clone())]);
+                    let place = params([("node", self.sent["backendNodeId"].clone()), ("frame", self.sent["frameId"].clone())]);
                     let limit = arguments.get(1).and_then(|options| options.field("timeout").as_number());
                     let files = arguments.first().cloned().unwrap_or_default();
                     page.set_files(&world, "fileChooser.setFiles()", place, &files, limit).await?;

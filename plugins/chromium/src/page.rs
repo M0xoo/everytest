@@ -8,7 +8,7 @@ use serde_json::json;
 use tokio::time::{Instant, timeout_at};
 
 use crate::{
-    cdp::{Cdp, Pending},
+    cdp::{Cdp, Pending, SESSION_GONE},
     input::Held,
     tab::{LoadState, Reporter, State, Tab},
 };
@@ -153,9 +153,20 @@ impl Page {
             loader_id: Option<String>,
             error_text: Option<String>,
         }
-        let reply = timeout_at(deadline, self.tab.send_to(frame, "Page.navigate", json!({ "url": url, "frameId": frame })))
-            .await
-            .map_err(|_| PluginError::timeout(format!("{url} did not answer")))??;
+        let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
+        let asked = self.tab.send_to(frame, "Page.navigate", json!({ "url": url, "frameId": frame }));
+        let reply = match timeout_at(deadline, asked).await {
+            Err(_) => return Err(PluginError::timeout(format!("{url} did not answer"))),
+            // The frame moved to another process, which its old one cannot tell about.
+            Ok(Err(error)) if error.message.contains(SESSION_GONE) => {
+                let is_there = |state: &State| match state.frames.get(frame) {
+                    Some(frame) => before.as_ref() != Some(&frame.loader) && frame.reached(until),
+                    None => true,
+                };
+                return self.wait(deadline, || format!("{url} did not finish loading"), is_there).await;
+            }
+            Ok(reply) => reply?,
+        };
         let navigated: Navigated = from_json(Some(&*reply))?;
         if let Some(error) = navigated.error_text {
             return Err(PluginError::internal(format!("{error} at {url}")));
@@ -172,7 +183,12 @@ impl Page {
     pub async fn reload(&self, until: LoadState, deadline: Instant) -> Result<()> {
         let before = self.tab.state.borrow().main().loader.clone();
         self.send("Page.reload", json!({})).await?;
-        self.wait(deadline, || "the page did not finish reloading".into(), |s| s.main().loader != before && s.main().reached(until)).await
+        self.wait(
+            deadline,
+            || "the page did not finish reloading".into(),
+            |s| s.main().loader != before && s.main().reached(until),
+        )
+        .await
     }
 
     /// Moves through history; `false` when there is nowhere to go.
@@ -193,7 +209,12 @@ impl Page {
             return Ok(false);
         };
         self.send("Page.navigateToHistoryEntry", json!({ "entryId": entry.id })).await?;
-        self.wait(deadline, || format!("history did not reach {}", entry.url), |s| s.main().url == entry.url && s.main().reached(LoadState::Load)).await?;
+        self.wait(
+            deadline,
+            || format!("history did not reach {}", entry.url),
+            |s| s.main().url == entry.url && s.main().reached(LoadState::Load),
+        )
+        .await?;
         Ok(true)
     }
 

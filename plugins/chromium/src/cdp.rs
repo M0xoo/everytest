@@ -19,6 +19,9 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+/// How the error begins that a command to a target that is gone ends with.
+pub const SESSION_GONE: &str = "Session with given id not found";
+
 #[derive(Debug)]
 pub struct Event {
     /// The attached target it is about.
@@ -61,10 +64,15 @@ struct Outgoing<'a, P> {
 
 type Reply = Result<Json>;
 
+struct Waiting {
+    session: Option<String>,
+    reply: oneshot::Sender<Reply>,
+}
+
 #[derive(Default)]
 struct Routes {
     closed: bool,
-    replies: HashMap<u64, oneshot::Sender<Reply>>,
+    replies: HashMap<u64, Waiting>,
     sessions: HashMap<String, mpsc::UnboundedSender<Event>>,
 }
 
@@ -130,7 +138,7 @@ impl Cdp {
     fn route(&self, incoming: Incoming) {
         let mut routes = self.routes.lock().unwrap();
         if let Some(id) = incoming.id {
-            if let Some(reply) = routes.replies.remove(&id) {
+            if let Some(Waiting { reply, .. }) = routes.replies.remove(&id) {
                 let _ = reply.send(match incoming.error {
                     Some(error) => Err(PluginError::internal(error.message)),
                     None => Ok(incoming.result.unwrap_or_else(|| RawValue::NULL.to_owned())),
@@ -173,6 +181,15 @@ impl Cdp {
         self.routes.lock().unwrap().sessions.remove(session);
     }
 
+    /// Forgets a target that is gone, and tells whoever waits for it, as the browser does not.
+    pub fn leave(&self, session: &str) {
+        let mut routes = self.routes.lock().unwrap();
+        routes.sessions.remove(session);
+        for (_, waiting) in routes.replies.extract_if(|_, waiting| waiting.session.as_deref() == Some(session)) {
+            let _ = waiting.reply.send(Err(PluginError::internal(SESSION_GONE)));
+        }
+    }
+
     /// Sends a command now and returns its pending reply, so commands can be sent back to back
     /// and awaited together.
     pub fn send(&self, session: Option<&str>, method: &str, params: impl Serialize) -> Pending {
@@ -187,7 +204,7 @@ impl Cdp {
         if routes.closed || self.writer.send(bytes).is_err() {
             return Pending::Failed(disconnected());
         }
-        routes.replies.insert(id, sender);
+        routes.replies.insert(id, Waiting { session: session.map(str::to_owned), reply: sender });
         Pending::Sent(receiver)
     }
 

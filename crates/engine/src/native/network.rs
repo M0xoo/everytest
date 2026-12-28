@@ -18,6 +18,7 @@ use super::{
     World,
     browser::Page,
     events::Blame,
+    frames::Frame,
     interpret::call_and_wait,
     request::parse_body,
     steps,
@@ -92,6 +93,8 @@ struct Sent {
     kind: String,
     /// Only known when the request was seen on its way, and not held.
     navigation: Option<bool>,
+    /// Nothing for the main one.
+    frame: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +200,10 @@ impl Host for Request {
                 "postData" => self.body().map_or(Value::Null, |body| String::from_utf8_lossy(&body).into_owned().into()),
                 "postDataBuffer" => self.body().map_or(Value::Null, Bytes::value),
                 "postDataJSON" => self.data()?,
+                "frame" => match self.page.upgrade() {
+                    Some(page) => Value::Host(Frame::of(&page, self.sent.frame.as_deref())),
+                    None => return Err(Stop::error("request.frame(): the page is closed")),
+                },
                 "redirectedFrom" => host_or_null(self.from.as_ref()),
                 "redirectedTo" => host_or_null(self.to.borrow().as_ref()),
                 "failure" => match &*self.failure.borrow() {

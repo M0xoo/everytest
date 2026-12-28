@@ -39,6 +39,9 @@ const PAGES = {
       under.addEventListener('custom', (e) => say('custom ' + e.bubbles + ' ' + e.detail));
       under.addEventListener('keydown', (e) => say('sent ' + e.key));
     </script>`),
+  '/frames': page(`<iframe title="Form" name="form" src="http://localhost:4197/form"></iframe><iframe srcdoc="<b>inner</b>"></iframe>
+    <div id="outside" style="padding-top: 900px"><iframe title="Outer" srcdoc="<iframe srcdoc='<i>innermost</i>'></iframe>"></iframe></div>
+    <iframe title="Sandboxed" sandbox="allow-scripts" srcdoc="<p>alone</p>"></iframe>`),
   '/cookie': page('<p id="seen"></p><script>seen.textContent = document.cookie || "none"; document.cookie = "visited=yes"</script>'),
 };
 const api = async (request, response, url) => {

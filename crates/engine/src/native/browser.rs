@@ -18,10 +18,11 @@ use url::Url;
 use super::{
     World, events,
     events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners},
+    frames::{self, Frame, FrameLocator, Frames},
     journal::{is_read, perform},
     network::{self, Routes, Traffic},
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
-    scripts, selector,
+    scripts, selector, settings,
     steps::{LastCall, record},
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::{pack, unpack},
@@ -29,9 +30,6 @@ use super::{
 use crate::worker::PageView;
 
 const PLUGIN: &str = "chromium";
-
-/// Options a browser context is opened with.
-const CONTEXT_OPTIONS: &[&str] = &["isolate", "viewport", "deviceScaleFactor", "isMobile", "userAgent"];
 
 type Reply = Result<Option<Json>, PluginError>;
 
@@ -64,20 +62,21 @@ pub struct Context {
     /// Events its pages have to tell, also those that are opened later.
     expected: RefCell<Vec<Name>>,
     init_scripts: RefCell<Vec<String>>,
+    /// What the test changed about the settings it was opened with.
+    changes: RefCell<Vec<serde_json::Value>>,
+    /// Permissions by the origin that has them; without one, by all.
+    granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
 }
 
 impl Context {
     pub async fn open(world: &Rc<World>, options: Fields) -> Flow<Rc<Self>> {
-        for name in ["httpCredentials", "ignoreHTTPSErrors"] {
-            if options.get(name).is_some_and(Value::is_true) {
-                return Err(Stop::gap(format_args!("the option \"{name}\" for pages")));
+        for name in settings::MISSING {
+            if options.get(*name).is_some_and(|value| !value.is_nothing()) {
+                return Err(Stop::gap(format_args!("the option \"{name}\"")));
             }
         }
-        let config = CONTEXT_OPTIONS.iter().filter_map(|name| {
-            let value = options.get(*name).filter(|value| !value.is_nothing())?;
-            Some(((*name).to_owned(), value.to_json()?))
-        });
-        let config = serde_json::Value::Object(config.collect());
+        let is_isolated = options.get("isolate").is_none_or(Value::is_true);
+        let config = json!({ "isolate": is_isolated, "settings": settings::from_options(&options) });
         let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
@@ -97,6 +96,8 @@ impl Context {
             routes: Routes::default(),
             expected: RefCell::default(),
             init_scripts: RefCell::default(),
+            changes: RefCell::default(),
+            granted: RefCell::default(),
         });
         world.line.contexts.borrow_mut().insert(session, Rc::downgrade(&context));
         if let Some(test) = world.test() {
@@ -120,6 +121,7 @@ impl Context {
         #[derive(Deserialize)]
         struct Moved {
             page: u64,
+            #[serde(default)]
             url: String,
         }
         match event {
@@ -132,14 +134,23 @@ impl Context {
                     self.urls.borrow_mut().insert(page, url);
                 }
             }
+            "frame" | "frame_gone" => {
+                let Ok(Moved { page, .. }) = parsed(data) else { return };
+                if let Some(page) = self.page(page) {
+                    page.follow_frame(world, data);
+                }
+            }
             _ => {
                 let Ok(Told { page, data }) = parsed(data) else { return };
-                let page = self.pages.borrow().iter().find(|known| known.id == page).cloned();
-                if let Some(page) = page {
+                if let Some(page) = self.page(page) {
                     page.hear(world, event, data);
                 }
             }
         }
+    }
+
+    fn page(&self, id: u64) -> Option<Rc<Page>> {
+        self.pages.borrow().iter().find(|page| page.id == id).cloned()
     }
 
     /// Something the test does.
@@ -247,6 +258,38 @@ impl Context {
         outcome
     }
 
+    /// Changes the settings of every page, also of those opened later.
+    async fn change(self: &Rc<Self>, world: &World, method: &str, settings: serde_json::Value) -> Flow<Value> {
+        self.changes.borrow_mut().push(settings.clone());
+        let title = || format!("context.{method}()");
+        let work = async {
+            for page in self.open_pages() {
+                page.ask(world, "emulate", params([("settings", settings.clone())]), None).await?;
+            }
+            Ok(())
+        };
+        record(world, title, "call", async { work.await.map_err(|error| failed(&title(), &error)) }).await?;
+        Ok(Value::Undefined)
+    }
+
+    async fn grant(self: &Rc<Self>, world: &World, names: &Value, origin: &Value) -> Flow<Value> {
+        let texts = |list: &Value| match list {
+            Value::List(names) => names.borrow().iter().map(Value::to_text).collect(),
+            _ => Vec::new(),
+        };
+        let origin = origin.as_text().map(ToString::to_string);
+        let all: Vec<_> = {
+            let mut granted = self.granted.borrow_mut();
+            let known = granted.entry(origin.clone()).or_insert_with(|| match (&origin, self.options.get("permissions")) {
+                (None, Some(given)) => texts(given).into_iter().collect(),
+                _ => IndexSet::new(),
+            });
+            known.extend(texts(names));
+            known.iter().cloned().collect()
+        };
+        self.change(world, "grantPermissions", json!({ "permissions": all, "origin": origin })).await
+    }
+
     fn add_page(self: &Rc<Self>, id: u64) -> Rc<Page> {
         let limit = |name| self.options.get(name).and_then(Value::as_number);
         let page = Rc::new(Page {
@@ -263,6 +306,8 @@ impl Context {
             prepared: Notify::new(),
             traffic: Traffic::default(),
             routes: Routes::default(),
+            frames: Frames::default(),
+            media: RefCell::default(),
         });
         self.pages.borrow_mut().push(Rc::clone(&page));
         page
@@ -281,6 +326,11 @@ impl Context {
         for source in scripts {
             let added = page.ask(world, "add_init_script", params([("source", source.into())]), None).await;
             added.map_err(|error| failed("context.addInitScript()", &error))?;
+        }
+        let changes = self.changes.borrow().clone();
+        for settings in changes {
+            let changed = page.ask(world, "emulate", params([("settings", settings)]), None).await;
+            changed.map_err(|error| failed("context.newPage()", &error))?;
         }
         for event in &*self.expected.borrow() {
             page.expect(world, event)?;
@@ -310,7 +360,7 @@ impl Context {
         Url::parse(self.options.get("baseURL")?.as_text()?).ok()
     }
 
-    fn resolve(&self, url: &str) -> String {
+    pub fn resolve(&self, url: &str) -> String {
         match self.base() {
             Some(base) => base.join(url).map(Into::into),
             None => Url::parse(url).map(Into::into),
@@ -319,7 +369,7 @@ impl Context {
     }
 
     /// What a page's address has to be like: a pattern, or an address with its glob characters turned into one.
-    fn url_pattern(&self, expected: &Value) -> Flow<Value> {
+    pub fn url_pattern(&self, expected: &Value) -> Flow<Value> {
         let Some(text) = expected.as_text() else { return Ok(expected.clone()) };
         let is_glob = text.contains('*') || (text.contains('{') && text.contains('}'));
         if !is_glob {
@@ -465,6 +515,22 @@ impl Host for Context {
                     self.close(&world).await?;
                     Value::Undefined
                 }
+                "grantPermissions" => {
+                    let origin = argument(&arguments, 1).field("origin");
+                    self.grant(&world, &argument(&arguments, 0), &origin).await?
+                }
+                "clearPermissions" => {
+                    self.granted.borrow_mut().clear();
+                    self.change(&world, &method, json!({ "permissions": [] })).await?
+                }
+                "setGeolocation" => {
+                    let place = argument(&arguments, 0).to_json();
+                    self.change(&world, &method, json!({ "geolocation": place })).await?
+                }
+                "setOffline" => {
+                    let is_offline = argument(&arguments, 0).is_true();
+                    self.change(&world, &method, json!({ "offline": is_offline })).await?
+                }
                 "cookies" => {
                     let first = argument(&arguments, 0);
                     let urls = match &first {
@@ -583,7 +649,7 @@ impl Host for Browser {
 
 pub struct Page {
     id: u64,
-    context: Rc<Context>,
+    pub context: Rc<Context>,
     viewport: RefCell<Value>,
     pub action_timeout: Cell<Option<f64>>,
     pub navigation_timeout: Cell<Option<f64>>,
@@ -598,6 +664,9 @@ pub struct Page {
     prepared: Notify,
     traffic: Traffic,
     routes: Routes,
+    pub frames: Frames,
+    /// What `emulateMedia` was asked for.
+    media: RefCell<Fields>,
 }
 
 impl Emitter for Page {
@@ -620,7 +689,7 @@ impl Emitter for Page {
 }
 
 /// The fields of an options argument.
-fn options(value: Option<&Value>) -> Fields {
+pub fn options(value: Option<&Value>) -> Fields {
     match value {
         Some(Value::Object(object)) => object.fields.borrow().clone(),
         _ => Fields::new(),
@@ -644,7 +713,7 @@ pub fn params<const N: usize>(fields: [(&str, serde_json::Value); N]) -> Params 
 }
 
 /// A result as it is in JSON.
-fn plain(reply: Option<Json>) -> Value {
+pub fn plain(reply: Option<Json>) -> Value {
     parsed::<serde_json::Value>(reply.as_ref()).map(|json| Value::from_json(&json)).unwrap_or_default()
 }
 
@@ -733,6 +802,22 @@ impl Page {
         }
     }
 
+    fn follow_frame(self: &Rc<Self>, world: &Rc<World>, data: Option<&Json>) {
+        #[derive(Deserialize)]
+        struct Gone {
+            frame: String,
+        }
+        if let Ok(told) = parsed::<frames::Told>(data) {
+            let id = told.frame.clone();
+            let event = self.frames.update(told);
+            self.emit(world, event, Value::Host(Frame::of(self, Some(&id))));
+        } else if let Ok(Gone { frame }) = parsed(data) {
+            let value = Value::Host(Frame::of(self, Some(&frame)) as _);
+            self.frames.remove(&frame);
+            self.emit(world, "framedetached", value);
+        }
+    }
+
     /// Tells whoever listens to the page or its context; answers whether anyone did.
     fn emit(&self, world: &Rc<World>, event: &str, value: Value) -> bool {
         let is_heard = self.listeners.emit(world, event, &value);
@@ -807,12 +892,8 @@ impl Page {
         parsed(self.context.ask(world, "look", &asked).await.ok()?.as_ref()).ok()
     }
 
-    fn url(&self) -> String {
+    pub fn url(&self) -> String {
         self.context.urls.borrow().get(&self.id).cloned().unwrap_or_else(|| "about:blank".to_owned())
-    }
-
-    fn locate(self: &Rc<Self>, parts: Vec<serde_json::Value>, title: String) -> Value {
-        Value::Host(Rc::new(Locator { page: Rc::clone(self), parts, title }))
     }
 
     async fn press(self: &Rc<Self>, world: &World, text: &str, delay: Option<f64>) -> Reply {
@@ -843,27 +924,22 @@ impl Host for Page {
             "request" => self.context.get("request"),
             "keyboard" => Some(Value::Host(Rc::new(Keyboard(this?)))),
             "mouse" => Some(Value::Host(Rc::new(Mouse(this?)))),
+            "touchscreen" => Some(Value::Host(Rc::new(Touchscreen(this?)))),
             _ => None,
         }
     }
 
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
-            if let Some((parts, title)) = selector::find(&world, &method, &arguments)? {
-                return Ok(self.locate(parts, format!("page.{title}")));
+            if let Some(answer) = Frame::of(&self, None).try_call(&world, &method, &arguments).await? {
+                return Ok(answer);
             }
             let first = argument(&arguments, 0);
             let shown = first.to_text();
-            let given = options(arguments.get(if matches!(&*method, "reload" | "goBack" | "goForward") { 0 } else { 1 }));
+            let given = options(Some(&first));
             let limit = given.get("timeout").and_then(Value::as_number).or(self.navigation_timeout.get());
             let until = given.get("waitUntil").and_then(Value::to_json);
             Ok(match &*method {
-                "goto" => {
-                    let url = self.context.resolve(&shown);
-                    let asked = params([("url", url.into()), ("until", until.unwrap_or_default())]);
-                    self.step(&world, || format!("page.goto('{shown}')"), "goto", asked, limit).await?;
-                    Value::Null
-                }
                 "reload" => {
                     let asked = params([("until", until.unwrap_or_default())]);
                     plain(self.step(&world, || "page.reload()".into(), "reload", asked, limit).await?)
@@ -874,29 +950,6 @@ impl Host for Page {
                 "goForward" => plain(
                     self.step(&world, || "page.goForward()".into(), "traverse", params([("delta", 1.into())]), limit).await?,
                 ),
-                "waitForLoadState" => {
-                    let until = if first.is_nothing() { "load".into() } else { shown };
-                    let title = || format!("page.waitForLoadState('{until}')");
-                    plain(self.step(&world, title, "wait_for_load", params([("until", until.as_str().into())]), limit).await?)
-                }
-                "waitForURL" => {
-                    if first.is_function() {
-                        return Err(Stop::gap("page.waitForURL() with a function"));
-                    }
-                    let expected = self.context.url_pattern(&first)?.to_json().unwrap_or_default();
-                    let title = || format!("page.waitForURL('{shown}')");
-                    let work = async {
-                        let asked = params([("matcher", "toHaveURL".into()), ("expected", expected), ("not", false.into())]);
-                        self.ask(&world, "expect", asked, limit).await?;
-                        let until = until.unwrap_or_else(|| "load".into());
-                        if until != "commit" {
-                            self.ask(&world, "wait_for_load", params([("until", until)]), limit).await?;
-                        }
-                        Ok(())
-                    };
-                    record(&world, title, "call", async { work.await.map_err(|error| failed(&title(), &error)) }).await?;
-                    Value::Undefined
-                }
                 "waitForTimeout" => {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
@@ -911,31 +964,20 @@ impl Host for Page {
                     .await?;
                     Value::Undefined
                 }
-                "waitForSelector" => {
-                    let locator = Rc::new(Locator::first_of(&self, &shown)?);
-                    return locator.call(world, "waitFor".into(), arguments.into_iter().skip(1).collect()).await;
-                }
-                "url" => self.url().into(),
-                "title" => plain(self.step(&world, || "page.title()".into(), "title", Params::new(), None).await?),
-                "content" => plain(self.step(&world, || "page.content()".into(), "content", Params::new(), None).await?),
-                "evaluate" => {
-                    let asked =
-                        params([("function", in_page(&first, "argument")?.into()), ("argument", pack(&argument(&arguments, 1)))]);
-                    unpack(self.step(&world, || "page.evaluate()".into(), "evaluate", asked, None).await?.as_ref())
-                }
-                "$eval" | "$$eval" => {
-                    let mut locator = Locator::first_of(&self, &shown)?;
-                    if &*method == "$$eval" {
-                        locator = Locator { parts: selector::parse(&shown)?, ..locator };
-                    }
-                    let name = if &*method == "$$eval" { "evaluateAll" } else { "evaluate" };
-                    return Rc::new(locator).call(world, name.into(), arguments.into_iter().skip(1).collect()).await;
-                }
                 "viewportSize" => self.viewport.borrow().clone(),
                 "setViewportSize" => {
                     *self.viewport.borrow_mut() = Value::object(options(Some(&first)));
                     let asked = sent(&options(Some(&first)));
                     plain(self.step(&world, || "page.setViewportSize()".into(), "set_viewport", asked, None).await?)
+                }
+                "emulateMedia" => {
+                    // Only what is mentioned changes.
+                    self.media.borrow_mut().extend(options(Some(&first)));
+                    let mut all = self.context.options.clone();
+                    all.extend(self.media.borrow().clone());
+                    let asked = params([("settings", json!({ "media": settings::media(&all) }))]);
+                    self.step(&world, || "page.emulateMedia()".into(), "emulate", asked, None).await?;
+                    Value::Undefined
                 }
                 "setDefaultTimeout" => {
                     self.action_timeout.set(first.as_number());
@@ -947,6 +989,9 @@ impl Host for Page {
                     Value::Undefined
                 }
                 "context" => Value::Host(Rc::clone(&self.context) as _),
+                "mainFrame" => Value::Host(Frame::of(&self, None)),
+                "frames" => Value::list(frames::all(&self).into_iter().map(|frame| Value::Host(frame as _))),
+                "frame" => frames::named(&self, &world, &first).await?,
                 "isClosed" => self.is_closed.get().into(),
                 "close" => {
                     if !self.is_closed.replace(true) {
@@ -958,27 +1003,10 @@ impl Host for Page {
                     }
                     Value::Undefined
                 }
-                // The older style, where the page takes the selector itself.
-                name if DELEGATED.contains(&name) => {
-                    let mut locator = Locator::first_of(&self, &shown)?;
-                    if arguments.last().is_some_and(|last| last.field("strict").is_true()) {
-                        locator = Locator { parts: selector::parse(&shown)?, ..locator };
-                    }
-                    return Rc::new(locator).call(world, method, arguments.into_iter().skip(1).collect()).await;
-                }
                 "setExtraHTTPHeaders" => {
                     *self.headers.borrow_mut() = options(Some(&first));
                     record(&world, || "page.setExtraHTTPHeaders()".into(), "call", self.send_headers(&world)).await?;
                     Value::Undefined
-                }
-                "setInputFiles" => {
-                    let locator = Rc::new(Locator::first_of(&self, &shown)?);
-                    return locator.call(world, method, arguments.into_iter().skip(1).collect()).await;
-                }
-                "dragAndDrop" => {
-                    let target = Value::Host(Rc::new(Locator::first_of(&self, &argument(&arguments, 1).to_text())?));
-                    let source = Rc::new(Locator::first_of(&self, &shown)?);
-                    return source.call(world, "dragTo".into(), vec![target, argument(&arguments, 2)]).await;
                 }
                 "route" | "unroute" | "unrouteAll" => {
                     change_routes(&self, &self.routes, &world, &method, &arguments, &self.context).await?;
@@ -1019,7 +1047,7 @@ impl Host for Page {
     }
 }
 
-const DELEGATED: &[&str] = &[
+pub const DELEGATED: &[&str] = &[
     "blur",
     "check",
     "click",
@@ -1041,6 +1069,8 @@ const DELEGATED: &[&str] = &[
     "press",
     "selectOption",
     "setChecked",
+    "setInputFiles",
+    "tap",
     "textContent",
     "type",
     "uncheck",
@@ -1179,6 +1209,22 @@ pub const METHODS: &[&str] = &[
     "waitForEvent",
     "waitForFunction",
     "waitForRequest",
+    "contentFrame",
+    "emulateMedia",
+    "frame",
+    "frameLocator",
+    "frames",
+    "grantPermissions",
+    "mainFrame",
+    "setGeolocation",
+    "setOffline",
+    "tap",
+    "childFrames",
+    "clearPermissions",
+    "isDetached",
+    "name",
+    "owner",
+    "parentFrame",
     "waitForResponse",
 ];
 
@@ -1189,30 +1235,20 @@ pub const MISSING_METHODS: &[&str] = &[
     "addLocatorHandler",
     "ariaSnapshot",
     "bringToFront",
-    "contentFrame",
     "elementHandle",
     "elementHandles",
-    "emulateMedia",
     "evaluateHandle",
     "exposeBinding",
     "exposeFunction",
-    "frame",
-    "frameLocator",
-    "frames",
-    "grantPermissions",
     "highlight",
     "launch",
     "launchPersistentContext",
-    "mainFrame",
     "newCDPSession",
     "opener",
     "pause",
     "pdf",
     "routeFromHAR",
     "routeWebSocket",
-    "setGeolocation",
-    "setOffline",
-    "tap",
     "toHaveScreenshot",
     "toMatchSnapshot",
     "video",
@@ -1248,15 +1284,13 @@ const PROPERTIES: &[(&str, &str)] = &[
 ];
 
 impl Locator {
-    fn first_of(page: &Rc<Page>, selector: &str) -> Flow<Self> {
-        let mut parts = selector::parse(selector)?;
-        parts.push(json!({ "kind": "nth", "index": 0 }));
-        Ok(Self { page: Rc::clone(page), parts, title: format!("page.locator('{selector}')") })
+    fn narrowed(&self, part: serde_json::Value, title: &str) -> Flow<Value> {
+        self.then(vec![part], title)
     }
 
-    fn narrowed(&self, part: serde_json::Value, title: &str) -> Value {
-        let parts = self.parts.iter().cloned().chain([part]).collect();
-        self.page.locate(parts, format!("{}.{title}", self.title))
+    fn then(&self, parts: Vec<serde_json::Value>, title: &str) -> Flow<Value> {
+        let (page, title) = (Rc::clone(&self.page), format!("{}.{title}", self.title));
+        Ok(Value::Host(Rc::new(Self { page, parts: selector::join(&self.parts, parts)?, title })))
     }
 
     /// Does something with the element as one step of the test.
@@ -1311,8 +1345,7 @@ impl Host for Locator {
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
             if let Some((parts, title)) = selector::find(&world, &method, &arguments)? {
-                let parts = self.parts.iter().cloned().chain(parts).collect();
-                return Ok(self.page.locate(parts, format!("{}.{title}", self.title)));
+                return self.then(parts, &title);
             }
             let first = argument(&arguments, 0);
             let shown = first.show();
@@ -1320,22 +1353,30 @@ impl Host for Locator {
             let none = Params::new;
             let done = |_: Option<Json>| Value::Undefined;
             Ok(match &*method {
-                "filter" => self.narrowed(selector::filter(&own), &format!("filter({})", selector::show_options(&own))),
-                "nth" => self.narrowed(json!({ "kind": "nth", "index": first.to_json() }), &format!("nth({shown})")),
-                "first" => self.narrowed(json!({ "kind": "nth", "index": 0 }), "first()"),
-                "last" => self.narrowed(json!({ "kind": "nth", "index": -1 }), "last()"),
+                "filter" => self.narrowed(selector::filter(&own), &format!("filter({})", selector::show_options(&own)))?,
+                "nth" => self.narrowed(json!({ "kind": "nth", "index": first.to_json() }), &format!("nth({shown})"))?,
+                "first" => self.narrowed(json!({ "kind": "nth", "index": 0 }), "first()")?,
+                "last" => self.narrowed(json!({ "kind": "nth", "index": -1 }), "last()")?,
                 "and" | "or" => {
                     let Some(other) = first.as_host::<Self>() else { return Err(Stop::type_error("expected a locator")) };
-                    self.narrowed(json!({ "kind": &*method, "other": other.parts }), &format!("{method}({})", other.title))
+                    self.narrowed(json!({ "kind": &*method, "other": other.parts }), &format!("{method}({})", other.title))?
                 }
                 "page" => Value::Host(Rc::clone(&self.page) as _),
                 "all" => {
                     let count = self.read(&world, "count", &Fields::new(), none()).await?;
                     let count = super::builtins::index(&count).unwrap_or(0);
-                    Value::list(
-                        (0..count).map(|index| self.narrowed(json!({ "kind": "nth", "index": index }), &format!("nth({index})"))),
-                    )
+                    let each = |index| self.narrowed(json!({ "kind": "nth", "index": index }), &format!("nth({index})"));
+                    Value::list((0..count).map(each).collect::<Flow<Vec<_>>>()?)
                 }
+                "contentFrame" => Value::Host(Rc::new(FrameLocator::of(&self))),
+                "frameLocator" => {
+                    let Value::Host(owner) = self.then(selector::parse(&first.to_text())?, &format!("frameLocator({shown})"))?
+                    else {
+                        return Ok(Value::Undefined);
+                    };
+                    return owner.call(world, "contentFrame".into(), Vec::new()).await;
+                }
+                "tap" => done(self.act(&world, "tap", "tap", none(), &own, "").await?),
                 "click" => done(self.act(&world, "click", "click", none(), &own, "").await?),
                 "dblclick" => done(self.act(&world, "dblclick", "click", params([("clickCount", 2.into())]), &own, "").await?),
                 "hover" => done(self.act(&world, "hover", "hover", none(), &own, "").await?),
@@ -1532,6 +1573,26 @@ impl Host for Mouse {
                 Ok(Value::Undefined)
             };
             record(&world, || title.clone(), "call", work).await
+        })
+    }
+}
+
+struct Touchscreen(Rc<Page>);
+
+impl Host for Touchscreen {
+    fn kind(&self) -> &'static str {
+        "touchscreen"
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            if &*method != "tap" {
+                return Err(Stop::gap(format_args!("touchscreen.{method}()")));
+            }
+            let [x, y] = [0, 1].map(|at| argument(&arguments, at).to_json().unwrap_or_default());
+            let title = || format!("touchscreen.tap({x}, {y})");
+            self.0.step(&world, title, "tap_at", params([("x", x.clone()), ("y", y.clone())]), None).await?;
+            Ok(Value::Undefined)
         })
     }
 }

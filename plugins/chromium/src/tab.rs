@@ -152,6 +152,8 @@ struct Shared {
 pub struct Tab {
     pub cdp: Arc<Cdp>,
     pub session: String,
+    /// The id of the main frame, which stays the same.
+    pub root: String,
     pub state: watch::Sender<State>,
     pub reporter: Mutex<Option<Reporter>>,
     /// What the test wants to hear about.
@@ -170,6 +172,7 @@ impl Tab {
             // The main frame of a page target shares the target's id.
             state: watch::Sender::new(State::new(target, &session)),
             session,
+            root: target.to_owned(),
             reporter: Mutex::default(),
             topics: Mutex::default(),
             gate: Mutex::default(),
@@ -283,6 +286,9 @@ impl Tab {
         if let Some((name, mut data)) = told
             && let Some(reporter) = &*reporter
         {
+            if data["frame"] == self.root {
+                data["frame"] = Value::Null;
+            }
             if event.session != self.session {
                 self.remember(event, name, &mut data);
             }
@@ -414,7 +420,8 @@ impl Tab {
             if id == state.root {
                 ("url", json!({ "url": frame.url }))
             } else {
-                ("frame", json!({ "frame": id, "parent": frame.parent, "name": frame.name, "url": frame.url }))
+                let parent = frame.parent.as_ref().filter(|parent| **parent != state.root);
+                ("frame", json!({ "frame": id, "parent": parent, "name": frame.name, "url": frame.url }))
             }
         };
         match event.method.as_str() {
@@ -469,7 +476,7 @@ impl Tab {
             "Target.detachedFromTarget" => {
                 let Left { session_id } = event.parse().ok()?;
                 self.shared.lock().unwrap().others.remove(&session_id);
-                self.cdp.unsubscribe(&session_id);
+                self.cdp.leave(&session_id);
                 let (id, frame) = state.frames.iter_mut().find(|(_, frame)| frame.session == session_id)?;
                 (frame.injected, frame.main) = (None, None);
                 // It may be on its way back to its parent's process. That is known once the parent has answered.

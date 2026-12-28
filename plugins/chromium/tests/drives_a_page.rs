@@ -349,9 +349,10 @@ fn serve_pages(pages: &'static [(&str, &str)]) -> u16 {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
-            let body = pages.iter().find(|(known, _)| *known == path).map_or(String::new(), |(_, body)| {
-                body.replace("OTHER", &format!("http://other.localhost:{port}"))
-            });
+            let body = pages
+                .iter()
+                .find(|(known, _)| *known == path)
+                .map_or(String::new(), |(_, body)| body.replace("OTHER", &format!("http://other.localhost:{port}")));
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -410,7 +411,8 @@ fn works_inside_frames_with(flags: &str) {
 fn waits_for_frames_and_says_when_there_is_none() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
-    let script = "setTimeout(() => { const f = document.createElement('iframe'); f.srcdoc = '<b>late</b>'; document.body.append(f) }, 80)";
+    let script =
+        "setTimeout(() => { const f = document.createElement('iframe'); f.srcdoc = '<b>late</b>'; document.body.append(f) }, 80)";
     plugin.call(session, "goto", page(&format!("<body><script>{script}</script>"))).unwrap();
     let inside = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": "b" }]);
     let check = |matcher: &str, not: bool| json!({ "target": inside, "matcher": matcher, "not": not, "timeout": 900 });

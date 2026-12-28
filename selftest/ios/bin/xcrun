@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// `xcrun` with a `devicectl` that takes a simulator for a real iPhone. Everything else is Apple's.
+const { execFileSync, spawnSync } = require('node:child_process');
+const { appendFileSync, writeFileSync } = require('node:fs');
+
+const [tool, ...given] = process.argv.slice(2);
+if (tool !== 'devicectl') {
+  const { status, signal } = spawnSync('/usr/bin/xcrun', [tool, ...given], { stdio: 'inherit' });
+  process.exit(signal ? 1 : status);
+}
+const { PHONE_UDID: udid, PHONE_IS: is = '{}', PHONE_ASKED: asked } = process.env;
+appendFileSync(asked, `${given.join(' ')}\n`);
+const simctl = (...command) => execFileSync('/usr/bin/xcrun', ['simctl', ...command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const after = (flag) => given[given.indexOf(flag) + 1];
+const what = given.slice(0, given.findIndex((part) => part.startsWith('--'))).join(' ');
+const last = given.at(given.indexOf('--json-output') - 1);
+const installed = (bundle) => simctl('listapps', udid).includes(`"${bundle}" =`);
+
+const phone = {
+  identifier: 'CORE-DEVICE-ID',
+  connectionProperties: { pairingState: 'paired', tunnelState: 'connected', tunnelIPAddress: '127.0.0.1', ...JSON.parse(is).connection },
+  deviceProperties: { name: 'Stand-in', osVersionNumber: '18.5', developerModeStatus: 'enabled', ...JSON.parse(is).device },
+  hardwareProperties: { udid, platform: 'iOS Simulator' },
+};
+const answers = {
+  'list devices': () => ({ devices: [phone] }),
+  'device info details': () => phone,
+  'device info lockState': () => ({ passcodeRequired: JSON.parse(is).locked ?? false }),
+  'device info apps': () => ({ apps: installed(after('--bundle-id')) ? [{ bundleIdentifier: after('--bundle-id') }] : [] }),
+  'device info processes': () => ({ runningProcesses: execFileSync('/bin/ps', ['-axo', 'pid='], { encoding: 'utf8' }).trim().split('\n').map((pid) => ({ processIdentifier: Number(pid) })) }),
+  'device install app': () => simctl('install', udid, last) && {},
+  'device uninstall app': () => simctl('uninstall', udid, given.includes('--json-output') ? last : given.at(-1)) && {},
+  'device process terminate': () => execFileSync('/bin/kill', ['-9', after('--pid')]) && {},
+  'device process launch': () => {
+    const own = given.slice(given.indexOf('--') + 1, given.indexOf('--json-output'));
+    const anew = given.includes('--terminate-existing') ? ['--terminate-running-process'] : [];
+    return { process: { processIdentifier: Number(simctl('launch', ...anew, udid, ...own).split(':').pop()) } };
+  },
+};
+try {
+  if (!answers[what]) throw new Error(`the stand-in does not know \`${what}\``);
+  const result = answers[what]();
+  if (given.includes('--json-output')) writeFileSync(after('--json-output'), JSON.stringify({ result }));
+} catch (error) {
+  console.error(`ERROR: ${error.stderr || error.message}`);
+  process.exit(1);
+}

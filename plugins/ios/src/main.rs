@@ -1,15 +1,16 @@
-//! Apps on iPhones and iPads, in simulators.
+//! Apps on iPhones and iPads, simulated and real.
 
 mod device;
 mod keys;
+mod phone;
 mod pool;
 mod screen;
 mod simctl;
 
 use std::{
     env, fs,
-    path::PathBuf,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::Ordering},
     time::{Duration, SystemTime},
 };
 
@@ -62,7 +63,7 @@ const ASKS_WITHIN: Duration = Duration::from_secs(2);
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
-    /// A simulator of the user. Without it, tests have simulators of their own.
+    /// A simulator or a real device of the user. Without it, tests have simulators of their own.
     udid: Option<String>,
     /// Like `iPhone 18 Pro`.
     device: Option<String>,
@@ -120,7 +121,7 @@ impl Plugin for Ios {
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Phone> {
         if !cfg!(target_os = "macos") {
-            return Err(PluginError::invalid("iOS simulators only run on a Mac"));
+            return Err(PluginError::invalid("iPhones and their simulators need a Mac"));
         }
         let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
         let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
@@ -165,6 +166,26 @@ impl Plugin for Ios {
     }
 }
 
+fn only_simulated(what: &str, instead: &str) -> PluginError {
+    PluginError::invalid(format!("{what} only works in a simulator; {instead}"))
+}
+
+/// Fails for an app that was built for the other kind of device.
+async fn fits(app: &Path, device: &Device) -> Result<()> {
+    let is_for = device::platform_of(app).await;
+    match (&device.phone, is_for.as_deref()) {
+        (Some(phone), Some("iPhoneSimulator")) if phone.platform == "iOS" => Err(PluginError::invalid(format!(
+            "{} is built for the simulator. Build it for the phone: xcodebuild -destination 'generic/platform=iOS'",
+            app.display()
+        ))),
+        (None, Some("iPhoneOS")) => {
+            let how = phone::how_to_name().await.unwrap_or("No real iPhone is connected".into());
+            Err(PluginError::invalid(format!("{} is built for a real device, and this is a simulator. {how}", app.display())))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Phone {
     async fn begin(device: &Arc<Device>, pool: &Arc<Pool>, directory: PathBuf, options: Options) -> Result<Self> {
         let mut phone = Self {
@@ -178,6 +199,11 @@ impl Phone {
             running: Mutex::default(),
             is_closed: Mutex::default(),
         };
+        if let Some(app) = &phone.app {
+            fits(app, device).await?;
+            device.signed_like(app).await;
+        }
+        device.agrees.store(device.phone.is_some() && phone.grants, Ordering::Relaxed);
         // What the test before left unanswered would be in the way of this one.
         device.answer_prompt(Answer::No, Duration::ZERO).await?;
         if let Some(app) = &phone.app {
@@ -194,7 +220,13 @@ impl Phone {
     }
 
     async fn stop(&self) {
-        *self.running.lock().await = None;
+        let running = self.running.lock().await.take();
+        if let Some(phone) = &self.device.phone {
+            if let Some(pid) = running {
+                let _ = phone.terminate(pid).await;
+            }
+            return;
+        }
         if let Some(bundle) = &self.bundle {
             // Which fails if it does not run.
             let _ = simctl::run(&["terminate", &self.device.udid, bundle]).await;
@@ -213,7 +245,7 @@ impl Phone {
         if wanted["clear"] == true {
             self.device.clear(bundle).await?;
         }
-        self.allow(bundle, &wanted["permissions"]).await;
+        self.allow(bundle, &wanted["permissions"]).await?;
         let arguments = wanted["arguments"].as_object().into_iter().flatten().flat_map(|(name, value)| {
             let value = value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned);
             [format!("-{name}"), value]
@@ -225,7 +257,10 @@ impl Phone {
     }
 
     /// Gives an app permissions, or takes them away: `{ all: 'allow', camera: 'deny' }`.
-    async fn allow(&self, bundle: &str, wanted: &Value) {
+    async fn allow(&self, bundle: &str, wanted: &Value) -> Result<()> {
+        if self.device.phone.is_some() && wanted.as_object().is_some_and(|wanted| !wanted.is_empty()) {
+            return Err(only_simulated("Set a permission", "use `askPermissions` and tap the answer in the test"));
+        }
         for (permission, state) in wanted.as_object().into_iter().flatten() {
             let service = match permission.as_str() {
                 "medialibrary" => "media-library",
@@ -242,11 +277,16 @@ impl Phone {
             // There are some that the simulator has no switch for.
             let _ = simctl::run(&["privacy", &self.device.udid, action, service, bundle]).await;
         }
+        Ok(())
     }
 
     /// Why the app is gone, if it crashed.
     async fn crash(&self) -> Vec<String> {
         let Some(pid) = *self.running.lock().await else { return Vec::new() };
+        if let Some(phone) = &self.device.phone {
+            let is_running = phone.is_running(pid).await.unwrap_or(true);
+            return if is_running { Vec::new() } else { vec!["The app ended by itself.".into()] };
+        }
         // What runs in a simulator is a process of this computer.
         let is_running = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await.map(|said| said.status.success());
         if is_running.unwrap_or(true) {
@@ -289,7 +329,24 @@ impl Phone {
             other => Err(PluginError::invalid(format!("expected {yes} or {no}, not {other}"))),
         };
         let udid = &*self.device.udid;
+        let is_real = self.device.phone.is_some();
         match action {
+            "stop" if is_real && first.is_string() && first.as_str() != self.bundle.as_deref() => {
+                return Err(only_simulated("Stopping another app", "stop() ends the app of the test"));
+            }
+            "clearKeychain" => {
+                if is_real {
+                    return Err(only_simulated("Emptying the keychain", "it is that of the owner"));
+                }
+                simctl::run(&["keychain", udid, "reset"]).await?;
+            }
+            "setColorScheme" if is_real => {
+                let scheme = if either("dark", "light")? { "dark" } else { "light" };
+                self.device.ask(json!({ "do": "appear", "as": scheme })).await?;
+            }
+            "colorScheme" if is_real => return self.device.ask(json!({ "do": "appearance" })).await,
+            "notify" if is_real => return Err(only_simulated("Pushing a notification", "send it through Apple's servers")),
+            "logs" if is_real => return Err(only_simulated("Reading the log", "the Console app of the Mac shows it")),
             "launch" if first["package"].is_string() => self.launch_other(first).await?,
             "launch" => {
                 if first["clear"] == true {
@@ -302,11 +359,10 @@ impl Phone {
                 }
             }
             // Which fails if it does not run.
-            "stop" if first.is_string() => drop(simctl::run(&["terminate", udid, text()?]).await),
+            "stop" if !is_real && first.is_string() => drop(simctl::run(&["terminate", udid, text()?]).await),
             "stop" => self.stop().await,
             "clearData" => self.device.clear(text()?).await?,
-            "clearKeychain" => drop(simctl::run(&["keychain", udid, "reset"]).await?),
-            "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await,
+            "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await?,
             "openUrl" => self.open(text()?).await?,
             "setOrientation" => {
                 // As `UIDeviceOrientation` counts them.
@@ -327,7 +383,11 @@ impl Phone {
                 let (Some(latitude), Some(longitude)) = (first["latitude"].as_f64(), first["longitude"].as_f64()) else {
                     return Err(PluginError::invalid("expected { latitude, longitude }"));
                 };
-                simctl::run(&["location", udid, "set", &format!("{latitude},{longitude}")]).await?;
+                if is_real {
+                    self.device.ask(json!({ "do": "move", "latitude": latitude, "longitude": longitude })).await?;
+                } else {
+                    simctl::run(&["location", udid, "set", &format!("{latitude},{longitude}")]).await?;
+                }
             }
             "notify" => {
                 let payload = if first.is_string() { json!({ "aps": { "alert": first } }) } else { first.clone() };
@@ -344,7 +404,11 @@ impl Phone {
     }
 
     async fn open(&self, url: &str) -> Result<()> {
-        simctl::run(&["openurl", &self.device.udid, url]).await?;
+        if self.device.phone.is_some() {
+            self.device.ask(json!({ "do": "open", "url": url })).await?;
+        } else {
+            simctl::run(&["openurl", &self.device.udid, url]).await?;
+        }
         // The system asks whether the app may open it, unless the browser does.
         if !url.starts_with("http") {
             self.device.answer_prompt(Answer::Yes, ASKS_WITHIN).await?;

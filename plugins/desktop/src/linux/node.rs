@@ -87,6 +87,7 @@ pub mod state {
     pub const CHECKED: u32 = 4;
     pub const EDITABLE: u32 = 7;
     pub const ENABLED: u32 = 8;
+    pub const FOCUSABLE: u32 = 11;
     pub const FOCUSED: u32 = 12;
     pub const MODAL: u32 = 16;
     pub const PRESSED: u32 = 20;
@@ -153,7 +154,13 @@ const NUMBER: [Value<'_>; 2] = [Value::Text(VALUE), Value::Text("CurrentValue")]
 const TOOLKIT: [Value<'_>; 2] = [Value::Text(APPLICATION), Value::Text("ToolkitName")];
 const IN_WINDOW: [Value<'_>; 1] = [Value::Count(1)];
 const ON_SCREEN: [Value<'_>; 1] = [Value::Count(0)];
-const WHOLE: [Value<'_>; 2] = [Value::Int(0), Value::Int(-1)];
+
+/// All of a text. GTK 4 takes the end literally, others only know -1.
+fn text_of(object: &Object, toolkit: Toolkit) -> Call<'_> {
+    const WHOLE: [Value<'_>; 2] = [Value::Int(0), Value::Int(-1)];
+    const UP_TO_ANYTHING: [Value<'_>; 2] = [Value::Int(0), Value::Int(i32::MAX)];
+    ask(object, TEXT, "GetText", if toolkit == Toolkit::Gtk4 { &UP_TO_ANYTHING } else { &WHOLE })
+}
 
 /// How many questions an element takes at first.
 const QUESTIONS: usize = 6;
@@ -171,7 +178,7 @@ enum More {
 impl More {
     fn about(node: &Node) -> impl Iterator<Item = Self> {
         let has_number = matches!(node.role, role::SLIDER | role::SPIN_BUTTON | role::PROGRESS_BAR);
-        let has_text = matches!(node.role, role::TEXT | role::ENTRY | role::TERMINAL | role::COMBO_BOX)
+        let has_text = matches!(node.role, role::TEXT | role::ENTRY | role::TERMINAL)
             || (node.name.is_empty()
                 && matches!(
                     node.role,
@@ -196,7 +203,7 @@ impl More {
             Self::Area if node.toolkit == Toolkit::Gtk4 => ask(&node.object, COMPONENT, "GetExtents", &IN_WINDOW),
             Self::Area => ask(&node.object, COMPONENT, "GetExtents", &ON_SCREEN),
             Self::Layer => ask(&node.object, COMPONENT, "GetLayer", &[]),
-            Self::Text => ask(&node.object, TEXT, "GetText", &WHOLE),
+            Self::Text => text_of(&node.object, node.toolkit),
             Self::Number => Call::property(&node.object, &NUMBER),
         }
     }
@@ -331,8 +338,10 @@ impl Apps {
                 Some((index, labels.into_iter().next()?))
             })
             .collect();
-        let calls: Vec<_> =
-            labels.iter().flat_map(|(_, label)| [Call::property(label, &NAME), ask(label, TEXT, "GetText", &WHOLE)]).collect();
+        let calls: Vec<_> = labels
+            .iter()
+            .flat_map(|(index, label)| [Call::property(label, &NAME), text_of(label, told.nodes[*index].toolkit)])
+            .collect();
         let mut answers = bus.ask_all(&calls).await?.into_iter();
         for (index, _) in &labels {
             let name = answers.next().flatten().and_then(|mut answer| answer.any_text());

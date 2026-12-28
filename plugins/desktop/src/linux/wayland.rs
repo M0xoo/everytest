@@ -11,7 +11,10 @@ use std::{
         unix::{fs::FileExt, net::UnixStream},
     },
     path::Path,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -112,6 +115,12 @@ const OTHERS: &[(u32, u32)] = &[
     (0xFF67, 127),
 ];
 
+/// What the shift, control, alt and super keys do, by the number of xkb.
+const EFFECTS: [(u32, u32); 4] = [(SHIFT, 1), (0xFFE3, 4), (0xFFE9, 8), (0xFFEB, 64)];
+
+/// In milliseconds. GTK 3 takes a click on an entry of a menu that opened half a second ago for the end of the one before.
+const LONGER_THAN_A_CLICK: u32 = 600;
+
 pub struct Wayland {
     connection: Connection,
     queue: QueueHandle<Heard>,
@@ -122,6 +131,8 @@ pub struct Wayland {
     /// Symbols that got a key of their own, in the order of those.
     given: Mutex<Vec<u32>>,
     since: Instant,
+    /// By how much apps are told later times than it is.
+    ahead: AtomicU32,
     sway: Mutex<UnixStream>,
     shared: Arc<Shared>,
 }
@@ -198,6 +209,7 @@ impl Wayland {
             globals,
             given: Mutex::default(),
             since: Instant::now(),
+            ahead: AtomicU32::new(0),
             sway: Mutex::new(UnixStream::connect(sway).map_err(failed)?),
             shared,
         };
@@ -220,7 +232,12 @@ impl Wayland {
     }
 
     fn time(&self) -> u32 {
-        u32::try_from(self.since.elapsed().as_millis()).unwrap_or_default()
+        u32::try_from(self.since.elapsed().as_millis()).unwrap_or_default() + self.ahead.load(Ordering::Relaxed)
+    }
+
+    /// Keeps what comes from counting as one with the click before it.
+    pub fn part_from_last_click(&self, _: Point) {
+        self.ahead.fetch_add(LONGER_THAN_A_CLICK, Ordering::Relaxed);
     }
 
     fn flush(&self) -> Result<()> {
@@ -319,12 +336,18 @@ impl Wayland {
     pub fn press(&self, symbol: u32, held: &[u32]) -> Result<()> {
         let (code, is_shifted) = self.key_of(symbol)?;
         let shift = Some(SHIFT).filter(|shift| is_shifted && !held.contains(shift));
-        let held: Vec<_> = held.iter().copied().chain(shift).filter_map(key_of).map(|(code, _)| code).collect();
+        let all = held.iter().copied().chain(shift);
+        // Nobody works out from the keys of such a keyboard what they do to others.
+        let effect =
+            all.clone().filter_map(|held| EFFECTS.iter().find(|(key, _)| *key == held)).fold(0, |all, (_, one)| all | one);
+        let held: Vec<_> = all.filter_map(key_of).map(|(code, _)| code).collect();
         let strike = |code, state: KeyState| self.keyboard.key(self.time(), code, state.into());
         held.iter().for_each(|held| strike(*held, KeyState::Pressed));
+        self.keyboard.modifiers(effect, 0, 0, 0);
         strike(code, KeyState::Pressed);
         strike(code, KeyState::Released);
         held.iter().rev().for_each(|held| strike(*held, KeyState::Released));
+        self.keyboard.modifiers(0, 0, 0, 0);
         self.flush()
     }
 

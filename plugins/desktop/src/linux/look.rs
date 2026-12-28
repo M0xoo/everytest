@@ -1,10 +1,11 @@
 //! What the elements that an app tells about look like to a test.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use everytest_app_sdk::{Area, Element, Point, Screen};
 
 use super::{
+    bus::Object,
     display::Window,
     node::{Node, Told, Toolkit, role, state},
 };
@@ -26,6 +27,8 @@ pub struct Look {
     pub screen: Screen,
     pub meant: Vec<Meant>,
     pub told: Arc<Told>,
+    /// The menus that GTK 3 opens for its combo boxes.
+    lists: HashSet<Object>,
 }
 
 /// Where the elements around one put it.
@@ -50,16 +53,17 @@ fn role_of(node: &Node, around: &str) -> &'static str {
         role::ALERT => "alert",
         role::BUTTON | role::BUTTON_MENU | role::TOGGLE_BUTTON => "button",
         role::CHECK_BOX => "checkbox",
-        role::CHECK_MENU_ITEM | role::MENU_ITEM | role::RADIO_MENU_ITEM if around == "combobox" => "option",
+        role::CHECK_MENU_ITEM | role::MENU_ITEM | role::RADIO_MENU_ITEM if around == "listbox" => "option",
         role::CHECK_MENU_ITEM | role::MENU_ITEM | role::RADIO_MENU_ITEM => "menuitem",
         // GTK 3 does not tell an entry that opens a menu from the menu.
         role::MENU if !node.name.is_empty() && matches!(around, "menubar" | "menu" | "menuitem") => "menuitem",
-        role::MENU | role::POPUP_MENU if around == "combobox" => "",
         role::MENU | role::POPUP_MENU => "menu",
         role::COLUMN_HEADER | role::TABLE_COLUMN_HEADER => "columnheader",
         role::ROW_HEADER | role::TABLE_ROW_HEADER => "rowheader",
         role::COMBO_BOX => "combobox",
         role::DOCUMENT_WEB => "document",
+        // What web views put in front of the entries of a list.
+        role::TEXT if node.is_web && !node.is(state::FOCUSABLE) => "text",
         role::ENTRY | role::PASSWORD | role::TERMINAL | role::TEXT => "textbox",
         role::FRAME | role::WINDOW => "window",
         role::HEADING => "heading",
@@ -94,6 +98,11 @@ impl Look {
     /// `windows` has the frontmost first. `is_local` says that no app knows where its windows are, as on Wayland.
     pub fn new(told: Told, windows: &[Window], is_local: bool) -> Self {
         let mut look = Self { told: Arc::new(told), ..Self::default() };
+        let is_list = |node: &&Node| matches!(node.role, role::MENU | role::POPUP_MENU);
+        let nodes = &look.told.nodes;
+        let combo_boxes = nodes.iter().filter(|node| node.role == role::COMBO_BOX);
+        let inside = combo_boxes.flat_map(|combo_box| &combo_box.children).map(|child| &nodes[*child]);
+        look.lists = inside.filter(is_list).map(|list| list.object.clone()).collect();
         let matched = look.match_windows(windows);
         let place = |window: Option<&Window>, node: &Node| {
             let is_shifted = is_local || node.toolkit == Toolkit::Gtk4;
@@ -146,7 +155,12 @@ impl Look {
         let node = &told.nodes[index];
         let around = place.parent.map(|parent| &*self.screen.elements[parent].role).unwrap_or_default();
         // GTK 4 builds its combo boxes from a button, which says the same.
-        if node.role == role::SCROLL_BAR || (node.role == role::TOGGLE_BUTTON && around == "combobox") {
+        // Open or not, GTK 3 has a list in the combo box; one that is open is in a window as well, and only there in sight.
+        let is_list = self.lists.contains(&node.object);
+        if (is_list && around == "combobox")
+            || node.role == role::SCROLL_BAR
+            || (node.role == role::TOGGLE_BUTTON && around == "combobox")
+        {
             return;
         }
         let is_popup = node.is_popup && node.toolkit == Toolkit::Gtk4;
@@ -165,13 +179,13 @@ impl Look {
             }
         }
         let is_said = place.parent.is_some_and(|parent| self.screen.elements[parent].label == node.name);
-        let role = role_of(node, around);
+        let role = if is_list { "listbox" } else { role_of(node, around) };
         // What is written on something is also what it is called, and would be found twice.
         if is_said && role == "text" && CALLED_BY_CONTENT.contains(&around) {
             return;
         }
         // A list that belongs to a combo box goes beyond the window, and so does a menu.
-        let is_apart = role == "menu" || (node.role == role::MENU || role == "listbox") && around == "combobox";
+        let is_apart = role == "menu" || (role == "listbox" && around == "combobox");
         let whole = Area {
             left: node.area.left + place.shift.x,
             top: node.area.top + place.shift.y,

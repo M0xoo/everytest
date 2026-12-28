@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use everytest_app_sdk::{Area, Point};
@@ -77,6 +77,7 @@ struct State {
     /// What came for whoever asked for the clipboard.
     answer: Option<Option<String>>,
     keyboard: Keyboard,
+    clicked: Option<(Instant, Point)>,
 }
 
 #[derive(Default)]
@@ -325,6 +326,19 @@ impl X11 {
     pub fn point_at(&self, point: Point) -> Result<()> {
         self.fake(MOTION_NOTIFY_EVENT, 0, point.x as i16, point.y as i16)?;
         self.connection.flush().map_err(failed)
+    }
+
+    /// Keeps what comes from counting as one with the click before it.
+    pub fn part_from_last_click(&self, point: Point) {
+        const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+        const NEAR: f64 = 8.0;
+        let is_near = |other: &Point| (point.x - other.x).abs() < NEAR && (point.y - other.y).abs() < NEAR;
+        let last = self.state.lock().unwrap().clicked.replace((Instant::now(), point));
+        if let Some((at, _)) = last.filter(|(_, last)| is_near(last)) {
+            let left = DOUBLE_CLICK.saturating_sub(at.elapsed());
+            thread::sleep(left);
+            self.state.lock().unwrap().clicked = Some((Instant::now(), point));
+        }
     }
 
     pub fn button(&self, button: Button, is_down: bool) -> Result<()> {

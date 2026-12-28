@@ -76,6 +76,7 @@ impl Display {
     }
 
     pub fn click(&self, point: Point, button: Button, times: usize) -> Result<()> {
+        on_either!(self, display => display.part_from_last_click(point));
         self.point_at(point)?;
         for _ in 0..times {
             self.button(button, true)?;

@@ -67,7 +67,9 @@ test('uses menus in menus, and a file dialog', async ({ desktop }, testInfo) => 
   writeFileSync(drawing, '<svg/>');
   await desktop.menu('Bench', 'Open file…');
   await expect(dialog).toBeVisible();
-  await desktop.type(drawing);
+  // The first key opens the field that takes the rest.
+  await desktop.type('/');
+  await dialog.getByRole('textbox').fill(drawing);
   await desktop.press('Enter');
   await expect(desktop.getByTestId('status')).toHaveText('Opened chair.svg');
 });

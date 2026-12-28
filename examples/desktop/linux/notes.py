@@ -20,6 +20,7 @@ class Notes(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Notes", default_width=420, default_height=560, show_menubar=True)
         self.count = 0
+        self.chosen = None
         self.title = named(Gtk.Entry(placeholder_text="Title"), "Title")
         self.pinned = Gtk.CheckButton(label="Pinned")
         self.color = named(Gtk.DropDown.new_from_strings(COLORS), "Color")
@@ -36,7 +37,7 @@ class Notes(Gtk.ApplicationWindow):
         self.color.connect("notify::selected", lambda *_: self.summarize())
         self.size.connect("value-changed", lambda _: self.summarize())
         self.add.connect("clicked", lambda _: self.add_note())
-        self.notes.connect("row-selected", lambda _, row: row and self.say(f"Chose {row.get_child().get_label()}"))
+        self.notes.connect("row-selected", lambda _, row: self.choose(row))
         self.notes.connect("row-activated", lambda _, row: self.say(f"Opened {row.get_child().get_label()}"))
         self.offer_menu()
 
@@ -81,6 +82,12 @@ class Notes(Gtk.ApplicationWindow):
 
     def say(self, text):
         self.status.set_label(text)
+
+    def choose(self, row):
+        # GTK tells of every click, also on what is chosen already.
+        if row and row != self.chosen:
+            self.say(f"Chose {row.get_child().get_label()}")
+        self.chosen = row
 
     def add_note(self):
         title = self.title.get_text()

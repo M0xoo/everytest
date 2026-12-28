@@ -290,3 +290,18 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - run: gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  # The site shows how to install, so it follows only now. GitHub starts no workflow for a release made with this token.
+  site:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main ||
+            { echo "::error::the release is out, but the site did not start; start it by hand: gh workflow run site.yml --repo $GITHUB_REPOSITORY --ref main"; exit 1; }

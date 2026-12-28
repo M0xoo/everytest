@@ -4,7 +4,7 @@
    `## [Unreleased]` in `CHANGELOG.md` to `## [0.1.0] - 2027-01-15`, with a new `## [Unreleased]` above it.
 2. Merge it, then push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
 
-[release.yml](../../.github/workflows/release.yml) does the rest. Started by hand on GitHub it is a rehearsal: it
+[release.yml](../../.github/workflows/release.yml) does the rest, and publishes the site at the end. Started by hand on GitHub it is a rehearsal: it
 builds, packs and tries everything but publishes nothing, on Linux and, unless you switch them off, on Macs.
 
 ### The first release

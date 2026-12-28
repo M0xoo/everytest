@@ -35,7 +35,7 @@ jobs:
         working-directory: selftest/remote
         env:
           EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
-      # the same suites here and over SSH, compared, and then what the way there costs
+      # what the way there costs, first as EveryTest is not there yet, and then the same suites here and over SSH, compared
       - if: ${{ !cancelled() }}
         run: |
           selftest/remote/machine.sh start "$RUNNER_TEMP/machine"
@@ -44,13 +44,13 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/ssh"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - if: ${{ !cancelled() }}
+        run: node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box
+      - if: ${{ !cancelled() }}
         run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
       - if: ${{ !cancelled() }}
         run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
         env:
           EVERYTEST_RUNTIME: native
-      - if: ${{ !cancelled() }}
-        run: node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box
       - run: selftest/remote/machine.sh stop "$RUNNER_TEMP/machine"
         if: always()
   # from x86 to a machine with another processor, which gets the programs built for it
@@ -74,11 +74,17 @@ jobs:
       - run: |
           find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-aarch64 {} +
           docker run -d --init --name far --platform linux/arm64 ubuntu:24.04 sleep infinity
-          docker exec far sh -c 'uname -m; apt-get update -q; apt-get install -qy git vim-tiny > /dev/null'
+          docker exec far sh -c 'uname -m; apt-get update -q; apt-get install -qy git sqlite3 vim-tiny > /dev/null'
           way='docker exec -i far sh -c'
           echo "far: { machines: { linux: far }, connection: { command: \"$way\" } }" > /tmp/machines.yml
           jq -n --arg way "$way" --arg sum "$(printf %s "$way" | sha256sum | cut -d' ' -f1)" '{ programs: { ($way): { sha256: $sum } } }' > /tmp/everytest.lock
       - run: node selftest/remote/compare.mjs "$PWD/target/x86_64-unknown-linux-gnu/release/everytest" far examples/terminal examples/database
+      # it has no browser, and says so
+      - run: |
+          cp -r examples/pages /tmp/pages
+          cd /tmp/pages && git init -q
+          "$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/release/everytest" check --on far 2>&1 | tee /tmp/said || true
+          grep 'no Chromium found' /tmp/said
   windows:
     runs-on: windows-2025
     timeout-minutes: 45

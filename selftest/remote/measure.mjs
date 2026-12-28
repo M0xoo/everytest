@@ -21,7 +21,7 @@ async function run(project, on) {
   });
   const code = await new Promise(done => child.on('close', done));
   if (code !== 0) throw new Error(`ended with ${code}\n${said}`);
-  return [first, performance.now() - began];
+  return [first, performance.now() - began, said];
 }
 
 async function project(name) {
@@ -42,6 +42,7 @@ const measure = async (name, folder, on) => (times[name] ??= []).push(await run(
 const load = [];
 // EveryTest itself gets there once, which no other run pays for.
 await measure('there, with EveryTest copied first', await project('warm'), AFAR);
+if (!Object.values(times)[0][0][2].includes('Setting up')) throw new Error(`${machine} has this EveryTest already, so what copying it costs cannot be measured`);
 for (let round = 1; round <= rounds; round++) {
   const [here, there] = [await project(`here-${round}`), await project(`there-${round}`)];
   await measure('here, first run', here, []);

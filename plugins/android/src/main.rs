@@ -4,6 +4,7 @@ mod adb;
 mod device;
 mod keys;
 mod pool;
+mod settings;
 
 use std::{
     path::{Path, PathBuf},
@@ -11,7 +12,7 @@ use std::{
 };
 
 use device::Device;
-use everytest_app_sdk::{actions, answer, view};
+use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
 };
@@ -105,7 +106,7 @@ impl Plugin for Android {
             description: (*about).into(),
             kind: *kind,
         };
-        actions().into_iter().chain(ACTIONS.iter().map(action)).collect()
+        actions().into_iter().chain(film_actions()).chain(ACTIONS.iter().map(action)).collect()
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Phone> {
@@ -137,6 +138,7 @@ impl Plugin for Android {
     async fn close(&self, phone: &Phone) -> Result<()> {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
+            let _ = phone.device.end_film(None).await;
             let stopped = phone.stop().await;
             phone.pool.give_back(&phone.device).await;
             stopped?;

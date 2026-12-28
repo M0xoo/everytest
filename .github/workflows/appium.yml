@@ -15,6 +15,15 @@ concurrency:
   cancel-in-progress: true
 jobs:
   android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: commands
+            tests: test_sessions.py test_effects.py test_android.py
+          - name: moving screens
+            tests: test_moving.py
+    name: Android, ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -49,16 +58,17 @@ jobs:
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done; am wait-for-broadcast-idle'
       - name: Compare
         run: >
-          "$RUNNER_TEMP/python/bin/python" compat/appium/compare.py --device emulator-5554 --rounds "$ROUNDS"
+          "$RUNNER_TEMP/python/bin/python" compat/appium/compare.py --device emulator-5554 --rounds "$ROUNDS" --tests $TESTS
           --everytest "$GITHUB_WORKSPACE/target/release/everytest"
           --appium "$RUNNER_TEMP/appium/node_modules/.bin/appium" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           ROUNDS: ${{ inputs.rounds || '1' }}
+          TESTS: ${{ matrix.tests }}
           APPIUM_HOME: ${{ runner.temp }}/appium
       # The helper is kept in the repository, and only built where there is an SDK.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && matrix.name == 'commands'
         with:
           name: device.dex
           path: plugins/android/device/device.dex

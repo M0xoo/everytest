@@ -18,5 +18,6 @@
             </intent-filter>
         </activity>
         <activity android:name=".Details" android:exported="true" />
+        <activity android:name=".Moving" android:exported="true" />
     </application>
 </manifest>

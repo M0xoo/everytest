@@ -1,6 +1,6 @@
 """Runs the same tests of Appium's client with Appium's server and with EveryTest, and compares what both say.
 
-    compare.py --device emulator-5554 --everytest PATH --appium PATH [--rounds 1]
+    compare.py --device emulator-5554 --everytest PATH --appium PATH [--rounds 1] [--tests test_moving.py]
 
 A test has to end the same way with both, and to hear the same answers. That does not show that anything happened, so every
 command that changes something is also proven by its effect, which is read from outside of both: it is the same each time, and
@@ -8,6 +8,7 @@ an EveryTest that says it did it and does nothing is caught. With several rounds
 """
 
 import argparse
+import fnmatch
 import http.client
 import http.server
 import json
@@ -27,8 +28,10 @@ PORTS = {"Appium": 4723, "EveryTest": 4733}
 
 SWALLOWING = 4743
 # These come first, as their sessions need the device for themselves.
-TESTS = ["test_sessions.py", "test_effects.py", "test_android.py"]
-PROVEN_BY_EFFECT = ("test_session[", "test_effect[")
+TESTS = ["test_sessions.py", "test_effects.py", "test_moving.py", "test_android.py"]
+WITHOUT_EFFECTS = "test_android.py"
+MOVING = "test_moving["
+PROVEN_BY_EFFECT = ("test_session[", "test_effect[", MOVING)
 # These are right when nothing happens, so a server that does nothing cannot be caught with them.
 LEAVES_ALONE = "[leaves alone: "
 READS = ("queryAppState", "isAppInstalled", "isKeyboardShown", "isLocked", "getCurrent", "pullFile")
@@ -145,12 +148,32 @@ def unproven(test, rounds, swallowed):
     return None
 
 
+def board(good):
+    """Which of the calls that real projects make are proven, by call, by use and by project. `used.json` has a number for each project."""
+    used = json.loads((HERE / "used.json").read_text())
+    fits = lambda name: [test for test in good if fnmatch.fnmatchcase(test, name.replace("[", "[[]"))]
+    for call in used:
+        call["good"] = bool(call["proof"]) and all(fits(name) and all(good[test] for test in fits(name)) for name in call["proof"])
+    android = [call for call in used if call.get("only") != "iOS"]
+    proven = [call for call in android if call["good"]]
+    uses = lambda calls: sum(sum(call["uses"]) for call in calls)
+    projects = range(len(used[0]["uses"]))
+    whole = [project for project in projects if all(call["good"] for call in android if call["uses"][project])]
+    print(f"\nOf the calls in the tests of {len(projects)} projects, proven on Android: {len(proven)} of {len(android)}")
+    print(f"By use: {uses(proven)} of {uses(android)}")
+    print(f"Projects of which every call is proven, apart from those that only iPhones have: {len(whole)} of {len(projects)}")
+    tell = lambda calls: ", ".join(f"{call['call']} ({sum(count > 0 for count in call['uses'])})" for call in calls)
+    print(f"Not proven, and in how many projects: {tell(call for call in android if not call['good'])}")
+    print(f"Only on iPhones, not looked at here: {tell(call for call in used if call not in android)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--device", required=True)
     parser.add_argument("--everytest", required=True)
     parser.add_argument("--appium", required=True)
     parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--tests", nargs="+", default=TESTS)
     options = parser.parse_args()
     names = list(PORTS)
     proxy = http.server.ThreadingHTTPServer(("127.0.0.1", SWALLOWING), Swallowing)
@@ -158,8 +181,8 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         orders = [names if index % 2 == 0 else names[::-1] for index in range(options.rounds)]
-        rounds = [{name: run(name, options, folder, TESTS) for name in order} for order in orders]
-        swallowed = run("EveryTest", options, folder, TESTS[:2], swallows=True)
+        rounds = [{name: run(name, options, folder, options.tests) for name in order} for order in orders]
+        swallowed = run("EveryTest", options, folder, [tests for tests in options.tests if tests != WITHOUT_EFFECTS], swallows=True)
     different = {}
     for tests in rounds:
         for test in sorted(set().union(*tests.values())):
@@ -186,10 +209,15 @@ def main():
             print(f"\n{title}:\n" + "\n".join(f"  {test}: {why}" for test, why in tests.items()))
     changing = [test for test in changing if test not in alone]
     good = lambda tests: len([test for test in tests if test not in different and test not in same_verdict])
-    print(f"\nCommands that change something, proven by effect: {good(changing)} of {len(changing)}")
-    print(f"Commands that change something, the same verdict only: {len([test for test in same_verdict if test not in alone])}")
+    moving = [test for test in changing if test.startswith(MOVING)]
+    changing = [test for test in changing if test not in moving]
+    print(f"\nTouches while something is still moving, the same effect: {good(moving)} of {len(moving)}")
+    print(f"Commands that change something, proven by effect: {good(changing)} of {len(changing)}")
+    print(f"Commands that change something, the same verdict only: {len([test for test in same_verdict if test in changing])}")
     print(f"Commands that have to leave the app alone, and do with both: {good(alone)} of {len(alone)}")
     print(f"Other tests, the same end and the same answers: {len([test for test in others if test not in different])} of {len(others)}")
+    if len(options.tests) > 1:
+        board({test: test not in different and test not in same_verdict for test in all})
     return 1 if different or same_verdict else 0
 
 

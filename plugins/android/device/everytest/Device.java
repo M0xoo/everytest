@@ -110,15 +110,13 @@ public final class Device {
     private Object answer(JSONObject asked) throws Exception {
         switch (asked.getString("do")) {
             case "look":
-                return look(asked.optBoolean("all"));
+                return look(asked);
             case "wait":
                 return await(asked.getLong("since"), asked.getLong("limit"));
-            case "idle":
-                return idle(asked.getLong("quiet"), asked.getLong("limit"));
             case "touch":
                 return touch(asked.getJSONArray("path"), asked.getLong("held"));
             case "pointers":
-                return pointers(asked.getJSONArray("events"));
+                return isMoved(asked.optJSONObject("on")) ? "moved" : pointers(asked.getJSONArray("events"));
             case "key":
                 return key(asked.getInt("code"), asked.optInt("meta"));
             case "type":
@@ -150,13 +148,17 @@ public final class Device {
         }
     }
 
-    /** Whether nothing has changed for `quiet`, once that is so or `limit` is over. */
-    private Object idle(long quiet, long limit) throws InterruptedException {
-        long end = SystemClock.uptimeMillis() + limit;
+    /**
+     * Whether nothing has changed for `quiet`, once that is so or `limit` is over. What was done `ago` counts as a change: a slow app
+     * says nothing for a while.
+     */
+    private boolean idle(long quiet, long limit, long ago) throws InterruptedException {
+        long begin = SystemClock.uptimeMillis();
+        long end = begin + limit;
         synchronized (changed) {
             while (true) {
                 long now = SystemClock.uptimeMillis();
-                long left = changedAt + quiet - now;
+                long left = Math.max(changedAt, begin - ago) + quiet - now;
                 if (left <= 0) return true;
                 if (now >= end) return false;
                 changed.wait(Math.min(left, end - now));
@@ -177,8 +179,11 @@ public final class Device {
 
     /** What was told last, by its key. */
     private final Map<String, AccessibilityNodeInfo> known = new HashMap<>();
+    private long lookedAt;
 
-    private JSONObject look(boolean all) throws Exception {
+    private JSONObject look(JSONObject asked) throws Exception {
+        boolean all = asked.optBoolean("all");
+        boolean isQuiet = asked.has("quiet") && idle(asked.getLong("quiet"), asked.getLong("limit"), asked.optLong("ago", Long.MAX_VALUE));
         long since = changes();
         tellsAll = all;
         known.clear();
@@ -203,6 +208,7 @@ public final class Device {
         }
         JSONObject told = new JSONObject().put("changes", since).put("windows", windows);
         if (all) {
+            told.put("quiet", isQuiet);
             Class<?> displays = Class.forName("android.hardware.display.DisplayManagerGlobal");
             Object manager = displays.getMethod("getInstance").invoke(null);
             Display display = (Display) displays.getMethod("getRealDisplay", int.class).invoke(manager, Display.DEFAULT_DISPLAY);
@@ -210,7 +216,21 @@ public final class Device {
             display.getRealSize(size);
             told.put("display", new JSONArray().put(size.x).put(size.y).put(display.getRotation()));
         }
+        lookedAt = SystemClock.uptimeMillis();
         return told;
+    }
+
+    /** Whether an element is not where it was when it was told. What moves is somewhere else after two frames. */
+    private boolean isMoved(JSONObject on) throws Exception {
+        if (on == null) return false;
+        long wait = lookedAt + 34 - SystemClock.uptimeMillis();
+        if (wait > 0) SystemClock.sleep(wait);
+        AccessibilityNodeInfo node = known.get(on.getString("key"));
+        if (node == null || !node.refresh()) return true;
+        Rect box = new Rect();
+        node.getBoundsInScreen(box);
+        JSONArray was = on.getJSONArray("box");
+        return !box.equals(new Rect(was.getInt(0), was.getInt(1), was.getInt(2), was.getInt(3)));
     }
 
     private JSONObject describe(AccessibilityNodeInfo node, int depth) throws Exception {

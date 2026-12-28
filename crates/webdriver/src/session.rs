@@ -1,7 +1,7 @@
 //! One session: the commands of WebDriver that every platform has.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -28,6 +28,8 @@ const LOOKS_EVERY: Duration = Duration::from_millis(250);
 /// What has not moved for this long can be hit.
 const STILL_FOR: Duration = Duration::from_millis(20);
 const REFUSED_FOR: Duration = Duration::from_secs(10);
+/// How often to aim at something that moves away: the last time, the finger comes down wherever it was.
+pub const LAST: [bool; 5] = [false, false, false, false, true];
 
 /// How an element was found.
 #[derive(Debug, Clone)]
@@ -44,15 +46,6 @@ struct Known {
     how: Option<How>,
 }
 
-/// What was last done to the app, and what was there before.
-enum Done {
-    /// It has been quiet since.
-    Nothing,
-    /// This stays on the same screen.
-    Typed,
-    Touched(HashSet<String>),
-}
-
 pub struct Session {
     pub plugin: Arc<Plugin>,
     pub phone: SessionId,
@@ -66,7 +59,8 @@ pub struct Session {
     pub activity: Option<String>,
     implicit: Duration,
     elements: HashMap<String, Known>,
-    done: Done,
+    /// When something was last done.
+    did: Option<Instant>,
 }
 
 pub fn text<'v>(value: &'v Value, name: &str) -> Result<&'v str> {
@@ -94,7 +88,7 @@ impl Session {
             activity: None,
             implicit: Duration::ZERO,
             elements: HashMap::new(),
-            done: Done::Nothing,
+            did: None,
         }
     }
 
@@ -118,39 +112,22 @@ impl Session {
         Ok(Seen::new(&self.ask(json!({ "do": "look", "all": true })).await?, &self.settings))
     }
 
-    /// Notes that something was just done which may change everything on the screen.
-    pub fn touched(&mut self, before: &Seen) {
-        self.done = Done::Touched(before.whole.nodes.iter().map(|node| node.key.clone()).collect());
+    /// Notes that something was just done. The app may need a moment before it shows the first sign of it.
+    pub fn did(&mut self) {
+        self.did = Some(Instant::now());
     }
 
-    /// Notes that everything on the screen came after what was done.
-    pub fn is_fresh(&mut self) {
-        self.done = Done::Touched(HashSet::new());
+    /// How long to wait for an app to be quiet, as a test sets it for Appium too.
+    fn patience(&self) -> u64 {
+        self.settings.get("waitForIdleTimeout").and_then(Value::as_u64).unwrap_or(10_000)
     }
 
-    /// The same, for what does not know what was there.
-    pub async fn is_about_to_touch(&mut self) -> Result<()> {
-        let seen = self.look().await?;
-        self.touched(&seen);
-        Ok(())
-    }
-
-    /// Waits for the app to be quiet, as long as Appium does at most.
-    pub async fn settle(&mut self) -> Result<()> {
-        let limit = self.settings.get("waitForIdleTimeout").and_then(Value::as_u64).unwrap_or(10_000);
-        if limit > 0 {
-            self.ask(json!({ "do": "idle", "quiet": QUIET_FOR, "limit": limit })).await?;
-        }
-        self.done = Done::Nothing;
-        Ok(())
-    }
-
-    /// What is there once the last touch has had its effect.
+    /// What is there once the app has been quiet. It is what Appium answers from: what comes a little later may put
+    /// something else first, move it, or replace the whole screen by one with the same elements.
     pub async fn settled(&mut self) -> Result<Seen> {
-        if !matches!(self.done, Done::Nothing) {
-            self.settle().await?;
-        }
-        self.look().await
+        let ago = self.did.map(|did| did.elapsed().as_millis() as u64);
+        let message = json!({ "do": "look", "all": true, "quiet": QUIET_FOR, "limit": self.patience(), "ago": ago });
+        Ok(Seen::new(&self.ask(message).await?, &self.settings))
     }
 
     fn remember(&mut self, node: &Node, how: Option<How>) -> Value {
@@ -177,35 +154,24 @@ impl Session {
             self.scroll_for(&how.value).await?;
         }
         let end = Instant::now() + self.implicit;
-        let mut is_quiet = false;
         loop {
-            let seen = if is_one { self.look().await? } else { self.settled().await? };
+            let seen = self.settled().await?;
             let (seen, around) = match parent {
-                Some(parent) => self.resolve(parent, seen).await.map(|(seen, node)| (seen, Some(node)))?,
+                Some(parent) => self.resolve(parent, seen).map(|(seen, node)| (seen, Some(node)))?,
                 None => (seen, None),
             };
             let found = seen.find(&how.using, &how.value, around, self)?;
-            let is_new = match (&self.done, found.first()) {
-                (Done::Touched(before), Some(first)) => !before.contains(&seen.whole.nodes[*first].key),
-                _ => true,
-            };
-            if !found.is_empty() && is_new {
+            if !found.is_empty() {
                 let nodes: Vec<_> = found.iter().map(|node| seen.whole.nodes[*node].clone()).collect();
                 if is_one {
                     return Ok(self.remember(&nodes[0], Some(how)));
                 }
                 return Ok(nodes.iter().map(|node| self.remember(node, None)).collect());
             }
-            let changes = seen.changes;
-            if !found.is_empty() {
-                self.settle().await?;
-                continue;
-            }
-            // It is only missing once nothing is on its way any more.
-            if is_quiet && Instant::now() >= end {
+            if Instant::now() >= end {
                 break;
             }
-            is_quiet = self.nothing_more(changes).await?;
+            self.ask(json!({ "do": "wait", "since": seen.changes, "limit": LOOKS_EVERY.as_millis() as u64 })).await?;
         }
         if !is_one {
             return Ok(json!([]));
@@ -219,28 +185,11 @@ impl Session {
         ))
     }
 
-    /// Waits for the next change, and answers true if there was none for as long as Appium waits for one.
-    async fn nothing_more(&mut self, changes: u64) -> Result<bool> {
-        let limit = self.settings.get("waitForIdleTimeout").and_then(Value::as_u64).unwrap_or(10_000);
-        let wait = LOOKS_EVERY.as_millis() as u64;
-        self.ask(json!({ "do": "wait", "since": changes, "limit": wait.min(limit.max(1)) })).await?;
-        let is_quiet = limit == 0 || self.ask(json!({ "do": "idle", "quiet": QUIET_FOR, "limit": 0 })).await? == true;
-        if is_quiet {
-            self.done = Done::Nothing;
-        }
-        Ok(is_quiet)
-    }
-
     /// Where an element is by now. One that is gone is looked for again the way it was found.
-    async fn resolve(&mut self, id: &str, mut seen: Seen) -> Result<(Seen, usize)> {
+    fn resolve(&mut self, id: &str, seen: Seen) -> Result<(Seen, usize)> {
         let known = self.elements.get(id).cloned();
         let known =
             known.ok_or_else(|| Failure::new(Kind::NoSuchElement, format!("there is no element `{id}` in this session")))?;
-        if let Some(node) = seen.whole.by_key(&known.key) {
-            return Ok((seen, node));
-        }
-        self.settle().await?;
-        seen = self.look().await?;
         if let Some(node) = seen.whole.by_key(&known.key) {
             return Ok((seen, node));
         }
@@ -261,29 +210,24 @@ impl Session {
         Ok((seen, node))
     }
 
-    /// An element as it is once the last touch has had its effect.
+    /// An element as it is once the app is quiet.
     pub async fn element(&mut self, id: &str) -> Result<(Seen, usize)> {
         let seen = self.settled().await?;
-        self.resolve(id, seen).await
+        self.resolve(id, seen)
     }
 
-    /// An element that something is done to. What the last touch leads to may be another screen with the same one, so an
-    /// element that was there before waits for that.
-    pub async fn current(&mut self, id: &str) -> Result<(Seen, usize)> {
-        let seen = self.look().await?;
-        let (seen, node) = self.resolve(id, seen).await?;
-        let was_there = matches!(&self.done, Done::Touched(before) if before.contains(&seen.whole.nodes[node].key));
-        if was_there { self.element(id).await } else { Ok((seen, node)) }
-    }
-
-    /// Where to put a finger on an element, once it is where it stays.
+    /// An element to put a finger on, once it is where it stays.
     pub async fn reach(&mut self, id: &str) -> Result<(Seen, usize)> {
-        let (mut seen, mut node) = self.current(id).await?;
+        let (mut seen, mut node) = self.element(id).await?;
+        // An app that is never quiet, or that nobody waits for, may be moving it.
         for _ in 0..50 {
+            if seen.is_quiet {
+                break;
+            }
             let before = seen.whole.nodes[node].area;
             sleep(STILL_FOR).await;
             seen = self.look().await?;
-            (seen, node) = self.resolve(id, seen).await?;
+            (seen, node) = self.resolve(id, seen)?;
             if seen.whole.nodes[node].area == before {
                 break;
             }
@@ -291,26 +235,38 @@ impl Session {
         Ok((seen, node))
     }
 
-    /// Plays a gesture as soon as the system lets it, which it may not do while an app starts.
-    pub async fn play(&mut self, gesture: &Gesture, before: &Seen) -> Result<()> {
+    /// Plays a gesture as soon as the system lets it, which it may not do while an app starts. Answers false, without having
+    /// touched anything, if the element it is meant for is not where it was any more.
+    pub async fn play(&mut self, gesture: &Gesture, on: Option<&Node>) -> Result<bool> {
         if gesture.is_empty() {
-            return Ok(());
+            return Ok(true);
+        }
+        let mut message = json!({ "do": "pointers", "events": gesture.told() });
+        if let Some(Node { key, area, .. }) = on {
+            message["on"] = json!({ "key": key, "box": [area.left, area.top, area.right, area.bottom] });
         }
         let end = Instant::now() + REFUSED_FOR;
-        while self.ask(json!({ "do": "pointers", "events": gesture.told() })).await? == false {
-            if Instant::now() >= end {
-                return Err(Failure::unknown("the system refuses the touch"));
+        loop {
+            match self.ask(message.clone()).await? {
+                Value::Bool(false) if Instant::now() >= end => return Err(Failure::unknown("the system refuses the touch")),
+                Value::Bool(false) => sleep(STILL_FOR).await,
+                Value::String(_) => return Ok(false),
+                _ => break,
             }
-            sleep(STILL_FOR).await;
         }
-        self.touched(before);
-        Ok(())
+        self.did();
+        Ok(true)
     }
 
-    pub async fn tap(&mut self, id: &str, times: u32, held: f64) -> Result<()> {
-        let (seen, node) = self.reach(id).await?;
-        let area = seen.visible(node);
-        self.play(&Gesture::tap(area.middle(), times, held), &seen).await
+    pub async fn tap(&mut self, id: &str) -> Result<()> {
+        for is_last in LAST {
+            let (seen, node) = self.reach(id).await?;
+            let at = seen.visible(node).middle();
+            if self.play(&Gesture::tap(at, 1, 0.0), (!is_last).then_some(&seen.whole.nodes[node])).await? {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Types with the keys, or puts a text that has none behind what is in the field.
@@ -326,37 +282,40 @@ impl Session {
             }
             for special in part[plain.len()..].chars() {
                 if let Some(code) = android::special(special)? {
-                    self.is_about_to_touch().await?;
                     self.ask(json!({ "do": "key", "code": code, "meta": 0 })).await?;
+                    self.did();
                 }
             }
         }
-        if matches!(self.done, Done::Nothing) {
-            self.done = Done::Typed;
-        }
+        self.did();
         Ok(())
     }
 
-    /// Notes that a text was put somewhere, which stays on the same screen.
-    pub fn wrote(&mut self) {
-        if matches!(self.done, Done::Nothing) {
-            self.done = Done::Typed;
-        }
-    }
-
     async fn actions(&mut self, body: &Value) -> Result<Value> {
-        let mut middles = HashMap::new();
-        for id in pointers::origins(&body["actions"]) {
-            let (seen, node) = self.reach(&id).await?;
-            middles.insert(id, seen.visible(node).middle());
+        let origins = pointers::origins(&body["actions"]);
+        let mut keys = String::new();
+        for is_last in LAST {
+            // A finger finds what is under it, so that has to be what the test expects.
+            self.settled().await?;
+            let mut middles = HashMap::new();
+            let mut on = None;
+            for id in &origins {
+                let (seen, node) = self.reach(id).await?;
+                middles.insert(id.clone(), seen.visible(node).middle());
+                on = Some(seen.whole.nodes[node].clone());
+            }
+            let gesture;
+            (gesture, keys) = pointers::read(&body["actions"], &middles)?;
+            if !gesture.is_empty() && !keys.is_empty() {
+                return Err(Failure::new(
+                    Kind::UnsupportedOperation,
+                    "keys and pointers in the same actions are not supported yet",
+                ));
+            }
+            if self.play(&gesture, on.as_ref().filter(|_| !is_last && origins.len() == 1)).await? {
+                break;
+            }
         }
-        let (gesture, keys) = pointers::read(&body["actions"], &middles)?;
-        if !gesture.is_empty() && !keys.is_empty() {
-            return Err(Failure::new(Kind::UnsupportedOperation, "keys and pointers in the same actions are not supported yet"));
-        }
-        // A finger finds what is under it, so that has to be what the test expects.
-        let seen = self.settled().await?;
-        self.play(&gesture, &seen).await?;
         if keys.contains(android::is_modifier) {
             return Err(Failure::new(
                 Kind::UnsupportedOperation,
@@ -395,7 +354,7 @@ impl Session {
                 let focused = focused.ok_or_else(|| Failure::new(Kind::NoSuchElement, "nothing has the focus"))?;
                 return Ok(self.remember(focused, None));
             }
-            ("POST", ["element", id, "click"]) => self.tap(id, 1, 0.0).await?,
+            ("POST", ["element", id, "click"]) => self.tap(id).await?,
             ("POST", ["element", id, "value"]) => self.write(id, &typed(body)?, false).await?,
             ("POST", ["appium", "element", id, "replace_value"]) => self.write(id, &typed(body)?, true).await?,
             ("POST", ["element", id, "clear"]) => self.write(id, "", true).await?,

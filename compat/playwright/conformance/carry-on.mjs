@@ -1,5 +1,5 @@
 // Fails a test, fixes it or its app, and checks what the next run does again and what it does not.
-// usage: node carry-on.mjs <everytest binary>
+// usage: node carry-on.mjs <everytest binary> [part of a title]   (EVERYTEST_RUNTIME=node has Node run the tests)
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';

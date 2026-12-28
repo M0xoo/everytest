@@ -1,0 +1,231 @@
+//! A worker that runs translated tests by itself, on a thread of its own.
+
+mod bridge;
+mod browser;
+mod builtins;
+mod config;
+mod declare;
+mod expect;
+mod fixtures;
+mod interpret;
+mod journal;
+mod line;
+mod modules;
+mod request;
+mod run;
+mod selector;
+mod steps;
+mod value;
+mod values;
+mod web;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+use everytest_language::Name;
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::LocalSet,
+};
+
+use crate::{
+    output::Console,
+    plugins::Plugins,
+    worker::{FromWorker, Inbox, Notice, Outbox, ToWorker, WorkerId},
+};
+use declare::{Suite, TestFunction};
+use fixtures::{Pool, Table, Tables};
+use journal::{Journal, Kind, draw};
+use line::Line;
+use modules::Modules;
+use steps::RunningTest;
+use value::{Fields, Place, Scope, Stop, Value};
+
+/// How deep the functions of a test can call each other depends on this.
+const STACK: usize = 64 * 1024 * 1024;
+
+/// What everything in a worker shares.
+struct World {
+    /// Where the project is.
+    directory: PathBuf,
+    bridge: bridge::Bridge,
+    clients: request::Clients,
+    console: Console,
+    line: Line,
+    modules: Modules,
+    globals: Rc<Scope>,
+    environment: Value,
+    test_function: Value,
+    depth: Cell<usize>,
+    random: Cell<u64>,
+    /// Where the test's code last called something.
+    calling: RefCell<Option<Place>>,
+    declaring: RefCell<Option<Rc<Suite>>>,
+    test: RefCell<Option<Rc<RunningTest>>>,
+    tables: RefCell<Tables>,
+    table: RefCell<Option<Table>>,
+    project: RefCell<Option<Rc<config::Project>>>,
+    /// What the running test did, if that is worth knowing.
+    journal: RefCell<Option<Rc<Journal>>>,
+}
+
+impl World {
+    fn new(directory: PathBuf, console: Console, line: Line) -> Rc<Self> {
+        let globals = Scope::of_file(PathBuf::new().into(), None);
+        for (name, value) in builtins::globals() {
+            globals.declare(&name.into(), value);
+        }
+        let environment = Value::object(Fields::new());
+        let process = [("env", environment.clone()), ("platform", platform().into())];
+        globals.declare(
+            &"process".into(),
+            Value::object(process.into_iter().map(|(name, value)| (Name::from(name), value)).collect()),
+        );
+        Rc::new(Self {
+            directory,
+            bridge: bridge::Bridge::default(),
+            clients: request::Clients::default(),
+            console,
+            line,
+            modules: Modules::default(),
+            globals,
+            environment,
+            test_function: TestFunction::value(Rc::new([])),
+            depth: Cell::default(),
+            random: Cell::new(RandomState::new().build_hasher().finish() | 1),
+            calling: RefCell::default(),
+            declaring: RefCell::default(),
+            test: RefCell::default(),
+            tables: RefCell::default(),
+            table: RefCell::default(),
+            project: RefCell::default(),
+            journal: RefCell::default(),
+        })
+    }
+
+    fn test(&self) -> Option<Rc<RunningTest>> {
+        self.test.borrow().clone()
+    }
+
+    /// An option of the running test.
+    fn option(&self, name: &str) -> Value {
+        self.table.borrow().as_ref().map(|table| Pool::option(table, name)).unwrap_or_default()
+    }
+
+    fn expect_timeout(&self) -> Option<f64> {
+        self.project.borrow().as_ref().map(|project| project.expect_timeout)
+    }
+
+    /// Milliseconds a call may take: its own limit, unless that is 0, but never past the end of the test.
+    fn time_left(&self, limit: Option<f64>) -> u64 {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let limit = limit.filter(|limit| *limit > 0.0).and_then(|limit| Duration::try_from_secs_f64(limit / 1000.0).ok());
+        let left = self.test().and_then(|test| test.left());
+        let time = limit.unwrap_or(DAY).min(left.unwrap_or(DAY));
+        u64::try_from(time.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+    }
+
+    /// Something went wrong where nothing waits for it, such as in a timer.
+    fn blame(&self, stop: Stop) {
+        if let Some(test) = self.test() {
+            test.give_up(stop);
+        }
+    }
+
+    /// At least 0 and below 1.
+    fn random(&self) -> f64 {
+        draw(Kind::Random, || self.next_random())
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "53 bits fit exactly")]
+    fn next_random(&self) -> f64 {
+        let mut state = self.random.get();
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        self.random.set(state);
+        (state >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+/// The system, by the name Node has for it.
+fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+/// Starts a worker. It ends after a [`ToWorker::Stop`], and says so in both ways.
+pub fn launch(
+    id: WorkerId,
+    directory: PathBuf,
+    plugins: Arc<Plugins>,
+    inbox: Inbox,
+    console: Console,
+) -> std::io::Result<(Outbox, oneshot::Receiver<()>)> {
+    let (finished, is_finished) = oneshot::channel();
+    let (outbox, mail) = mpsc::unbounded_channel();
+    let own = outbox.clone();
+    std::thread::Builder::new().name(format!("worker {id}")).stack_size(STACK).spawn(move || {
+        let done = inbox.clone();
+        let line = Line {
+            plugins: Arc::clone(&plugins),
+            worker: id,
+            outbox: own,
+            next: Cell::default(),
+            waiting: RefCell::default(),
+            contexts: RefCell::default(),
+        };
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let world = World::new(directory.clone(), console, line);
+            let local = LocalSet::new();
+            let work = work(world, directory, mail, move |message| drop(inbox.send((id, Notice::Message(message)))));
+            // Rust has told about the panic; the engine only has to know that this worker is gone.
+            let _ = catch_unwind(AssertUnwindSafe(|| local.block_on(&runtime, work)));
+        }
+        plugins.release(id);
+        let _ = done.send((id, Notice::Exited));
+        let _ = finished.send(());
+    })?;
+    Ok((outbox, is_finished))
+}
+
+/// Hands answers and events on while tests run, and everything else to the one who runs them.
+async fn work(
+    world: Rc<World>,
+    directory: PathBuf,
+    mut mail: mpsc::UnboundedReceiver<ToWorker>,
+    send: impl Fn(FromWorker) + 'static,
+) {
+    let (jobs, queue) = mpsc::unbounded_channel();
+    let mut running = tokio::task::spawn_local(run::work(Rc::clone(&world), directory, queue, send));
+    loop {
+        let message = tokio::select! {
+            _ = &mut running => return,
+            message = mail.recv() => message,
+        };
+        match message {
+            Some(ToWorker::Reply { id, result, error }) => world.line.answer(id, error.map_or(Ok(result), Err)),
+            Some(ToWorker::Event { session, event, data, .. }) => {
+                world.line.tell(session, &event, data.as_ref());
+                if event == "url"
+                    && let Some(journal) = &*world.journal.borrow()
+                {
+                    journal.loaded();
+                }
+            }
+            Some(message) => drop(jobs.send(message)),
+            None => return,
+        }
+    }
+}

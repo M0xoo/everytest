@@ -11,6 +11,7 @@ import { current, now, record, trimStack } from './current.mjs';
 import { FixturePool, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
+import { pack } from './values.mjs';
 
 enableCompileCache();
 
@@ -561,6 +562,7 @@ const HANDLERS = {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, use }) => ({ name, dependencies, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
+        settled: pack(config.source),
       },
     });
   },

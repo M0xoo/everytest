@@ -23,8 +23,16 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
-      # every test judged as Playwright judges it
+      # every test judged as Playwright judges it, whether Rust or Node runs it
       - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/conformance
+      - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/conformance
+        env:
+          EVERYTEST_RUNTIME: node
+      - run: node carry-on.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance
       - run: node carry-on.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance
+        env:
+          EVERYTEST_RUNTIME: node

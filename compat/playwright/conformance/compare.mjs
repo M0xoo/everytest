@@ -6,6 +6,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 const directory = import.meta.dirname;
 const run = (command, args) => {
   rmSync(`${directory}/.state`, { force: true });
+  rmSync(`${directory}/.everytest/last-run.json`, { force: true });
   const { stdout, stderr } = spawnSync(command, args, { cwd: directory, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (!existsSync(`${directory}/.state`)) console.log(`${command}: global teardown did not run`);
   return { stdout, stderr };

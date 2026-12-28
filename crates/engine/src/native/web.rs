@@ -1,0 +1,393 @@
+//! `Buffer`, `URL` and `URLSearchParams`.
+
+use std::{cell::RefCell, rc::Rc};
+
+use base64::{
+    Engine as _,
+    alphabet::{STANDARD, URL_SAFE},
+    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+};
+use everytest_language::Name;
+use url::Url;
+
+use super::{
+    World, builtins,
+    value::{Fields, Flow, Host, Local, Stop, Value},
+};
+
+fn argument(arguments: &[Value], at: usize) -> Value {
+    arguments.get(at).cloned().unwrap_or_default()
+}
+
+/// A `Buffer`.
+pub struct Bytes(pub Vec<u8>);
+
+const LENIENT: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+const BASE64: GeneralPurpose = GeneralPurpose::new(&STANDARD, LENIENT);
+const BASE64_URL: GeneralPurpose = GeneralPurpose::new(&URL_SAFE, LENIENT.with_encode_padding(false));
+
+pub fn to_base64(bytes: &[u8]) -> String {
+    BASE64.encode(bytes)
+}
+
+pub fn from_base64(text: &str) -> Vec<u8> {
+    // Both alphabets are fine, as they are for Node.
+    let text: String = text
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .map(|character| match character {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
+        .collect();
+    BASE64.decode(text).unwrap_or_default()
+}
+
+impl Bytes {
+    pub fn value(bytes: Vec<u8>) -> Value {
+        Value::Host(Rc::new(Self(bytes)))
+    }
+
+    fn from(value: &Value, encoding: &Value) -> Flow<Vec<u8>> {
+        if let Some(bytes) = value.as_host::<Self>() {
+            return Ok(bytes.0.clone());
+        }
+        match value {
+            Value::Text(text) => decode(text, encoding.as_text().map_or("utf8", |encoding| encoding)),
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a byte keeps the lowest bits, as in Node"
+            )]
+            Value::List(items) => Ok(items.borrow().iter().map(|item| item.to_number() as i64 as u8).collect()),
+            _ => Err(Stop::gap("Buffer.from() of this")),
+        }
+    }
+}
+
+fn decode(text: &str, encoding: &str) -> Flow<Vec<u8>> {
+    Ok(match encoding {
+        "utf8" | "utf-8" => text.as_bytes().to_vec(),
+        "base64" | "base64url" => from_base64(text),
+        "hex" => (0..text.len() / 2).map_while(|at| u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()).collect(),
+        other => return Err(Stop::gap(format_args!("the encoding \"{other}\""))),
+    })
+}
+
+fn encode(bytes: &[u8], encoding: &str) -> Flow<String> {
+    use std::fmt::Write as _;
+    Ok(match encoding {
+        "utf8" | "utf-8" => String::from_utf8_lossy(bytes).into_owned(),
+        "base64" => to_base64(bytes),
+        "base64url" => BASE64_URL.encode(bytes),
+        "hex" => bytes.iter().fold(String::new(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        }),
+        other => return Err(Stop::gap(format_args!("the encoding \"{other}\""))),
+    })
+}
+
+impl Host for Bytes {
+    fn kind(&self) -> &'static str {
+        "Buffer"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        if matches!(name, "length" | "byteLength") {
+            return Some(self.0.len().into());
+        }
+        let at: usize = name.parse().ok()?;
+        Some(self.0.get(at).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        let first = argument(&arguments, 0);
+        let outcome = match &*method {
+            "toString" => encode(&self.0, first.as_text().map_or("utf8", |encoding| encoding)).map(Value::from),
+            "equals" => Ok(first.as_host::<Self>().is_some_and(|other| other.0 == self.0).into()),
+            "includes" => Self::from(&first, &Value::Undefined)
+                .map(|part| (part.is_empty() || self.0.windows(part.len()).any(|here| here == part)).into()),
+            "slice" | "subarray" => {
+                let length = self.0.len();
+                let from = builtins::position(&first, length, 0);
+                let to = builtins::position(&argument(&arguments, 1), length, length);
+                Ok(Self::value(self.0.get(from..to).unwrap_or_default().to_vec()))
+            }
+            _ => Err(Stop::gap(format_args!("{method}() of a buffer"))),
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+
+    fn describe(&self) -> String {
+        String::from_utf8_lossy(&self.0).into_owned()
+    }
+
+    fn is_equal(&self, other: &Value) -> bool {
+        other.as_host::<Self>().is_some_and(|other| other.0 == self.0)
+    }
+}
+
+/// The members of `Buffer`.
+pub fn buffer() -> Vec<(&'static str, Value)> {
+    vec![
+        ("from", Value::pure("from", |given| Ok(Bytes::value(Bytes::from(&argument(given, 0), &argument(given, 1))?)))),
+        ("isBuffer", Value::pure("isBuffer", |given| Ok(argument(given, 0).as_host::<Bytes>().is_some().into()))),
+        (
+            "alloc",
+            Value::pure("alloc", |given| {
+                let filler = match argument(given, 1) {
+                    Value::Undefined => vec![0],
+                    Value::Number(byte) => Bytes::from(&Value::list([byte.into()]), &Value::Undefined)?,
+                    other => Bytes::from(&other, &argument(given, 2))?,
+                };
+                let length = builtins::index(&argument(given, 0)).unwrap_or(0);
+                Ok(Bytes::value(filler.into_iter().cycle().take(length).collect()))
+            }),
+        ),
+        (
+            "byteLength",
+            Value::pure("byteLength", |given| Ok(Bytes::from(&argument(given, 0), &argument(given, 1))?.len().into())),
+        ),
+        (
+            "concat",
+            Value::pure("concat", |given| {
+                let mut all = Vec::new();
+                for part in builtins::iterate(&argument(given, 0))? {
+                    all.extend(Bytes::from(&part, &Value::Undefined)?);
+                }
+                Ok(Bytes::value(all))
+            }),
+        ),
+    ]
+}
+
+/// A `URL`.
+pub struct Address(Rc<RefCell<Url>>);
+
+/// A `URLSearchParams`, on its own or as a part of an address.
+pub struct Query {
+    pairs: RefCell<Vec<(String, String)>>,
+    address: Option<Rc<RefCell<Url>>>,
+}
+
+impl Address {
+    pub fn value(url: Url) -> Value {
+        Value::Host(Rc::new(Self(Rc::new(RefCell::new(url)))))
+    }
+
+    pub fn parse(address: &Value, base: &Value) -> Flow<Url> {
+        let text = address.to_text();
+        let invalid = || Stop::type_error("Invalid URL");
+        match base {
+            Value::Undefined => Url::parse(&text),
+            base => Url::parse(&base.to_text()).map_err(|_| invalid())?.join(&text),
+        }
+        .map_err(|_| invalid())
+    }
+
+    /// Changes one of its parts.
+    pub fn set(&self, name: &str, value: &Value) -> Flow<()> {
+        let text = value.to_text();
+        let mut url = self.0.borrow_mut();
+        // What makes no sense is ignored, as a browser does.
+        match name {
+            "href" => *url = Self::parse(value, &Value::Undefined)?,
+            "pathname" => url.set_path(&text),
+            "search" => url.set_query(Some(text.trim_start_matches('?')).filter(|query| !query.is_empty())),
+            "hash" => url.set_fragment(Some(text.trim_start_matches('#')).filter(|hash| !hash.is_empty())),
+            "hostname" => drop(url.set_host(Some(&text))),
+            "port" => drop(url.set_port(text.parse().ok())),
+            "protocol" => drop(url.set_scheme(text.trim_end_matches(':'))),
+            "username" => drop(url.set_username(&text)),
+            "password" => drop(url.set_password(Some(&text))),
+            _ => return Err(Stop::gap(format_args!("setting \"{name}\" of a URL"))),
+        }
+        Ok(())
+    }
+}
+
+impl Host for Address {
+    fn kind(&self) -> &'static str {
+        "URL"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        let url = self.0.borrow();
+        let port = || url.port().map(|port| port.to_string()).unwrap_or_default();
+        let prefixed = |prefix: char, part: Option<&str>| {
+            part.filter(|part| !part.is_empty()).map(|part| format!("{prefix}{part}")).unwrap_or_default()
+        };
+        Some(match name {
+            "href" => url.as_str().into(),
+            "origin" => url.origin().ascii_serialization().into(),
+            "protocol" => format!("{}:", url.scheme()).into(),
+            "hostname" => url.host_str().unwrap_or_default().into(),
+            "host" => format!("{}{}", url.host_str().unwrap_or_default(), prefixed(':', Some(&port()))).into(),
+            "port" => port().into(),
+            "pathname" => url.path().into(),
+            "search" => prefixed('?', url.query()).into(),
+            "hash" => prefixed('#', url.fragment()).into(),
+            "username" => url.username().into(),
+            "password" => url.password().unwrap_or_default().into(),
+            "searchParams" => Value::Host(Rc::new(Query {
+                pairs: RefCell::new(url.query_pairs().into_owned().collect()),
+                address: Some(Rc::clone(&self.0)),
+            })),
+            _ => return None,
+        })
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        let outcome = match &*method {
+            "toString" | "toJSON" => Ok(self.describe().into()),
+            _ => Err(Stop::gap(format_args!("{method}() of a URL"))),
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+
+    fn describe(&self) -> String {
+        self.0.borrow().to_string()
+    }
+
+    fn is_equal(&self, other: &Value) -> bool {
+        other.as_host::<Self>().is_some_and(|other| *other.0.borrow() == *self.0.borrow())
+    }
+}
+
+impl Query {
+    pub fn read(given: &Value) -> Flow<Vec<(String, String)>> {
+        if let Some(query) = given.as_host::<Self>() {
+            return Ok(query.now());
+        }
+        Ok(match given {
+            Value::Undefined => Vec::new(),
+            Value::Object(object) => {
+                object.fields.borrow().iter().map(|(name, value)| (name.to_string(), value.to_text())).collect()
+            }
+            Value::Text(text) => url::form_urlencoded::parse(text.trim_start_matches('?').as_bytes()).into_owned().collect(),
+            other => {
+                let mut pairs = Vec::new();
+                for pair in builtins::iterate(other)? {
+                    let mut pair = builtins::iterate(&pair)?.into_iter().map(|part| part.to_text());
+                    pairs.push((pair.next().unwrap_or_default(), pair.next().unwrap_or_default()));
+                }
+                pairs
+            }
+        })
+    }
+
+    pub fn value(pairs: Vec<(String, String)>) -> Value {
+        Value::Host(Rc::new(Self { pairs: RefCell::new(pairs), address: None }))
+    }
+
+    /// Its pairs; those of an address may have been changed there.
+    pub fn now(&self) -> Vec<(String, String)> {
+        match &self.address {
+            Some(url) => url.borrow().query_pairs().into_owned().collect(),
+            None => self.pairs.borrow().clone(),
+        }
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Vec<(String, String)>)) -> Value {
+        let mut pairs = self.now();
+        change(&mut pairs);
+        if let Some(url) = &self.address {
+            let text = serialize(&pairs);
+            url.borrow_mut().set_query(Some(&*text).filter(|text| !text.is_empty()));
+        }
+        *self.pairs.borrow_mut() = pairs;
+        Value::Undefined
+    }
+
+    /// `[name, value]` for each, as a loop sees them.
+    pub fn items(&self) -> Vec<Value> {
+        self.now().into_iter().map(|(name, value)| Value::list([name.into(), value.into()])).collect()
+    }
+}
+
+pub fn serialize(pairs: &[(String, String)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish()
+}
+
+impl Host for Query {
+    fn kind(&self) -> &'static str {
+        "URLSearchParams"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        (name == "size").then(|| self.now().len().into())
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            let name = argument(&arguments, 0).to_text();
+            let given = argument(&arguments, 1).to_text();
+            let found = || self.now().into_iter().filter(|(known, _)| *known == name).map(|(_, value)| Value::from(value));
+            Ok(match &*method {
+                "get" => found().next().unwrap_or(Value::Null),
+                "getAll" => Value::list(found()),
+                "has" => found().next().is_some().into(),
+                "append" => self.change(|pairs| pairs.push((name, given))),
+                "delete" => self.change(|pairs| pairs.retain(|(known, _)| *known != name)),
+                "set" => self.change(|pairs| {
+                    let at = pairs.iter().position(|(known, _)| *known == name).unwrap_or(pairs.len());
+                    let mut position = 0;
+                    pairs.retain(|(known, _)| {
+                        position += 1;
+                        *known != name || position == at + 1
+                    });
+                    match pairs.get_mut(at) {
+                        Some(pair) => pair.1 = given,
+                        None => pairs.push((name, given)),
+                    }
+                }),
+                "sort" => self.change(|pairs| pairs.sort_by(|a, b| a.0.cmp(&b.0))),
+                "toString" => self.describe().into(),
+                "entries" => Value::list(self.items()),
+                "keys" => Value::list(self.now().into_iter().map(|(name, _)| name.into())),
+                "values" => Value::list(self.now().into_iter().map(|(_, value)| value.into())),
+                "forEach" => {
+                    for (name, value) in self.now() {
+                        super::interpret::call(&world, &argument(&arguments, 0), None, vec![value.into(), name.into()]).await?;
+                    }
+                    Value::Undefined
+                }
+                _ => return Err(Stop::gap(format_args!("{method}() of URLSearchParams"))),
+            })
+        })
+    }
+
+    fn describe(&self) -> String {
+        serialize(&self.now())
+    }
+}
+
+/// `{ name: value }` of a list of pairs, for things that show headers.
+pub fn fields(pairs: impl IntoIterator<Item = (String, String)>) -> Value {
+    Value::object(pairs.into_iter().map(|(name, value)| (name.into(), value.into())).collect::<Fields>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_what_it_writes() {
+        for encoding in ["utf8", "base64", "base64url", "hex"] {
+            assert_eq!(decode(&encode(b"h\xc3\xa4?>~", encoding).ok().unwrap(), encoding).ok().unwrap(), b"h\xc3\xa4?>~");
+        }
+        assert_eq!(from_base64("YWJj"), b"abc");
+        assert_eq!(from_base64("YQ"), b"a");
+    }
+
+    #[test]
+    fn changes_the_query_of_an_address() {
+        let address = Address(Rc::new(RefCell::new(Url::parse("http://a.test/x?b=1&c=2&b=3").unwrap())));
+        let query = address.get("searchParams").unwrap().as_host::<Query>().unwrap();
+        query.change(|pairs| pairs.retain(|(name, _)| name != "b"));
+        assert_eq!(address.describe(), "http://a.test/x?c=2");
+        assert_eq!(address.get("search").unwrap().to_text(), "?c=2");
+    }
+}

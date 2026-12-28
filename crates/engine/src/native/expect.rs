@@ -1,0 +1,635 @@
+//! `expect` and everything it can check.
+
+use std::{rc::Rc, sync::Arc, time::Duration};
+
+use everytest_language::Name;
+use tokio::time::{Instant, sleep};
+
+use super::{
+    World,
+    bridge::only_local,
+    browser::{Check, Locator, Page, check},
+    builtins,
+    interpret::{call_and_wait, wait},
+    request::ApiResponse,
+    steps::record,
+    value::{Fields, Flow, Host, Local, Stop, Value},
+};
+
+/// Every method below, for telling whether a file can run before it does.
+pub const METHODS: &[&str] = &[
+    "any",
+    "anything",
+    "arrayContaining",
+    "closeTo",
+    "configure",
+    "objectContaining",
+    "poll",
+    "soft",
+    "stringContaining",
+    "stringMatching",
+    "toBe",
+    "toBeAttached",
+    "toBeChecked",
+    "toBeCloseTo",
+    "toBeDefined",
+    "toBeDisabled",
+    "toBeEditable",
+    "toBeEmpty",
+    "toBeEnabled",
+    "toBeFalsy",
+    "toBeFocused",
+    "toBeGreaterThan",
+    "toBeGreaterThanOrEqual",
+    "toBeHidden",
+    "toBeInViewport",
+    "toBeLessThan",
+    "toBeLessThanOrEqual",
+    "toBeNaN",
+    "toBeNull",
+    "toBeOK",
+    "toBeTruthy",
+    "toBeUndefined",
+    "toBeVisible",
+    "toContain",
+    "toContainEqual",
+    "toContainText",
+    "toEqual",
+    "toHaveAccessibleName",
+    "toHaveAttribute",
+    "toHaveCSS",
+    "toHaveClass",
+    "toHaveCount",
+    "toHaveId",
+    "toHaveLength",
+    "toHaveProperty",
+    "toHaveRole",
+    "toHaveText",
+    "toHaveTitle",
+    "toHaveURL",
+    "toHaveValue",
+    "toMatch",
+    "toMatchAriaSnapshot",
+    "toMatchObject",
+    "toPass",
+    "toStrictEqual",
+    "toThrow",
+    "toThrowError",
+];
+
+fn argument(arguments: &[Value], at: usize) -> Value {
+    arguments.get(at).cloned().unwrap_or_default()
+}
+
+// --- values that stand for others ---
+
+/// `expect.any(String)` and the like, which equal whatever fits them.
+struct Fits {
+    name: &'static str,
+    not: bool,
+    arguments: Vec<Value>,
+}
+
+impl Fits {
+    fn accepts(&self, value: &Value) -> bool {
+        let wanted = argument(&self.arguments, 0);
+        let fits = match self.name {
+            "anything" => !value.is_nothing(),
+            "any" => match &wanted {
+                Value::Native(native) => match (native.name, value) {
+                    ("String", Value::Text(_))
+                    | ("Number", Value::Number(_))
+                    | ("Boolean", Value::Bool(_))
+                    | ("Array", Value::List(_)) => true,
+                    ("Object", value) => value.type_name() == "object",
+                    ("Error", Value::Error(_)) => true,
+                    (name, Value::Host(host)) => host.kind() == name,
+                    _ => false,
+                },
+                Value::Class(class) => is_instance(value, class),
+                _ => false,
+            },
+            "arrayContaining" => match (value, &wanted) {
+                (Value::List(items), Value::List(wanted)) => {
+                    wanted.borrow().iter().all(|wanted| items.borrow().iter().any(|item| equals(item, wanted, false)))
+                }
+                _ => false,
+            },
+            "objectContaining" => match (value, &wanted) {
+                (Value::Object(object), Value::Object(wanted)) => {
+                    let fields = object.fields.borrow();
+                    wanted
+                        .fields
+                        .borrow()
+                        .iter()
+                        .all(|(name, wanted)| fields.get(name).is_some_and(|field| equals(field, wanted, false)))
+                }
+                _ => false,
+            },
+            "stringContaining" => value.as_text().is_some_and(|text| text.contains(&wanted.to_text())),
+            "stringMatching" => value.as_text().is_some_and(|text| matches(&wanted, text)),
+            _ => is_close(value.to_number(), wanted.to_number(), self.arguments.get(1)),
+        };
+        fits != self.not
+    }
+}
+
+impl Host for Fits {
+    fn kind(&self) -> &'static str {
+        self.name
+    }
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(std::future::ready(Err(Stop::missing(&method))))
+    }
+    fn describe(&self) -> String {
+        let arguments: Vec<_> = self
+            .arguments
+            .iter()
+            .map(|value| if let Value::Native(native) = value { native.name.to_owned() } else { value.show() })
+            .collect();
+        format!("{}{}({})", if self.not { "not." } else { "" }, self.name, arguments.join(", "))
+    }
+}
+
+const FITS: [&str; 7] =
+    ["any", "anything", "arrayContaining", "closeTo", "objectContaining", "stringContaining", "stringMatching"];
+
+fn fits(name: &str, not: bool, arguments: Vec<Value>) -> Option<Value> {
+    let name = FITS.into_iter().find(|known| *known == name)?;
+    Some(Value::Host(Rc::new(Fits { name, not, arguments })))
+}
+
+// --- comparing ---
+
+fn is_instance(value: &Value, class: &Rc<super::value::ClassValue>) -> bool {
+    let Value::Object(object) = value else { return false };
+    let mut own = object.class.as_ref();
+    while let Some(here) = own {
+        if Rc::ptr_eq(here, class) {
+            return true;
+        }
+        own = here.parent.as_ref();
+    }
+    false
+}
+
+/// Whether two values mean the same. Unless `strict`, fields that are undefined count as missing.
+pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
+    if let Some(fits) = expected.as_host::<Fits>() {
+        return fits.accepts(received);
+    }
+    match (received, expected) {
+        (Value::List(a), Value::List(b)) => {
+            let (a, b) = (a.borrow(), b.borrow());
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| equals(a, b, strict))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            let same_class = match (&a.class, &b.class) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            let (a, b) = (a.fields.borrow(), b.fields.borrow());
+            let counts = |name: &Name, value: &Value| strict || !(matches!(value, Value::Undefined) || name.is_empty());
+            let covers = |a: &Fields, b: &Fields| {
+                a.iter()
+                    .filter(|(name, value)| counts(name, value))
+                    .all(|(name, value)| b.get(name).is_some_and(|other| equals(value, other, strict)))
+            };
+            // The expected side goes last, as it may hold values that stand for others.
+            let has_all = |a: &Fields, b: &Fields| {
+                a.iter().filter(|(name, value)| counts(name, value)).all(|(name, _)| b.contains_key(name))
+            };
+            (same_class || !strict) && has_all(&b, &a) && covers(&a, &b)
+        }
+        (Value::Regex(a), Value::Regex(b)) => a.source == b.source && a.flags == b.flags,
+        (Value::Error(a), Value::Error(b)) => a.message == b.message,
+        (Value::Host(a), Value::Host(b)) if a.kind() == b.kind() && matches!(a.kind(), "Date" | "Set" | "Map") => {
+            match (builtins::iterate(received), builtins::iterate(expected)) {
+                (Ok(a), Ok(b)) => a.len() == b.len() && a.iter().all(|a| b.iter().any(|b| equals(a, b, strict))),
+                _ => a.describe() == b.describe(),
+            }
+        }
+        (Value::Host(a), _) => received.is_identical(expected) || a.is_equal(expected),
+        _ => received.is_identical(expected),
+    }
+}
+
+/// Whether `received` has everything `expected` has, whatever else it may have.
+fn contains(received: &Value, expected: &Value) -> bool {
+    match (received, expected) {
+        (Value::Object(object), Value::Object(expected)) => {
+            let fields = object.fields.borrow();
+            expected
+                .fields
+                .borrow()
+                .iter()
+                .all(|(name, expected)| fields.get(name).is_some_and(|field| contains(field, expected)))
+        }
+        (Value::List(a), Value::List(b)) => {
+            let (a, b) = (a.borrow(), b.borrow());
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| contains(a, b))
+        }
+        _ => equals(received, expected, false),
+    }
+}
+
+fn matches(pattern: &Value, text: &str) -> bool {
+    match pattern {
+        Value::Regex(regex) => regex.matches(text),
+        other => text.contains(&other.to_text()),
+    }
+}
+
+fn is_close(a: f64, b: f64, digits: Option<&Value>) -> bool {
+    let digits = digits.and_then(Value::as_number).unwrap_or(2.0);
+    a == b || (a - b).abs() < 10_f64.powf(-digits) / 2.0
+}
+
+/// The value at a path such as `a.b[0]`.
+fn at_path(value: &Value, path: &Value) -> Option<Value> {
+    let steps: Vec<String> = match path {
+        Value::List(steps) => steps.borrow().iter().map(Value::to_text).collect(),
+        other => other.to_text().split(['.', '[', ']']).filter(|step| !step.is_empty()).map(ToOwned::to_owned).collect(),
+    };
+    steps.iter().try_fold(value.clone(), |value, step| match &value {
+        Value::Object(object) => object.fields.borrow().get(step.as_str()).cloned(),
+        Value::List(list) if step != "length" => list.borrow().get(step.parse::<usize>().ok()?).cloned(),
+        other => builtins::member(other, step).ok().filter(|found| !matches!(found, Value::Undefined)),
+    })
+}
+
+fn is_error_like(error: &Value, expected: &Value) -> bool {
+    let message = match error {
+        Value::Error(error) => error.message.clone(),
+        other => other.to_text(),
+    };
+    match expected {
+        Value::Undefined => true,
+        Value::Error(expected) => message == expected.message,
+        Value::Native(class) => matches!(error, Value::Error(error) if class.name == "Error" || *error.name == *class.name),
+        Value::Class(class) => is_instance(error, class),
+        pattern => matches(pattern, &message),
+    }
+}
+
+/// Whether a plain value passes, or nothing if there is no such check.
+fn passes(name: &str, received: &Value, arguments: &[Value]) -> Flow<Option<bool>> {
+    let expected = argument(arguments, 0);
+    let ordered = |holds: fn(&f64, &f64) -> bool| holds(&received.to_number(), &expected.to_number());
+    let not_iterable = || Stop::type_error(format!("{} is not iterable", received.show()));
+    Ok(Some(match name {
+        "toBe" => received.is_identical(&expected),
+        "toBeCloseTo" => is_close(received.to_number(), expected.to_number(), arguments.get(1)),
+        "toBeDefined" => !matches!(received, Value::Undefined),
+        "toBeUndefined" => matches!(received, Value::Undefined),
+        "toBeNull" => matches!(received, Value::Null),
+        "toBeNaN" => received.as_number().is_some_and(f64::is_nan),
+        "toBeTruthy" => received.is_true(),
+        "toBeFalsy" => !received.is_true(),
+        "toBeGreaterThan" => ordered(f64::gt),
+        "toBeGreaterThanOrEqual" => ordered(f64::ge),
+        "toBeLessThan" => ordered(f64::lt),
+        "toBeLessThanOrEqual" => ordered(f64::le),
+        "toContain" => match received {
+            Value::Text(text) => text.contains(&expected.to_text()),
+            other => builtins::iterate(other).map_err(|_| not_iterable())?.iter().any(|item| item.is_same(&expected)),
+        },
+        "toContainEqual" => {
+            builtins::iterate(received).map_err(|_| not_iterable())?.iter().any(|item| equals(item, &expected, false))
+        }
+        "toEqual" => equals(received, &expected, false),
+        "toStrictEqual" => equals(received, &expected, true),
+        "toMatchObject" => contains(received, &expected),
+        "toHaveLength" => builtins::member(received, "length")?.is_identical(&expected),
+        "toHaveProperty" => match (at_path(received, &expected), arguments.get(1)) {
+            (Some(found), Some(value)) => equals(&found, value, false),
+            (found, _) => found.is_some(),
+        },
+        "toMatch" => match received.as_text() {
+            Some(text) => matches(&expected, text),
+            None => return Err(Stop::type_error("toMatch() needs a text")),
+        },
+        _ => return Ok(None),
+    }))
+}
+
+// --- expect() ---
+
+#[derive(Clone, Default)]
+struct Settings {
+    soft: bool,
+    timeout: Option<f64>,
+    message: Option<String>,
+}
+
+impl Settings {
+    /// With what a call or `configure` says on top.
+    fn with(&self, given: Option<&Value>) -> Self {
+        let mut settings = self.clone();
+        match given {
+            Some(Value::Text(message)) => settings.message = Some(message.to_string()),
+            Some(given @ Value::Object(_)) => {
+                settings.timeout = given.field("timeout").as_number().or(settings.timeout);
+                settings.message = given.field("message").as_text().map(ToString::to_string).or(settings.message);
+                if !given.field("soft").is_nothing() {
+                    settings.soft = given.field("soft").is_true();
+                }
+            }
+            _ => {}
+        }
+        settings
+    }
+}
+
+/// The function `expect`, possibly configured.
+#[derive(Default)]
+pub struct Expect {
+    settings: Settings,
+    /// `expect.not`, which only makes values that stand for others.
+    not: bool,
+}
+
+impl Host for Expect {
+    fn kind(&self) -> &'static str {
+        "expect"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        (name == "not").then(|| Value::Host(Rc::new(Self { settings: self.settings.clone(), not: true })))
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        let first = argument(&arguments, 0);
+        let expectation = |mode, settings| {
+            let expectation = Expectation { received: first.clone(), not: false, mode, settings };
+            Ok(Value::Host(Rc::new(expectation)))
+        };
+        let settings = self.settings.with(arguments.get(1));
+        let outcome = match &*method {
+            "" => expectation(Mode::Value, settings),
+            "soft" => expectation(Mode::Value, Settings { soft: true, ..settings }),
+            "poll" => {
+                let intervals = argument(&arguments, 1).field("intervals");
+                expectation(Mode::Poll { intervals }, settings)
+            }
+            "configure" => Ok(Value::Host(Rc::new(Self { settings: self.settings.with(arguments.first()), not: false }))),
+            name => fits(name, self.not, arguments).ok_or_else(|| Stop::gap(format_args!("expect.{name}()"))),
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+}
+
+#[derive(Clone)]
+enum Mode {
+    Value,
+    /// Asks again until the answer passes.
+    Poll {
+        intervals: Value,
+    },
+    Resolves,
+    Rejects,
+}
+
+#[derive(Clone)]
+struct Expectation {
+    received: Value,
+    not: bool,
+    mode: Mode,
+    settings: Settings,
+}
+
+impl Host for Expectation {
+    fn kind(&self) -> &'static str {
+        "expect()"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        let changed = match name {
+            "not" => Self { not: !self.not, ..self.clone() },
+            "resolves" => Self { mode: Mode::Resolves, ..self.clone() },
+            "rejects" => Self { mode: Mode::Rejects, ..self.clone() },
+            _ => return None,
+        };
+        Some(Value::Host(Rc::new(changed)))
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            let outcome = match &self.mode {
+                Mode::Poll { intervals } => {
+                    record(
+                        &world,
+                        || format!("expect.poll().{method}()"),
+                        "call",
+                        self.poll(&world, &method, &arguments, intervals),
+                    )
+                    .await
+                }
+                _ => self.check(&world, &method, &arguments).await,
+            };
+            let stop = match outcome {
+                Ok(()) => return Ok(Value::Undefined),
+                Err(stop @ Stop::Thrown(_)) => stop,
+                Err(other) => return Err(other),
+            };
+            let stop = match &self.settings.message {
+                Some(message) => stop.reword(|error| format!("{message}\n\n{error}")),
+                None => stop,
+            };
+            match world.test().filter(|_| self.settings.soft) {
+                Some(test) => {
+                    test.soft_errors.borrow_mut().push(stop);
+                    Ok(Value::Undefined)
+                }
+                None => Err(stop),
+            }
+        })
+    }
+}
+
+impl Expectation {
+    async fn poll(&self, world: &Rc<World>, method: &Name, arguments: &[Value], intervals: &Value) -> Flow<()> {
+        let given = pauses(intervals, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
+        let timeout = world.time_left(self.settings.timeout.or_else(|| world.expect_timeout()));
+        retry(timeout, &given, async || {
+            let received = call_and_wait(world, &self.received, Vec::new()).await?;
+            let again = Self { received, mode: Mode::Value, ..self.clone() };
+            again.check(world, method, arguments).await
+        })
+        .await
+    }
+
+    async fn check(&self, world: &Rc<World>, method: &Name, arguments: &[Value]) -> Flow<()> {
+        let is_rejection = matches!(self.mode, Mode::Rejects);
+        let received = match (&self.mode, &self.received) {
+            (Mode::Resolves | Mode::Rejects, received) => {
+                let received = if received.is_function() {
+                    call_and_wait(world, received, Vec::new()).await
+                } else {
+                    wait(received.clone()).await
+                };
+                match (received, is_rejection) {
+                    (Ok(value), false) => value,
+                    (Err(Stop::Thrown(error)), true) => error,
+                    (Ok(value), true) => {
+                        return Err(Stop::error(format!("expected a rejection, but it resolved to {}", value.show())));
+                    }
+                    (Err(stop), _) => return Err(stop),
+                }
+            }
+            (_, received) => received.clone(),
+        };
+        if &**method == "toPass" {
+            return self.pass(world, arguments).await;
+        }
+        if let "toThrow" | "toThrowError" = &**method {
+            let expected = argument(arguments, 0);
+            let thrown = if is_rejection {
+                Some(received)
+            } else {
+                match call_and_wait(world, &received, Vec::new()).await {
+                    Err(Stop::Thrown(error)) => Some(error),
+                    Err(other) => return Err(other),
+                    Ok(_) => None,
+                }
+            };
+            let pass = thrown.as_ref().is_some_and(|error| is_error_like(error, &expected));
+            return self.judge(pass, method, arguments, &thrown.map_or_else(|| "no error".to_owned(), |error| error.to_text()));
+        }
+        if &**method == "toBeOK" {
+            let Some(response) = received.as_host::<ApiResponse>() else { return Err(Stop::gap("toBeOK() of this")) };
+            let title = || format!("expect(response){}.toBeOK()", if self.not { ".not" } else { "" });
+            return record(world, title, "call", async { response.check(self.not) }).await;
+        }
+        let is_page = received.as_host::<Page>().is_some();
+        if let Some(asked) = page_check(method, self.not, arguments, received.as_host::<Locator>().is_some(), is_page) {
+            let timeout = asked.options.get("timeout").and_then(Value::as_number);
+            let timeout = timeout.or(self.settings.timeout).or_else(|| world.expect_timeout());
+            let title = || {
+                format!(
+                    "expect({}){}.{method}()",
+                    if is_page { "page".to_owned() } else { received.to_text() },
+                    if self.not { ".not" } else { "" }
+                )
+            };
+            let work = async {
+                let Err(mismatch) = check(world, &received, asked, timeout).await? else { return Ok(()) };
+                let mut lines = vec![format!("{} failed", mismatch.title), String::new()];
+                if let Some(expected) = mismatch.expected {
+                    lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, expected.show()));
+                }
+                lines.push(format!("Received: {}", mismatch.received.show()));
+                let limit = timeout.unwrap_or(0.0);
+                #[expect(clippy::cast_precision_loss, reason = "milliseconds of a test")]
+                let is_cut = (world.time_left(Some(limit)) as f64) < limit;
+                lines.push(format!("Timeout:  {}", if is_cut { "end of test".to_owned() } else { format!("{limit}ms") }));
+                Err(Stop::error(lines.join("\n")))
+            };
+            return record(world, title, "call", work).await;
+        }
+        if !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
+            for value in [&received].into_iter().chain(arguments) {
+                only_local(value, "checking the content")?;
+            }
+        }
+        match passes(method, &received, arguments)? {
+            Some(pass) => self.judge(pass, method, arguments, &received.show()),
+            None => Err(Stop::gap(format_args!("expect().{method}() of {}", received.show()))),
+        }
+    }
+
+    fn judge(&self, pass: bool, method: &str, arguments: &[Value], received: &str) -> Flow<()> {
+        if pass != self.not {
+            return Ok(());
+        }
+        let not = if self.not { ".not" } else { "" };
+        let mut lines = vec![
+            format!("expect(received){not}.{method}({})", if arguments.is_empty() { "" } else { "expected" }),
+            String::new(),
+        ];
+        if !arguments.is_empty() {
+            let expected = arguments.iter().map(Value::show).collect::<Vec<_>>().join(", ");
+            lines.push(format!("Expected: {}{expected}", if self.not { "not " } else { "" }));
+        }
+        lines.push(format!("Received: {received}"));
+        Err(Stop::error(lines.join("\n")))
+    }
+
+    /// Runs the received function until it throws nothing.
+    async fn pass(&self, world: &Rc<World>, arguments: &[Value]) -> Flow<()> {
+        let given = argument(arguments, 0);
+        let timeout = world.time_left(given.field("timeout").as_number().or(self.settings.timeout));
+        let pauses = pauses(&given.field("intervals"), &[100.0, 250.0, 500.0, 1000.0]);
+        retry(timeout, &pauses, async || match (call_and_wait(world, &self.received, Vec::new()).await, self.not) {
+            (Ok(_), true) => Err(Stop::error("expected the function to throw, but it passed")),
+            (Err(Stop::Thrown(_)), true) => Ok(()),
+            (outcome, _) => outcome.map(drop),
+        })
+        .await
+    }
+}
+
+fn pauses(given: &Value, usual: &[f64]) -> Vec<Duration> {
+    let given = match given {
+        Value::List(list) if !list.borrow().is_empty() => list.borrow().iter().map(Value::to_number).collect(),
+        _ => usual.to_vec(),
+    };
+    given.into_iter().map(|pause| Duration::try_from_secs_f64(pause / 1000.0).unwrap_or_default()).collect()
+}
+
+/// Tries until it works or `timeout` milliseconds are over, and answers how the last attempt went.
+async fn retry(timeout: u64, pauses: &[Duration], mut attempt: impl AsyncFnMut() -> Flow<()>) -> Flow<()> {
+    let deadline = Instant::now() + Duration::from_millis(timeout);
+    for count in 0.. {
+        let outcome = attempt().await;
+        let pause = pauses[count.min(pauses.len() - 1)];
+        if !matches!(&outcome, Err(stop @ Stop::Thrown(_)) if !stop.is_gap()) || Instant::now() + pause > deadline {
+            return outcome;
+        }
+        sleep(pause).await;
+    }
+    Ok(())
+}
+
+/// What a check of a page or a locator asks for, or nothing if it is one of plain values.
+fn page_check(name: &Name, not: bool, arguments: &[Value], is_locator: bool, is_page: bool) -> Option<Check> {
+    let options = |at: usize| match arguments.get(at) {
+        Some(Value::Object(object)) => object.fields.borrow().clone(),
+        _ => Fields::new(),
+    };
+    let mut check = Check { matcher: Arc::clone(name), not, expected: None, name: None, options: options(0) };
+    match &**name {
+        "toHaveTitle" | "toHaveURL" if is_page => {}
+        _ if !is_locator => return None,
+        "toBeAttached" | "toBeChecked" | "toBeEditable" | "toBeEnabled" | "toBeVisible" => {
+            // `{ visible: false }` and friends ask for the opposite.
+            let state = name.strip_prefix("toBe").unwrap_or_default().to_lowercase();
+            let is_inverted = matches!(check.options.get(state.as_str()), Some(Value::Bool(false)));
+            check.options.insert("inverted".into(), is_inverted.into());
+            return Some(check);
+        }
+        "toBeDisabled" | "toBeEmpty" | "toBeFocused" | "toBeHidden" | "toBeInViewport" => return Some(check),
+        "toHaveAttribute" | "toHaveCSS" => {
+            check.name = arguments.first().cloned();
+            // Without a value, the attribute only has to be there.
+            let is_value = !matches!(arguments.get(1), None | Some(Value::Object(_)));
+            check.expected = is_value.then(|| argument(arguments, 1));
+            check.options = options(if is_value { 2 } else { 1 });
+            return Some(check);
+        }
+        "toContainText"
+        | "toHaveAccessibleName"
+        | "toHaveClass"
+        | "toHaveCount"
+        | "toHaveId"
+        | "toHaveRole"
+        | "toHaveText"
+        | "toHaveValue"
+        | "toMatchAriaSnapshot" => {}
+        _ => return None,
+    }
+    check.expected = Some(argument(arguments, 0));
+    check.options = options(1);
+    Some(check)
+}

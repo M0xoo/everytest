@@ -10,7 +10,7 @@ export async function loadConfig(path, directory) {
   if (path && !existsSync(file)) throw new Error(`${file} does not exist`);
   let config = file ? (await import(pathToFileURL(file).href)).default : {};
   while (config?.default) config = config.default;
-  return settle(config, file ? dirname(file) : directory);
+  return Object.assign(settle(config, file ? dirname(file) : directory), { source: config });
 }
 
 function settle(config, root) {

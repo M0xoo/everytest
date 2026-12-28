@@ -8,6 +8,18 @@ cargo build --release
 cd your-project && /path/to/everytest/target/release/everytest check
 ```
 
+## How Playwright tests run
+
+EveryTest translates the TypeScript of a suite and runs it in Rust, without starting Node. What it cannot translate yet still
+works:
+
+- A package or a helper file that has nothing to do with Playwright, such as a database client, runs in a Node process next
+  to the test, and is called from it one step at a time.
+- A test file that uses something of Playwright that is not built in Rust yet runs in Node as a whole.
+
+A run names every file that needed Node, with the line and the reason. `EVERYTEST_RUNTIME=native` makes that an error, and
+`EVERYTEST_RUNTIME=node` runs everything in Node.
+
 ## Fix and carry on
 
 A single test that fails after a second or more is kept where it stopped, with its page, fixtures and servers. Fix the
@@ -55,6 +67,7 @@ use: { isolate: false } // or for one run: everytest check --isolate false
 
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
 - `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
+- `crates/language`, `crates/playwright`: what tests are translated into, and the translation
 - `plugins/chromium`: the browser driver
-- `compat/playwright`: our `@playwright/test`; `conformance/` compares its verdicts with Playwright's
+- `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
 - `bench`: the same suite timed under Playwright, Flashwright and EveryTest

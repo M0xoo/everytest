@@ -51,14 +51,20 @@ impl Schedule {
         self.phases.iter().map(VecDeque::len).max().unwrap_or(0)
     }
 
-    /// Takes a group to run; `None` when nothing can start now.
-    pub fn next(&mut self) -> Option<Group> {
+    /// Takes the first group that `fits`; `None` when none can start now.
+    pub fn next(&mut self, fits: impl Fn(&Group) -> bool) -> Option<Group> {
         while self.running == 0 && self.phases.front().is_some_and(VecDeque::is_empty) {
             self.phases.pop_front();
         }
-        let group = self.phases.front_mut()?.pop_front()?;
+        let phase = self.phases.front_mut()?;
+        let group = phase.remove(phase.iter().position(fits)?)?;
         self.running += 1;
         Some(group)
+    }
+
+    /// How many of the groups that can start now are like this.
+    pub fn waiting(&self, is_like: impl Fn(&Group) -> bool) -> usize {
+        self.phases.front().map_or(0, |phase| phase.iter().filter(|group| is_like(group)).count())
     }
 
     /// Reports a taken group as over, with what still has to run because of it.
@@ -125,9 +131,9 @@ mod tests {
         let tests = [test(0, "a", 0, "a"), test(0, "b", 0, "b"), test(0, "a", 1, "a")];
         let mut schedule = Schedule::new(&tests, &[project("", &[])]).unwrap();
         assert_eq!(schedule.width(), 2);
-        assert_eq!(schedule.next().unwrap().tests, [0, 1]);
-        assert_eq!(schedule.next().unwrap().file, PathBuf::from("b"));
-        assert!(schedule.next().is_none() && !schedule.is_done());
+        assert_eq!(schedule.next(|_| true).unwrap().tests, [0, 1]);
+        assert_eq!(schedule.next(|_| true).unwrap().file, PathBuf::from("b"));
+        assert!(schedule.next(|_| true).is_none() && !schedule.is_done());
         schedule.finish([]);
         schedule.finish([]);
         assert!(schedule.is_done());
@@ -138,13 +144,13 @@ mod tests {
         let projects = [project("app", &["setup"]), project("setup", &[])];
         let tests = [test(0, "app", 0, "app"), test(1, "setup", 0, "setup")];
         let mut schedule = Schedule::new(&tests, &projects).unwrap();
-        let setup = schedule.next().unwrap();
+        let setup = schedule.next(|_| true).unwrap();
         assert_eq!(setup.project, 1);
-        assert!(schedule.next().is_none());
+        assert!(schedule.next(|_| true).is_none());
         schedule.finish([Group { attempt: 1, ..setup }]);
-        assert_eq!(schedule.next().unwrap().attempt, 1);
+        assert_eq!(schedule.next(|_| true).unwrap().attempt, 1);
         schedule.finish([]);
-        assert_eq!(schedule.next().unwrap().project, 0);
+        assert_eq!(schedule.next(|_| true).unwrap().project, 0);
     }
 
     #[test]

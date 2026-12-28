@@ -1,0 +1,282 @@
+//! What a Playwright config says, settled for each project.
+
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+use everytest_language::Name;
+use serde_json::json;
+
+use super::{
+    World, selector,
+    value::{Fields, Flow, Host, Local, Regex, Stop, Value},
+};
+use crate::{web_server::WebServer, worker};
+
+const NAMES: [&str; 6] = [
+    "playwright.config.ts",
+    "playwright.config.mts",
+    "playwright.config.js",
+    "playwright.config.mjs",
+    "playwright.config.cjs",
+    "playwright.config.cts",
+];
+
+/// The config file a run uses, if there is one.
+pub fn find(asked: Option<&Path>, directory: &Path) -> Flow<Option<PathBuf>> {
+    match asked.map(|path| directory.join(path)) {
+        Some(file) if file.is_file() => Ok(Some(file)),
+        Some(file) => Err(Stop::error(format!("{} does not exist", file.display()))),
+        None => Ok(NAMES.iter().map(|name| directory.join(name)).find(|file| file.is_file())),
+    }
+}
+
+pub struct Config {
+    pub root: PathBuf,
+    pub workers: Option<String>,
+    pub forbid_only: bool,
+    pub max_failures: usize,
+    pub web_servers: Vec<WebServer>,
+    pub projects: Vec<Rc<Project>>,
+    pub global_setup: Vec<PathBuf>,
+    pub global_teardown: Vec<PathBuf>,
+    /// As it was written.
+    pub value: Value,
+}
+
+pub struct Project {
+    pub name: String,
+    pub test_dir: PathBuf,
+    pub matches: Patterns,
+    pub ignores: Patterns,
+    pub grep: Patterns,
+    pub grep_invert: Patterns,
+    pub dependencies: Vec<String>,
+    pub retries: u32,
+    pub timeout: Duration,
+    pub is_fully_parallel: bool,
+    pub expect_timeout: f64,
+    pub output_dir: PathBuf,
+    pub metadata: Value,
+    /// The options its tests run with.
+    pub options: Value,
+}
+
+/// Regular expressions, and globs turned into them.
+pub struct Patterns(Vec<Rc<Regex>>);
+
+impl Patterns {
+    fn read(value: &Value) -> Flow<Self> {
+        let all = match value {
+            Value::Undefined => Vec::new(),
+            Value::List(list) => list.borrow().clone(),
+            other => vec![other.clone()],
+        };
+        let patterns = all.iter().map(|pattern| match pattern {
+            Value::Regex(regex) => Ok(Rc::clone(regex)),
+            glob => {
+                let source = format!("(?:^|/){}$", selector::glob(&glob.to_text()));
+                Regex::new(source.into(), "".into()).map(Rc::new).map_err(Stop::error)
+            }
+        });
+        patterns.collect::<Flow<_>>().map(Self)
+    }
+
+    /// One regular expression from the command line.
+    pub fn from_text(text: Option<&str>) -> Flow<Self> {
+        let pattern = text.map(|text| Regex::new(text.into(), "".into()).map(Rc::new).map_err(Stop::error)).transpose()?;
+        Ok(Self(pattern.into_iter().collect()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn match_any(&self, text: &str) -> bool {
+        self.0.iter().any(|pattern| pattern.matches(text))
+    }
+}
+
+fn first_of(values: [Value; 2]) -> Value {
+    let [first, second] = values;
+    if matches!(first, Value::Undefined) { second } else { first }
+}
+
+fn whole(value: &Value) -> Option<u32> {
+    super::builtins::index(value).and_then(|number| u32::try_from(number).ok())
+}
+
+fn merged(below: &Value, above: &Value) -> Fields {
+    let mut fields = Fields::new();
+    for value in [below, above] {
+        if let Value::Object(object) = value {
+            fields.extend(object.fields.borrow().clone());
+        }
+    }
+    fields
+}
+
+pub fn settle(config: &Value, root: &Path, isolate: Option<bool>) -> Flow<Config> {
+    let projects = match config.field("projects") {
+        Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
+        _ => vec![Value::object(Fields::new())],
+    };
+    let servers = match config.field("webServer") {
+        Value::List(servers) => servers.borrow().clone(),
+        Value::Undefined => Vec::new(),
+        server => vec![server],
+    };
+    let test_dir = config.field("testDir");
+    let projects = projects.iter().map(|project| {
+        // What the project does not say, the config says for all of them.
+        let either = |name: &str| first_of([project.field(name), config.field(name)]);
+        let path = |value: Value, missing: &str| {
+            root.join(value.as_text().map_or(missing, |path| path.strip_prefix("./").unwrap_or(path)))
+        };
+        let mut options = merged(&config.field("use"), &project.field("use"));
+        if let Some(isolate) = isolate {
+            options.insert("isolate".into(), isolate.into());
+        }
+        let usual_match = super::builtins::regex(r".*\.(spec|test)\.[cm]?[jt]sx?$".into(), "".into())?;
+        let expect = merged(&config.field("expect"), &project.field("expect"));
+        let texts = |value: Value| match value {
+            Value::List(list) => list.borrow().iter().map(Value::to_text).collect(),
+            _ => Vec::new(),
+        };
+        Ok(Rc::new(Project {
+            name: project.field("name").as_text().map(ToString::to_string).unwrap_or_default(),
+            test_dir: path(first_of([project.field("testDir"), test_dir.clone()]), ""),
+            matches: Patterns::read(&first_of([either("testMatch"), usual_match]))?,
+            ignores: Patterns::read(&either("testIgnore"))?,
+            grep: Patterns::read(&either("grep"))?,
+            grep_invert: Patterns::read(&either("grepInvert"))?,
+            dependencies: texts(project.field("dependencies")),
+            retries: whole(&either("retries")).unwrap_or(0),
+            timeout: Duration::from_millis(whole(&either("timeout")).unwrap_or(30_000).into()),
+            is_fully_parallel: either("fullyParallel").is_true(),
+            expect_timeout: expect.get("timeout").and_then(Value::as_number).unwrap_or(5000.0),
+            output_dir: path(either("outputDir"), "test-results"),
+            metadata: first_of([either("metadata"), Value::object(Fields::new())]),
+            options: Value::object(options),
+        }))
+    });
+    let web_servers = servers.iter().map(|server| {
+        let url = match (server.field("url"), server.field("port")) {
+            (Value::Text(url), _) => Some(url.to_string()),
+            (_, port @ Value::Number(_)) => Some(format!("http://127.0.0.1:{}", port.to_text())),
+            _ => None,
+        };
+        let directory = server.field("cwd").as_text().map_or_else(|| root.to_owned(), |path| root.join(&**path));
+        let described = json!({
+            "command": server.field("command").to_text(),
+            "cwd": directory,
+            "url": url,
+            "reuse": server.field("reuseExistingServer").is_true(),
+            "timeout": whole(&server.field("timeout")).unwrap_or(60_000),
+            "env": server.field("env").to_json().unwrap_or_else(|| json!({})),
+        });
+        serde_json::from_value(described).map_err(|error| Stop::error(format!("the `webServer` of the config: {error}")))
+    });
+    let paths = |value: &Value| match value {
+        Value::List(list) => list.borrow().iter().map(|path| root.join(path.to_text())).collect(),
+        Value::Text(path) => vec![root.join(&**path)],
+        _ => Vec::new(),
+    };
+    Ok(Config {
+        root: root.to_owned(),
+        workers: Some(config.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text()),
+        forbid_only: config.field("forbidOnly").is_true(),
+        max_failures: super::builtins::index(&config.field("maxFailures")).unwrap_or(0),
+        web_servers: web_servers.collect::<Flow<_>>()?,
+        projects: projects.collect::<Flow<_>>()?,
+        global_setup: paths(&config.field("globalSetup")),
+        global_teardown: paths(&config.field("globalTeardown")),
+        value: config.clone(),
+    })
+}
+
+impl Config {
+    /// What the engine has to know about it.
+    pub fn announce(&self) -> worker::Config {
+        let projects = self.projects.iter().map(|project| {
+            let browser = first_of([project.options.field("browserName"), project.options.field("defaultBrowserType")]);
+            worker::Project {
+                name: project.name.clone(),
+                dependencies: project.dependencies.clone(),
+                browser: browser.as_text().map_or("chromium", |browser| browser).to_owned(),
+            }
+        });
+        worker::Config {
+            root: self.root.clone(),
+            workers: self.workers.clone(),
+            forbid_only: self.forbid_only,
+            max_failures: self.max_failures,
+            global_setup: !self.global_setup.is_empty(),
+            global_teardown: !self.global_teardown.is_empty(),
+            projects: projects.collect(),
+            settled: None,
+            web_servers: self.web_servers.clone(),
+        }
+    }
+}
+
+/// `devices`: presets for the devices projects commonly name.
+struct Devices;
+
+pub fn devices() -> Value {
+    Value::Host(Rc::new(Devices))
+}
+
+impl Host for Devices {
+    fn kind(&self) -> &'static str {
+        "devices"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        let desktop = |browser: &str, scale: f64| {
+            json!({
+                "viewport": { "width": 1280, "height": 720 }, "deviceScaleFactor": scale, "isMobile": false, "hasTouch": false,
+                "defaultBrowserType": browser,
+            })
+        };
+        let phone = |browser: &str, width: u32, height: u32, scale: f64| {
+            json!({
+                "viewport": { "width": width, "height": height }, "deviceScaleFactor": scale, "isMobile": true, "hasTouch": true,
+                "defaultBrowserType": browser,
+            })
+        };
+        let device = match name {
+            "Desktop Chrome" | "Desktop Edge" => desktop("chromium", 1.0),
+            "Desktop Chrome HiDPI" => desktop("chromium", 2.0),
+            "Desktop Firefox" => desktop("firefox", 1.0),
+            "Desktop Safari" => desktop("webkit", 2.0),
+            "Pixel 5" => phone("chromium", 393, 727, 2.75),
+            "Pixel 7" => phone("chromium", 412, 839, 2.625),
+            "iPhone 12" | "iPhone 13" | "iPhone 14" => phone("webkit", 390, 664, 3.0),
+            "iPad Pro 11" => phone("webkit", 834, 1194, 2.0),
+            // Reading it as a function that cannot be used would hide the reason.
+            _ => return Some(Value::Undefined),
+        };
+        Some(Value::from_json(&device))
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(std::future::ready(Err(Stop::missing(&method))))
+    }
+}
+
+/// The project as tests see it.
+pub fn describe(project: &Project) -> Value {
+    let fields: [(&str, Value); 6] = [
+        ("name", project.name.as_str().into()),
+        ("testDir", project.test_dir.display().to_string().into()),
+        ("timeout", (project.timeout.as_secs_f64() * 1000.0).into()),
+        ("retries", f64::from(project.retries).into()),
+        ("metadata", project.metadata.clone()),
+        ("use", project.options.clone()),
+    ];
+    Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+}

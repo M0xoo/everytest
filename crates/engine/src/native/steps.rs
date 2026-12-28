@@ -1,0 +1,186 @@
+//! The running test: its timeline, its deadline, and what went wrong so far.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+use tokio::{
+    sync::Notify,
+    task::JoinHandle,
+    time::{Instant, sleep_until},
+};
+
+use super::{
+    World,
+    browser::{Context, Page},
+    value::{Flow, Stop, Value},
+};
+use crate::worker::Step;
+
+tokio::task_local! {
+    /// The steps that whatever runs right now adds to.
+    static STEPS: Rc<Timeline>;
+}
+
+#[derive(Default)]
+pub struct Timeline(RefCell<Vec<Rc<Entry>>>);
+
+struct Entry {
+    title: String,
+    kind: &'static str,
+    start: f64,
+    duration: Cell<f64>,
+    error: RefCell<Option<String>>,
+    is_kept: Cell<bool>,
+    steps: Rc<Timeline>,
+}
+
+impl Timeline {
+    pub fn steps(&self) -> Vec<Step> {
+        let entries = self.0.borrow();
+        let steps = entries.iter().map(|entry| Step {
+            title: entry.title.clone(),
+            kind: entry.kind.to_owned(),
+            start: entry.start,
+            duration: entry.duration.get(),
+            error: entry.error.borrow().clone(),
+            kept: entry.is_kept.get(),
+            steps: entry.steps.steps(),
+        });
+        steps.collect()
+    }
+}
+
+/// Runs `work` alongside the test, as a part of the step it was begun in.
+pub fn spawn<F: Future<Output: 'static> + 'static>(work: F) -> JoinHandle<F::Output> {
+    match STEPS.try_with(Rc::clone) {
+        Ok(steps) => tokio::task::spawn_local(STEPS.scope(steps, work)),
+        Err(_) => tokio::task::spawn_local(work),
+    }
+}
+
+/// Records `work` in the timeline of the running test, below the step it happens in.
+pub async fn record<T>(
+    world: &World,
+    title: impl FnOnce() -> String,
+    kind: &'static str,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
+    let Some(test) = world.test() else { return work.await };
+    let entry = Rc::new(Entry {
+        title: title(),
+        kind,
+        start: tenths(test.started.elapsed()),
+        duration: Cell::default(),
+        error: RefCell::default(),
+        is_kept: Cell::default(),
+        steps: Rc::default(),
+    });
+    let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
+    above.0.borrow_mut().push(Rc::clone(&entry));
+    let is_replaying = || world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
+    let was_replaying = is_replaying();
+    let began = Instant::now();
+    let outcome = STEPS.scope(Rc::clone(&entry.steps), work).await;
+    entry.duration.set(tenths(began.elapsed()));
+    entry.is_kept.set(was_replaying && is_replaying());
+    if let Err(stop @ Stop::Thrown(_)) = &outcome {
+        *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
+    }
+    outcome
+}
+
+/// Milliseconds with one digit after the point.
+pub fn tenths(time: Duration) -> f64 {
+    (time.as_secs_f64() * 10_000.0).round() / 10.0
+}
+
+/// The page a test used last, and what it was looking for there.
+#[derive(Clone)]
+pub struct LastCall {
+    pub page: Rc<Page>,
+    pub target: Option<serde_json::Value>,
+}
+
+pub struct RunningTest {
+    pub info: Value,
+    pub timeline: Rc<Timeline>,
+    pub started: Instant,
+    limit: Cell<Duration>,
+    changed: Notify,
+    given_up: RefCell<Option<Stop>>,
+    pub soft_errors: RefCell<Vec<Stop>>,
+    pub should_fail: Cell<bool>,
+    pub contexts: RefCell<Vec<Rc<Context>>>,
+    pub last_call: RefCell<Option<LastCall>>,
+}
+
+impl RunningTest {
+    pub fn new(info: Value, limit: Duration) -> Rc<Self> {
+        Rc::new(Self {
+            info,
+            timeline: Rc::default(),
+            started: Instant::now(),
+            limit: Cell::new(limit),
+            changed: Notify::new(),
+            given_up: RefCell::default(),
+            soft_errors: RefCell::default(),
+            should_fail: Cell::default(),
+            contexts: RefCell::default(),
+            last_call: RefCell::default(),
+        })
+    }
+
+    /// Milliseconds since the test began.
+    pub fn elapsed(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    pub fn limit(&self) -> Duration {
+        self.limit.get()
+    }
+
+    /// Counts from the beginning of the test. Zero is no limit.
+    pub fn set_limit(&self, limit: Duration) {
+        self.limit.set(limit);
+        self.changed.notify_waiters();
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        (!self.limit.get().is_zero()).then(|| self.started + self.limit.get())
+    }
+
+    /// Stops waiting for the test.
+    pub fn give_up(&self, stop: Stop) {
+        self.given_up.borrow_mut().get_or_insert(stop);
+        self.changed.notify_waiters();
+    }
+
+    /// Ends once the test may not go on, with the reason.
+    pub async fn over(&self) -> Stop {
+        /// Calls give up at the deadline and say what they waited for, so they may speak first.
+        const GRACE: Duration = Duration::from_millis(100);
+        loop {
+            let changed = self.changed.notified();
+            if let Some(stop) = &*self.given_up.borrow() {
+                return stop.clone();
+            }
+            match self.deadline() {
+                None => changed.await,
+                Some(deadline) => tokio::select! {
+                    () = changed => {}
+                    () = sleep_until(deadline + GRACE) => {
+                        return Stop::error(format!("Test timeout of {}ms exceeded", self.limit.get().as_millis()));
+                    }
+                },
+            }
+        }
+    }
+
+    /// What is left of the test's time.
+    pub fn left(&self) -> Option<Duration> {
+        self.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
+    }
+}

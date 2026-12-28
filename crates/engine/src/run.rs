@@ -1,14 +1,14 @@
 //! One run, from reading the config to the last report line.
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     thread::available_parallelism,
     time::Instant,
 };
 
-use everytest_protocol::Forecast;
+use everytest_protocol::{Forecast, Json};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet};
 
@@ -16,12 +16,11 @@ use crate::{
     Error, Result,
     output::{Console, Output},
     report::{Report, describe, load_error},
-    runtime,
     schedule::{Group, Schedule},
     web_server::{Running, WebServer},
     worker::{
-        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Stage, Start, Status, Test, TestResult, ToWorker,
-        Worker, WorkerId,
+        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test, TestResult,
+        ToWorker, Worker, WorkerId,
     },
 };
 
@@ -104,13 +103,7 @@ enum Outcome {
 impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
-        let launcher = Launcher {
-            script: runtime::worker_script()?,
-            directory,
-            plugins: Arc::default(),
-            inbox,
-            console: Console::default(),
-        };
+        let launcher = Launcher { directory, plugins: Arc::default(), inbox, console: Console::default() };
         Ok(Self {
             crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None },
             kept: None,
@@ -120,8 +113,10 @@ impl Engine {
     /// Gets ready for a run with this many workers before anyone asks for it.
     pub fn prepare(&mut self, workers: usize) -> Result<()> {
         self.crew.launcher.plugins.prepare(SUPPORTED_BROWSER, Forecast { sessions: workers, at_once: workers });
-        while self.crew.waiting.len() < workers {
-            self.crew.launch()?;
+        // Our own workers are there at once; only those in Node are worth starting early.
+        let in_node = self.crew.run.as_ref().map_or(0, |run| run.most_in_node);
+        while self.crew.waiting.len() < in_node.min(workers) {
+            self.crew.launch_node()?;
         }
         Ok(())
     }
@@ -151,6 +146,8 @@ impl Engine {
             env: options.env.clone(),
             started: 0,
             most_at_once: 0,
+            most_in_node: 0,
+            settled: None,
         });
         let passed = match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
@@ -183,7 +180,8 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     crew.send(kept.worker, ToWorker::CarryOn {});
-    let attempt = crew.expect(|message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
+    let attempt =
+        crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), saved, .. }) => {
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
@@ -208,16 +206,114 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     Ok(false)
 }
 
+/// A run that knows its config and its tests.
+struct Opened {
+    /// Workers that know the config and are free.
+    idle: Vec<WorkerId>,
+    config: Config,
+    servers: JoinSet<Result<Option<Running>>>,
+    collected: Collected,
+    /// Files our own runtime cannot run.
+    for_node: HashSet<PathBuf>,
+}
+
+/// Reads the config and finds the tests. Node does what our own runtime cannot.
+async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
+    let console = crew.launcher.console.clone();
+    let directory = crew.launcher.directory.clone();
+    let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
+    let mut first = crew.hire(if asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
+    let mut idle = Vec::new();
+    let mut config = crew.ready(first).await?;
+    if let Err(reasons) = config {
+        crew.dismiss(first).await;
+        first = crew.hire(Runtime::Node)?;
+        config = crew.ready(first).await?;
+        let settled = config.as_mut().ok().and_then(|config| config.settled.take());
+        if let Some(run) = &mut crew.run
+            && settled.is_some()
+        {
+            // Our own workers start from what Node read.
+            run.settled = settled;
+            idle.push(first);
+            first = crew.hire(Runtime::Native)?;
+            config = crew.ready(first).await?;
+        } else {
+            explain("Node runs the tests, as EveryTest cannot read their config yet:", &reasons, &directory, &console);
+        }
+    }
+    let config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    idle.push(first);
+
+    // Servers take the longest to start, so they start while the tests are being collected.
+    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers) };
+    let mut collected = crew.collect(first, options.filters.clone(), options).await?;
+    let mut for_node = HashSet::new();
+    if !collected.left.is_empty() {
+        let mut files: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+        for left in std::mem::take(&mut collected.left) {
+            files.entry(left.file).or_default().extend(left.reasons);
+        }
+        let reasons: Vec<_> = files
+            .values()
+            .filter_map(|reasons| match &reasons[..] {
+                [] => None,
+                [only] => Some(only.clone()),
+                [first, more @ ..] => Some(format!("{first} (and {} more)", more.len())),
+            })
+            .collect();
+        if asked == Some("native") {
+            return Err(Error::Setup(format!("EveryTest cannot translate\n    {}", reasons.join("\n    "))));
+        }
+        let title = format!("Node runs {} of the test files, as EveryTest cannot translate them yet:", files.len());
+        explain(&title, &reasons, &directory, &console);
+        for_node.extend(files.into_keys());
+        let node = match idle.iter().find(|worker| crew.runtime(**worker) == Some(Runtime::Node)) {
+            Some(node) => *node,
+            None => {
+                let node = crew.hire(Runtime::Node)?;
+                crew.ready(node).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+                idle.push(node);
+                node
+            }
+        };
+        let filters = for_node.iter().flat_map(|file| narrowed(&options.filters, file)).collect();
+        collected.add(crew.collect(node, filters, options).await?);
+    }
+    if crew.runtime(first) == Some(Runtime::Node) {
+        for_node.extend(collected.tests.iter().map(|test| test.file.clone()));
+    }
+    Ok(Opened { idle, config, servers, collected, for_node })
+}
+
+/// The filters that select the same tests of one file, and nothing else.
+fn narrowed(filters: &[Filter], file: &Path) -> Vec<Filter> {
+    let file = file.to_string_lossy();
+    let lines = filters.iter().filter(|filter| file.contains(&filter.file)).map(|filter| filter.line);
+    let mut narrowed: Vec<_> = lines.map(|line| Filter { file: file.clone().into_owned(), line }).collect();
+    if narrowed.is_empty() {
+        narrowed.push(Filter { file: file.into_owned(), line: None });
+    }
+    narrowed
+}
+
+/// Says what could not be translated, so that it can be changed, or added to EveryTest.
+fn explain(title: &str, reasons: &[String], directory: &Path, console: &Console) {
+    const SHOWN: usize = 5;
+    console.error_line(format_args!("  {title}"));
+    let directory = format!("{}/", directory.display());
+    for reason in reasons.iter().take(SHOWN) {
+        console.error_line(format_args!("    {}", reason.replace(&directory, "")));
+    }
+    if reasons.len() > SHOWN {
+        console.error_line(format_args!("    and {} more", reasons.len() - SHOWN));
+    }
+}
+
 async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    let first = crew.hire()?;
-    let config = crew.expect(|message| if let FromWorker::Ready(config) = message { Some(config) } else { None }).await?;
-    // Servers take the longest to start, so they start while the tests are being collected.
-    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers) };
-    let (filters, grep, grep_invert) = (options.filters.clone(), options.grep.clone(), options.grep_invert.clone());
-    crew.send(first, ToWorker::Collect { filters, grep, grep_invert });
-    let collected = crew.expect(|message| if let FromWorker::Collected(c) = message { Some(c) } else { None }).await?;
+    let Opened { mut idle, config, servers, collected, for_node } = open(crew, &options).await?;
     let tests = select(collected, &config, &options, &console)?;
     if options.list {
         for test in &tests {
@@ -230,22 +326,14 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
 
     let servers: Vec<Option<Running>> = servers.join_all().await.into_iter().collect::<Result<_>>()?;
     let goal = options.keep_after.and_then(|_| only_goal(&tests, &config.projects)).cloned();
-    let mut idle = vec![first];
-    let global = (config.global_setup || config.global_teardown).then_some(first);
-    if global.is_some() {
-        // Teardown may use what setup left in memory, so one worker does both and runs no tests.
-        idle.clear();
-        crew.global(first, Stage::Setup).await?;
-        if let Some(hired) = crew.workers.get_mut(&first) {
-            hired.parallel_index = None;
-        }
-    }
-    let (passed, kept) = execute(crew, idle, &config, &tests, &options, goal.is_some(), started).await?;
+    let global = if config.global_setup || config.global_teardown { Some(crew.set_up(&mut idle).await?) } else { None };
+    let work = Work { idle, config: &config, tests: &tests, for_node, options: &options, has_goal: goal.is_some(), started };
+    let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
         return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, servers })));
     }
-    if global.is_some() {
-        crew.global(first, Stage::Teardown).await?;
+    if let Some(global) = global {
+        crew.global(global, Stage::Teardown).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
     }
     Ok(Outcome::Finished(passed))
 }
@@ -327,16 +415,27 @@ fn worker_count(asked: Option<&str>) -> Result<usize> {
     count.map(|count| count.max(1)).map_err(|_| Error::Setup(format!("\"{asked}\" is not a number of workers")))
 }
 
-/// Runs the tests to the end and prints the report. `idle` are workers that already know the config.
-async fn execute(
-    crew: &mut Crew,
-    mut idle: Vec<WorkerId>,
-    config: &Config,
-    tests: &[Test],
-    options: &Options,
+fn runtime_for(for_node: &HashSet<PathBuf>, file: &Path) -> Runtime {
+    if for_node.contains(file) { Runtime::Node } else { Runtime::Native }
+}
+
+/// What a run has to do once its tests are known.
+struct Work<'r> {
+    /// Workers that already know the config.
+    idle: Vec<WorkerId>,
+    config: &'r Config,
+    tests: &'r [Test],
+    /// Files our own runtime cannot run.
+    for_node: HashSet<PathBuf>,
+    options: &'r Options,
+    /// Whether all of it is about one test.
     has_goal: bool,
     started: Instant,
-) -> Result<(bool, Option<WorkerId>)> {
+}
+
+/// Runs the tests to the end and prints the report.
+async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
+    let Work { mut idle, config, tests, mut for_node, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(&config.root, &config.projects, tests, &console, options.color);
     let mut schedule = Schedule::new(tests, &config.projects)?;
@@ -345,17 +444,18 @@ async fn execute(
     let retries: HashMap<_, _> = tests.iter().map(|t| ((t.project, t.file.as_path(), t.index), t.retries)).collect();
 
     crew.launcher.plugins.prepare(SUPPORTED_BROWSER, Forecast { sessions: tests.len(), at_once: count });
-    for _ in idle.len()..count {
-        crew.hire()?;
-    }
     let mut busy: HashMap<WorkerId, Assignment> = HashMap::new();
+    let mut starting: HashSet<WorkerId> = HashSet::new();
     let mut failures = 0;
     let mut kept = None;
 
     loop {
-        while let Some(&worker) = idle.last() {
-            let Some(group) = schedule.next() else { break };
-            idle.pop();
+        for worker in std::mem::take(&mut idle) {
+            let runtime = crew.runtime(worker);
+            let Some(group) = schedule.next(|group| runtime == Some(runtime_for(&for_node, &group.file))) else {
+                idle.push(worker);
+                continue;
+            };
             let Group { project, file, tests, attempt, serial } = group.clone();
             let allowed = |index: &usize| retries.get(&(project, file.as_path(), *index)).copied().unwrap_or(0);
             // The last attempt at the last test: nothing else will want this worker or what it uses.
@@ -366,27 +466,45 @@ async fn execute(
         if schedule.is_done() {
             break;
         }
+        let at_work = busy.len() + idle.len() + starting.len();
+        let mut leaving = crew.testing().saturating_sub(at_work);
+        for runtime in [Runtime::Node, Runtime::Native] {
+            let waiting = schedule.waiting(|group| runtime_for(&for_node, &group.file) == runtime);
+            let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
+            let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
+            for _ in on_the_way..waiting.min(share) {
+                if crew.testing() < count {
+                    starting.insert(crew.hire(runtime)?);
+                } else if leaving > 0 {
+                    // Its successor starts once it is gone, as that one takes over its index and whatever tests keep there.
+                    leaving -= 1;
+                } else if let Some(unfit) = idle.pop() {
+                    crew.send(unfit, ToWorker::Stop {});
+                }
+            }
+        }
 
         let (worker, notice) = crew.next().await?;
         let message = match notice {
             Notice::Message(message) => message,
             Notice::Exited => {
                 crew.workers.remove(&worker);
+                starting.remove(&worker);
+                idle.retain(|idle| *idle != worker);
                 if let Some(mut assignment) = busy.remove(&worker) {
                     let (result, remaining) = assignment.crashed();
                     report.record(assignment.group.project, &assignment.group.file, result);
                     failures += 1;
                     schedule.finish(assignment.again(remaining, true, &retries));
                 }
-                // Only now, as the next one takes over its index and whatever tests keep there.
-                if !schedule.is_done() {
-                    crew.hire()?;
-                }
                 continue;
             }
         };
         match message {
-            FromWorker::Ready(_) => idle.push(worker),
+            FromWorker::Ready(_) => {
+                starting.remove(&worker);
+                idle.push(worker);
+            }
             FromWorker::Begin { index } => {
                 if let Some(assignment) = busy.get_mut(&worker) {
                     assignment.running = Some(index);
@@ -419,6 +537,18 @@ async fn execute(
                 }
             }
             FromWorker::Broken(failure) => return Err(Error::Setup(describe(&failure, &config.root))),
+            FromWorker::Untranslatable { reasons } => {
+                let Some(assignment) = busy.remove(&worker) else { return Err(Error::Setup(reasons.join("\n"))) };
+                explain(
+                    "Node goes on with a test file, as EveryTest cannot translate it yet:",
+                    &reasons,
+                    &crew.launcher.directory,
+                    &console,
+                );
+                for_node.insert(assignment.group.file.clone());
+                schedule.finish([assignment.rest()]);
+                crew.send(worker, ToWorker::Stop {});
+            }
             FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } | FromWorker::CarriedOn(_) => {}
         }
     }
@@ -470,12 +600,20 @@ impl Assignment {
         let remaining = self.group.tests.iter().copied().skip_while(|test| *test != index).skip(1).collect();
         (result, remaining)
     }
+
+    /// The tests still to run when the worker turns out to be the wrong one.
+    fn rest(&self) -> Group {
+        let reached = self.group.tests.iter().position(|test| Some(*test) == self.running);
+        let done = reached.filter(|_| !self.group.serial).unwrap_or(0);
+        Group { tests: self.group.tests[done..].to_vec(), ..self.group.clone() }
+    }
 }
 
 /// The worker processes: those of the current run, and unused ones waiting for the next.
 struct Crew {
     launcher: Launcher,
     notices: mpsc::UnboundedReceiver<(WorkerId, Notice)>,
+    /// They run Node.
     waiting: VecDeque<(WorkerId, Worker)>,
     workers: HashMap<WorkerId, Hired>,
     next: WorkerId,
@@ -484,6 +622,7 @@ struct Crew {
 
 struct Hired {
     worker: Worker,
+    runtime: Runtime,
     /// `None` for a worker that runs no tests.
     parallel_index: Option<usize>,
 }
@@ -496,22 +635,31 @@ struct Run {
     env: HashMap<String, String>,
     started: usize,
     most_at_once: usize,
+    most_in_node: usize,
+    /// The config as Node read it, for workers that cannot read it.
+    settled: Option<Json>,
 }
 
 impl Crew {
-    fn launch(&mut self) -> Result<()> {
-        self.waiting.push_back((self.next, self.launcher.launch(self.next)?));
+    fn launch(&mut self, runtime: Runtime) -> Result<(WorkerId, Worker)> {
+        let id = self.next;
         self.next += 1;
+        Ok((id, self.launcher.launch(id, runtime)?))
+    }
+
+    fn launch_node(&mut self) -> Result<()> {
+        let launched = self.launch(Runtime::Node)?;
+        self.waiting.push_back(launched);
         Ok(())
     }
 
-    fn hire(&mut self) -> Result<WorkerId> {
-        if self.waiting.is_empty() {
-            self.launch()?;
-        }
-        let (Some((id, worker)), Some(run)) = (self.waiting.pop_front(), &mut self.run) else {
-            return Err(Error::Setup("no run needs a worker".into()));
+    fn hire(&mut self, runtime: Runtime) -> Result<WorkerId> {
+        let waiting = if runtime == Runtime::Node { self.waiting.pop_front() } else { None };
+        let (id, worker) = match waiting {
+            Some(waiting) => waiting,
+            None => self.launch(runtime)?,
         };
+        let Some(run) = &mut self.run else { return Err(Error::Setup("no run needs a worker".into())) };
         let taken: BTreeSet<_> = self.workers.values().filter_map(|hired| hired.parallel_index).collect();
         let parallel_index = (0..).find(|index| !taken.contains(index)).unwrap_or_default();
         let start = Start {
@@ -521,12 +669,81 @@ impl Crew {
             env: run.env.clone(),
             worker_index: run.started,
             parallel_index,
+            settled: run.settled.clone().filter(|_| runtime == Runtime::Native),
         };
         let _ = worker.outbox.send(ToWorker::Start(start));
         run.started += 1;
-        run.most_at_once = run.most_at_once.max(self.workers.len() + 1);
-        self.workers.insert(id, Hired { worker, parallel_index: Some(parallel_index) });
+        self.workers.insert(id, Hired { worker, runtime, parallel_index: Some(parallel_index) });
+        run.most_at_once = run.most_at_once.max(self.workers.len());
+        run.most_in_node = run.most_in_node.max(self.workers.values().filter(|hired| hired.runtime == Runtime::Node).count());
         Ok(id)
+    }
+
+    fn runtime(&self, worker: WorkerId) -> Option<Runtime> {
+        self.workers.get(&worker).map(|hired| hired.runtime)
+    }
+
+    /// How many workers run tests, or are about to, or have just stopped.
+    fn testing(&self) -> usize {
+        self.workers.values().filter(|hired| hired.parallel_index.is_some()).count()
+    }
+
+    async fn dismiss(&mut self, worker: WorkerId) {
+        if let Some(hired) = self.workers.remove(&worker) {
+            hired.worker.stop().await;
+        }
+    }
+
+    /// The config, or why a worker cannot read it.
+    async fn ready(&mut self, worker: WorkerId) -> Result<std::result::Result<Config, Vec<String>>> {
+        self.expect(worker, |message| match message {
+            FromWorker::Ready(config) => Some(Ok(config)),
+            FromWorker::Untranslatable { reasons } => Some(Err(reasons)),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn collect(&mut self, worker: WorkerId, filters: Vec<Filter>, options: &Options) -> Result<Collected> {
+        self.send(worker, ToWorker::Collect { filters, grep: options.grep.clone(), grep_invert: options.grep_invert.clone() });
+        self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
+    }
+
+    /// Runs the global setup and answers which worker did. It runs no tests, and does the teardown as well, which
+    /// may use what setup left in memory.
+    async fn set_up(&mut self, idle: &mut Vec<WorkerId>) -> Result<WorkerId> {
+        let mut worker = match idle.pop() {
+            Some(worker) => worker,
+            None => self.hire(Runtime::Native)?,
+        };
+        if let Err(reasons) = self.global(worker, Stage::Setup).await? {
+            let console = self.launcher.console.clone();
+            explain(
+                "Node runs the global setup, as EveryTest cannot translate it yet:",
+                &reasons,
+                &self.launcher.directory,
+                &console,
+            );
+            idle.push(worker);
+            let in_node = idle.iter().position(|worker| self.runtime(*worker) == Some(Runtime::Node));
+            worker = match in_node {
+                Some(at) => idle.remove(at),
+                None => {
+                    let worker = self.hire(Runtime::Node)?;
+                    self.ready(worker).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+                    worker
+                }
+            };
+            self.global(worker, Stage::Setup).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+        }
+        if let Some(hired) = self.workers.get_mut(&worker) {
+            hired.parallel_index = None;
+        }
+        // The others were there before it, and know nothing of the environment it left.
+        for worker in idle.drain(..) {
+            self.dismiss(worker).await;
+        }
+        Ok(worker)
     }
 
     fn send(&self, worker: WorkerId, message: ToWorker) {
@@ -555,16 +772,17 @@ impl Crew {
         }
     }
 
-    /// Waits for one kind of message, while only one worker is running.
-    async fn expect<T>(&mut self, pick: impl Fn(FromWorker) -> Option<T>) -> Result<T> {
+    /// Waits for one kind of message from a worker, while no other has anything to say.
+    async fn expect<T>(&mut self, worker: WorkerId, pick: impl Fn(FromWorker) -> Option<T>) -> Result<T> {
         loop {
             match self.next().await? {
-                (_, Notice::Exited) => return Err(Error::Setup("the worker stopped unexpectedly".into())),
+                (from, Notice::Exited) if from == worker => return Err(Error::Setup("the worker stopped unexpectedly".into())),
+                (from, Notice::Exited) => drop(self.workers.remove(&from)),
                 (_, Notice::Message(FromWorker::Broken(failure))) => {
                     return Err(Error::Setup(describe(&failure, &self.launcher.directory)));
                 }
-                (_, Notice::Message(message)) => {
-                    if let Some(found) = pick(message) {
+                (from, Notice::Message(message)) => {
+                    if let Some(found) = pick(message).filter(|_| from == worker) {
                         return Ok(found);
                     }
                 }
@@ -573,13 +791,21 @@ impl Crew {
     }
 
     /// Runs the global setup or teardown; what it sets in the environment is there for later workers.
-    async fn global(&mut self, worker: WorkerId, stage: Stage) -> Result<()> {
+    async fn global(&mut self, worker: WorkerId, stage: Stage) -> Result<std::result::Result<(), Vec<String>>> {
         self.send(worker, ToWorker::Global { stage });
-        let env = self.expect(|message| if let FromWorker::GlobalDone { env } = message { Some(env) } else { None }).await?;
+        let done = self.expect(worker, |message| match message {
+            FromWorker::GlobalDone { env } => Some(Ok(env)),
+            FromWorker::Untranslatable { reasons } => Some(Err(reasons)),
+            _ => None,
+        });
+        let env = match done.await? {
+            Ok(env) => env,
+            Err(reasons) => return Ok(Err(reasons)),
+        };
         if let Some(run) = &mut self.run {
             run.env = env;
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Ends a kept run the way it would have ended otherwise.
@@ -631,6 +857,14 @@ mod tests {
         let retries = HashMap::from([((0, Path::new("a"), 1), 1)]);
         let again = assignment(false, 1).again(vec![2], true, &retries);
         assert_eq!(again.iter().map(|g| (g.tests.clone(), g.attempt)).collect::<Vec<_>>(), [(vec![2], 0), (vec![1], 1)]);
+    }
+
+    #[test]
+    fn hands_over_what_is_left() {
+        let rest = |serial, running| Assignment { running, ..assignment(serial, 0) }.rest().tests;
+        assert_eq!(rest(false, None), [0, 1, 2]);
+        assert_eq!(rest(false, Some(1)), [1, 2]);
+        assert_eq!(rest(true, Some(1)), [0, 1, 2]);
     }
 
     #[test]

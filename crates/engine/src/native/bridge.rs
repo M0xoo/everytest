@@ -1,0 +1,548 @@
+//! The way to the parts of a project that cannot be translated. A helper in Node runs them, one call at a time.
+//!
+//! Data travels as a copy. Everything else stays with the helper, and a [`Remote`] stands for it here.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    env, fs,
+    path::Path,
+    rc::{Rc, Weak},
+};
+
+use everytest_language::Name;
+use serde_json::{Map, Value as Json, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixListener,
+    process::{Child, Command},
+    sync::{OnceCell, mpsc, oneshot},
+};
+
+use super::{
+    World, builtins,
+    interpret::{call_and_wait, start},
+    journal::perform,
+    steps::record,
+    value::{Closure, Fields, Flow, Host, Local, Stop, Thrown, Value},
+    web::{self, Address, Bytes},
+};
+use crate::{output::Output, runtime, worker::forward};
+
+/// Global names that lead to the helper.
+pub const GLOBALS: &[&str] = &[
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "File",
+    "FormData",
+    "Headers",
+    "Intl",
+    "Request",
+    "Response",
+    "TextDecoder",
+    "TextEncoder",
+    "Uint8Array",
+    "atob",
+    "btoa",
+    "crypto",
+    "fetch",
+    "performance",
+    "structuredClone",
+];
+
+/// Starts the helper when it is first needed.
+#[derive(Default)]
+pub struct Bridge {
+    helper: OnceCell<Rc<Helper>>,
+}
+
+struct Helper {
+    /// Dies with the worker.
+    _process: Child,
+    outgoing: mpsc::UnboundedSender<Json>,
+    next: Cell<u64>,
+    waiting: RefCell<HashMap<u64, oneshot::Sender<Json>>>,
+    remotes: RefCell<HashMap<u64, Weak<Remote>>>,
+    callbacks: RefCell<Vec<Value>>,
+    /// Lists and objects that modules export, with what the helper knows of them.
+    shared: RefCell<HashMap<u64, (Value, Json)>>,
+    environment: RefCell<Fields>,
+}
+
+/// Something that lives in the helper.
+pub struct Remote {
+    helper: Weak<Helper>,
+    id: u64,
+    kind: String,
+    text: String,
+    pub is_callable: bool,
+    /// Whether it still has to be waited for, such as a query that has not begun.
+    pub is_pending: bool,
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        if let Some(helper) = self.helper.upgrade() {
+            helper.remotes.borrow_mut().remove(&self.id);
+            let _ = helper.outgoing.send(json!({ "drop": [self.id] }));
+        }
+    }
+}
+
+impl Bridge {
+    async fn helper(&self, world: &Rc<World>) -> Flow<&Rc<Helper>> {
+        self.helper.get_or_try_init(|| Helper::start(world)).await
+    }
+
+    /// What `specifier` exports when `from` imports it.
+    pub async fn load(&self, world: &Rc<World>, from: &Path, specifier: &str) -> Flow<Value> {
+        self.helper(world).await?.ask(world, "load", json!({ "from": from, "specifier": specifier })).await
+    }
+
+    pub async fn global(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
+        self.helper(world).await?.ask(world, "global", json!({ "name": name })).await
+    }
+}
+
+/// Whether a value is or holds something that lives in the helper, so that it cannot be looked at from here.
+pub fn holds_remote(value: &Value) -> bool {
+    fn look(value: &Value, depth: usize) -> bool {
+        match value {
+            Value::Host(_) => value.as_host::<Remote>().is_some(),
+            Value::List(items) if depth > 0 => items.borrow().iter().any(|item| look(item, depth - 1)),
+            Value::Object(object) if depth > 0 => object.fields.borrow().values().any(|field| look(field, depth - 1)),
+            _ => false,
+        }
+    }
+    look(value, 20)
+}
+
+/// Refuses what would go wrong unnoticed.
+pub fn only_local(value: &Value, what: &str) -> Flow<()> {
+    if holds_remote(value) { Err(Stop::gap(format_args!("{what} of something that lives in Node"))) } else { Ok(()) }
+}
+
+impl Helper {
+    async fn start(world: &Rc<World>) -> Flow<Rc<Self>> {
+        let failed = |what: &str| {
+            let what = what.to_owned();
+            move |error: std::io::Error| Stop::error(format!("cannot {what}: {error}"))
+        };
+        let socket = env::temp_dir().join(format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker));
+        let _ = fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).map_err(failed("listen for the helper"))?;
+        let script = runtime::script("helper.mjs").map_err(|error| Stop::error(error.to_string()))?;
+        let environment = environment_of(world);
+        let mut process = Command::new("node")
+            .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
+            .arg(script)
+            .arg(&socket)
+            .current_dir(&world.directory)
+            .env_clear()
+            .envs(environment.iter().map(|(name, value)| (name.to_string(), value.to_text())))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(failed("start Node, which this test needs for its imports"))?;
+        if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
+            tokio::task::spawn_local(forward(out, Output::Out, world.console.clone()));
+            tokio::task::spawn_local(forward(err, Output::Err, world.console.clone()));
+        }
+        let stream = tokio::select! {
+            accepted = listener.accept() => accepted.map_err(failed("reach the helper"))?.0,
+            _ = process.wait() => return Err(Stop::error("Node stopped before it could help; is it 22.15 or newer?")),
+        };
+        let _ = fs::remove_file(&socket);
+
+        let (outgoing, messages) = mpsc::unbounded_channel();
+        let helper = Rc::new(Self {
+            _process: process,
+            outgoing,
+            next: Cell::default(),
+            waiting: RefCell::default(),
+            remotes: RefCell::default(),
+            callbacks: RefCell::default(),
+            shared: RefCell::default(),
+            environment: RefCell::new(environment),
+        });
+        let (reader, writer) = stream.into_split();
+        tokio::task::spawn_local(write(writer, messages));
+        tokio::task::spawn_local(listen(Rc::downgrade(&helper), Rc::downgrade(world), BufReader::new(reader)));
+        Ok(helper)
+    }
+
+    /// Sends a message, with everything the helper has to know before it reads it.
+    fn send(&self, world: &Rc<World>, mut message: Json) -> Flow<()> {
+        let mut changed = Vec::new();
+        for (id, (value, known)) in &mut *self.shared.borrow_mut() {
+            let now = self.pack(value)?;
+            if now != *known {
+                changed.push(json!([id, now]));
+                *known = now;
+            }
+        }
+        if !changed.is_empty() {
+            message["shared"] = changed.into();
+        }
+        let environment = environment_of(world);
+        let mut known = self.environment.borrow_mut();
+        let changed: Vec<_> = environment
+            .iter()
+            .filter(|(name, value)| known.get(*name).is_none_or(|known| !known.is_identical(value)))
+            .map(|(name, value)| json!([&**name, value.to_text()]))
+            .chain(known.keys().filter(|name| !environment.contains_key(*name)).map(|name| json!([&**name, null])))
+            .collect();
+        if !changed.is_empty() {
+            message["env"] = changed.into();
+            *known = environment;
+        }
+        self.outgoing.send(message).map_err(|_| Stop::error("the helper in Node is gone"))
+    }
+
+    /// Takes over what the helper changed.
+    fn catch_up(self: &Rc<Self>, world: &World, message: &Json) -> Flow<()> {
+        for change in message["shared"].as_array().into_iter().flatten() {
+            self.cannot_repeat(world);
+            let id = change[0].as_u64().unwrap_or_default();
+            let known = self.shared.borrow().get(&id).map(|(value, _)| value.clone());
+            let Some(value) = known else { continue };
+            match (&value, self.unpack(&change[1])?) {
+                (Value::List(old), Value::List(new)) => *old.borrow_mut() = new.take(),
+                (Value::Object(old), Value::Object(new)) => *old.fields.borrow_mut() = new.fields.take(),
+                _ => {}
+            }
+            // While the list is taken, packing looks into the value instead of only naming it.
+            let mut shared = self.shared.borrow_mut();
+            let known = self.pack(&value)?;
+            shared.insert(id, (value, known));
+        }
+        if let (Some(changes), Value::Object(environment)) = (message["env"].as_array(), &world.environment) {
+            for change in changes {
+                let name = change[0].as_str().unwrap_or_default();
+                match change[1].as_str() {
+                    Some(value) => drop(environment.fields.borrow_mut().insert(name.into(), value.into())),
+                    None => drop(environment.fields.borrow_mut().shift_remove(name)),
+                }
+            }
+            *self.environment.borrow_mut() = environment_of(world);
+        }
+        Ok(())
+    }
+
+    /// Something the test does.
+    async fn ask(self: &Rc<Self>, world: &Rc<World>, operation: &str, message: Json) -> Flow<Value> {
+        let is_read = matches!(operation, "get" | "list" | "text");
+        let key = || format!("{operation} {message}");
+        let done = perform(world, key, is_read, None, self.send_and_wait(world, operation, message.clone())).await;
+        done.unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
+    }
+
+    /// What happened cannot be answered again from memory.
+    fn cannot_repeat(&self, world: &World) {
+        if let Some(journal) = &*world.journal.borrow() {
+            journal.cannot_repeat.set(true);
+        }
+    }
+
+    async fn send_and_wait(self: &Rc<Self>, world: &Rc<World>, operation: &str, mut message: Json) -> Flow<Value> {
+        let call = self.next.get();
+        self.next.set(call + 1);
+        message["call"] = call.into();
+        message["op"] = operation.into();
+        let (sender, answer) = oneshot::channel();
+        self.waiting.borrow_mut().insert(call, sender);
+        self.send(world, message)?;
+        let answer = answer.await.map_err(|_| Stop::error("the helper in Node stopped"))?;
+        if let Some(error) = answer.get("error") {
+            return Err(thrown(error));
+        }
+        if let Some(reason) = answer["refused"].as_str() {
+            return Err(Stop::gap(reason));
+        }
+        self.unpack(&answer["ok"])
+    }
+
+    // --- values on their way ---
+
+    fn pack(&self, value: &Value) -> Flow<Json> {
+        self.pack_part(value, 0)
+    }
+
+    fn pack_part(&self, value: &Value, depth: usize) -> Flow<Json> {
+        const DEEPEST: usize = 100;
+        if depth > DEEPEST {
+            return Err(Stop::gap("giving Node a value that holds itself"));
+        }
+        let shared = |value: &Value| {
+            // Not while its own content is being packed.
+            let shared = self.shared.try_borrow().ok()?;
+            shared.iter().find(|(_, (known, _))| known.is_identical(value)).map(|(id, _)| json!({ "$": "shared", "id": id }))
+        };
+        let all = |items: &[Value]| items.iter().map(|item| self.pack_part(item, depth + 1)).collect::<Flow<Vec<_>>>();
+        Ok(match value {
+            Value::List(items) => match shared(value) {
+                Some(shared) => shared,
+                None => json!({ "$": "array", "items": all(&items.borrow())? }),
+            },
+            Value::Object(object) if object.class.is_none() => {
+                if let Some(shared) = shared(value) {
+                    return Ok(shared);
+                }
+                let fields = object.fields.borrow();
+                let entries = fields.iter().map(|(name, field)| Ok(json!([&**name, self.pack_part(field, depth + 1)?])));
+                json!({ "$": "object", "entries": entries.collect::<Flow<Vec<_>>>()? })
+            }
+            Value::Function(function) if function.function.is_async => {
+                json!({ "$": "callback", "id": self.callback(value, function) })
+            }
+            Value::Host(_) => {
+                if let Some(remote) = value.as_host::<Remote>() {
+                    json!({ "$": "ref", "id": remote.id })
+                } else if let Some(time) = builtins::time_of(value) {
+                    json!({ "$": "date", "value": time })
+                } else if let Some((kind, items)) = builtins::items_of(value) {
+                    json!({ "$": kind, "items": all(&items)? })
+                } else if let Some(bytes) = value.as_host::<Bytes>() {
+                    json!({ "$": "bytes", "value": web::to_base64(&bytes.0) })
+                } else if value.as_host::<Address>().is_some() {
+                    json!({ "$": "url", "value": value.to_text() })
+                } else {
+                    return Err(Stop::gap(format_args!("giving Node a {}", value.to_text())));
+                }
+            }
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Text(_)
+            | Value::Regex(_)
+            | Value::Error(_) => super::values::pack(value),
+            Value::Function(_) | Value::Native(_) | Value::Class(_) | Value::InPage(_) => {
+                return Err(Stop::gap("giving Node a function that it may not wait for"));
+            }
+            Value::Object(_) => return Err(Stop::gap("giving Node an object of a class")),
+            Value::Promise(_) => return Err(Stop::gap("giving Node a promise")),
+        })
+    }
+
+    fn callback(&self, value: &Value, function: &Rc<Closure>) -> usize {
+        let mut callbacks = self.callbacks.borrow_mut();
+        let known = callbacks.iter().position(|known| matches!(known, Value::Function(known) if Rc::ptr_eq(known, function)));
+        known.unwrap_or_else(|| {
+            callbacks.push(value.clone());
+            callbacks.len() - 1
+        })
+    }
+
+    fn unpack(self: &Rc<Self>, packed: &Json) -> Flow<Value> {
+        super::values::visit(packed, &mut Vec::new(), &|packed| self.remote(packed))
+    }
+
+    /// What only this bridge knows how to read.
+    fn remote(self: &Rc<Self>, packed: &Map<String, Json>) -> Flow<Value> {
+        let id = packed["id"].as_u64().unwrap_or_default();
+        if packed["$"] == "shared" {
+            if let Some((value, _)) = self.shared.borrow().get(&id) {
+                return Ok(value.clone());
+            }
+            let value = self.unpack(&packed["value"])?;
+            let known = self.pack(&value)?;
+            self.shared.borrow_mut().insert(id, (value.clone(), known));
+            return Ok(value);
+        }
+        if let Some(remote) = self.remotes.borrow().get(&id).and_then(Weak::upgrade) {
+            return Ok(Value::Host(remote));
+        }
+        let text = |name: &str| packed.get(name).and_then(Json::as_str).unwrap_or_default().to_owned();
+        let holds = |name: &str| packed.get(name).and_then(Json::as_bool).unwrap_or_default();
+        let remote = Rc::new(Remote {
+            helper: Rc::downgrade(self),
+            id,
+            kind: text("kind"),
+            text: text("text"),
+            is_callable: holds("callable"),
+            is_pending: holds("thenable"),
+        });
+        self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
+        Ok(Value::Host(remote))
+    }
+}
+
+fn environment_of(world: &World) -> Fields {
+    if let Value::Object(environment) = &world.environment { environment.fields.borrow().clone() } else { Fields::new() }
+}
+
+/// An error of the helper, with the place in the project it came from.
+fn thrown(error: &Json) -> Stop {
+    let text = |name: &str| error[name].as_str().unwrap_or_default();
+    let is_ours = |line: &&str| {
+        line.trim_start().starts_with("at ")
+            && !line.contains("node_modules")
+            && !line.contains("node:")
+            && !line.contains("/runtime-")
+    };
+    let place = text("stack").lines().find(is_ours).map(|line| format!("\n    {}", line.trim())).unwrap_or_default();
+    Stop::Thrown(Value::Error(Rc::new(Thrown {
+        name: text("name").into(),
+        message: format!("{}{place}", text("message")),
+        at: None,
+        is_gap: false,
+    })))
+}
+
+async fn write(mut writer: tokio::net::unix::OwnedWriteHalf, mut messages: mpsc::UnboundedReceiver<Json>) {
+    while let Some(message) = messages.recv().await {
+        let mut line = message.to_string();
+        line.push('\n');
+        if writer.write_all(line.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<tokio::net::unix::OwnedReadHalf>) {
+    let mut lines = reader.lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let (Some(helper), Some(world)) = (helper.upgrade(), world.upgrade()) else { return };
+        let Ok(message) = serde_json::from_str::<Json>(&line) else { continue };
+        if let Err(stop) = helper.catch_up(&world, &message) {
+            world.blame(stop);
+        }
+        if let Some(call) = message["reply"].as_u64() {
+            if let Some(waiting) = helper.waiting.borrow_mut().remove(&call) {
+                let _ = waiting.send(message);
+            }
+        } else if let Some(fault) = message.get("fault") {
+            world.blame(thrown(fault));
+        } else if let Some(callback) = message.get("callback") {
+            helper.cannot_repeat(&world);
+            let callback = callback.clone();
+            super::steps::spawn(async move {
+                let outcome = async {
+                    let index = callback["id"].as_u64().and_then(|id| usize::try_from(id).ok());
+                    let function = index.and_then(|index| helper.callbacks.borrow().get(index).cloned()).unwrap_or_default();
+                    let arguments = callback["args"].as_array().into_iter().flatten();
+                    let arguments = arguments.map(|argument| helper.unpack(argument)).collect::<Flow<Vec<_>>>()?;
+                    helper.pack(&call_and_wait(&world, &function, arguments).await?)
+                };
+                let answer = match outcome.await {
+                    Ok(value) => json!({ "call": callback["call"], "ok": value }),
+                    Err(stop) => json!({ "call": callback["call"], "error": { "name": "Error", "message": stop.message() } }),
+                };
+                if let Err(stop) = helper.send(&world, json!({ "answer": answer })) {
+                    world.blame(stop);
+                }
+            });
+        }
+    }
+    // Whoever still waits learns that nothing will come.
+    if let Some(helper) = helper.upgrade() {
+        helper.waiting.borrow_mut().clear();
+    }
+}
+
+impl Remote {
+    fn helper(&self) -> Flow<Rc<Helper>> {
+        self.helper.upgrade().ok_or_else(|| Stop::error("the helper in Node is gone"))
+    }
+
+    pub async fn member(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
+        self.helper()?.ask(world, "get", json!({ "id": self.id, "name": name })).await
+    }
+
+    pub async fn set(&self, world: &Rc<World>, name: &str, value: &Value) -> Flow<()> {
+        let helper = self.helper()?;
+        let value = helper.pack(value)?;
+        helper.ask(world, "set", json!({ "id": self.id, "name": name, "value": value })).await.map(drop)
+    }
+
+    /// Its items, for a loop or a spread.
+    pub async fn items(&self, world: &Rc<World>) -> Flow<Value> {
+        self.helper()?.ask(world, "list", json!({ "id": self.id })).await
+    }
+
+    pub async fn wait(&self, world: &Rc<World>) -> Flow<Value> {
+        self.helper()?.ask(world, "wait", json!({ "id": self.id })).await
+    }
+
+    pub async fn construct(&self, world: &Rc<World>, arguments: &[Value]) -> Flow<Value> {
+        self.ask_call(world, None, arguments, true, false).await
+    }
+
+    async fn ask_call(
+        &self,
+        world: &Rc<World>,
+        name: Option<&str>,
+        arguments: &[Value],
+        is_new: bool,
+        awaited: bool,
+    ) -> Flow<Value> {
+        let helper = self.helper()?;
+        let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
+        let message = json!({ "id": self.id, "name": name, "args": arguments, "is_new": is_new, "awaited": awaited });
+        helper.ask(world, "call", message).await
+    }
+
+    /// Calls it, or one of its methods. `awaited` says that nothing is meant to happen until it is done.
+    pub async fn invoke(
+        &self,
+        world: &Rc<World>,
+        title: &str,
+        name: Option<&str>,
+        arguments: &[Value],
+        awaited: bool,
+    ) -> Flow<Value> {
+        if !awaited {
+            return self.ask_call(world, name, arguments, false, false).await;
+        }
+        record(world, || format!("{title}()"), "helper", self.ask_call(world, name, arguments, false, true)).await
+    }
+}
+
+/// What a value is inside a text, right now.
+pub async fn text(world: &Rc<World>, value: &Value) -> Flow<String> {
+    match value.as_host::<Remote>() {
+        Some(remote) => Ok(remote.helper()?.ask(world, "text", json!({ "id": remote.id })).await?.to_text()),
+        None => Ok(value.to_text()),
+    }
+}
+
+/// Waits for a value that is still to come, wherever that is.
+pub async fn settled(world: &Rc<World>, value: Value) -> Flow<Value> {
+    match value.as_host::<Remote>() {
+        Some(remote) if remote.is_pending => remote.wait(world).await,
+        _ => Ok(value),
+    }
+}
+
+/// What a promise of the helper is here: work that goes on at the same time.
+pub async fn as_promise(world: &Rc<World>, value: Value) -> Value {
+    match value.as_host::<Remote>() {
+        Some(remote) if remote.is_pending && remote.kind == "Promise" => {
+            let world = Rc::clone(world);
+            Value::Promise(start(Box::pin(async move { remote.wait(&world).await })).await)
+        }
+        _ => value,
+    }
+}
+
+impl Host for Remote {
+    fn kind(&self) -> &'static str {
+        "value in Node"
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            let name = (!method.is_empty()).then_some(&*method);
+            let found = self.invoke(&world, name.unwrap_or("function"), name, &arguments, false).await?;
+            Ok(as_promise(&world, found).await)
+        })
+    }
+
+    fn describe(&self) -> String {
+        self.text.clone()
+    }
+}

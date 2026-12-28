@@ -175,6 +175,12 @@ impl RunningTest {
         self.changed.notify_waiters();
     }
 
+    /// Gives what cleans up its own time. The test still says how long it had itself.
+    pub fn allow_clean_up(&self, time: Duration) {
+        self.limit.set(self.started.elapsed() + time);
+        self.changed.notify_waiters();
+    }
+
     fn deadline(&self) -> Option<Instant> {
         (!self.limit.get().is_zero()).then(|| self.started + self.limit.get())
     }
@@ -199,7 +205,7 @@ impl RunningTest {
                 Some(deadline) => tokio::select! {
                     () = changed => {}
                     () = sleep_until(deadline + GRACE) => {
-                        return Stop::error(format!("Test timeout of {}ms exceeded", self.limit.get().as_millis()));
+                        return Stop::error(format!("Test timeout of {}ms exceeded.", self.limit.get().as_millis()));
                     }
                 },
             }

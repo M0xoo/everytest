@@ -122,8 +122,8 @@ struct CheckArgs {
     /// Start everything from scratch and leave nothing running; the default when `CI` is set
     #[arg(long)]
     no_session: bool,
-    /// Accepted so existing commands keep working; the list reporter is always used
-    #[arg(long, hide = true)]
+    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
+    #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
 }
 
@@ -166,9 +166,6 @@ async fn main() -> ExitCode {
 }
 
 async fn check(args: CheckArgs) -> Result<bool> {
-    if let Some(reporter) = args.reporter.as_ref().filter(|reporter| *reporter != "list") {
-        eprintln!("  ! the \"{reporter}\" reporter is not supported yet; using \"list\"");
-    }
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let mut options = options(args, &directory);
@@ -216,6 +213,8 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
     set("outputDir", args.output.as_ref().map(|output| directory.join(output).to_string_lossy().into()));
     set("quiet", on(args.quiet));
     set("repeatEach", args.repeat_each.map(Into::into));
+    let reporters = args.reporter.as_ref().map(|names| names.split(',').map(|name| json!([name])).collect::<Vec<_>>());
+    set("reporter", reporters.map(Into::into));
     set("retries", args.retries.map(Into::into));
     set("shard", args.shard.map(|shard| json!(shard)));
     set("timeout", args.timeout.map(Into::into));

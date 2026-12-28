@@ -267,6 +267,9 @@ impl Config {
             global_timeout: self.global_timeout.as_millis() as u64,
             fail_on_flaky_tests: self.fails_on_flaky,
             quiet: self.is_quiet,
+            test_root: self.test_root(),
+            reporter: self.value.field("reporter").to_json().unwrap_or_default(),
+            described: self.report(),
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),
             projects: projects.collect(),
@@ -283,12 +286,36 @@ pub fn devices() -> Value {
 }
 
 impl Config {
+    fn test_root(&self) -> PathBuf {
+        let folder = self.value.field("testDir");
+        super::snapshots::normal(&folder.as_text().map_or_else(|| self.root.clone(), |folder| self.root.join(&**folder)))
+    }
+
+    /// The config as reports show it.
+    fn report(&self) -> Json {
+        let patterns = |patterns: &Patterns| patterns.0.iter().map(|pattern| format!("/{}/", pattern.source)).collect::<Vec<_>>();
+        let projects = self.projects.iter().map(|project| {
+            json!({
+                "outputDir": project.output_dir, "repeatEach": project.rounds, "retries": project.retries,
+                "metadata": project.metadata.to_json(), "id": project.name, "name": project.name, "testDir": project.test_dir,
+                "testIgnore": patterns(&project.ignores), "testMatch": patterns(&project.matches),
+                "timeout": project.timeout.as_millis() as u64,
+            })
+        });
+        json!({
+            "rootDir": self.test_root(), "failOnFlakyTests": self.fails_on_flaky, "forbidOnly": self.forbid_only,
+            "fullyParallel": self.value.field("fullyParallel").is_true(), "globalTimeout": self.global_timeout.as_millis() as u64,
+            "maxFailures": self.max_failures, "metadata": self.value.field("metadata").to_json(),
+            "projects": projects.collect::<Vec<_>>(), "quiet": self.is_quiet, "shard": self.shard,
+            "version": env!("CARGO_PKG_VERSION"), "workers": self.workers,
+        })
+    }
+
     /// The config as tests see it.
     pub fn describe(&self) -> Value {
         let workers = std::thread::available_parallelism().map_or(1, usize::from).div_ceil(2);
-        let folder = self.value.field("testDir").as_text().map_or_else(|| self.root.clone(), |folder| self.root.join(&**folder));
         let fields: [(&str, Value); 8] = [
-            ("rootDir", super::snapshots::normal(&folder).display().to_string().into()),
+            ("rootDir", self.test_root().display().to_string().into()),
             ("projects", Value::list(self.projects.iter().map(|project| describe(project)))),
             ("workers", self.workers.as_ref().and_then(|count| count.parse().ok()).unwrap_or(workers as f64).into()),
             ("forbidOnly", self.forbid_only.into()),

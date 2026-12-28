@@ -163,20 +163,7 @@ mod tests {
     }
 
     fn test(project: usize, file: &str, index: usize, group: &str) -> Test {
-        Test {
-            project,
-            file: file.into(),
-            index,
-            titles: vec![],
-            tags: vec![],
-            line: 1,
-            group: group.into(),
-            is_divisible: false,
-            serial: None,
-            retries: 0,
-            round: 0,
-            plugins: std::collections::BTreeSet::new(),
-        }
+        Test { project, file: file.into(), index, group: group.into(), ..Test::default() }
     }
 
     #[test]

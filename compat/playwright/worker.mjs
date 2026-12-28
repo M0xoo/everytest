@@ -117,7 +117,8 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
-            project: projectIndex, file: path, index: round * count + index, titles, line: test.line, only: isOnly(test), round,
+            project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            timeout: inherited(test, 'timeout') ?? project.timeout,
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
           });
         }
@@ -218,7 +219,7 @@ class RunningTest {
     clearTimeout(this.#timer);
     if (!limit) return;
     // Calls into the engine give up at the deadline and say why, so let them speak first.
-    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded`)), Math.max(0, this.deadline - now()) + 100);
+    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded.`)), Math.max(0, this.deadline - now()) + 100);
   }
 
   /** Stops waiting for the test. */
@@ -544,6 +545,17 @@ async function carryOn() {
 
 // --- the engine's side ---
 
+/** The config as reports show it. */
+function describe({ testDir, projects, forbidOnly, failOnFlakyTests, globalTimeout, maxFailures, shard, quiet, workers, source }) {
+  const known = projects.map(({ name, testDir, outputDir, repeatEach, retries, metadata, testIgnore, testMatch, timeout }) => ({
+    id: name, name, testDir, outputDir, repeatEach, retries, metadata, testIgnore: testIgnore.map(String), testMatch: testMatch.map(String), timeout,
+  }));
+  return {
+    rootDir: testDir, failOnFlakyTests, forbidOnly, fullyParallel: source.fullyParallel ?? false, globalTimeout, maxFailures,
+    metadata: source.metadata ?? {}, projects: known, quiet, shard, workers,
+  };
+}
+
 const HANDLERS = {
   async collect(request) {
     current.connection.send({ collected: await collectAll(request) });
@@ -590,6 +602,7 @@ const HANDLERS = {
       ready: {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
         shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
+        test_root: config.testDir, reporter: typeof config.reporter === 'function' ? null : config.reporter, described: describe(config),
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
         settled: pack(config.source),

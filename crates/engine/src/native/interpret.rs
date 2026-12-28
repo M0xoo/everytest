@@ -11,7 +11,7 @@ use super::{
     bridge::{self, Remote},
     browser, builtins,
     events::Blame,
-    value::{ClassValue, Closure, Decorated, Fields, Flow, Local, Object, Promise, Scope, Stop, Value},
+    value::{ClassValue, Closure, Decorated, Fields, Flow, Local, Object, Promise, Scope, Stop, Thrown, Value},
     web::Address,
 };
 
@@ -784,7 +784,15 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                     construct(world, class, &this, arguments).await?;
                     Value::Object(this)
                 }
-                Value::Native(native) => return builtins::construct(world, native.name, arguments).await,
+                Value::Native(native) => {
+                    // An error says where it was made, not where it was thrown.
+                    return Ok(match builtins::construct(world, native.name, arguments).await? {
+                        Value::Error(error) if error.at.is_none() => {
+                            Value::Error(Rc::new(Thrown { at: Some(scope.place(expr.at)), ..(*error).clone() }))
+                        }
+                        made => made,
+                    });
+                }
                 other if let Some(remote) = other.as_host::<Remote>() => remote.construct(world, &arguments).await?,
                 other => return Err(Stop::type_error(format!("{} is not a constructor", other.show()))),
             }

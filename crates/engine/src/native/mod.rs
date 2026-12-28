@@ -221,9 +221,11 @@ pub fn launch(
             contexts: RefCell::default(),
         };
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            let world = World::new(directory.clone(), console, line);
+            let world = World::new(directory.clone(), console.clone(), line);
             let local = LocalSet::new();
-            let work = work(world, directory, mail, move |message| drop(inbox.send((id, Notice::Message(message)))));
+            let send =
+                move |message: FromWorker| drop(inbox.send((id, Notice::Message(Box::new(message.with_output(&console))))));
+            let work = work(world, directory, mail, send);
             // Rust has told about the panic; the engine only has to know that this worker is gone.
             let _ = catch_unwind(AssertUnwindSafe(|| local.block_on(&runtime, work)));
         }

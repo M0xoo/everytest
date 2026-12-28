@@ -21,7 +21,7 @@ use tokio::{
 use super::{
     World,
     config::{self, Config, Patterns, Project},
-    declare::{Hook, Order, Reason, Suite, Test, apply, info_members},
+    declare::{Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
@@ -29,6 +29,7 @@ use super::{
     steps::{RunningTest, record, tenths},
     value::{self, Fields, Flow, Local, Stop, Value},
     values::unpack,
+    web::{Bytes, to_base64},
 };
 use crate::{
     Filter,
@@ -36,7 +37,7 @@ use crate::{
     worker,
     worker::{
         CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
-        TestIndex, TestResult, ToWorker, Turn,
+        SuitePlace, TestIndex, TestResult, ToWorker, Turn,
     },
 };
 
@@ -59,7 +60,7 @@ pub async fn work(
     };
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
-            ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(config))),
+            ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(Box::new(config)))),
             ToWorker::Collect { projects, filters, grep, grep_invert } => worker
                 .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref())
                 .await
@@ -129,7 +130,11 @@ fn no_gaps(gaps: &[Gap]) -> Result<(), Refusal> {
 fn failure(stop: &Stop) -> Failure {
     let at = if let Stop::Thrown(Value::Error(error)) = stop { error.at.as_ref() } else { None };
     let location = at.map(|at| Location { file: at.file.to_path_buf(), line: at.position.line, column: at.position.column });
-    Failure { message: stop.message(), snippet: location.as_ref().and_then(snippet), location }
+    let name = match stop {
+        Stop::Thrown(Value::Error(error)) if &*error.name != "Error" => format!("{}: ", error.name),
+        _ => String::new(),
+    };
+    Failure { message: name + &stop.message(), snippet: location.as_ref().and_then(snippet), location }
 }
 
 fn snippet(location: &Location) -> Option<String> {
@@ -331,7 +336,13 @@ impl Worker {
                             index: round * count + at,
                             titles: titles.clone(),
                             tags: tags.clone(),
+                            all_tags: test.tags(),
                             line: test.place.position.line,
+                            column: test.place.position.column,
+                            id: test_id(&test, project, round),
+                            suites: test.suites.iter().filter_map(|suite| suite_place(suite)).collect(),
+                            annotations: annotations(&test).iter().filter_map(Value::to_json).collect(),
+                            timeout: test.setting(|suite| suite.timeout.get()).unwrap_or(project.timeout).as_millis() as u64,
                             group: format!("{index}:{}:{}:{round}", path.display(), company.group),
                             is_divisible: company.is_divisible,
                             serial: company.serial.as_ref().map(|serial| format!("{serial}:{round}")),
@@ -407,7 +418,7 @@ impl Worker {
             Err(refusal) => {
                 let failure = refusal.into_failure();
                 let failed = TestResult { errors: vec![failure], ..result(tests[0].index, Status::Failed, Duration::ZERO) };
-                send(FromWorker::End(failed));
+                send(FromWorker::End(Box::new(failed)));
                 send(FromWorker::Done { remaining: tests[1..].to_vec(), failed: true, kept: false });
                 return ControlFlow::Continue(());
             }
@@ -424,10 +435,10 @@ impl Worker {
             let mut attempt = match self.begin(test, &project, turn.attempt, turn.index / all.len()) {
                 Ok(attempt) => attempt,
                 Err(stop) => {
-                    send(FromWorker::End(TestResult {
+                    send(FromWorker::End(Box::new(TestResult {
                         errors: vec![failure(&stop)],
                         ..result(turn.index, Status::Failed, Duration::ZERO)
-                    }));
+                    })));
                     send(FromWorker::Done { remaining: tests[position + 1..].to_vec(), failed: true, kept: false });
                     return ControlFlow::Continue(());
                 }
@@ -442,7 +453,7 @@ impl Worker {
             attempt.examine().await;
             if attempt.is_worth_keeping() && value::has_missed_nothing() {
                 attempt.pause();
-                send(FromWorker::End(attempt.result(turn.index, true)));
+                send(FromWorker::End(Box::new(attempt.result(turn.index, true))));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
                 while let Some(ToWorker::CarryOn {}) = jobs.recv().await {
                     send(FromWorker::CarriedOn(attempt.carry_on(turn.index).await));
@@ -471,7 +482,7 @@ impl Worker {
                 return ControlFlow::Continue(());
             }
             let has_failed = result.status == Status::Failed;
-            send(FromWorker::End(result));
+            send(FromWorker::End(Box::new(result)));
             if has_failed {
                 self.pool.tear_down(&self.world).await;
                 send(FromWorker::Done { remaining: tests[position + 1..].to_vec(), failed: true, kept: false });
@@ -528,14 +539,6 @@ impl Worker {
     fn info(&self, test: &Test, project: &Project, attempt: u32, round: usize, limit: Duration) -> Value {
         let titles = test.titles();
         let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
-        let hash = |text: &str| {
-            let digits: String = Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect();
-            digits[..20].to_owned()
-        };
-        let path: Vec<_> = [file.clone()].into_iter().chain(titles.iter().cloned()).collect();
-        let id = format!("{}-{}", hash(&file), hash(&format!("[project={}]{}", project.name, path.join("\u{1e}"))));
-        let annotations = test.suites.iter().map(|suite| &suite.details).chain([&test.details]);
-        let annotations: Vec<_> = annotations.flat_map(|details| details.annotations.iter().cloned()).collect();
         let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
         let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&titles.join(" "))), hash);
         // Runs of a test that may exist next to each other.
@@ -557,9 +560,9 @@ impl Worker {
         let mut fields = self.common_info(project);
         fields.extend([
             (Name::from("title"), test.title.as_str().into()),
-            ("testId".into(), id.into()),
+            ("testId".into(), test_id(test, project, round).into()),
             ("tags".into(), Value::list(test.tags().into_iter().map(Value::from))),
-            ("annotations".into(), Value::list(annotations)),
+            ("annotations".into(), Value::list(annotations(test))),
             ("repeatEachIndex".into(), (round as f64).into()),
             ("snapshotDir".into(), snapshots.display().to_string().into()),
             ("snapshotSuffix".into(), super::platform().into()),
@@ -654,9 +657,41 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
         page_errors: Vec::new(),
         page: None,
         views: Vec::new(),
+        annotations: Vec::new(),
+        attachments: Vec::new(),
+        said: Vec::new(),
+        timeout: None,
+        expected: "passed".to_owned(),
         is_final: false,
         kept: false,
     }
+}
+
+fn annotations(test: &Test) -> Vec<Value> {
+    let of_suites = test.suites.iter().flat_map(|suite| {
+        let is_serial = suite.order.get() == Some(Order::Serial);
+        let serial = is_serial.then(|| annotation(&"serial".into(), &Value::Undefined, suite.place.as_ref()));
+        serial.into_iter().chain(suite.details.annotations.iter().cloned())
+    });
+    of_suites.chain(test.details.annotations.iter().cloned()).collect()
+}
+
+fn suite_place(suite: &Suite) -> Option<SuitePlace> {
+    let at = suite.place.as_ref().filter(|_| !suite.title.is_empty())?.position;
+    Some(SuitePlace { title: suite.title.clone(), line: at.line, column: at.column })
+}
+
+fn hash(text: &str) -> String {
+    let digits: String = Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect();
+    digits[..20].to_owned()
+}
+
+/// What Playwright calls a test: the same for as long as its file, its titles and its project are.
+fn test_id(test: &Test, project: &Project, round: usize) -> String {
+    let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
+    let path: Vec<_> = [file.clone()].into_iter().chain(test.titles()).collect();
+    let round = if round > 0 { format!(" (repeat:{round})") } else { String::new() };
+    format!("{}-{}", hash(&file), hash(&format!("[project={}]{}{round}", project.name, path.join("\u{1e}"))))
 }
 
 /// The name of a test file without the ending that makes it one.
@@ -979,6 +1014,24 @@ impl Attempt<'_> {
         }
     }
 
+    /// A list of `test.info()`.
+    fn told(&self, name: &str) -> Vec<serde_json::Value> {
+        let Value::List(list) = self.running.info.field(name) else { return Vec::new() };
+        list.borrow().iter().filter_map(Value::to_json).collect()
+    }
+
+    /// What the test attached, with bodies in base64.
+    fn attachments(&self) -> Vec<serde_json::Value> {
+        let mut told = self.told("attachments");
+        let Value::List(list) = self.running.info.field("attachments") else { return told };
+        for (attachment, value) in told.iter_mut().zip(&*list.borrow()) {
+            if let Some(body) = value.field("body").as_host::<Bytes>() {
+                attachment["body"] = to_base64(&body.0).into();
+            }
+        }
+        told
+    }
+
     fn result(&self, index: TestIndex, is_kept: bool) -> TestResult {
         let is_failure = self.status == Status::Failed;
         TestResult {
@@ -987,6 +1040,10 @@ impl Attempt<'_> {
             page_errors: if is_failure { self.page_errors.clone() } else { Vec::new() },
             page: self.page.clone().filter(|_| is_failure),
             views: if is_failure { self.views.clone() } else { Vec::new() },
+            annotations: self.told("annotations"),
+            attachments: self.attachments(),
+            timeout: self.running.info.field("timeout").as_number().map(|limit| limit as u64),
+            expected: self.running.info.field("expectedStatus").to_text(),
             is_final: self.running.is_final.get(),
             kept: is_kept,
             ..result(index, self.status, self.running.started.elapsed())
@@ -1018,7 +1075,7 @@ impl Attempt<'_> {
             info.insert("errors".into(), Value::list(errors.collect::<Vec<_>>()));
         }
         // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
-        self.running.set_limit(self.running.started.elapsed() + project.timeout);
+        self.running.allow_clean_up(project.timeout);
         if !self.is_skipped || self.is_ready {
             let suites = self.test.suites.iter().rev();
             let hooks: Vec<_> = suites.flat_map(|suite| suite.hooks.after_each.borrow().clone()).collect();
@@ -1042,7 +1099,6 @@ impl Attempt<'_> {
         };
         if self.running.should_fail.get() && self.status != Status::Skipped {
             if has_failed {
-                self.errors.clear();
                 self.status = Status::Passed;
             } else {
                 self.errors.push(Stop::error("Expected to fail, but passed"));

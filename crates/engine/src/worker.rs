@@ -10,7 +10,7 @@ use std::{
 };
 
 use everytest_protocol::{Json, Method, PluginError, SessionId, View, read_frame, write_frame};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
     net::{UnixListener, UnixStream, unix::OwnedReadHalf},
@@ -56,12 +56,12 @@ pub struct Call {
 #[serde(rename_all = "snake_case")]
 pub enum FromWorker {
     Call(Call),
-    Ready(Config),
+    Ready(Box<Config>),
     Collected(Collected),
     Begin {
         index: TestIndex,
     },
-    End(TestResult),
+    End(Box<TestResult>),
     /// `kept`: the test that failed waits where it stopped, for [`ToWorker::CarryOn`].
     Done {
         remaining: Vec<Turn>,
@@ -169,6 +169,8 @@ pub enum Stage {
 #[derive(Debug, Deserialize)]
 pub struct Config {
     pub root: PathBuf,
+    /// Where the test files are.
+    pub test_root: PathBuf,
     pub workers: Option<String>,
     pub forbid_only: bool,
     pub max_failures: usize,
@@ -178,6 +180,12 @@ pub struct Config {
     pub fail_on_flaky_tests: bool,
     /// Whether what tests print is left out.
     pub quiet: bool,
+    /// Which reports to give, as the config says it.
+    #[serde(default)]
+    pub reporter: serde_json::Value,
+    /// What reports say about it.
+    #[serde(default)]
+    pub described: serde_json::Value,
     pub global_setup: bool,
     pub global_teardown: bool,
     pub web_servers: Vec<WebServer>,
@@ -235,7 +243,7 @@ pub struct LeftOver {
     pub reasons: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Test {
     pub project: usize,
     pub file: PathBuf,
@@ -244,7 +252,24 @@ pub struct Test {
     /// Those its titles do not say.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Those its titles say as well, from the outside in.
+    #[serde(default)]
+    pub all_tags: Vec<String>,
     pub line: u32,
+    #[serde(default)]
+    pub column: u32,
+    /// What Playwright calls it.
+    #[serde(default)]
+    pub id: String,
+    /// Those around it, without its file.
+    #[serde(default)]
+    pub suites: Vec<SuitePlace>,
+    /// What is known of its annotations before it runs.
+    #[serde(default)]
+    pub annotations: Vec<serde_json::Value>,
+    /// Milliseconds it may take, or zero.
+    #[serde(default)]
+    pub timeout: u64,
     /// What runs in one worker, in order.
     pub group: String,
     /// Whether its group is there for shared hooks, and may be split between workers.
@@ -259,6 +284,10 @@ pub struct Test {
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
     pub plugins: BTreeSet<Need>,
+}
+
+fn passed() -> String {
+    "passed".to_owned()
 }
 
 pub const BROWSER: &str = "chromium";
@@ -296,6 +325,13 @@ pub enum Status {
     Skipped,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct SuitePlace {
+    pub title: String,
+    pub line: u32,
+    pub column: u32,
+}
+
 /// How another attempt at a kept test went.
 #[derive(Debug, Deserialize)]
 pub struct CarriedOn {
@@ -321,12 +357,36 @@ pub struct TestResult {
     /// What the fixtures of plugins showed then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<SubjectView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", serialize_with = "without_bodies")]
+    pub attachments: Vec<serde_json::Value>,
+    /// What it printed.
+    #[serde(skip)]
+    pub said: Vec<Output>,
+    /// Milliseconds it had, if it said so itself.
+    #[serde(skip)]
+    pub timeout: Option<u64>,
+    /// How it should end: `passed`, `failed` or `skipped`.
+    #[serde(default = "passed", skip_serializing)]
+    pub expected: String,
     /// Trying again would say nothing.
     #[serde(default)]
     pub is_final: bool,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,
+}
+
+/// Attachments for a file that people and agents read, where a screenshot in base64 would drown the rest.
+fn without_bodies<S: Serializer>(attachments: &[serde_json::Value], serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    let short = attachments.iter().cloned().map(|mut attachment| {
+        if let Some(fields) = attachment.as_object_mut() {
+            fields.remove("body");
+        }
+        attachment
+    });
+    serializer.collect_seq(short)
 }
 
 /// What the fixture of a plugin showed.
@@ -369,9 +429,29 @@ pub struct Step {
     pub steps: Vec<Step>,
 }
 
+impl FromWorker {
+    /// Hands what a test printed to its result. This has to happen where the worker's messages come
+    /// from: once they reach the run, the worker may have printed more.
+    pub fn with_output(mut self, console: &Console) -> Self {
+        let result = match &mut self {
+            Self::Begin { .. } => {
+                console.take();
+                None
+            }
+            Self::End(result) => Some(&mut **result),
+            Self::CarriedOn(attempt) => attempt.result.as_mut(),
+            _ => None,
+        };
+        if let Some(result) = result {
+            result.said = console.take();
+        }
+        self
+    }
+}
+
 /// What reaches the run from its workers.
 pub enum Notice {
-    Message(FromWorker),
+    Message(Box<FromWorker>),
     Exited,
 }
 
@@ -415,7 +495,7 @@ impl Launcher {
             return self.launch_node(id);
         }
         let (outbox, done) =
-            native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.clone())
+            native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.of(id))
                 .map_err(Error::io("cannot start a worker"))?;
         Ok(Worker { outbox, body: Body::Thread(done) })
     }
@@ -440,16 +520,17 @@ impl Launcher {
 
         let mut printing = JoinSet::new();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
-            printing.spawn(forward(out, Output::Out, self.console.clone()));
-            printing.spawn(forward(err, Output::Err, self.console.clone()));
+            printing.spawn(forward(out, Output::Out, self.console.of(id)));
+            printing.spawn(forward(err, Output::Err, self.console.of(id)));
         }
         let (outbox, outgoing) = mpsc::unbounded_channel();
         let (plugins, inbox, replies) = (Arc::clone(&self.plugins), self.inbox.clone(), outbox.clone());
+        let console = self.console.of(id);
         tokio::spawn(async move {
             let accepted = listener.accept().await;
             let _ = fs::remove_file(&socket);
             if let Ok((stream, _)) = accepted {
-                serve(id, stream, outgoing, &replies, &plugins, &inbox).await;
+                serve(id, stream, outgoing, &replies, &plugins, &inbox, &console).await;
             }
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
@@ -494,6 +575,7 @@ async fn serve(
     outbox: &Outbox,
     plugins: &Plugins,
     inbox: &Inbox,
+    console: &Console,
 ) {
     let (reader, writer) = stream.into_split();
     let writing = tokio::spawn(async move {
@@ -504,22 +586,29 @@ async fn serve(
             }
         }
     });
-    if let Err(error) = receive(id, reader, outbox, plugins, inbox).await {
+    if let Err(error) = receive(id, reader, outbox, plugins, inbox, console).await {
         let message = format!("a worker sent something unreadable: {error}");
         let failure = Failure { message, location: None, snippet: None };
-        let _ = inbox.send((id, Notice::Message(FromWorker::Broken(failure))));
+        let _ = inbox.send((id, Notice::Message(Box::new(FromWorker::Broken(failure)))));
     }
     writing.abort();
 }
 
-async fn receive(id: WorkerId, reader: OwnedReadHalf, outbox: &Outbox, plugins: &Plugins, inbox: &Inbox) -> std::io::Result<()> {
+async fn receive(
+    id: WorkerId,
+    reader: OwnedReadHalf,
+    outbox: &Outbox,
+    plugins: &Plugins,
+    inbox: &Inbox,
+    console: &Console,
+) -> std::io::Result<()> {
     let mut reader = BufReader::with_capacity(64 * 1024, reader);
     let mut buffer = String::new();
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
             FromWorker::Call(call) => plugins.call(id, outbox, call),
-            message => drop(inbox.send((id, Notice::Message(message)))),
+            message => drop(inbox.send((id, Notice::Message(Box::new(message.with_output(console)))))),
         }
     }
     Ok(())

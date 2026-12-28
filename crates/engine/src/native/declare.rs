@@ -21,6 +21,7 @@ use super::{
 pub const METHODS: &[&str] = &[
     "afterAll",
     "afterEach",
+    "attach",
     "before",
     "beforeAll",
     "beforeEach",
@@ -102,7 +103,7 @@ impl Details {
     }
 }
 
-fn annotation(kind: &Value, description: &Value, place: Option<&Place>) -> Value {
+pub fn annotation(kind: &Value, description: &Value, place: Option<&Place>) -> Value {
     let mut fields = Fields::from_iter([(Name::from("type"), kind.clone())]);
     if !description.is_nothing() {
         fields.insert("description".into(), description.clone());
@@ -149,6 +150,8 @@ pub struct Hooks {
 #[derive(Default)]
 pub struct Suite {
     pub title: String,
+    /// Where it is, unless it is a file.
+    pub place: Option<Place>,
     pub parent: Weak<Suite>,
     pub children: RefCell<Vec<Child>>,
     pub hooks: Hooks,
@@ -207,13 +210,15 @@ impl Test {
         suites.chain([self.title.clone()]).filter(|title| !title.is_empty()).collect()
     }
 
-    /// Every tag of it, whether given apart or written in a title.
+    /// Every tag of it, whether given apart or written in a title, from the outside in.
     pub fn tags(&self) -> Vec<String> {
-        let titles = self.titles();
-        let written =
-            titles.iter().flat_map(|title| title.split_whitespace()).filter_map(|word| word.find('@').map(|at| &word[at..]));
-        let given = self.suites.iter().flat_map(|suite| &suite.details.tags).chain(&self.details.tags);
-        written.map(ToOwned::to_owned).chain(given.cloned()).collect()
+        let parts =
+            self.suites.iter().map(|suite| (&suite.title, &suite.details.tags)).chain([(&self.title, &self.details.tags)]);
+        let tags = parts.flat_map(|(title, given)| {
+            let written = title.split_whitespace().filter_map(|word| word.find('@').map(|at| word[at..].to_owned()));
+            written.chain(given.iter().cloned())
+        });
+        tags.collect()
     }
 
     /// The tags that its titles do not say.
@@ -363,7 +368,7 @@ impl TestFunction {
 
     async fn describe(&self, world: &Rc<World>, modifiers: &str, arguments: &[Value]) -> Flow<()> {
         let parent = suite_being_declared(world, "test.describe()")?;
-        let mut suite = Suite { parent: Rc::downgrade(&parent), ..Suite::default() };
+        let mut suite = Suite { parent: Rc::downgrade(&parent), place: world.calling.borrow().clone(), ..Suite::default() };
         for modifier in modifiers.split('.').filter(|modifier| !modifier.is_empty()) {
             match (modifier, Mark::from_name(modifier)) {
                 ("only", _) => suite.is_only = true,

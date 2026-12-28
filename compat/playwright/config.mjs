@@ -42,7 +42,8 @@ function settle(config, root) {
     use: { ...config.use, ...project.use },
   }));
   return {
-    root, projects,
+    root, projects, testDir,
+    reporter: config.reporter ?? null,
     workers: config.workers,
     forbidOnly: config.forbidOnly ?? false,
     maxFailures: config.maxFailures ?? 0,

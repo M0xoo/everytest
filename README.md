@@ -114,6 +114,10 @@ The whole page and every step are in `.everytest/last-run.json`. What is typed i
 `everytest check` takes what `playwright test` does: `--last-failed`, `--only-changed`, `--shard=2/5`, `--repeat-each`,
 `--forbid-only`, `--timeout` and the rest; `everytest check --help` lists them.
 
+`--reporter` takes `list`, `line`, `dot`, `github`, `json` and `junit`, or several at once (`--reporter=list,junit`), and a
+config the same with their options. The files are what Playwright writes. Of a test file that Node still has to run, they
+leave out annotations and ids.
+
 ## Speed
 
 Every test gets a fresh browser context. For more speed, let tests share one that is reset in between:

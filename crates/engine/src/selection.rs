@@ -147,20 +147,7 @@ mod tests {
     }
 
     fn test(group: usize, index: usize) -> Test {
-        Test {
-            project: 0,
-            file: "a".into(),
-            index,
-            titles: vec![],
-            tags: vec![],
-            line: 1,
-            group: group.to_string(),
-            is_divisible: false,
-            serial: None,
-            retries: 0,
-            round: 0,
-            plugins: BTreeSet::new(),
-        }
+        Test { project: 0, file: "a".into(), index, group: group.to_string(), ..Test::default() }
     }
 
     #[test]

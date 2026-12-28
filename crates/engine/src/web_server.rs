@@ -28,9 +28,24 @@ pub struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        self.signal(libc::SIGTERM);
+    }
+}
+
+impl Running {
+    /// Stops the server and waits until its port is free again.
+    pub async fn stop(mut self) {
+        self.signal(libc::SIGTERM);
+        if timeout(Duration::from_secs(5), self.process.wait()).await.is_err() {
+            self.signal(libc::SIGKILL);
+            let _ = self.process.wait().await;
+        }
+    }
+
+    fn signal(&self, signal: i32) {
         if let Some(group) = self.process.id().and_then(|id| i32::try_from(id).ok()) {
             // SAFETY: signals the group this process leads, which we created for it.
-            unsafe { libc::killpg(group, libc::SIGTERM) };
+            unsafe { libc::killpg(group, signal) };
         }
     }
 }

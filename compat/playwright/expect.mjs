@@ -1,6 +1,6 @@
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiCall, current, timeLeft, trimStack } from './current.mjs';
+import { apiCall, current, now, timeLeft, trimStack } from './current.mjs';
 import { Locator, pattern } from './locator.mjs';
 import { Page, urlMatcher, urlPattern } from './page.mjs';
 import { APIResponse, describeResponse } from './request.mjs';
@@ -179,12 +179,12 @@ function urlPredicate(page, check, not, defaults) {
 
 const poll = async (read, { timeout, intervals = [0, 20, 50, 100, 100, 250] }) => ({
   async until(done, what) {
-    const deadline = Date.now() + timeLeft(timeout);
+    const deadline = now() + timeLeft(timeout);
     for (let attempt = 0; ; attempt++) {
       const value = await read();
       if (done(value)) return value;
       const pause = intervals[Math.min(attempt, intervals.length - 1)];
-      if (Date.now() + pause > deadline) throw new ExpectError(`${what} did not match in time\n\nReceived: ${show(value)}`);
+      if (now() + pause > deadline) throw new ExpectError(`${what} did not match in time\n\nReceived: ${show(value)}`);
       await sleep(pause);
     }
   },
@@ -240,7 +240,7 @@ function createExpect(custom = {}, settings = {}) {
     }
 
     table.toPass = guard(async ({ timeout = 0, intervals = [100, 250, 500, 1000] } = {}) => {
-      const deadline = Date.now() + timeLeft(timeout);
+      const deadline = now() + timeLeft(timeout);
       for (let attempt = 0; ; attempt++) {
         try {
           await received();
@@ -248,7 +248,7 @@ function createExpect(custom = {}, settings = {}) {
         } catch (error) {
           if (not) return;
           const pause = intervals[Math.min(attempt, intervals.length - 1)];
-          if (Date.now() + pause > deadline) throw error;
+          if (now() + pause > deadline) throw error;
           await sleep(pause);
         }
       }

@@ -22,6 +22,9 @@ function findFile(path) {
   return null;
 }
 
+/** The files of the project that are in use, as they were when they were loaded. */
+export const loaded = new Map();
+
 const aliasCache = new Map();
 
 /** `compilerOptions.paths` of the nearest tsconfig. */
@@ -88,6 +91,9 @@ function compile(source) {
   }
 }
 
+/** The code of a file without its types, whether or not every import is used. */
+export const toJavaScript = (path, source) => (TYPESCRIPT.test(path) ? compile(source) : source);
+
 const blank = (text) => text.replace(/[^\n]/g, ' ');
 
 /** Drops imported names nothing uses: they were types, which do not exist at run time. */
@@ -117,13 +123,15 @@ function commonJsNames(code, url) {
 function load(url, context, next) {
   if (!url.startsWith('file:') || url.includes('/node_modules/')) return next(url, context);
   const path = fileURLToPath(url);
+  const source = readFileSync(path, 'utf8');
+  loaded.set(path, source);
   if (TYPESCRIPT.test(path)) {
-    const code = dropTypeImports(compile(readFileSync(path, 'utf8')));
+    const code = dropTypeImports(compile(source));
     if (path.endsWith('.cts') || !/^\s*(?:import|export)\b/m.test(code)) return { format: 'commonjs', source: code, shortCircuit: true };
     return { format: 'module', source: commonJsNames(code, url) + code, shortCircuit: true };
   }
   if (path.endsWith('.json') && context.conditions?.includes('import')) {
-    return { format: 'module', source: `export default ${readFileSync(path, 'utf8')};`, shortCircuit: true };
+    return { format: 'module', source: `export default ${source};`, shortCircuit: true };
   }
   return next(url, context);
 }

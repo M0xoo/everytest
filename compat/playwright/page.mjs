@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiCall, current, strictApi, timeLeft } from './current.mjs';
+import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
+import { isRead } from './journal.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
 import { APIRequestContext } from './request.mjs';
 
@@ -126,7 +127,7 @@ export class Page extends Finders(Object) {
     });
   }
   waitForTimeout(ms) {
-    return apiCall(`page.waitForTimeout(${ms})`, () => sleep(ms));
+    return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }
   waitForSelector(selector, options) {
     return this.locator(selector).first().waitFor(options);
@@ -180,6 +181,15 @@ for (const name of DELEGATED) {
   };
 }
 
+// These run in the page.
+const readStorage = () => [{ ...localStorage }, { ...sessionStorage }];
+const writeStorage = (stored) => {
+  for (const [index, storage] of [localStorage, sessionStorage].entries()) {
+    storage.clear();
+    for (const [name, value] of Object.entries(stored[index])) storage.setItem(name, value);
+  }
+};
+
 const CONTEXT_OPTIONS = ['isolate', 'viewport', 'deviceScaleFactor', 'isMobile', 'userAgent'];
 /** Options that change what a page sees. Ignoring one would test something else. */
 const UNSUPPORTED = [
@@ -192,29 +202,51 @@ export class BrowserContext {
   #first = true;
   #pages = [];
   #request;
-  _urls = new Map();
+  /** Kept by session: a test that is replayed makes this object again, but not the session. */
+  static #urls = new Map();
   errors = [];
 
   static async open(options) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
     if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
     const config = Object.fromEntries(CONTEXT_OPTIONS.filter((name) => options[name] != null).map((name) => [name, options[name]]));
-    const session = await current.connection.request(PLUGIN, 'open', { params: config });
+    const open = () => current.connection.request(PLUGIN, 'open', { params: config });
+    const session = await perform(JSON.stringify(['open', config]), {}, open);
     return new BrowserContext(session, options);
   }
 
   constructor(session, options) {
     this.#session = session;
     this.options = options;
+    if (!BrowserContext.#urls.has(session)) BrowserContext.#urls.set(session, new Map());
+    this._urls = BrowserContext.#urls.get(session);
     current.connection.listen(PLUGIN, session, (event, data) => {
       if (event === 'page_error') this.errors.push(data);
-      else if (event === 'url') this._urls.set(data.page, data.url);
+      else if (event === 'url') {
+        this._urls.set(data.page, data.url);
+        current.journal?.loaded();
+      }
     });
     return strictApi(this, 'context');
   }
 
   _request(method, action, params) {
-    return current.connection.request(PLUGIN, method, { session: this.#session, action, params });
+    const send = () => current.connection.request(PLUGIN, method, { session: this.#session, action, params });
+    if (!current.journal) return send();
+    const { timeout, page: id = 0, ...asked } = params ?? {};
+    const call = (name, input) =>
+      current.connection.request(PLUGIN, 'call', { session: this.#session, action: name, params: { ...input, page: id, timeout: timeLeft() } });
+    const page = {
+      session: this.#session, id,
+      url: () => this._urls.get(id),
+      restore: (url) => this._urls.set(id, url),
+      stored: () => call('evaluate', { function: String(readStorage) }).catch(() => null),
+      reload: async (stored) => {
+        if (stored) await call('evaluate', { function: String(writeStorage), argument: stored });
+        await call('reload');
+      },
+    };
+    return perform(JSON.stringify([this.#session, id, action, asked]), { read: isRead(action), page }, send);
   }
   get request() {
     this.#request ??= new APIRequestContext(this.options, {
@@ -237,7 +269,9 @@ export class BrowserContext {
   }
   async close() {
     current.connection.unlisten(PLUGIN, this.#session);
-    await current.connection.request(PLUGIN, 'close', { session: this.#session });
+    BrowserContext.#urls.delete(this.#session);
+    const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
+    await perform(JSON.stringify(['close', this.#session]), {}, close);
   }
 }
 

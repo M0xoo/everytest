@@ -135,7 +135,8 @@ impl<'a> Report<'a> {
             }
             for (depth, step) in &steps[hidden..] {
                 let mark = if step.error.is_some() { "✗" } else { "✓" };
-                let _ = writeln!(text, "      {}{mark} {} {}", "  ".repeat(*depth), step.title, milliseconds(step.duration));
+                let time = if step.kept { "kept".to_owned() } else { milliseconds(step.duration) };
+                let _ = writeln!(text, "      {}{mark} {} {time}", "  ".repeat(*depth), step.title);
             }
         }
         if !result.page_errors.is_empty() {
@@ -146,6 +147,9 @@ impl<'a> Report<'a> {
         }
         let file = test.file.strip_prefix(self.root).unwrap_or(&test.file);
         let _ = write!(text, "\n    Run it again: everytest check {}:{}", file.display(), test.line);
+        if result.kept {
+            text += "\n    It is kept where it stopped: the same command again carries on from there.";
+        }
         text
     }
 

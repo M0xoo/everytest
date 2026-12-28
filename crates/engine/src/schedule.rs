@@ -78,8 +78,13 @@ impl Schedule {
         self.phases.drain(..).flatten().collect()
     }
 
+    /// Whether nothing is left to hand out.
+    pub fn is_last(&self) -> bool {
+        self.phases.iter().all(VecDeque::is_empty)
+    }
+
     pub fn is_done(&self) -> bool {
-        self.running == 0 && self.phases.iter().all(VecDeque::is_empty)
+        self.running == 0 && self.is_last()
     }
 }
 

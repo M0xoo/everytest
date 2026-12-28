@@ -42,10 +42,20 @@ pub enum FromWorker {
     Call(Call),
     Ready(Config),
     Collected(Collected),
-    Begin { index: TestIndex },
+    Begin {
+        index: TestIndex,
+    },
     End(TestResult),
-    Done { remaining: Vec<TestIndex>, failed: bool },
-    GlobalDone { env: HashMap<String, String> },
+    /// `kept`: the test that failed waits where it stopped, for [`ToWorker::CarryOn`].
+    Done {
+        remaining: Vec<TestIndex>,
+        failed: bool,
+        kept: bool,
+    },
+    CarriedOn(CarriedOn),
+    GlobalDone {
+        env: HashMap<String, String>,
+    },
     Broken(Failure),
 }
 
@@ -78,7 +88,11 @@ pub enum ToWorker {
         tests: Vec<TestIndex>,
         attempt: u32,
         serial: bool,
+        /// Whether to leave a test that fails where it stopped.
+        keep: bool,
     },
+    /// Runs the kept test again, from where it stopped.
+    CarryOn {},
     Global {
         stage: Stage,
     },
@@ -90,6 +104,7 @@ pub enum ToWorker {
 pub struct Start {
     pub config: Option<PathBuf>,
     pub isolate: Option<bool>,
+    pub keep_after: Option<u32>,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.
     pub worker_index: usize,
@@ -172,6 +187,16 @@ pub enum Status {
     Skipped,
 }
 
+/// How another attempt at a kept test went.
+#[derive(Debug, Deserialize)]
+pub struct CarriedOn {
+    /// Why it says nothing about the test, which has to run from the start.
+    pub problem: Option<String>,
+    pub result: Option<TestResult>,
+    /// Milliseconds of steps that were not run again.
+    pub saved: f64,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TestResult {
     #[serde(skip_serializing)]
@@ -181,6 +206,9 @@ pub struct TestResult {
     pub errors: Vec<Failure>,
     pub steps: Vec<Step>,
     pub page_errors: Vec<String>,
+    /// The test waits where it stopped.
+    #[serde(default)]
+    pub kept: bool,
 }
 
 /// One entry of a test's timeline.
@@ -191,6 +219,9 @@ pub struct Step {
     pub start: f64,
     pub duration: f64,
     pub error: Option<String>,
+    /// Done by an earlier attempt, and not again.
+    #[serde(default)]
+    pub kept: bool,
     pub steps: Vec<Step>,
 }
 

@@ -20,7 +20,8 @@ use crate::{
     schedule::{Group, Schedule},
     web_server::{Running, WebServer},
     worker::{
-        Collected, Config, FromWorker, Launcher, Notice, Stage, Start, Status, Test, TestResult, ToWorker, Worker, WorkerId,
+        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Stage, Start, Status, Test, TestResult, ToWorker,
+        Worker, WorkerId,
     },
 };
 
@@ -42,7 +43,7 @@ impl From<&str> for Filter {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Options {
     pub config: Option<PathBuf>,
     pub filters: Vec<Filter>,
@@ -56,6 +57,8 @@ pub struct Options {
     pub list: bool,
     /// Replaces the `isolate` option of every project.
     pub isolate: Option<bool>,
+    /// Keeps a single test that fails after this many milliseconds, so that the next run can carry on from there.
+    pub keep_after: Option<u32>,
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
@@ -64,6 +67,38 @@ pub struct Options {
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.
 pub struct Engine {
     crew: Crew,
+    kept: Option<Kept>,
+}
+
+/// A run that stopped at its only test, with everything that test needs still there.
+struct Kept {
+    options: Options,
+    config: Config,
+    test: Test,
+    worker: WorkerId,
+    /// The worker that did the global setup.
+    global: Option<WorkerId>,
+    servers: Vec<Option<Running>>,
+}
+
+/// Variables that differ from one command to the next without meaning anything to a test.
+const PASSING_VARIABLES: &[&str] = &["_", "COLUMNS", "LINES", "OLDPWD", "SHLVL"];
+
+impl Kept {
+    /// Whether `options` ask for the same run again.
+    fn is_for(&self, options: &Options) -> bool {
+        let essence = |options: &Options| {
+            let mut options = Options { color: false, ..options.clone() };
+            options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
+            options
+        };
+        essence(&self.options) == essence(options)
+    }
+}
+
+enum Outcome {
+    Finished(bool),
+    Kept(Box<Kept>),
 }
 
 impl Engine {
@@ -76,7 +111,10 @@ impl Engine {
             inbox,
             console: Console::default(),
         };
-        Ok(Self { crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None } })
+        Ok(Self {
+            crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None },
+            kept: None,
+        })
     }
 
     /// Gets ready for a run with this many workers before anyone asks for it.
@@ -90,7 +128,7 @@ impl Engine {
 
     /// Gets ready for another run like the last one.
     pub fn prepare_again(&mut self) -> Result<()> {
-        self.prepare(self.crew.run.as_ref().map_or(1, |run| run.started))
+        self.prepare(self.crew.run.as_ref().map_or(1, |run| run.most_at_once))
     }
 
     /// Runs what `options` selects and answers whether everything passed. Output goes to `reader`.
@@ -98,16 +136,79 @@ impl Engine {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         self.crew.launcher.plugins.drop_outdated();
-        self.crew.run =
-            Some(Run { config: options.config.clone(), isolate: options.isolate, env: options.env.clone(), started: 0 });
-        let outcome = run(&mut self.crew, &options).await;
-        self.crew.stop().await;
+        if let Some(kept) = self.kept.take() {
+            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
+                self.kept = Some(kept);
+                console.connect(None);
+                return Ok(false);
+            }
+            self.crew.let_go(kept).await;
+        }
+        self.crew.run = Some(Run {
+            config: options.config.clone(),
+            isolate: options.isolate,
+            keep_after: options.keep_after,
+            env: options.env.clone(),
+            started: 0,
+            most_at_once: 0,
+        });
+        let passed = match run(&mut self.crew, options).await {
+            Ok(Outcome::Kept(kept)) => {
+                self.kept = Some(*kept);
+                Ok(false)
+            }
+            Ok(Outcome::Finished(passed)) => {
+                self.crew.stop().await;
+                Ok(passed)
+            }
+            Err(error) => {
+                self.crew.stop().await;
+                Err(error)
+            }
+        };
         console.connect(None);
-        outcome
+        passed
+    }
+
+    /// Lets a kept test clean up after itself.
+    pub async fn let_go(&mut self) {
+        if let Some(kept) = self.kept.take() {
+            self.crew.let_go(kept).await;
+        }
     }
 }
 
-async fn run(crew: &mut Crew, options: &Options) -> Result<bool> {
+/// Runs a kept test on from where it stopped, and answers whether it stopped again, further on.
+async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
+    let started = Instant::now();
+    let console = crew.launcher.console.clone();
+    crew.send(kept.worker, ToWorker::CarryOn {});
+    let attempt = crew.expect(|message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
+    let problem = match attempt {
+        Ok(CarriedOn { result: Some(result), saved, .. }) => {
+            console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
+            let (goes_on, passed) = (result.kept, result.status == Status::Passed);
+            let tests = std::slice::from_ref(&kept.test);
+            let mut report = Report::new(&kept.config.root, &kept.config.projects, tests, &console, options.color);
+            report.record(kept.test.project, &kept.test.file, result);
+            if passed {
+                console.line("  It passes from there on. To be sure, once more from the start:");
+                return Ok(false);
+            }
+            report.finish(started.elapsed())?;
+            if goes_on {
+                return Ok(true);
+            }
+            "it cannot be carried on again".to_owned()
+        }
+        Ok(CarriedOn { problem, .. }) => problem.unwrap_or_default(),
+        Err(error) => error.to_string(),
+    };
+    console.line(format_args!("  Starting over: {problem}."));
+    Ok(false)
+}
+
+async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     let first = crew.hire()?;
@@ -117,33 +218,43 @@ async fn run(crew: &mut Crew, options: &Options) -> Result<bool> {
     let (filters, grep, grep_invert) = (options.filters.clone(), options.grep.clone(), options.grep_invert.clone());
     crew.send(first, ToWorker::Collect { filters, grep, grep_invert });
     let collected = crew.expect(|message| if let FromWorker::Collected(c) = message { Some(c) } else { None }).await?;
-    let tests = select(collected, &config, options, &console)?;
+    let tests = select(collected, &config, &options, &console)?;
     if options.list {
         for test in &tests {
             let file = test.file.strip_prefix(&config.root).unwrap_or(&test.file);
             console.line(format_args!("  {}:{} › {}", file.display(), test.line, test.titles.join(" › ")));
         }
         console.line(format_args!("  {} tests", tests.len()));
-        return Ok(true);
+        return Ok(Outcome::Finished(true));
     }
 
-    let _servers: Vec<Option<Running>> = servers.join_all().await.into_iter().collect::<Result<_>>()?;
-    if !config.global_setup && !config.global_teardown {
-        return execute(crew, vec![first], &config, &tests, options, started).await;
+    let servers: Vec<Option<Running>> = servers.join_all().await.into_iter().collect::<Result<_>>()?;
+    let goal = options.keep_after.and_then(|_| only_goal(&tests, &config.projects)).cloned();
+    let mut idle = vec![first];
+    let global = (config.global_setup || config.global_teardown).then_some(first);
+    if global.is_some() {
+        // Teardown may use what setup left in memory, so one worker does both and runs no tests.
+        idle.clear();
+        crew.global(first, Stage::Setup).await?;
+        if let Some(hired) = crew.workers.get_mut(&first) {
+            hired.parallel_index = None;
+        }
     }
-    // Teardown may use what setup left in memory, so one worker does both and runs no tests.
-    crew.send(first, ToWorker::Global { stage: Stage::Setup });
-    let env = crew.expect(|message| if let FromWorker::GlobalDone { env } = message { Some(env) } else { None }).await?;
-    if let Some(run) = &mut crew.run {
-        run.env = env;
+    let (passed, kept) = execute(crew, idle, &config, &tests, &options, goal.is_some(), started).await?;
+    if let (Some(worker), Some(test)) = (kept, goal) {
+        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, servers })));
     }
-    if let Some(hired) = crew.workers.get_mut(&first) {
-        hired.parallel_index = None;
+    if global.is_some() {
+        crew.global(first, Stage::Teardown).await?;
     }
-    let passed = execute(crew, Vec::new(), &config, &tests, options, started).await?;
-    crew.send(first, ToWorker::Global { stage: Stage::Teardown });
-    crew.expect(|message| matches!(message, FromWorker::GlobalDone { .. }).then_some(())).await?;
-    Ok(passed)
+    Ok(Outcome::Finished(passed))
+}
+
+/// The test a run is about, when it is about one: all others are there because its project depends on them.
+fn only_goal<'a>(tests: &'a [Test], projects: &[Project]) -> Option<&'a Test> {
+    let is_dependency = |test: &Test| projects.iter().any(|p| p.dependencies.contains(&projects[test.project].name));
+    let mut goals = tests.iter().filter(|test| !is_dependency(test));
+    goals.next().filter(|_| goals.next().is_none())
 }
 
 fn start_servers(servers: &[WebServer]) -> JoinSet<Result<Option<Running>>> {
@@ -223,8 +334,9 @@ async fn execute(
     config: &Config,
     tests: &[Test],
     options: &Options,
+    has_goal: bool,
     started: Instant,
-) -> Result<bool> {
+) -> Result<(bool, Option<WorkerId>)> {
     let console = crew.launcher.console.clone();
     let mut report = Report::new(&config.root, &config.projects, tests, &console, options.color);
     let mut schedule = Schedule::new(tests, &config.projects)?;
@@ -238,13 +350,17 @@ async fn execute(
     }
     let mut busy: HashMap<WorkerId, Assignment> = HashMap::new();
     let mut failures = 0;
+    let mut kept = None;
 
     loop {
         while let Some(&worker) = idle.last() {
             let Some(group) = schedule.next() else { break };
             idle.pop();
             let Group { project, file, tests, attempt, serial } = group.clone();
-            crew.send(worker, ToWorker::Run { project, file, tests, attempt, serial });
+            let allowed = |index: &usize| retries.get(&(project, file.as_path(), *index)).copied().unwrap_or(0);
+            // The last attempt at the last test: nothing else will want this worker or what it uses.
+            let keep = has_goal && busy.is_empty() && schedule.is_last() && tests.iter().all(|test| attempt >= allowed(test));
+            crew.send(worker, ToWorker::Run { project, file, tests, attempt, serial, keep });
             busy.insert(worker, Assignment { group, running: None, failed: None });
         }
         if schedule.is_done() {
@@ -283,7 +399,7 @@ async fn execute(
                 }
                 report.record(assignment.group.project, &assignment.group.file, result);
             }
-            FromWorker::Done { remaining, failed } => {
+            FromWorker::Done { remaining, failed, kept: is_kept } => {
                 let Some(assignment) = busy.remove(&worker) else { continue };
                 let again = assignment.again(remaining, failed, &retries);
                 if failed && !again.iter().any(|group| group.attempt > assignment.group.attempt) {
@@ -294,17 +410,19 @@ async fn execute(
                 if limit > 0 && failures >= limit {
                     schedule.abandon_all();
                 }
-                if !failed {
+                if is_kept {
+                    kept = Some(worker);
+                } else if !failed {
                     idle.push(worker);
                 } else {
                     crew.send(worker, ToWorker::Stop {});
                 }
             }
             FromWorker::Broken(failure) => return Err(Error::Setup(describe(&failure, &config.root))),
-            FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } => {}
+            FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } | FromWorker::CarriedOn(_) => {}
         }
     }
-    report.finish(started.elapsed())
+    Ok((report.finish(started.elapsed())?, kept))
 }
 
 type Retries<'a> = HashMap<(usize, &'a Path, usize), u32>;
@@ -346,6 +464,7 @@ impl Assignment {
             errors: vec![failure],
             steps: Vec::new(),
             page_errors: Vec::new(),
+            kept: false,
         };
         let remaining = self.group.tests.iter().copied().skip_while(|test| *test != index).skip(1).collect();
         (result, remaining)
@@ -372,8 +491,10 @@ struct Hired {
 struct Run {
     config: Option<PathBuf>,
     isolate: Option<bool>,
+    keep_after: Option<u32>,
     env: HashMap<String, String>,
     started: usize,
+    most_at_once: usize,
 }
 
 impl Crew {
@@ -392,9 +513,17 @@ impl Crew {
         };
         let taken: BTreeSet<_> = self.workers.values().filter_map(|hired| hired.parallel_index).collect();
         let parallel_index = (0..).find(|index| !taken.contains(index)).unwrap_or_default();
-        let (config, isolate, env) = (run.config.clone(), run.isolate, run.env.clone());
-        let _ = worker.outbox.send(ToWorker::Start(Start { config, isolate, env, worker_index: run.started, parallel_index }));
+        let start = Start {
+            config: run.config.clone(),
+            isolate: run.isolate,
+            keep_after: run.keep_after,
+            env: run.env.clone(),
+            worker_index: run.started,
+            parallel_index,
+        };
+        let _ = worker.outbox.send(ToWorker::Start(start));
         run.started += 1;
+        run.most_at_once = run.most_at_once.max(self.workers.len() + 1);
         self.workers.insert(id, Hired { worker, parallel_index: Some(parallel_index) });
         Ok(id)
     }
@@ -439,6 +568,32 @@ impl Crew {
                     }
                 }
             }
+        }
+    }
+
+    /// Runs the global setup or teardown; what it sets in the environment is there for later workers.
+    async fn global(&mut self, worker: WorkerId, stage: Stage) -> Result<()> {
+        self.send(worker, ToWorker::Global { stage });
+        let env = self.expect(|message| if let FromWorker::GlobalDone { env } = message { Some(env) } else { None }).await?;
+        if let Some(run) = &mut self.run {
+            run.env = env;
+        }
+        Ok(())
+    }
+
+    /// Ends a kept run the way it would have ended otherwise.
+    async fn let_go(&mut self, kept: Kept) {
+        if let Some(hired) = self.workers.remove(&kept.worker) {
+            hired.worker.stop().await;
+        }
+        if let Some(global) = kept.global
+            && let Err(error) = self.global(global, Stage::Teardown).await
+        {
+            self.launcher.console.error_line(format_args!("  ! {error}"));
+        }
+        self.stop().await;
+        for server in kept.servers.into_iter().flatten() {
+            server.stop().await;
         }
     }
 

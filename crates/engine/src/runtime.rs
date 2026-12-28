@@ -22,6 +22,7 @@ const FILES: &[(&str, &str)] = files![
     "expect.mjs",
     "fixtures.mjs",
     "index.mjs",
+    "journal.mjs",
     "loader.mjs",
     "locator.mjs",
     "page.mjs",

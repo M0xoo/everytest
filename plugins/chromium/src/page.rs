@@ -594,7 +594,8 @@ async fn track(
             let before = state.url.clone();
             let changed = apply(state, &event).unwrap_or(false);
             // Reported before anyone waiting on this state can answer, so replies never overtake it.
-            if state.url != before
+            // The same address again is a new document too.
+            if (state.url != before || (changed && event.method == "Page.frameNavigated"))
                 && let Some(reporter) = &*reporter.lock().unwrap()
             {
                 reporter.emit("url", &json!({ "page": reporter.page, "url": state.url }));

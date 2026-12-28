@@ -9,7 +9,7 @@ use std::{
     io,
     os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::Arc,
     time::Duration,
 };
@@ -20,7 +20,7 @@ use tokio::{
     io::{AsyncReadExt, BufReader},
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
     sync::{Mutex, Notify, mpsc},
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use crate::{Engine, Error, Options, Output, Result, runtime};
@@ -61,15 +61,30 @@ pub async fn run(directory: &Path, options: &Options) -> Option<Result<bool>> {
     }
 }
 
-/// Starts a session in the background for the next run.
-pub fn start(directory: &Path) -> io::Result<()> {
+/// Makes sure `directory` has a session, unless that takes too long.
+pub async fn ensure(directory: &Path) {
+    let Some(address) = address(directory) else { return };
+    let is_up = async || UnixStream::connect(&address).await.is_ok();
+    if is_up().await {
+        return;
+    }
+    let Ok(mut process) = start(directory) else { return };
+    let up = async {
+        while !is_up().await && matches!(process.try_wait(), Ok(None)) {
+            sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let _ = timeout(Duration::from_secs(3), up).await;
+}
+
+fn start(directory: &Path) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     command.arg("session").current_dir(directory).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // SAFETY: `setsid` is async-signal-safe. It keeps the session alive when this terminal closes.
     unsafe {
         command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
     }
-    command.spawn().map(drop)
+    command.spawn()
 }
 
 /// Stops every session and answers how many there were.
@@ -81,7 +96,7 @@ pub async fn stop_all() -> usize {
             && write_frame(&mut stream, &Request::Stop {}).await.is_ok()
         {
             // It hangs up when it is gone.
-            let _ = timeout(Duration::from_secs(5), stream.read(&mut [0])).await;
+            let _ = timeout(Duration::from_secs(10), stream.read(&mut [0])).await;
             stopped += 1;
         }
     }
@@ -124,7 +139,15 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
         }
     }
     let _ = fs::remove_file(&address);
+    let_go(&engine).await;
     Ok(())
+}
+
+/// Cleans up after a kept test, unless a run is going on. Right after one the engine is busy for a moment.
+async fn let_go(engine: &Mutex<Engine>) {
+    if let Ok(mut engine) = timeout(Duration::from_secs(1), engine.lock()).await {
+        engine.let_go().await;
+    }
 }
 
 /// Handles one connection and answers whether the session can go on.
@@ -133,7 +156,10 @@ async fn answer(stream: UnixStream, engine: &Mutex<Engine>) -> bool {
     let mut reader = BufReader::new(reader);
     let options = match read_frame(&mut reader, &mut String::new()).await {
         Ok(Some(Request::Run(options))) => options,
-        Ok(Some(Request::Stop {})) => return false,
+        Ok(Some(Request::Stop {})) => {
+            let_go(engine).await;
+            return false;
+        }
         Ok(None) | Err(_) => return true,
     };
     let Ok(mut engine) = engine.try_lock() else {

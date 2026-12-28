@@ -3,11 +3,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const steps = new AsyncLocalStorage();
 
-export const current = { connection: null, config: null, project: null, test: null };
+/** The real time; a test that is replayed sees the time of its first run. */
+export const now = Date.now;
+
+export const current = { connection: null, config: null, project: null, test: null, journal: null };
 
 /** Milliseconds a call may take: its own limit, but never past the end of the test. */
 export function timeLeft(limit) {
-  const untilDeadline = current.test ? Math.max(1, current.test.deadline - Date.now()) : Infinity;
+  const untilDeadline = current.test ? Math.max(1, current.test.deadline - now()) : Infinity;
   const left = Math.min(limit || Infinity, untilDeadline);
   return Number.isFinite(left) ? Math.ceil(left) : 24 * 60 * 60 * 1000;
 }
@@ -16,8 +19,9 @@ export function timeLeft(limit) {
 export async function record(title, kind, run) {
   const test = current.test;
   if (!test) return run();
-  const entry = { title, kind, start: Date.now() - test.startedAt, duration: 0, error: null, steps: [] };
+  const entry = { title, kind, start: now() - test.startedAt, duration: 0, error: null, steps: [] };
   (steps.getStore() ?? test.steps).push(entry);
+  const kept = current.journal?.isReplaying;
   const began = performance.now();
   try {
     return await steps.run(entry.steps, run);
@@ -25,8 +29,14 @@ export async function record(title, kind, run) {
     entry.error = String(error?.message ?? error).split('\n')[0];
     throw error;
   } finally {
+    if (kept && current.journal?.isReplaying) entry.kept = true;
     entry.duration = Math.round((performance.now() - began) * 10) / 10;
   }
+}
+
+/** Something a test does to the world, which is not done twice when the test is replayed. */
+export function perform(key, details, run) {
+  return current.journal ? current.journal.perform(key, details, run) : run();
 }
 
 /** Points an error at the test's code instead of ours. */

@@ -1,13 +1,14 @@
 // Runs test files. The engine decides what runs here and when.
-import { readdirSync, readFileSync } from 'node:fs';
-import { enableCompileCache } from 'node:module';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire, enableCompileCache } from 'node:module';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import './loader.mjs';
+import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
-import { current, record, trimStack } from './current.mjs';
+import { current, now, record, trimStack } from './current.mjs';
 import { FixturePool, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
+import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
 
 enableCompileCache();
@@ -29,10 +30,21 @@ function* walk(directory) {
 async function loadFile(path) {
   if (!files.has(path)) {
     const root = new Suite('', null);
-    await collect(root, () => import(pathToFileURL(path).href));
-    files.set(path, root);
+    const chance = current.keepAfter === null ? undefined : new Chance();
+    await collect(root, () => withChance(chance, () => import(pathToFileURL(path).href)));
+    files.set(path, { root, chance });
   }
-  return files.get(path);
+  return files.get(path).root;
+}
+
+/** The file as it is now, declared from scratch but with the same time and random values. */
+async function loadAgain(path) {
+  const { chance } = files.get(path);
+  const root = new Suite('', null);
+  chance.rewind();
+  delete createRequire(path).cache[path];
+  await collect(root, () => withChance(chance, () => import(`${pathToFileURL(path).href}?again=${now()}`)));
+  return root;
 }
 
 /** Tests in the order they run; ids stay the same in every worker that loads the file. */
@@ -133,7 +145,7 @@ class RunningTest {
   softErrors = [];
   errorSources = [];
   annotations = [];
-  startedAt = Date.now();
+  startedAt = now();
   expected = 'passed';
   #timer;
   #expire;
@@ -182,7 +194,12 @@ class RunningTest {
     clearTimeout(this.#timer);
     if (!limit) return;
     // Calls into the engine give up at the deadline and say why, so let them speak first.
-    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded`)), Math.max(0, this.deadline - Date.now()) + 100);
+    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded`)), Math.max(0, this.deadline - now()) + 100);
+  }
+
+  /** Stops waiting for the test. */
+  giveUp(error) {
+    this.#expire(error);
   }
 
   finish() {
@@ -190,66 +207,182 @@ class RunningTest {
   }
 }
 
-async function runTest(test, file, project, attempt, beforeAll) {
-  const running = (current.test = new RunningTest(test, project, file, attempt));
-  const table = resolveFixtures(test.layers, project.use, test.suite.path.flatMap((suite) => suite.uses));
-  current.requestDefaults = requestDefaults(table);
-  const pool = new FixturePool('test', workerPool);
-  const errors = [];
-  let skipped = false;
-  const attemptTo = async (run) => {
+class TestRun {
+  #chance = new Chance();
+
+  constructor(test, file, project, attempt) {
+    Object.assign(this, { file, project, attempt, suites: test.suite.path, layers: test.layers });
+    this.table = this.#tableFor(test.layers);
+    this.pool = new FixturePool('test', workerPool);
+    this.#begin(test);
+  }
+
+  #begin(test) {
+    this.test = test;
+    this.errors = [];
+    this.skipped = false;
+    const pageErrors = this.running?.errorSources ?? [];
+    for (const read of pageErrors) read().length = 0;
+    this.running = current.test = new RunningTest(test, this.project, this.file, this.attempt);
+    this.running.errorSources = pageErrors;
+    current.requestDefaults = requestDefaults(this.table);
+  }
+
+  #tableFor(layers) {
+    return resolveFixtures(layers, this.project.use, this.suites.flatMap((suite) => suite.uses));
+  }
+
+  async #attempt(run) {
     try {
-      await Promise.race([run(), running.expired]);
+      await Promise.race([run(), this.running.expired]);
       return true;
     } catch (error) {
-      if (error instanceof Skipped) skipped = true;
-      else errors.push(error);
+      if (error instanceof Skipped) this.skipped = true;
+      else this.errors.push(error);
       return false;
     }
-  };
-  const call = async (hook, layers = test.layers) => {
-    const visible = layers === test.layers ? table : resolveFixtures(layers, project.use, test.suite.path.flatMap((suite) => suite.uses));
-    return hook(await pool.values(parameterNames(hook), visible, running.info), running.info);
-  };
-
-  const ready = await attemptTo(async () => {
-    for (const { type, description } of [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations]) {
-      if (['skip', 'fixme', 'fail', 'slow'].includes(type)) running.annotate(type, description);
-    }
-    for (const { type, condition, description, layers } of test.suite.path.flatMap((suite) => suite.conditions)) {
-      if (await call(condition, layers)) running.annotate(type, description);
-    }
-    await beforeAll();
-    await pool.setUpAuto(table, running.info);
-    for (const suite of test.suite.path) for (const hook of suite.hooks.beforeEach) await call(hook.body, hook.layers);
-  });
-  if (ready) await attemptTo(() => call(test.body));
-
-  running.info.status = skipped ? 'skipped' : errors.length || running.softErrors.length ? 'failed' : 'passed';
-  running.info.error = errors[0];
-  // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
-  const spent = Date.now() - running.startedAt;
-  if (!skipped || ready) {
-    running.setTimeout(spent + project.timeout);
-    running.expired = new Promise(() => {});
-    for (const suite of test.suite.path.toReversed()) for (const hook of suite.hooks.afterEach) await attemptTo(() => call(hook.body, hook.layers));
   }
-  const pageErrors = running.errorSources.flatMap((read) => read());
-  errors.push(...(await pool.tearDown()), ...running.softErrors);
-  running.finish();
-  current.test = null;
 
-  const failed = errors.length > 0;
-  let status = skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
-  if (running.expected === 'failed' && status !== 'skipped') {
-    status = failed ? 'passed' : 'failed';
-    if (failed) errors.length = 0;
-    else errors.push(new Error('Expected to fail, but passed'));
+  async #call(hook, layers = this.layers) {
+    const visible = layers === this.layers ? this.table : this.#tableFor(layers);
+    return hook(await this.pool.values(parameterNames(hook), visible, this.running.info), this.running.info);
   }
-  return {
-    status, duration: Date.now() - running.startedAt, errors: errors.map((error) => describeError(trimStack(error), file)),
-    steps: running.steps, page_errors: status === 'failed' ? pageErrors : [],
-  };
+
+  #annotate(test) {
+    for (const { type, description } of [...this.suites.flatMap((suite) => suite.annotations), ...test.annotations]) {
+      if (['skip', 'fixme', 'fail', 'slow'].includes(type)) this.running.annotate(type, description);
+    }
+  }
+
+  async setUp(beforeAll) {
+    this.ready = await this.#attempt(async () => {
+      this.#annotate(this.test);
+      for (const { type, condition, description, layers } of this.suites.flatMap((suite) => suite.conditions)) {
+        if (await this.#call(condition, layers)) this.running.annotate(type, description);
+      }
+      await beforeAll();
+      await this.pool.setUpAuto(this.table, this.running.info);
+      for (const suite of this.suites) for (const hook of suite.hooks.beforeEach) await this.#call(hook.body, hook.layers);
+    });
+    this.bodyStart = now() - this.running.startedAt;
+  }
+
+  /** Runs the test's own function. */
+  async runBody(journal) {
+    const { body } = this.test;
+    const { info } = this.running;
+    this.journal = journal;
+    this.settled = false;
+    await this.#attempt(async () => {
+      // Fixtures stay as they are when the test runs again, so what they do is not part of the journal.
+      const values = await this.pool.values(parameterNames(body), this.table, info);
+      current.journal = journal;
+      try {
+        await withChance(journal && this.#chance, () => body(values, info));
+      } finally {
+        this.settled = true;
+      }
+    });
+    current.journal = null;
+  }
+
+  /** Milliseconds a new attempt would not have to spend again, or nothing when this one cannot be carried on. */
+  saving(testChanged) {
+    const resume = this.journal?.resumeAt(testChanged);
+    return resume && (resume.keep ? this.journal.entries[resume.keep - 1].end : this.bodyStart);
+  }
+
+  /** Whether the test stopped in a way, and late enough, that carrying on from there is worth something. */
+  get isWorthKeeping() {
+    const failed = this.ready && this.errors.length && this.settled && !this.skipped && this.running.expected === 'passed';
+    return Boolean(failed && this.journal && this.saving(true) >= current.keepAfter);
+  }
+
+  /** Runs `test` in place of the one that stopped, from where it stopped. Answers why that did not work, if so. */
+  async carryOn(test, testChanged, saved) {
+    const before = this.journal;
+    const resume = before.resumeAt(testChanged);
+    if (!resume) return 'it uses more than one page';
+    const kept = before.entries.slice(0, resume.keep);
+    if (kept.some((entry) => entry.end === undefined)) return 'a step it did not wait for is still running';
+    // Going on for longer than it takes to get here again would be slower than starting over.
+    const target = before.stoppedAt;
+    const patience = (before.entries[target]?.start ?? before.entries.at(-1)?.end ?? this.bodyStart) + 500;
+    const addresses = before.entries.filter(({ page }) => page).map(({ page }) => [page, page.url()]);
+
+    this.#begin(test);
+    this.#annotate(test);
+    let timer;
+    let ahead = false;
+    const journal = new Journal({
+      kept,
+      loadedAt: before.loadedAt,
+      saved,
+      stored: resume.stored,
+      goLive: async () => {
+        this.#chance.forgetRest();
+        for (const [page, url] of addresses) page.restore(url);
+        timer = setTimeout(() => this.running.giveUp(new Error('it got no further')), patience);
+        await resume.page?.reload(resume.stored);
+      },
+    });
+    journal.onSuccess = (position) => {
+      if (position < target) return;
+      ahead = true;
+      clearTimeout(timer);
+    };
+    this.#chance.rewind();
+    await this.runBody(journal);
+    clearTimeout(timer);
+    if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
+    if (this.errors.length && !ahead) return 'it stops at the same step';
+    return undefined;
+  }
+
+  /** The outcome as it is, with nothing cleaned up. */
+  get result() {
+    const failed = this.errors.length + this.running.softErrors.length > 0;
+    return this.#describe([...this.errors, ...this.running.softErrors], failed ? 'failed' : 'passed');
+  }
+
+  #describe(errors, status) {
+    return {
+      status, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
+      steps: this.running.steps, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
+    };
+  }
+
+  /** Runs what follows the test and answers how everything went. */
+  async finish() {
+    const { running, errors } = this;
+    current.test = running;
+    running.info.status = this.skipped ? 'skipped' : errors.length || running.softErrors.length ? 'failed' : 'passed';
+    running.info.error = errors[0];
+    // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
+    const spent = now() - running.startedAt;
+    if (!this.skipped || this.ready) {
+      running.setTimeout(spent + this.project.timeout);
+      running.expired = new Promise(() => {});
+      for (const suite of this.suites.toReversed()) for (const hook of suite.hooks.afterEach) await this.#attempt(() => this.#call(hook.body, hook.layers));
+    }
+    const pageErrors = running.errorSources.flatMap((read) => read());
+    errors.push(...(await this.pool.tearDown()), ...running.softErrors);
+    this.pause();
+
+    const failed = errors.length > 0;
+    let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
+    if (running.expected === 'failed' && status !== 'skipped') {
+      status = failed ? 'passed' : 'failed';
+      if (failed) errors.length = 0;
+      else errors.push(new Error('Expected to fail, but passed'));
+    }
+    return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
+  }
+
+  pause() {
+    this.running.finish();
+    current.test = null;
+  }
 }
 
 // --- running a group ---
@@ -271,7 +404,7 @@ async function runHook(hook, project, suites) {
   if (errors.length) throw errors[0];
 }
 
-async function runGroup({ project: projectIndex, file, tests, attempt, serial }) {
+async function runGroup({ project: projectIndex, file, tests, attempt, serial, keep }) {
   const project = (current.project = current.config.projects[projectIndex]);
   const all = [...testsIn(await loadFile(file))];
   const open = [];
@@ -294,13 +427,22 @@ async function runGroup({ project: projectIndex, file, tests, attempt, serial })
     for (const suite of path.slice(open.length)) open.push({ suite, entered: false });
 
     current.connection.send({ begin: { index } });
-    const result = await runTest(test, file, project, attempt, async () => {
+    const run = new TestRun(test, file, project, attempt);
+    await run.setUp(async () => {
       for (const entry of open) {
         if (entry.entered) continue;
         entry.entered = true;
         for (const hook of entry.suite.hooks.beforeAll) await runHook(hook, project, entry.suite.path);
       }
     });
+    if (run.ready) await run.runBody(keep ? new Journal() : null);
+    if (run.isWorthKeeping) {
+      stopped = { run, index, leave: () => leave(0) };
+      current.connection.send({ end: { index, kept: true, ...run.result } });
+      run.pause();
+      return { remaining: [], failed: true, kept: true };
+    }
+    const result = await run.finish();
 
     const last = position === tests.length - 1;
     // After a failure the engine carries on in a fresh worker, as leftovers could spoil the rest.
@@ -321,6 +463,42 @@ async function runGroup({ project: projectIndex, file, tests, attempt, serial })
   return { remaining: [], failed: false, serial };
 }
 
+// --- carrying on ---
+
+/** The test that stopped and was kept, with everything around it still set up. */
+let stopped = null;
+
+/** The test to carry on with, and whether it is another one than before; or why there is none. */
+async function findChanges({ run, index }) {
+  const changed = [...loaded].filter(([path, source]) => !existsSync(path) || readFileSync(path, 'utf8') !== source).map(([path]) => path);
+  const other = changed.find((path) => path !== run.file);
+  if (other) return { problem: `${relative(process.cwd(), other)} changed too` };
+  if (!changed.length) return { test: run.test, testChanged: false };
+
+  const before = toJavaScript(run.file, loaded.get(run.file));
+  const root = await loadAgain(run.file);
+  const test = [...testsIn(root)][index];
+  const after = toJavaScript(run.file, loaded.get(run.file));
+  // Hooks, fixtures and helpers have already run as they were.
+  if (!test || before.replace(String(run.test.body), '') !== after.replace(String(test.body), '')) return { problem: 'more than the test itself changed' };
+  return { test, testChanged: true };
+}
+
+async function carryOn() {
+  const { run, index } = stopped;
+  const { problem, test, testChanged } = await findChanges(stopped).catch((error) => ({ problem: `the test file no longer loads: ${error.message}` }));
+  if (problem) return { problem };
+  const saved = run.saving(testChanged);
+  if (saved < current.keepAfter) return { problem: 'that is as quick as carrying on' };
+  const failure = await run.carryOn(test, testChanged, saved);
+  if (failure) return { problem: failure };
+  const { result } = run;
+  // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
+  const kept = run.isWorthKeeping;
+  run.pause();
+  return { result: { index, kept, ...result }, saved };
+}
+
 // --- the engine's side ---
 
 const HANDLERS = {
@@ -335,7 +513,10 @@ const HANDLERS = {
       current.connection.send({ end: { index: group.tests[0], status: 'failed', duration: 0, errors: [describeError(error, group.file)], steps: [], page_errors: [] } });
       outcome = { remaining: group.tests.slice(1), failed: true };
     }
-    current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed } });
+    current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
+  },
+  async carry_on() {
+    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, ...(await carryOn()) } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {
@@ -347,10 +528,15 @@ const HANDLERS = {
     current.connection.send({ global_done: { env: { ...process.env } } });
   },
   async stop() {
+    if (stopped) {
+      await stopped.run.finish();
+      await stopped.leave();
+    }
     await workerPool.tearDown();
     process.exit(0);
   },
-  async start({ config: path, isolate, env, worker_index, parallel_index }) {
+  async start({ config: path, isolate, keep_after, env, worker_index, parallel_index }) {
+    current.keepAfter = keep_after;
     for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     current.workerIndex = worker_index;

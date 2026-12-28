@@ -54,6 +54,10 @@ struct CheckArgs {
     /// Whether every test gets a new browser context. `false` resets one and shares it, which is faster
     #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
     isolate: Option<bool>,
+    /// Whether a single test that fails waits where it stopped, for the next run to carry on from there.
+    /// `auto` does so when it took a second or more to get there
+    #[arg(long = "continue", value_name = "WHEN", default_value = "auto")]
+    carry_on: CarryOn,
     /// Print the tests without running them
     #[arg(long)]
     list: bool,
@@ -63,6 +67,23 @@ struct CheckArgs {
     /// Accepted so existing commands keep working; the list reporter is always used
     #[arg(long, hide = true)]
     reporter: Option<String>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CarryOn {
+    Auto,
+    Always,
+    Never,
+}
+
+impl CarryOn {
+    fn keep_after(self) -> Option<u32> {
+        match self {
+            Self::Auto => Some(1000),
+            Self::Always => Some(0),
+            Self::Never => None,
+        }
+    }
 }
 
 #[tokio::main]
@@ -91,17 +112,16 @@ async fn check(args: CheckArgs) -> Result<bool> {
     }
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
-    let options = options(args);
+    let mut options = options(args);
+    if use_session && !options.list {
+        // A run that starts there can also leave a failed test there to carry on with.
+        session::ensure(&directory).await;
+    }
     if use_session && let Some(outcome) = session::run(&directory, &options).await {
         return outcome;
     }
-    let list = options.list;
-    let outcome = run_here(directory.clone(), options).await;
-    if use_session && !list {
-        // Without one the next run is slower, and nothing else changes.
-        let _ = session::start(&directory);
-    }
-    outcome
+    options.keep_after = None;
+    run_here(directory, options).await
 }
 
 async fn run_here(directory: PathBuf, options: Options) -> Result<bool> {
@@ -132,6 +152,7 @@ fn options(args: CheckArgs) -> Options {
         max_failures: if args.fail_fast { Some(1) } else { args.max_failures },
         list: args.list,
         isolate: args.isolate,
+        keep_after: args.carry_on.keep_after(),
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
     }

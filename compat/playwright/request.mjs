@@ -7,7 +7,7 @@ import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from 'node:zlib';
 import { EngineError } from './connection.mjs';
-import { apiCall, current, strictApi, timeLeft } from './current.mjs';
+import { apiCall, current, now, perform, strictApi, timeLeft } from './current.mjs';
 
 /** Options that change what a server sees. Ignoring one would test something else. */
 const UNSUPPORTED = ['clientCertificates', 'proxy'];
@@ -57,7 +57,7 @@ function parseCookie(header, url) {
       case 'samesite': cookie.sameSite = { strict: 'Strict', none: 'None' }[value.toLowerCase()] ?? 'Lax'; break;
     }
   }
-  if (maxAge !== undefined) cookie.expires = maxAge > 0 ? Date.now() / 1000 + maxAge : 0;
+  if (maxAge !== undefined) cookie.expires = maxAge > 0 ? now() / 1000 + maxAge : 0;
   return inDomain(url.hostname, cookie.domain) ? cookie : undefined;
 }
 
@@ -68,8 +68,8 @@ class CookieJar {
     this.#cookies = cookies.map((cookie) => ({ ...cookie }));
   }
   async read() {
-    const now = Date.now() / 1000;
-    this.#cookies = this.#cookies.filter(({ expires }) => expires === undefined || expires === -1 || expires > now);
+    const seconds = now() / 1000;
+    this.#cookies = this.#cookies.filter(({ expires }) => expires === undefined || expires === -1 || expires > seconds);
     return this.#cookies;
   }
   async write(cookie) {
@@ -262,7 +262,7 @@ export class APIRequestContext {
 
   #call(name, url, method, options) {
     if (typeof url !== 'string') throw new Error(`request.${name}() with a Request is not supported by EveryTest yet`);
-    return apiCall(`request.${name}('${url}')`, async () => {
+    const send = async () => {
       if (this.#disposed) throw new EngineError({ message: 'the request context has been disposed' });
       const limit = timeLeft(options.timeout ?? this.#options.timeout ?? 30_000);
       const signal = AbortSignal.timeout(Math.min(limit, 2 ** 31 - 1));
@@ -273,7 +273,9 @@ export class APIRequestContext {
         // Node gathers the failures of every address it tried.
         throw error instanceof EngineError ? error : new EngineError({ message: error.message || error.errors?.map(({ message }) => message).join(', ') || error.code });
       }
-    });
+    };
+    const { timeout, ...asked } = options;
+    return apiCall(`request.${name}('${url}')`, () => perform(JSON.stringify([method, url, asked]), {}, send));
   }
 
   async #fetch(address, method, options, signal) {

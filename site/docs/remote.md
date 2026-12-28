@@ -28,7 +28,7 @@ Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 ## What the machine needs
 
 - An SSH key that lets you in. EveryTest asks for no passwords. Run `ssh build-box` once first, so that your computer knows the machine.
-- What your tests need: a browser, and Node if they use packages.
+- What your tests need: a browser, and Node if they import packages or Node's own modules, like `node:fs`.
 
 EveryTest copies itself over the first time, and again when you have another version. Versions do not get in each other's way.
 

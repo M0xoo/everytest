@@ -246,4 +246,34 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
   .screen i { border-width: 2px; }
   .steps li:has([aria-current]) { box-shadow: -8px 0 0 var(--bg), -12px 0 0 var(--yellow); }
 }
+/* a team */
+input:not([type=range]), select { background: var(--bg); border: 0; border-bottom: 2px solid var(--ink); padding: 2px 8px; font-weight: 600; max-width: 100%; border-radius: 0; }
+.chapter { border-top: 2px solid var(--ink); padding: 44px 0 64px; }
+.chapter > h2 { font-size: clamp(28px, 3.3vw, 46px); margin-bottom: 24px; }
+.chapter > .button { margin-top: 20px; }
+.sentences li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 40px; padding: 22px 0; border-top: 1px solid var(--line); align-items: center; }
+.sentences p { font-size: 23px; line-height: 1.5; letter-spacing: -.012em; overflow-wrap: anywhere; }
+.sentences b { font-weight: 600; }
+.sentences small { color: var(--soft); font-size: 15px; grid-row: 2; }
+.sentences button { grid-row: 1 / 3; grid-column: 2; padding: 10px 0; }
+.fill { background: var(--lift); border: 1px solid var(--line); padding: 34px 38px; margin-top: 14px; display: flex; gap: 40px; align-items: end; justify-content: space-between; }
+.lead .fill { margin-top: 44px; max-width: 860px; }
+.fill p, .lead .fill p { font-size: 25px; line-height: 1.9; letter-spacing: -.012em; margin: 0; color: var(--ink); max-width: none; }
+.made { border: 2px solid var(--yellow); padding: 22px 26px; margin-top: 14px; }
+.made p { margin-bottom: 12px; }
+.made p:focus { outline: 0; }
+.plainly code::before { content: ""; }
+.roles { display: grid; grid-template-columns: 120px minmax(0, 1fr); font-size: 18px; }
+.roles dt, .roles dd { margin: 0; padding: 12px 0; border-top: 1px solid var(--line); }
+.roles dt { font-weight: 600; }
+.roles dd { color: var(--soft); }
+.next { margin-top: 34px; }
+dialog .row { justify-content: flex-end; }
+@media (max-width: 900px) {
+  .fill { display: grid; padding: 22px; gap: 20px; }
+  .fill p, .lead .fill p { font-size: 21px; }
+  .sentences li { grid-template-columns: minmax(0, 1fr); }
+  .sentences button { grid-row: auto; grid-column: 1; justify-self: start; }
+  .sentences p { font-size: 19px; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

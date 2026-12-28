@@ -149,7 +149,7 @@ test('says when the machine has no browser', async ({ office }) => {
   await office.here(`sed -i.bak 's/^import/process.env.HOME = "\\/nowhere";\\nimport/' tests/page.spec.ts`);
   const { stdout, stderr, exitCode } = await office.run([...AFAR, 'page']);
   test.skip(exitCode === 0, 'this machine has one that is installed for everybody');
-  expect(stdout + stderr).toContain('no Chromium found');
+  expect(stdout + stderr).toContain('there is no browser yet');
 });
 
 test('leaves an older EveryTest on the machine alone', async ({ office }) => {

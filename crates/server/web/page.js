@@ -95,6 +95,21 @@ export const doing = work => async event => {
   }
 };
 
+/** Asks before something that cannot be taken back. `work` runs when somebody says yes. */
+export function sure(title, text, yes, work) {
+  const dialog = h('dialog', { 'aria-labelledby': 'sure', onclose: () => dialog.remove() }, h('h2', { id: 'sure' }, title), h('p', {}, text),
+    h('div', { class: 'row' }, h('button', { class: 'button quiet', onclick: () => dialog.close() }, 'No'),
+      h('button', { class: 'button', onclick: doing(async () => {
+        try {
+          await work();
+        } finally {
+          dialog.close();
+        }
+      }) }, yes)));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 /** Shows a page: what is on it, and what the tab is called. */
 export function show(title, ...parts) {
   document.title = `${title} · EveryTest`;
@@ -118,6 +133,7 @@ export function header(me, account, here, fixes) {
   const menu = h('details', { class: 'switch' },
     h('summary', { 'aria-label': `Your account and teams. Now: ${account?.name ?? me.name}` }, account?.name ?? me.name),
     h('div', {}, me.accounts.map(other),
+      me.canMakeTeam && h('a', { href: '/new-team' }, 'Make a team'),
       h('button', { onclick: doing(async () => { await ask('/tokens', { method: 'DELETE' }); location.href = '/sign-in'; }) }, 'Sign out')));
   addEventListener('click', event => { if (!menu.contains(event.target)) menu.open = false; });
   menu.addEventListener('keydown', event => {
@@ -128,7 +144,8 @@ export function header(me, account, here, fixes) {
   return h('header', {}, h('div', { class: 'wide' }, logo('/'),
     account && h('nav', { 'aria-label': 'Main' },
       part('fixes', 'To fix', `/${account.id}`, fixes ? h('b', {}, fixes) : null),
-      part('runs', 'Runs', `/${account.id}/runs`)),
+      part('runs', 'Runs', `/${account.id}/runs`),
+      !account.own && part('people', 'Team', `/${account.id}/people`)),
     menu));
 }
 
@@ -145,6 +162,8 @@ export function day(time, now = Date.now()) {
   if (time >= new Date(midnight - 12 * 3600e3).setHours(0, 0, 0, 0)) return 'yesterday';
   return DAY.format(time);
 }
+const DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' });
+export const date = time => DATE.format(time);
 export const hour = time => HOUR.format(time);
 
 /** A length in milliseconds. */

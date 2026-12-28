@@ -66,6 +66,7 @@ store: { plugin: store, file: everytest.db }
 sign-in:
   stand-in:
     plugin: oauth
+    title: The stand-in
     client-id: everytest
     client-secret-env: STAND_IN_SECRET
     authorize-url: ${service.address}/authorize

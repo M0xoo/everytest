@@ -118,7 +118,7 @@ for (const file of FILES) {
 }
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
-  const help = (await shop.check('--help')).said + (await shop.run(['everytest', 'stop', '--help'])).said;
+  const help = (await Promise.all(['check', 'stop', 'login'].map((command) => shop.run(['everytest', command, '--help'])))).map(({ said }) => said).join('');
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = ['--ui', '--debug'];
   const OTHERS = ['--release'];

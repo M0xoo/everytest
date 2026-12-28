@@ -1,0 +1,104 @@
+// Who is in a team, what they may do, and who is invited.
+import { $, ask, command, date, doing, h, header, say, show, sure } from './page.js';
+import { count } from './fixes.js';
+
+export const MAY = {
+  viewer: 'see runs and replay them, and copy a failure for an agent',
+  member: 'also run tests, and make projects and keys',
+  owner: 'also decide who is in the team',
+};
+const ROLES = Object.keys(MAY);
+export const a = role => (role === 'owner' ? 'an' : 'a');
+
+const choice = (role, given) => h('select', given, ROLES.map(one => h('option', { value: one, selected: one === role }, one)));
+
+export async function people(server, me, account) {
+  const path = `/accounts/${account.id}`;
+  const top = h('section', { class: 'lead' });
+  const members = h('ul', { class: 'sentences' });
+  const invited = h('section', { class: 'chapter' });
+  const last = h('section', { class: 'chapter' });
+
+  const redraw = async () => draw(await ask(`${path}/members`));
+
+  function person({ id, name, role, since }, isOwner, isLast) {
+    const isMe = id === me.id;
+    const change = doing(async event => {
+      const to = event.target.value;
+      try {
+        await ask(`${path}/members/${encodeURIComponent(id)}`, { method: 'PATCH', body: { role: to } });
+        say(`${name} is now ${a(to)} ${to}`);
+      } finally {
+        // Also when it is refused: what is shown is what the server says.
+        await redraw();
+      }
+    });
+    const remove = () => sure(isMe ? `Leave ${account.name}?` : `Remove ${name}?`,
+      isMe ? 'You do not see its runs any more. An owner can invite you again.' : `${name} does not see the runs of ${account.name} any more, at once.`,
+      isMe ? 'Leave' : 'Remove', async () => {
+        await ask(`${path}/members/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        if (isMe) return location.assign('/');
+        await redraw();
+        $('h1').focus();
+        say(`${name} is removed`);
+      });
+    return h('li', {},
+      h('p', {}, h('b', {}, name), ` is ${a(role)} `, isOwner && !isLast ? choice(role, { 'aria-label': `What ${name} is`, onchange: change }) : h('b', {}, role), ` since ${date(since)}.`),
+      isMe && h('small', {}, isLast ? 'you, the only owner' : 'you'),
+      (isMe || isOwner) && !isLast && h('button', { class: 'link', 'aria-label': isMe ? undefined : `Remove ${name}`, onclick: remove }, isMe ? 'Leave' : 'Remove'));
+  }
+
+  const waits = ({ id, who, how, role, ends }) => h('li', {},
+    h('p', {}, h('b', {}, who), ` can join as ${a(role)} `, h('b', {}, role), ` until ${date(ends)}.`),
+    h('small', {}, how === 'mail' ? 'by whoever has the link' : `with ${server.signIn.find(way => way.id === how)?.name ?? how}`),
+    h('button', { class: 'link', 'aria-label': `Take back the invitation of ${who}`, onclick: doing(async () => {
+      await ask(`${path}/invitations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await redraw();
+      $('h1').focus();
+      say('The link does not work any more');
+    }) }, 'Take back'));
+
+  const made = h('div', { class: 'made', hidden: true });
+  const form = h('form', { class: 'fill', onsubmit: async event => {
+    event.preventDefault();
+    const button = $('button', form);
+    button.disabled = true;
+    try {
+      const { link, who } = await ask(`${path}/invitations`, { method: 'POST', body: Object.fromEntries(new FormData(form)) });
+      await redraw();
+      made.replaceChildren(h('p', { tabindex: -1 }, 'Send this link to ', h('b', {}, who), '. It works once, for 7 days, and is shown only now.'), h('div', { class: 'plainly' }, command(link)));
+      made.hidden = false;
+      $('p', made).focus();
+      form.reset();
+    } catch (error) {
+      say(error.message);
+    }
+    button.disabled = false;
+  } },
+  h('p', {}, 'Invite ', h('input', { name: 'who', required: true, maxlength: 200, size: 16, autocomplete: 'off', 'aria-label': 'Who' }), ' from ',
+    h('select', { name: 'how', 'aria-label': 'How they sign in' }, server.signIn.map(({ id, name }) => h('option', { value: id }, name)), h('option', { value: 'mail' }, 'anywhere')),
+    ' as ', choice('member', { name: 'role', 'aria-label': 'What they will be' }), '.'),
+  h('button', { class: 'button' }, 'Make the link'));
+
+  function draw({ members: all, invitations }) {
+    const owners = all.filter(member => member.role === 'owner');
+    const mine = all.find(member => member.id === me.id)?.role;
+    const isOwner = mine === 'owner';
+    top.replaceChildren(h('h1', { tabindex: -1 }, count(all.length, 'person', 'people'), invitations.length ? `, ${invitations.length} invited` : ''),
+      h('p', {}, `You are ${a(mine)} ${mine} of ${account.name}.`));
+    members.replaceChildren(...all.map(member => person(member, isOwner, owners.length === 1 && owners[0] === member)));
+    invited.hidden = last.hidden = !isOwner;
+    if (!isOwner) return;
+    invited.replaceChildren(h('h2', {}, 'Invite somebody'), h('ul', { class: 'sentences' }, invitations.map(waits)), form, made);
+    last.replaceChildren(h('h2', {}, 'Delete the team'), h('p', { class: 'soft' }, `Everybody loses access to ${account.name}, and its name is free again.`),
+      h('button', { class: 'button quiet', onclick: () => sure(`Delete ${account.name}?`, 'This cannot be taken back.', 'Delete the team', async () => {
+        await ask(path, { method: 'DELETE' });
+        location.assign('/');
+      }) }, 'Delete the team'));
+  }
+
+  draw(await ask(`${path}/members`));
+  show('Team', header(me, account, 'people'), h('main', { id: 'main', class: 'wide' }, top,
+    h('section', { class: 'chapter' }, h('h2', {}, 'Who is in it'), members), invited,
+    h('section', { class: 'chapter' }, h('h2', {}, 'What they can do'), h('dl', { class: 'roles' }, ROLES.map(role => [h('dt', {}, role), h('dd', {}, MAY[role])]))), last));
+}

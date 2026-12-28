@@ -102,8 +102,9 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let file = file()?;
     let server = Server::at(&chosen(server, &read(&file)?)?)?;
     let about: About = server.ask(server.request(Method::GET, ABOUT)).await?;
-    let ways = about.sign_in.join(", ");
-    let way = match (with, about.sign_in.as_slice()) {
+    let offered: Vec<_> = about.sign_in.into_iter().map(|way| way.id).collect();
+    let ways = offered.join(", ");
+    let way = match (with, offered.as_slice()) {
         (Some(with), ways) if ways.iter().any(|way| way == with) => with,
         (Some(with), _) => return Err(Error::Setup(format!("{} has no {with} to sign in with, only {ways}", server.address))),
         (None, [only]) => only,

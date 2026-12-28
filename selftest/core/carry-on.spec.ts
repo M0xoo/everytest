@@ -212,3 +212,21 @@ test('with tests side by side, none waits, and the next run does them all', asyn
   expect(second.said).not.toContain('Carried on');
   expect(second.exitCode).toBe(0);
 });
+
+const STOPS = `import { test, expect } from '@playwright/test';
+test('names it', async ({ page }) => {
+  await page.goto('data:text/html,<p>One</p>');
+  await test.step('gives it a name', async () => { await page.evaluate(() => { document.title = 'Two'; }); });
+  await expect(page).toHaveTitle('Three', { timeout: 100 });
+});
+`;
+
+test('the report says which steps were not done again', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS });
+  await project.checkAgain('--continue=always');
+  project.edit('a.spec.ts', "toHaveTitle('Three',", "toHaveTitle('Two');\n  await expect(page.locator('p')).toHaveText('Three',");
+  expect((await project.checkAgain('--continue=always')).stdout).toContain('Carried on');
+  const [{ steps }] = project.lastRun().tests;
+  expect(steps.map(({ kept }) => kept ?? false)).toEqual([true, true, false, false]);
+  expect(steps[1].steps[0].kept).toBe(true);
+});

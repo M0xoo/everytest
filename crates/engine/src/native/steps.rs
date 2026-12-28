@@ -98,12 +98,13 @@ pub async fn record<T>(
     above.entries.borrow_mut().push(Rc::clone(&entry));
     let place = world.calling.borrow().clone();
     world.tracers.begin(&tracing::Step { call, parent: above.call, title: &entry.title, kind, place });
-    let is_replaying = || world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
-    let was_replaying = is_replaying();
+    let was_replaying = world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let began = Instant::now();
     let outcome = STEPS.scope(Rc::clone(&entry.steps), work).await;
     entry.duration.set(Some(tenths(began.elapsed())));
-    entry.is_kept.set(was_replaying && is_replaying());
+    // After the last kept call nothing is left to replay, but nothing real has happened either.
+    let is_live = || world.journal.borrow().as_ref().is_none_or(|journal| journal.is_live());
+    entry.is_kept.set(was_replaying && !is_live());
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }

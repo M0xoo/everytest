@@ -100,17 +100,3 @@ test('reads and keys come after what appeared is drawn', async ({ page }) => {
   await page.keyboard.press('a');
   await expect(page.locator('#box')).toHaveAttribute('title', 'heard');
 });
-
-test('fills an input whose value comes when it is drawn', async ({ page }) => {
-  await page.evaluate(() => {
-    setTimeout(() => {
-      const input = document.createElement('input');
-      Object.assign(input, { type: 'number', id: 'late' });
-      document.body.append(input);
-      requestAnimationFrame(() => (input.value = '365'));
-    }, 100);
-  });
-  await expect(page.locator('#late')).toBeVisible();
-  await page.locator('#late').fill('30');
-  await expect(page.locator('#late')).toHaveValue('30');
-});

@@ -18,6 +18,9 @@ const next = [
   { name: 'Testcontainers, a template by hand, reused', folder: 'template', command: vitest, env: REUSE },
 ];
 
+// As on a developer's computer: EveryTest keeps no session where CI is set.
+delete process.env.CI;
+
 function run({ name, folder, command, env }) {
   const began = performance.now();
   const { status, stdout, stderr } = spawnSync(command[0], command.slice(1), {

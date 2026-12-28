@@ -5,6 +5,7 @@ mod cdp;
 mod film;
 mod input;
 mod keys;
+mod log;
 mod network;
 mod page;
 mod picture;
@@ -535,6 +536,7 @@ impl Plugin for Chromium {
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
+        let _logged = log::call("open");
         let config: Config = if config.is_some() { from_json(config)? } else { Config::default() };
         let desk = self.desk(config.owner.as_deref(), &config.launch);
         let session = desk.open(config, events).await;
@@ -548,6 +550,7 @@ impl Plugin for Chromium {
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        let _logged = log::call(action);
         #[derive(Deserialize)]
         struct New {
             cookie: serde_json::Value,
@@ -670,6 +673,7 @@ impl Plugin for Chromium {
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
+        let _logged = log::call("close");
         session.desk.sessions.fetch_sub(1, Ordering::Relaxed);
         let Some(context) = &session.context.0 else {
             self.shared.lock().unwrap().retain(|_, desk| !Arc::ptr_eq(desk, &session.desk));

@@ -19,6 +19,8 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+use crate::log;
+
 /// How the error begins that a command to a target that is gone ends with.
 pub const SESSION_GONE: &str = "Session with given id not found";
 
@@ -304,6 +306,7 @@ impl Cdp {
 
     /// Takes in what the browser says.
     pub fn hear(&self, message: &[u8]) {
+        log::heard(message);
         if let Ok(incoming) = serde_json::from_slice::<Incoming>(message) {
             self.route(incoming);
         }
@@ -459,6 +462,7 @@ impl Cdp {
             Ok(bytes) => bytes,
             Err(error) => return Pending::Failed(PluginError::internal(error)),
         };
+        log::sent(&bytes);
         let (sender, receiver) = oneshot::channel();
         let mut routes = self.routes.lock().unwrap();
         if routes.closed || self.writer.send(bytes).is_err() {

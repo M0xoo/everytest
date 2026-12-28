@@ -1,0 +1,55 @@
+//! Writes down what is said to the browser and when, for finding out where time goes.
+
+use std::{
+    env,
+    fs::File,
+    io::Write,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// The file to add to, a line for each message and for the begin and the end of each call.
+static LOG: LazyLock<Option<File>> =
+    LazyLock::new(|| File::options().create(true).append(true).open(env::var_os("EVERYTEST_PROTOCOL_LOG")?).ok());
+
+fn write(mut file: &File, kind: &str, text: &[u8]) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros();
+    // In one piece, as other processes add to it too.
+    let line = [format!("{now} {kind} ").as_bytes(), text, b"\n"].concat();
+    let _ = file.write_all(&line);
+}
+
+pub fn sent(message: &[u8]) {
+    if let Some(file) = &*LOG {
+        write(file, ">", message);
+    }
+}
+
+pub fn heard(message: &[u8]) {
+    if let Some(file) = &*LOG {
+        write(file, "<", message);
+    }
+}
+
+/// A call from the engine, which ends when this is dropped.
+pub struct Call(Option<u64>);
+
+pub fn call(name: &str) -> Call {
+    static CALLS: AtomicU64 = AtomicU64::new(1);
+    Call(LOG.as_ref().map(|file| {
+        let number = CALLS.fetch_add(1, Ordering::Relaxed);
+        write(file, "(", format!("{number} {name}").as_bytes());
+        number
+    }))
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        if let (Some(file), Some(number)) = (&*LOG, self.0) {
+            write(file, ")", number.to_string().as_bytes());
+        }
+    }
+}

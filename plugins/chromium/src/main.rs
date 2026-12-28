@@ -30,7 +30,9 @@ use std::{
 
 use browser::{Browser, Launch, Proxy};
 use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
-use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
+use everytest_plugin_sdk::{
+    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json,
+};
 use film::Film;
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
@@ -230,7 +232,17 @@ impl Desk {
     }
 
     async fn open(self: &Arc<Self>, config: Config, events: Events) -> Result<Session> {
-        let cdp = self.connection().await?;
+        let opened = async { self.open_in(self.connection().await?, config, events).await }.await;
+        if let Err(error) = &opened
+            && error.code == ErrorCode::Closed
+            && let Some(trouble) = self.launch.trouble().await
+        {
+            return Err(trouble);
+        }
+        opened
+    }
+
+    async fn open_in(self: &Arc<Self>, cdp: Arc<Cdp>, config: Config, events: Events) -> Result<Session> {
         if config.whole {
             if self.launch.is_public {
                 // No context has this name, so all it hears is that the browser is gone.

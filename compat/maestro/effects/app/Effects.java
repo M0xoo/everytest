@@ -9,7 +9,10 @@ import android.text.TextWatcher;
 import android.util.Log;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
+import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -50,6 +53,7 @@ public class Effects extends Activity {
     kept.edit().putInt("starts", kept.getInt("starts", 0) + 1).commit();
     for (String name : new String[] {"taps", "doubles", "holds", "backs", "scrolled"}) tell(name, 0);
     tell("text", "");
+    tell("side", "");
     tell("starts", kept.getInt("starts", 0));
     opened(getIntent());
 
@@ -73,6 +77,33 @@ public class Effects extends Activity {
           count("holds");
           return true;
         });
+    Button later = button(list, "Later");
+    TextView late = new TextView(this);
+    list.addView(late);
+    later.setOnClickListener(view -> view.postDelayed(() -> late.setText("Came late"), 6000));
+    button(list, "Not now").setEnabled(false);
+    CheckBox urgent = new CheckBox(this);
+    urgent.setText("Urgent");
+    urgent.setChecked(true);
+    list.addView(urgent);
+    LinearLayout pair = new LinearLayout(this);
+    pair.setAccessibilityDelegate(
+        new View.AccessibilityDelegate() {
+          @Override
+          public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(view, info);
+            info.setViewIdResourceName(getPackageName() + ":id/pair");
+          }
+        });
+    pair.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+    list.addView(pair);
+    Button near = button(pair, "Near");
+    near.setSelected(true);
+    near.setLayoutParams(new LinearLayout.LayoutParams((int) (200 * dp), LinearLayout.LayoutParams.WRAP_CONTENT));
+    near.setOnClickListener(view -> tell("side", "near"));
+    Button far = button(pair, "Far");
+    far.setLayoutParams(new LinearLayout.LayoutParams((int) (100 * dp), LinearLayout.LayoutParams.WRAP_CONTENT));
+    far.setOnClickListener(view -> tell("side", "far"));
     EditText field = new EditText(this);
     field.setHint("Write here");
     field.setSingleLine(true);
@@ -89,7 +120,7 @@ public class Effects extends Activity {
             tell("text", text.toString());
           }
         });
-    list.addView(field);
+    list.addView(field, 3);
     for (int row = 1; row <= 60; row++) {
       TextView text = new TextView(this);
       text.setText("Row " + row);

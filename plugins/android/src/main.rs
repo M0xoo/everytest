@@ -7,6 +7,8 @@ mod pool;
 mod settings;
 
 use std::{
+    collections::HashSet,
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -281,16 +283,32 @@ impl Phone {
         Err(PluginError::invalid(format!("the app {package} did not start; is it installed? {}", said.trim())))
     }
 
-    async fn add_media(&self, file: &Path) -> Result<()> {
-        let content = tokio::fs::read(file).await;
-        let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
-        let is_video = file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"));
-        let folder = if is_video { "/sdcard/Movies" } else { "/sdcard/Pictures" };
-        let path = format!("{folder}/{}", file.file_name().unwrap_or_default().to_string_lossy());
-        self.device.adb.push(&content, &path).await?;
-        // Which answers once the gallery knows it.
-        let scan = format!("content call --uri content://media --method scan_file --arg {}", quoted(&path));
-        self.device.adb.shell(&scan).await.map(drop)
+    /// Adds each file as a new one, also when it is there already.
+    async fn add_media(&self, files: &[PathBuf]) -> Result<()> {
+        let adb = &self.device.adb;
+        let mut taken: HashSet<String> = HashSet::new();
+        taken.extend(adb.run("ls -a /sdcard/Movies /sdcard/Pictures").await?.stdout.lines().map(str::to_owned));
+        let mut scans = String::new();
+        let mut waits = Vec::new();
+        for file in files {
+            let content = tokio::fs::read(file).await;
+            let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
+            let is_video = file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"));
+            let folder = if is_video { "/sdcard/Movies" } else { "/sdcard/Pictures" };
+            let name = free_name(file, &taken);
+            let path = format!("{folder}/{name}");
+            taken.insert(name);
+            adb.push(&content, &path).await?;
+            // Which answers once the gallery knows it.
+            let scan = format!("content call --uri content://media --method scan_file --arg {}", quoted(&path));
+            let at = waits.len();
+            scans += &format!("{scan} & scan{at}=$!; ");
+            waits.push(format!("wait $scan{at}"));
+        }
+        if waits.is_empty() {
+            return Ok(());
+        }
+        adb.shell(&(scans + &waits.join(" && "))).await.map(drop)
     }
 
     async fn stop(&self) -> Result<()> {
@@ -329,9 +347,8 @@ impl Phone {
                 adb.emulator(&["geo", "fix", &side("longitude")?.to_string(), &side("latitude")?.to_string()]).await?;
             }
             "addMedia" => {
-                for file in first.as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    self.add_media(&self.directory.join(file)).await?;
-                }
+                let files = first.as_array().into_iter().flatten().filter_map(Value::as_str);
+                self.add_media(&files.map(|file| self.directory.join(file)).collect::<Vec<_>>()).await?;
             }
             "openUrl" => {
                 adb.shell(&format!("am start -W -a android.intent.action.VIEW -d {}", quoted(text()?))).await?;
@@ -375,7 +392,31 @@ impl Phone {
     }
 }
 
+/// The name of a file, with a number when there is one of that name.
+fn free_name(file: &Path, taken: &HashSet<String>) -> String {
+    let part = |part: Option<&OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let (name, stem, extension) = (part(file.file_name()), part(file.file_stem()), part(file.extension()));
+    let numbered = (1..).map(|number| format!("{stem} ({number}).{extension}"));
+    std::iter::once(name).chain(numbered).find(|name| !taken.contains(name)).unwrap_or_default()
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     serve(Android::default()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gives_every_picture_a_name_of_its_own() {
+        let mut taken = HashSet::from(["teal.png".to_owned(), "gold.png".to_owned()]);
+        for wanted in ["teal (1).png", "teal (2).png"] {
+            let name = free_name(Path::new("media/teal.png"), &taken);
+            assert_eq!(name, wanted);
+            taken.insert(name);
+        }
+        assert_eq!(free_name(Path::new("red.png"), &taken), "red.png");
+    }
 }

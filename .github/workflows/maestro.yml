@@ -54,6 +54,17 @@ jobs:
         shell: bash
         env:
           SE_AVOID_STATS: "true"
+      - name: Bugs put in on purpose
+        if: always()
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
+          python3 compat/maestro/effects.py plant
+          cargo build --release --locked
+          python3 compat/maestro/effects.py web --planted --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
+            --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          SE_AVOID_STATS: "true"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -103,6 +114,15 @@ jobs:
           python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
             --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
             --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Bugs put in on purpose
+        if: always()
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$PATH"
+          python3 compat/maestro/effects.py plant
+          cargo build --release --locked
+          python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" --planted --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
+            --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

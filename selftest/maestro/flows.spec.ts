@@ -80,7 +80,8 @@ test('a flow that records, up to its end at the latest', async ({ check }) => {
   expect(exitCode).toBe(0);
   const run = test.info().outputPath('run');
   const videos = readdirSync(run, { recursive: true }).map(String).filter((file) => file.endsWith('.webm'));
-  expect(videos.map((file) => file.split('/').pop()).sort()).toEqual(['rest.webm', 'shop.webm']);
+  // Each is there as the flow named it, and with a number as an attachment.
+  expect(videos.map((file) => file.split('/').pop()).sort()).toEqual(['0-rest.webm', '0-shop.webm', 'rest.webm', 'shop.webm']);
   for (const video of videos) expect(readFileSync(join(run, video)).subarray(0, 4).toString('hex')).toBe('1a45dfa3');
 });
 

@@ -36,6 +36,11 @@
   reads: [taps]
   proves: [tapOn.repeat]
   commands: [launchApp, tapOn: {text: Tap me, repeat: 3, delay: 400}]
+- name: tap-a-point
+  platforms: [android, web]
+  reads: [side]
+  proves: [tapOn.point]
+  commands: [launchApp, tapOn: {id: ".*pair", point: "90%,50%"}]
 - {name: tap-twice, platforms: [android], reads: [doubles], proves: [doubleTapOn], commands: [launchApp, doubleTapOn: Double me]}
 - {name: hold, platforms: [android, web], reads: [holds], proves: [longPressOn], commands: [launchApp, longPressOn: Hold me]}
 - name: type
@@ -103,7 +108,7 @@
   platforms: [android]
   reads: [scrolled]
   proves: [swipe]
-  commands: [launchApp, swipe: {from: Row 5, direction: UP, duration: 1500}]
+  commands: [launchApp, swipe: {from: Row 2, direction: UP, duration: 1500}]
 - name: scroll-until
   platforms: [android, web]
   reads: [scrolled]

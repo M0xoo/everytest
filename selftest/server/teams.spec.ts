@@ -98,7 +98,9 @@ test('only an owner decides who is in a team', async ({ server, person, request 
   expect(people.invitations).toHaveLength(1);
   expect(people.invitations[0].link).toBeUndefined();
   const vic = await enter(server, person, request, 'vic');
-  expect((await vic.ask('GET', '/accounts/rights/members')).body).toMatchObject({ members: { length: 3 }, invitations: [] });
+  const seen = (await vic.ask('GET', '/accounts/rights/members')).body;
+  expect(seen.members).toHaveLength(3);
+  expect(seen.invitations).toEqual([]);
 });
 
 test('an invitation is for one person, works once, and can be taken back', async ({ server, person, request }) => {

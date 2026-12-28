@@ -104,7 +104,7 @@ pub async fn check(on: &str, directory: &Path, options: Options, show: &dyn Fn(O
         return Err(Error::Setup(problems.join("\n  ")));
     }
     run.options = Some(options);
-    run.to_the_end().await
+    run.finish().await
 }
 
 /// Shows the last run of `directory` on another machine from its beginning, and goes on with it if it is not over.
@@ -120,7 +120,7 @@ pub async fn attach(directory: &Path, show: &dyn Fn(Output)) -> Result<Ending> {
         return Err(Error::Setup(format!("the run is on {}, which \"{}\" no longer names", begun.machine, begun.on)));
     }
     run.is_ordered = true;
-    run.to_the_end().await
+    run.finish().await
 }
 
 /// Runs tests on a machine whose connection breaks after so many replies, each time as in a crash.
@@ -135,7 +135,7 @@ pub async fn check_breaking(
     run.machine = Some(machine);
     run.options = Some(options);
     run.breaks = breaks;
-    run.to_the_end().await
+    run.finish().await
 }
 
 fn new_name() -> String {
@@ -220,7 +220,7 @@ impl<'s> Run<'s> {
         self.machine.as_ref().map_or(&self.on, |machine| &machine.name)
     }
 
-    async fn to_the_end(mut self) -> Result<Ending> {
+    async fn finish(mut self) -> Result<Ending> {
         let interrupted = tokio::select! {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,

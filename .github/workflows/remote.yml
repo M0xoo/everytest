@@ -3,9 +3,6 @@ on:
   pull_request:
     paths: [crates/**, plugins/**, selftest/remote/**, Cargo.lock, .github/workflows/remote.yml]
   workflow_dispatch:
-concurrency:
-  group: remote-${{ github.ref }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -62,4 +59,4 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
-      - run: cargo test --locked -p everytest-protocol -p everytest-plugin-sdk -p everytest-engine -p everytest-remote -p everytest-ssh -p everytest
+      - run: cargo test --locked --no-fail-fast -p everytest-protocol -p everytest-plugin-sdk -p everytest-engine -p everytest-remote -p everytest-ssh -p everytest

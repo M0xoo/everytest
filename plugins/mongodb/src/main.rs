@@ -131,7 +131,7 @@ impl Plugin for Mongodb {
                     let count = within(limit, collection.estimated_document_count().into_future()).await?;
                     lines.push(format!("collection {name:?}: {count} documents"));
                 }
-                to_json(&View { title: "MongoDB".into(), lines, ..View::default() })
+                to_json(&View { title: "MongoDB".into(), lines })
             }
             matcher => {
                 expect(space, matcher, &usage).await?;

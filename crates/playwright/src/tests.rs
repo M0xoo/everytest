@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use everytest_language::{ExprKind, StmtKind};
+use everytest_language::{Expr, ExprKind, Item, StmtKind};
 
 use crate::{Translation, translate};
 
@@ -69,4 +69,40 @@ fn functions_for_the_page_become_javascript() {
     let everytest_language::Item::One(function) = &arguments[0] else { panic!() };
     let ExprKind::InPage(source) = &function.kind else { panic!() };
     assert_eq!(source.replace(' ', ""), "(a,[b]=[])=>(window).x.y(a)");
+}
+
+/// The function a page gets, one space for any number of them.
+fn in_page(function: &str) -> String {
+    let translation = typescript(&format!("await page.evaluate({function});"));
+    assert!(translation.obstacles.is_empty(), "{:?}", translation.obstacles);
+    let StmtKind::Expr(value) = &translation.module.body[0].kind else { panic!("not an expression") };
+    let ExprKind::Wait(call) = &value.kind else { panic!("{value:?}") };
+    let ExprKind::Call { arguments, .. } = &call.kind else { panic!("{call:?}") };
+    let [Item::One(Expr { kind: ExprKind::InPage(source), .. })] = &arguments[..] else { panic!("{arguments:?}") };
+    source.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn functions_for_the_page_lose_their_types() {
+    let cases = [
+        ("(a: A<B>) => { type X = { y?: X }\n return (a as unknown as X)!.y! }", "(a ) => { ; return (a ) .y }"),
+        ("() => { interface A { b: string } const c = <A>d; return c }", "() => { ; const c = d; return c }"),
+        ("function (this: Window, a?: string) { let b!: number; return b }", "function ( a ) { let b ; return b }"),
+        (
+            "() => { function f(a: string): void; function f(a) {} declare const x: number; return x }",
+            "() => { ; function f(a) {} ; return x }",
+        ),
+        (
+            "() => class A<T> extends B<T> implements C, D { private readonly a?: string = 'a'; declare b: T; public static c(): void {} }",
+            "() => class A extends B { a = 'a'; ; static c() {} }",
+        ),
+    ];
+    for (given, expected) in cases {
+        assert_eq!(in_page(given), expected);
+    }
+}
+
+#[test]
+fn an_enum_in_a_function_for_the_page_needs_more_than_that() {
+    assert_eq!(obstacles("page.evaluate(() => { enum A { B } return A.B });"), ["1: TypeScript in a function for the page"]);
 }

@@ -11,6 +11,7 @@ mod settings;
 mod tab;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
@@ -241,6 +242,9 @@ const ACTIONS: &[(&str, &str)] = &[
     ),
     ("release", "Forget an `object` that `evaluate` kept"),
     ("content_frame", "The id of the frame that the kept `object` shows"),
+    ("cdp_attach", "Open a connection that speaks the browser's own protocol; answers its id"),
+    ("cdp_send", "Send the command `method` with `params` over the connection `session`"),
+    ("cdp_detach", "Close the connection `session`"),
     ("wait_for_function", "Call a JavaScript `function` until it answers something other than null"),
     ("add_init_script", "Run `source` in every new document"),
     ("emulate", "Change the `settings` a session can be opened with"),
@@ -342,6 +346,11 @@ impl Plugin for Chromium {
             session.is_altered.store(true, Ordering::Relaxed);
             let Changed { settings } = from_json(params)?;
             return to_json(&settings.apply(&page, &session.context).await?);
+        }
+        if action == "cdp_attach" {
+            // Nobody knows what is changed over it.
+            session.is_altered.store(true, Ordering::Relaxed);
+            return to_json(&page.attach().await?);
         }
         if action == "close_page" {
             session.pages.lock().unwrap().open.remove(&scope.page);
@@ -475,6 +484,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 key: String,
             }
             let Named { key } = from_json(params)?;
+            page.catch_up().await;
             let sent = if action == "key_down" { page.key_down(&key) } else { page.key_up(&key) };
             sent?.await?;
             to_json(&page.settle(&page.root(), deadline).await?)
@@ -501,13 +511,13 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Press { key, target } = from_borrowed(params)?;
             if let Some(target) = target {
-                let _: ((), _) = page.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
+                page.focus(target, deadline).await?;
             }
             to_json(&page.press(&key, deadline).await?)
         }
-        "focus" | "blur" | "scroll_into_view" | "select_text" => {
-            Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0)
-        }
+        "focus" => to_json(&page.focus(target()?, deadline).await?),
+        "select_text" => to_json(&page.select_text(target()?, deadline).await?),
+        "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
         "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
             let mut asked: serde_json::Map<String, serde_json::Value> = from_json(params)?;
             // Without a target it is about a whole document.
@@ -549,6 +559,21 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             page.release(frame, object);
             to_json(&())
+        }
+        "cdp_send" | "cdp_detach" => {
+            #[derive(Deserialize)]
+            struct Command<'a> {
+                session: &'a str,
+                #[serde(default)]
+                method: Cow<'a, str>,
+                #[serde(borrow)]
+                params: Option<&'a RawValue>,
+            }
+            let Command { session, method, params } = from_borrowed(params)?;
+            if action == "cdp_detach" {
+                return to_json(&page.detach(session).await?);
+            }
+            page.tab.cdp.send(Some(session), &method, params.unwrap_or(RawValue::NULL)).await
         }
         "add_init_script" => {
             #[derive(Deserialize)]

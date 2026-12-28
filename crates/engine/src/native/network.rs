@@ -273,6 +273,7 @@ impl Host for Response {
         Box::pin(async move {
             Ok(match &*method {
                 "request" => host_or_null(Some(&self.request)),
+                "frame" => return Rc::clone(&self.request).call(world, method, arguments).await,
                 "url" => self.received.url.as_str().into(),
                 "status" => f64::from(self.received.status).into(),
                 "statusText" => self.received.status_text.as_str().into(),
@@ -302,11 +303,14 @@ impl Host for Response {
 pub struct Traffic {
     /// The last request with each id: a redirect keeps it.
     requests: RefCell<HashMap<String, Rc<Request>>>,
+    /// The last document each frame asked for.
+    documents: RefCell<HashMap<Option<String>, Rc<Request>>>,
 }
 
 impl Drop for Traffic {
     /// Requests and their answers know each other.
     fn drop(&mut self) {
+        self.documents.take();
         for request in self.requests.take().into_values() {
             let mut request = Some(request);
             while let Some(here) = request {
@@ -319,6 +323,19 @@ impl Drop for Traffic {
 }
 
 impl Traffic {
+    pub fn forget_document(&self, frame: Option<&String>) {
+        self.documents.borrow_mut().remove(&frame.cloned());
+    }
+
+    /// The answer that brought the document of `frame`, or `null` if none was asked for since it was forgotten.
+    pub async fn document(&self, frame: Option<&String>) -> Flow<Value> {
+        let Some(request) = self.documents.borrow().get(&frame.cloned()).cloned() else { return Ok(Value::Null) };
+        if request.response.borrow().is_none() {
+            request.ended.wait().await?;
+        }
+        Ok(host_or_null(request.response.borrow().as_ref()))
+    }
+
     /// Takes in an event of the network, and answers with what to tell of it.
     pub fn hear(&self, page: &Rc<Page>, event: &str, data: &Json) -> Vec<(&'static str, Value)> {
         let mut told = Vec::new();
@@ -336,6 +353,9 @@ impl Traffic {
                 end(&before, None, &mut told);
             }
             self.requests.borrow_mut().insert(id.to_owned(), Rc::clone(&request));
+            if request.sent.navigation == Some(true) {
+                self.documents.borrow_mut().insert(request.sent.frame.clone(), Rc::clone(&request));
+            }
             told.push(("request", Value::Host(request)));
             return told;
         }

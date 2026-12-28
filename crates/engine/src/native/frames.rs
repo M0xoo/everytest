@@ -141,8 +141,7 @@ impl Frame {
             "goto" => {
                 let url = page.context.resolve(&shown);
                 let asked = params([("url", url.into()), ("until", until.unwrap_or_default())]);
-                page.step(world, about, "goto", self.within(asked), limit).await?;
-                Value::Null
+                page.navigate(world, self.id.as_ref(), about, "goto", self.within(asked), limit).await?
             }
             "waitForLoadState" => {
                 let until = if first.is_nothing() { "load" } else { &shown };

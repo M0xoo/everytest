@@ -36,7 +36,7 @@ const verdicts = new Map(
   }),
 );
 // Only the engine itself is built further, not the way tests run in Node.
-const onlyNative = process.env.EVERYTEST_RUNTIME === 'node' ? ['frames.spec.ts'] : [];
+const onlyNative = process.env.EVERYTEST_RUNTIME === 'node' ? ['answers.spec.ts', 'cdp.spec.ts', 'frames.spec.ts', 'handles.spec.ts', 'text.spec.ts'] : [];
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (onlyNative.some((file) => name.startsWith(file))) continue;

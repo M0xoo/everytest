@@ -16,7 +16,9 @@ use tokio::{sync::Notify, time::sleep};
 use url::Url;
 
 use super::{
-    World, events,
+    World,
+    cdp::CdpSession,
+    events,
     events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners},
     frames::{self, Frame, FrameLocator, Frames},
     handles::{self, JsHandle, PageCall},
@@ -306,6 +308,7 @@ impl Context {
             preparing: Cell::new(0),
             prepared: Notify::new(),
             traffic: Traffic::default(),
+            sessions: RefCell::default(),
             routes: Routes::default(),
             frames: Frames::default(),
             media: RefCell::default(),
@@ -491,6 +494,10 @@ impl Host for Context {
         Box::pin(async move {
             Ok(match &*method {
                 "newPage" => Value::Host(self.new_page(&world).await?),
+                "newCDPSession" => match argument(&arguments, 0).as_host::<Page>() {
+                    Some(page) => CdpSession::open(&page, &world).await?,
+                    None => return Err(Stop::gap("newCDPSession() for a frame")),
+                },
                 "pages" => Value::list(self.open_pages().into_iter().map(|page| Value::Host(page))),
                 "setExtraHTTPHeaders" => {
                     *self.headers.borrow_mut() = options(arguments.first());
@@ -664,6 +671,7 @@ pub struct Page {
     preparing: Cell<usize>,
     prepared: Notify,
     traffic: Traffic,
+    pub sessions: RefCell<Vec<Weak<CdpSession>>>,
     routes: Routes,
     pub frames: Frames,
     /// What `emulateMedia` was asked for.
@@ -773,6 +781,10 @@ impl Page {
         let page = Rc::downgrade(self);
         match event {
             "route" => network::handle(world, self, &data),
+            "cdp" => {
+                let sessions = self.sessions.borrow().clone();
+                sessions.iter().filter_map(Weak::upgrade).for_each(|session| session.hear(world, &data));
+            }
             "console" => drop(self.emit(world, event, Value::Host(Rc::new(ConsoleMessage { page, sent: data })))),
             "exception" => drop(self.emit(world, "pageerror", events::thrown(&data))),
             "file_chooser" => drop(self.emit(world, "filechooser", Value::Host(Rc::new(FileChooser { page, sent: data })))),
@@ -868,6 +880,26 @@ impl Page {
         record(world, &title, "call", work).await
     }
 
+    /// Brings another document into `frame`, and answers with the response it came with if the test wants to know.
+    pub async fn navigate(
+        self: &Rc<Self>,
+        world: &Rc<World>,
+        frame: Option<&String>,
+        title: impl Fn() -> String,
+        action: &str,
+        params: Params,
+        timeout: Option<f64>,
+    ) -> Flow<Value> {
+        let is_wanted = world.is_answer_used();
+        if is_wanted {
+            world.cannot_repeat();
+            self.expect(world, "response")?;
+            self.traffic.forget_document(frame);
+        }
+        self.step(world, title, action, params, timeout).await?;
+        if is_wanted { self.traffic.document(frame).await } else { Ok(Value::Null) }
+    }
+
     async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
         let mut headers = self.context.headers.borrow().clone();
         headers.extend(self.headers.borrow().clone());
@@ -932,14 +964,13 @@ impl Host for Page {
             Ok(match &*method {
                 "reload" => {
                     let asked = params([("until", until.unwrap_or_default())]);
-                    plain(self.step(&world, || "page.reload()".into(), "reload", asked, limit).await?)
+                    self.navigate(&world, None, || "page.reload()".into(), "reload", asked, limit).await?
                 }
-                "goBack" => plain(
-                    self.step(&world, || "page.goBack()".into(), "traverse", params([("delta", (-1).into())]), limit).await?,
-                ),
-                "goForward" => plain(
-                    self.step(&world, || "page.goForward()".into(), "traverse", params([("delta", 1.into())]), limit).await?,
-                ),
+                "goBack" | "goForward" => {
+                    let delta = if &*method == "goBack" { -1 } else { 1 };
+                    let asked = params([("delta", delta.into())]);
+                    self.navigate(&world, None, || format!("page.{method}()"), "traverse", asked, limit).await?
+                }
                 "waitForTimeout" => {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
@@ -954,6 +985,8 @@ impl Host for Page {
                     .await?;
                     Value::Undefined
                 }
+                // Only a person watching could go on.
+                "pause" => Value::Undefined,
                 "viewportSize" => self.viewport.borrow().clone(),
                 "setViewportSize" => {
                     *self.viewport.borrow_mut() = Value::object(options(Some(&first)));
@@ -1226,6 +1259,10 @@ pub const METHODS: &[&str] = &[
     "owner",
     "parentFrame",
     "waitForResponse",
+    "detach",
+    "newCDPSession",
+    "pause",
+    "send",
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
@@ -1238,9 +1275,7 @@ pub const MISSING_METHODS: &[&str] = &[
     "highlight",
     "launch",
     "launchPersistentContext",
-    "newCDPSession",
     "opener",
-    "pause",
     "pdf",
     "routeFromHAR",
     "routeWebSocket",

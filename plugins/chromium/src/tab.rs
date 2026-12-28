@@ -241,6 +241,18 @@ impl Tab {
         self.shared.lock().unwrap().commands.clear();
     }
 
+    /// Tells the test about `data` of this tab.
+    pub fn report(&self, event: &str, data: &impl Serialize) {
+        #[derive(Serialize)]
+        struct Told<'a, T> {
+            page: u64,
+            data: &'a T,
+        }
+        if let Some(reporter) = &*self.reporter.lock().unwrap() {
+            reporter.emit(event, &Told { page: reporter.page, data });
+        }
+    }
+
     /// The connection that knows the answer to a request.
     pub fn who_answered(&self, request: &str) -> String {
         self.answered.lock().unwrap().get(request).unwrap_or(&self.session).clone()

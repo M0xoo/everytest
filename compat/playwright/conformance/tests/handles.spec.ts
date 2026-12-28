@@ -79,3 +79,12 @@ test('fails for an element that is gone', async ({ page }) => {
   await page.evaluate(() => document.querySelector('form')!.remove());
   await button.click({ timeout: 500 });
 });
+
+test('tells null from undefined', async ({ page }) => {
+  const handle = await page.evaluateHandle(() => ({ nothing: null, missing: undefined }));
+  expect(await page.evaluate(() => null)).toBeNull();
+  expect(await page.evaluate(() => undefined)).toBeUndefined();
+  expect(await handle.evaluate((found) => found.nothing)).toBeNull();
+  expect(await handle.evaluate((found) => found.missing)).toBeUndefined();
+  expect(await page.locator('body').evaluate(() => null)).toBeNull();
+});

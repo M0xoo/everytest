@@ -3,6 +3,7 @@
 mod bridge;
 mod browser;
 mod builtins;
+mod cdp;
 mod config;
 mod declare;
 mod events;

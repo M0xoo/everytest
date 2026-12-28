@@ -1,10 +1,13 @@
 //! One browser tab: opening, navigating and resetting it.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
 use everytest_plugin_sdk::{Events, Json, PluginError, Result, from_json};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
 
 use crate::{
@@ -12,6 +15,9 @@ use crate::{
     input::Held,
     tab::{LoadState, Reporter, State, Tab},
 };
+
+/// How long a page may stay busy once it is loaded.
+const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub struct Page {
     pub target: String,
@@ -21,6 +27,12 @@ pub struct Page {
     init_scripts: Mutex<Vec<String>>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attached {
+    session_id: String,
+}
+
 impl Page {
     /// Opens a tab in `context` with our script installed in every document it will load.
     pub async fn open(cdp: &Arc<Cdp>, context: &str) -> Result<Self> {
@@ -28,11 +40,6 @@ impl Page {
         #[serde(rename_all = "camelCase")]
         struct Created {
             target_id: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Attached {
-            session_id: String,
         }
         let created: Created =
             cdp.request(None, "Target.createTarget", json!({ "url": "about:blank", "browserContextId": context })).await?;
@@ -71,6 +78,26 @@ impl Page {
         }
         let version: Version = self.tab.cdp.request(None, "Browser.getVersion", json!({})).await?;
         Ok(version.user_agent)
+    }
+
+    /// Opens another connection to the tab, for a test that speaks the browser's own protocol.
+    pub async fn attach(&self) -> Result<String> {
+        let cdp = &self.tab.cdp;
+        let asked = json!({ "targetId": self.target, "flatten": true });
+        let Attached { session_id } = cdp.request(None, "Target.attachToTarget", asked).await?;
+        let mut events = cdp.subscribe(&session_id);
+        let tab = Arc::clone(&self.tab);
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                tab.report("cdp", &event.describe());
+            }
+        });
+        Ok(session_id)
+    }
+
+    pub async fn detach(&self, session: &str) -> Result<()> {
+        self.tab.cdp.unsubscribe(session);
+        self.browser("Target.detachFromTarget", json!({ "sessionId": session })).await
     }
 
     pub fn held(&self) -> MutexGuard<'_, Held> {
@@ -177,7 +204,18 @@ impl Page {
             Some(frame) => frame.loader == loader && frame.reached(until),
             None => true,
         };
-        self.wait(deadline, || format!("{url} did not finish loading"), is_there).await
+        self.wait(deadline, || format!("{url} did not finish loading"), is_there).await?;
+        self.start_up(frame, until).await;
+        Ok(())
+    }
+
+    /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
+    async fn start_up(&self, frame: &str, until: LoadState) {
+        if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
+            let deadline = Instant::now() + START_UP_TIMEOUT;
+            // One that stays busy is taken as it is.
+            let _: Result<Option<()>> = self.inject_in(frame, "idle", RawValue::NULL, deadline).await;
+        }
     }
 
     pub async fn reload(&self, until: LoadState, deadline: Instant) -> Result<()> {
@@ -188,7 +226,9 @@ impl Page {
             || "the page did not finish reloading".into(),
             |s| s.main().loader != before && s.main().reached(until),
         )
-        .await
+        .await?;
+        self.start_up(&self.root(), until).await;
+        Ok(())
     }
 
     /// Moves through history; `false` when there is nowhere to go.

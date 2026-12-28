@@ -15,7 +15,7 @@
   function textMatcher(pattern, exact) {
     if (isRegex(pattern)) {
       const regex = toRegex(pattern);
-      return (text) => regex.test(normalize(text));
+      return (text) => regex.test(text ?? '');
     }
     const wanted = normalize(String(pattern));
     if (exact) return (text) => normalize(text) === wanted;
@@ -29,6 +29,7 @@
   const parentOf = (element) => element.assignedSlot ?? element.parentElement ?? element.getRootNode().host ?? null;
 
   function* descendants(root) {
+    if (root.shadowRoot) yield* descendants(root.shadowRoot);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       yield node;
@@ -37,6 +38,7 @@
   }
 
   function queryCss(root, css) {
+    if (/^\s*[>+~]/.test(css)) return queryRelative(root, css);
     const found = [];
     const visit = (scope) => {
       try {
@@ -47,8 +49,19 @@
       const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.shadowRoot) visit(node.shadowRoot);
     };
+    if (root.shadowRoot) visit(root.shadowRoot);
     visit(root);
     return found;
+  }
+
+  /** What a selector like `> li` finds from `root`, whose children include those of its shadow root. */
+  function queryRelative(root, css) {
+    const from = (scope, name) => (scope ? [...scope.querySelectorAll(css.replace(/(^|,)\s*(?=[>+~])/g, `$1${name} `))] : []);
+    try {
+      return [...from(root.shadowRoot, ':host'), ...from(root, ':scope')];
+    } catch {
+      throw new Invalid(`"${css}" is not a valid CSS selector`);
+    }
   }
 
   const SILENT = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'HEAD', 'TEMPLATE']);
@@ -488,12 +501,23 @@
   }
   for (const name of PRESS_EVENTS) addEventListener(name, guard, { capture: true, passive: false });
 
+  // --- the caret ---
+
+  const whenDrawn = (then) => requestAnimationFrame(() => setTimeout(then));
+
+  /** Something got the focus since the page was drawn, by a test or by the page itself. */
+  let isFocusFresh = false;
+  addEventListener('focusin', () => {
+    isFocusFresh = true;
+    whenDrawn(() => (isFocusFresh = false));
+  }, { capture: true, passive: true });
+
   // --- expectations ---
 
   const textEquals = (pattern, options) => {
     if (isRegex(pattern)) {
       const regex = toRegex(pattern);
-      return (text) => regex.test(options.raw ? text : normalize(text));
+      return (text) => regex.test(text);
     }
     const fold = (text) => (options.ignoreCase ? text.toLowerCase() : text);
     const wanted = fold(options.raw ? pattern : normalize(pattern));
@@ -853,12 +877,13 @@
         return { value: true };
       }, timeout),
 
+    /** Answers whether the page has yet to hear where the caret is, in a text it takes care of itself. */
     focus: (target, timeout) =>
       until(() => {
         const element = one(target);
         if (!element) return 'no element matches';
         element.focus();
-        return { value: null };
+        return { value: element.isContentEditable && isFocusFresh };
       }, timeout),
 
     blur: (target, timeout) =>
@@ -891,6 +916,9 @@
         element.dispatchEvent(new Event('change', { bubbles: true }));
         return { value: chosen.map((option) => option.value) };
       }, timeout),
+
+    idle: () => new Promise((done) => requestIdleCallback(() => done({ ok: null }))),
+    drawn: () => new Promise((done) => whenDrawn(() => done({ ok: null }))),
 
     wait_for: ({ target, state: wanted }, timeout) =>
       until(() => {

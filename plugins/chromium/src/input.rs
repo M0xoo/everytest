@@ -49,7 +49,12 @@ pub struct Held {
     modifiers: u8,
     /// What a drag and drop that is under way carries.
     drag: Option<Json>,
+    /// The caret was moved since the page was last known to have drawn.
+    is_ahead: bool,
 }
+
+/// How long a page may take to draw before keys go on without it.
+const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -279,7 +284,8 @@ impl Page {
     /// Sends a mouse event at the pointer. `modifiers` are added to the ones held.
     fn mouse(&self, kind: &str, button: Option<Button>, count: u32, modifiers: u8) -> Pending {
         let event = {
-            let held = self.held();
+            let mut held = self.held();
+            held.is_ahead |= kind == "mouseReleased";
             let mut buttons = held.buttons.iter().fold(0, |bits, button| bits | button.bit());
             if kind == "mousePressed" {
                 buttons |= button.map_or(0, Button::bit);
@@ -317,7 +323,27 @@ impl Page {
         Ok(())
     }
 
+    /// A page hears that its caret moved when it draws next, which no person could type ahead of.
+    pub async fn catch_up(&self) {
+        if std::mem::take(&mut self.held().is_ahead) {
+            let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
+        }
+    }
+
+    pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
+        let (moves_caret, _): (bool, _) = self.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
+        self.held().is_ahead |= moves_caret;
+        Ok(())
+    }
+
+    pub async fn select_text(&self, target: &RawValue, deadline: Instant) -> Result<()> {
+        let ((), _) = self.inject_at(target, "select_text", RawValue::to_owned, deadline).await?;
+        self.held().is_ahead = true;
+        Ok(())
+    }
+
     pub async fn insert_text(&self, text: &str) -> Result<()> {
+        self.catch_up().await;
         self.send("Input.insertText", json!({ "text": text })).await.map(drop)
     }
 
@@ -325,6 +351,7 @@ impl Page {
         let (modifiers, last) = keys::split_chord(chord);
         modifier_bits(&modifiers)?;
         keys::lookup(last, false).ok_or_else(|| unknown_key(last))?;
+        self.catch_up().await;
 
         let mut sent = Vec::new();
         for modifier in &modifiers {
@@ -352,8 +379,7 @@ impl Page {
         if modifiers & !keys::SHIFT != 0 {
             key.text = None;
         }
-        let selects_all = modifiers & (keys::META | keys::CONTROL) != 0 && key.key.eq_ignore_ascii_case("a");
-        let commands: &[&str] = if selects_all { &["selectAll"] } else { &[] };
+        let commands = if cfg!(target_os = "macos") { keys::mac_commands(modifiers, &key.code) } else { &[] };
         let kind = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
         Ok(self.key_event(kind, modifiers, &key, repeats, commands))
     }

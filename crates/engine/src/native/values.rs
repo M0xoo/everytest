@@ -49,8 +49,10 @@ pub fn pack_with(value: &Value, handles: &mut Vec<Rc<JsHandle>>) -> JsonValue {
 }
 
 pub fn unpack(packed: Option<&Json>) -> Value {
-    let packed = packed.and_then(|json| serde_json::from_str::<JsonValue>(json.get()).ok());
-    packed.map(|packed| visit(&packed, &mut Vec::new(), &|_| Ok(Value::Undefined)).unwrap_or_default()).unwrap_or_default()
+    // A reply without a value stands for `null`; `undefined` says so.
+    let Some(packed) = packed else { return Value::Null };
+    let packed = serde_json::from_str::<JsonValue>(packed.get()).unwrap_or_default();
+    visit(&packed, &mut Vec::new(), &|_| Ok(Value::Undefined)).unwrap_or_default()
 }
 
 /// A number that JSON cannot say.

@@ -8,7 +8,7 @@ use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
 
 use crate::{
-    cdp::Pending,
+    cdp::{Pending, SESSION_GONE},
     keys::{self, Key},
     page::Page,
 };
@@ -132,12 +132,27 @@ impl Page {
             if aim.trial {
                 return self.move_once(point, modifiers, deadline).await;
             }
-            self.click_at(point, options, modifiers).await?;
-            let asked = to_json(&json!({ "inFrame": frame != self.root() }))?;
-            // When the document is gone, the click landed and navigated.
-            if !press || self.inject_in(&frame, "landed", &asked, deadline).await?.unwrap_or(true) {
-                return self.settle(&frame, deadline).await;
+            let has_landed = async {
+                self.click_at(point, options, modifiers).await?;
+                let asked = to_json(&json!({ "inFrame": frame != self.root() }))?;
+                // When the document is gone, the click landed and navigated.
+                let has_landed = !press || self.inject_in(&frame, "landed", &asked, deadline).await?.unwrap_or(true);
+                if has_landed {
+                    self.settle(&frame, deadline).await?;
+                }
+                Ok(has_landed)
+            };
+            if self.unless_closed(has_landed.await)?.unwrap_or(true) {
+                return Ok(());
             }
+        }
+    }
+
+    /// The outcome of input that may have closed the page, which is then all there is to say about it.
+    fn unless_closed<T>(&self, outcome: Result<T>) -> Result<Option<T>> {
+        match outcome {
+            Err(error) if self.tab.state.borrow().closed || error.message.contains(SESSION_GONE) => Ok(None),
+            outcome => outcome.map(Some),
         }
     }
 
@@ -248,9 +263,12 @@ impl Page {
             self.send("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points, "modifiers": modifiers }))
         };
         let (start, end) = (touch("touchStart", &[point]), touch("touchEnd", &[]));
-        start.await?;
-        end.await?;
-        self.settle(&self.root(), deadline).await
+        let done = async {
+            start.await?;
+            end.await?;
+            self.settle(&self.root(), deadline).await
+        };
+        self.unless_closed(done.await).map(drop)
     }
 
     pub async fn wheel(&self, x: f64, y: f64) -> Result<()> {
@@ -362,10 +380,13 @@ impl Page {
         for modifier in modifiers.iter().rev() {
             sent.push(self.key_up(modifier)?);
         }
-        for reply in sent {
-            reply.await?;
-        }
-        self.settle(&self.root(), deadline).await
+        let done = async {
+            for reply in sent {
+                reply.await?;
+            }
+            self.settle(&self.root(), deadline).await
+        };
+        self.unless_closed(done.await).map(drop)
     }
 
     pub fn key_down(&self, name: &str) -> Result<Pending> {

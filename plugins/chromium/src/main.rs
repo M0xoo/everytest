@@ -9,10 +9,13 @@ mod page;
 mod scripts;
 mod settings;
 mod tab;
+mod windows;
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -32,6 +35,7 @@ use serde_json::{json, value::RawValue};
 use settings::Settings;
 use tab::LoadState;
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
+use windows::{Watch, keep_downloads};
 
 /// A page that takes longer to leave is replaced instead.
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
@@ -99,15 +103,27 @@ struct Config {
     /// Whether the session gets a browser context, and with it a process, that nothing else has used.
     isolate: bool,
     settings: Settings,
+    /// Where the files go that its pages download; without one they get none.
+    downloads: Option<PathBuf>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { isolate: true, settings: Settings::default() }
+        Self { isolate: true, settings: Settings::default(), downloads: None }
     }
 }
 
 impl Chromium {
+    /// One of the calls that another is made of.
+    fn call_within<'a>(
+        &'a self,
+        session: &'a Session,
+        action: &'a str,
+        params: &'a RawValue,
+    ) -> Pin<Box<dyn Future<Output = Result<Json>> + Send + 'a>> {
+        Box::pin(self.call(session, action, Some(params)))
+    }
+
     /// A reset tab that was set up the same way.
     async fn reuse(&self, config: &Config) -> Option<Prepared> {
         loop {
@@ -132,6 +148,11 @@ impl Chromium {
         self.used.lock().unwrap().clear();
         let launched = Browser::launch()?;
         let cdp = Arc::clone(&launched.cdp);
+        // Windows that pages open wait for us before they load anything.
+        let windows = json!({
+            "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{ "type": "page" }],
+        });
+        drop(cdp.send(None, "Target.setAutoAttach", windows));
         *browser = Some(launched);
         Ok(cdp)
     }
@@ -142,7 +163,7 @@ struct Session {
     context: String,
     config: Config,
     events: Events,
-    pages: Mutex<Pages>,
+    pages: Arc<Mutex<Pages>>,
     /// Its settings were changed on the way, so the next one would not start from the same.
     is_altered: AtomicBool,
 }
@@ -151,17 +172,38 @@ struct Session {
 struct Pages {
     next: PageId,
     open: HashMap<PageId, Arc<Page>>,
+    /// The files on their way here.
+    downloads: HashSet<String>,
+}
+
+impl Pages {
+    fn add(&mut self, page: Page, events: &Events) -> PageId {
+        let id = self.next;
+        self.next += 1;
+        page.report_to(events.clone(), id);
+        self.open.insert(id, Arc::new(page));
+        id
+    }
+
+    fn find(&self, fits: impl Fn(&Page) -> bool) -> Option<PageId> {
+        self.open.iter().find(|(_, page)| fits(page)).map(|(id, _)| *id)
+    }
 }
 
 impl Session {
+    async fn begin(cdp: Arc<Cdp>, Prepared { context, page }: Prepared, config: Config, events: Events) -> Result<Self> {
+        let pages = Arc::<Mutex<Pages>>::default();
+        let watch = Watch { cdp: Arc::clone(&cdp), events: events.clone(), pages: Arc::clone(&pages) };
+        tokio::spawn(watch.run(cdp.watch(&context)));
+        keep_downloads(&cdp, &context, config.downloads.as_deref());
+        let session = Self { cdp, context, config, events, pages, is_altered: AtomicBool::default() };
+        session.add(page).await?;
+        Ok(session)
+    }
+
     async fn add(&self, page: Page) -> Result<PageId> {
         self.config.settings.apply(&page, &self.context).await?;
-        let mut pages = self.pages.lock().unwrap();
-        let id = pages.next;
-        pages.next += 1;
-        page.report_to(self.events.clone(), id);
-        pages.open.insert(id, Arc::new(page));
-        Ok(id)
+        Ok(self.pages.lock().unwrap().add(page, &self.events))
     }
 
     /// The session's only tab, when it may be shared and nothing is using it any more.
@@ -197,6 +239,8 @@ impl Scope {
 const ACTIONS: &[(&str, &str)] = &[
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
+    ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
+    ("cancel_download", "Stop the download `id`"),
     ("cookies", "The cookies of every page of the session"),
     ("add_cookie", "Add or replace `cookie`"),
     ("goto", "Load `url`, until `until`"),
@@ -251,6 +295,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("tap", "Touch `target`"),
     ("tap_at", "Touch the page at `x`, `y`"),
     ("set_viewport", "Resize the page to `width` by `height`"),
+    ("bring_to_front", "Make the tab the one in front"),
     ("screenshot", "A PNG of the page, base64 encoded"),
 ];
 
@@ -282,11 +327,9 @@ impl Plugin for Chromium {
         let config: Config = if config.is_some() { from_json(config)? } else { Config::default() };
         let cdp = self.connection().await?;
         if !config.isolate
-            && let Some(Prepared { context, page }) = self.reuse(&config).await
+            && let Some(prepared) = self.reuse(&config).await
         {
-            let session = Session { cdp, context, config, events, pages: Mutex::default(), is_altered: AtomicBool::default() };
-            session.add(page).await?;
-            return Ok(session);
+            return Session::begin(cdp, prepared, config, events).await;
         }
         let spare = {
             let mut spares = self.spares.lock().unwrap();
@@ -300,16 +343,7 @@ impl Plugin for Chromium {
             Some(task) => task.await.map_err(PluginError::internal)??,
             None => prepare(Arc::clone(&cdp)).await?,
         };
-        let session = Session {
-            cdp,
-            context: prepared.context,
-            config,
-            events,
-            pages: Mutex::default(),
-            is_altered: AtomicBool::default(),
-        };
-        session.add(prepared.page).await?;
-        Ok(session)
+        Session::begin(cdp, prepared, config, events).await
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
@@ -324,6 +358,15 @@ impl Plugin for Chromium {
         if action == "new_page" {
             let page = Page::open(&session.cdp, &session.context).await?;
             return to_json(&session.add(page).await?);
+        }
+        if action == "cancel_download" {
+            #[derive(Deserialize)]
+            struct Unwanted {
+                id: String,
+            }
+            let Unwanted { id } = from_json(params)?;
+            let unwanted = json!({ "guid": id, "browserContextId": session.context });
+            return to_json(&session.cdp.send(None, "Browser.cancelDownload", unwanted).await.map(drop)?);
         }
         if action == "cookies" {
             let scope = json!({ "browserContextId": session.context });
@@ -347,6 +390,18 @@ impl Plugin for Chromium {
             let Changed { settings } = from_json(params)?;
             return to_json(&settings.apply(&page, &session.context).await?);
         }
+        if action == "begin_page" {
+            #[derive(Deserialize)]
+            struct Begin<'a> {
+                #[serde(borrow)]
+                calls: Vec<(&'a str, &'a RawValue)>,
+            }
+            session.config.settings.apply(&page, &session.context).await?;
+            for (action, params) in from_borrowed::<Begin>(params)?.calls {
+                self.call_within(session, action, params).await?;
+            }
+            return to_json(&page.begin(deadline).await?);
+        }
         if action == "cdp_attach" {
             // Nobody knows what is changed over it.
             session.is_altered.store(true, Ordering::Relaxed);
@@ -360,6 +415,7 @@ impl Plugin for Chromium {
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
+        session.cdp.ignore(&session.context);
         if let Some(page) = session.reusable_page() {
             let (cdp, context) = (Arc::clone(&session.cdp), session.context.clone());
             let tab = tokio::spawn(async move {
@@ -592,6 +648,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         }
         "tap" => to_json(&page.tap(target()?, &from_json(params)?, deadline).await?),
         "tap_at" => to_json(&page.tap_at(from_json(params)?, deadline).await?),
+        "bring_to_front" => page.send("Page.bringToFront", json!({})).await,
         "forget_history" => page.send("Page.resetNavigationHistory", serde_json::json!({})).await,
         "set_headers" => {
             #[derive(Deserialize)]
@@ -639,9 +696,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Answer { accept, text } = from_json(params)?;
             to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
-        "set_viewport" => {
-            to_json(&page.set_viewport(&from_json(params)?, None).await?)
-        }
+        "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await?),
         "screenshot" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]

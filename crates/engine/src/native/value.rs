@@ -11,11 +11,11 @@ use std::{
     sync::Arc,
 };
 
-use everytest_language::{Class, Function, Name, Position};
+use everytest_language::{Class, Function, Imported, Name, Position};
 use indexmap::IndexMap;
 use tokio::sync::Notify;
 
-use super::{World, bridge::Remote};
+use super::{World, bridge::Remote, modules::Exports};
 
 pub type Local<T> = Pin<Box<dyn Future<Output = T>>>;
 pub type Fields = IndexMap<Name, Value>;
@@ -163,6 +163,16 @@ pub trait Host: Any {
         self.kind().to_owned()
     }
 
+    /// Whether what its methods answer can take a while, so that a test has to wait for it.
+    fn takes_time(&self) -> bool {
+        true
+    }
+
+    /// What `JSON.stringify` makes of it, if anything.
+    fn to_json(&self) -> Option<serde_json::Value> {
+        None
+    }
+
     /// Whether `other` has the same content, for things that are compared by it.
     fn is_equal(&self, _other: &Value) -> bool {
         false
@@ -173,16 +183,33 @@ pub trait Host: Any {
 pub struct Scope {
     file: Rc<Path>,
     names: RefCell<HashMap<Name, Value>>,
+    /// Names that stand for what other files export, in the scope of a file.
+    imports: RefCell<HashMap<Name, (Rc<Exports>, Imported)>>,
     parent: Option<Rc<Scope>>,
 }
 
 impl Scope {
     pub fn of_file(file: Rc<Path>, parent: Option<Rc<Scope>>) -> Rc<Self> {
-        Rc::new(Self { file, names: RefCell::default(), parent })
+        Rc::new(Self { file, names: RefCell::default(), imports: RefCell::default(), parent })
     }
 
     pub fn inside(parent: &Rc<Scope>) -> Rc<Self> {
-        Rc::new(Self { file: Rc::clone(&parent.file), names: RefCell::default(), parent: Some(Rc::clone(parent)) })
+        Rc::new(Self {
+            file: Rc::clone(&parent.file),
+            names: RefCell::default(),
+            imports: RefCell::default(),
+            parent: Some(Rc::clone(parent)),
+        })
+    }
+
+    /// The scope of the next turn of a loop: closures made in this one keep its variables as they are now.
+    pub fn next_turn(&self) -> Rc<Self> {
+        Rc::new(Self {
+            file: Rc::clone(&self.file),
+            names: self.names.clone(),
+            imports: RefCell::default(),
+            parent: self.parent.clone(),
+        })
     }
 
     pub fn file(&self) -> &Path {
@@ -197,11 +224,18 @@ impl Scope {
         self.names.borrow_mut().insert(Arc::clone(name), value);
     }
 
+    pub fn import(&self, name: &Name, exports: Rc<Exports>, what: Imported) {
+        self.imports.borrow_mut().insert(Arc::clone(name), (exports, what));
+    }
+
     pub fn get(&self, name: &str) -> Option<Value> {
         let mut scope = Some(self);
         while let Some(here) = scope {
             if let Some(value) = here.names.borrow().get(name) {
                 return Some(value.clone());
+            }
+            if let Some((exports, what)) = here.imports.borrow().get(name) {
+                return Some(exports.get(what).unwrap_or_default());
             }
             scope = here.parent.as_deref();
         }
@@ -304,13 +338,10 @@ impl Value {
                 serde_json::Value::Object(fields.collect())
             }
             Self::Error(_) => serde_json::json!({}),
-            Self::Undefined
-            | Self::Function(_)
-            | Self::InPage(_)
-            | Self::Class(_)
-            | Self::Native(_)
-            | Self::Promise(_)
-            | Self::Host(_) => return None,
+            Self::Undefined | Self::Function(_) | Self::InPage(_) | Self::Class(_) | Self::Native(_) | Self::Promise(_) => {
+                return None;
+            }
+            Self::Host(host) => return host.to_json(),
         })
     }
 

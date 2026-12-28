@@ -177,13 +177,19 @@ const PERMISSIONS: &[(&str, &str)] = &[
 
 /// What a browser with this user agent says when a page asks for its parts.
 fn describe_agent(agent: &str, is_mobile: bool) -> Value {
-    const SYSTEMS: &[(&str, &str)] =
-        &[("Android ", "Android"), ("iPhone OS ", "iOS"), ("iPad; CPU OS ", "iOS"), ("Mac OS X ", "macOS"), ("Windows ", "Windows")];
+    const SYSTEMS: &[(&str, &str)] = &[
+        ("Android ", "Android"),
+        ("iPhone OS ", "iOS"),
+        ("iPad; CPU OS ", "iOS"),
+        ("Mac OS X ", "macOS"),
+        ("Windows ", "Windows"),
+    ];
     let found = SYSTEMS.iter().find_map(|(mark, name)| Some((*name, agent.split_once(mark)?.1)));
     let (platform, version) = match found {
         Some((name, rest)) => {
             let rest = rest.trim_start_matches(|character: char| !character.is_ascii_digit());
-            let end = rest.find(|character: char| !(character.is_ascii_digit() || "._".contains(character))).unwrap_or(rest.len());
+            let end =
+                rest.find(|character: char| !(character.is_ascii_digit() || "._".contains(character))).unwrap_or(rest.len());
             (name, &rest[..end])
         }
         None if agent.to_lowercase().contains("linux") => ("Linux", ""),

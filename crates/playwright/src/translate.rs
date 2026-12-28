@@ -34,7 +34,8 @@ fn number(value: usize) -> u32 {
 }
 
 pub fn program(program: &ast::Program, lines: Lines) -> Translation {
-    let mut translator = Translator { imports: Vec::new(), lines, out: Translation::default(), used: HashSet::new(), is_for_page: false };
+    let mut translator =
+        Translator { imports: Vec::new(), lines, out: Translation::default(), used: HashSet::new(), is_for_page: false };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
     // An import that is only used as a type is none at all.
@@ -292,6 +293,7 @@ impl Translator<'_> {
                 condition: Some(self.expression(&statement.test)),
                 after: None,
                 body: self.body(&statement.body),
+                counts: false,
             },
             ast::Statement::ForStatement(statement) => return self.counting_loop(statement, at, out),
             ast::Statement::ForOfStatement(statement) => {
@@ -333,6 +335,7 @@ impl Translator<'_> {
                     condition: Some(Expr { at, kind: ExprKind::Logical(Logical::Or, is_first.clone(), condition) }),
                     after: Some(Expr { at, kind: ExprKind::Assign { target: is_first, value: expr(ExprKind::Bool(false)) } }),
                     body: self.body(&statement.body),
+                    counts: false,
                 }
             }
             ast::Statement::LabeledStatement(_) | ast::Statement::BreakStatement(_) | ast::Statement::ContinueStatement(_) => {
@@ -358,7 +361,8 @@ impl Translator<'_> {
         }
         let condition = statement.test.as_ref().map(|value| self.expression(value));
         let after = statement.update.as_ref().map(|value| self.expression(value));
-        block.push(Stmt { at, kind: StmtKind::Loop { condition, after, body: self.body(&statement.body) } });
+        let counts = matches!(&statement.init, Some(ast::ForStatementInit::VariableDeclaration(declaration)) if declaration.kind.is_lexical());
+        block.push(Stmt { at, kind: StmtKind::Loop { condition, after, body: self.body(&statement.body), counts } });
         out.push(Stmt { at, kind: StmtKind::Block(block) });
     }
 
@@ -435,7 +439,10 @@ impl Translator<'_> {
     fn end_function(&mut self, before: &Before, body: &mut Block) {
         if std::mem::replace(&mut self.is_for_page, before.is_for_page) {
             if let Some(obstacle) = self.out.obstacles.drain(before.obstacles..).next() {
-                *body = vec![Stmt { at: obstacle.at, kind: StmtKind::Expr(Expr { at: obstacle.at, kind: ExprKind::Gap(obstacle.what.into()) }) }];
+                *body = vec![Stmt {
+                    at: obstacle.at,
+                    kind: StmtKind::Expr(Expr { at: obstacle.at, kind: ExprKind::Gap(obstacle.what.into()) }),
+                }];
             }
             for (name, _) in self.out.globals.drain(before.globals..) {
                 self.used.remove(&name);
@@ -967,7 +974,10 @@ impl Translator<'_> {
         let template = &tagged.quasi;
         if tagged.tag.as_member_expression().is_some_and(|tag| tag.is_specific_member_access("String", "raw")) {
             let texts = template.quasis.iter().map(|part| part.value.raw.as_str().into()).collect();
-            return ExprKind::Template { texts, values: template.expressions.iter().map(|value| self.expression(value)).collect() };
+            return ExprKind::Template {
+                texts,
+                values: template.expressions.iter().map(|value| self.expression(value)).collect(),
+            };
         }
         let at = self.at(template.span);
         let callee = Box::new(self.expression(&tagged.tag));

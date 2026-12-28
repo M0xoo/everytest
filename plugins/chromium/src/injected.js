@@ -38,13 +38,14 @@
   }
 
   function queryCss(root, css) {
+    if (ADDITIONS.test(css)) return new CssQuery(root, css).run();
     if (/^\s*[>+~]/.test(css)) return queryRelative(root, css);
     const found = [];
     const visit = (scope) => {
       try {
         found.push(...scope.querySelectorAll(css));
       } catch {
-        throw new Invalid(`"${css}" is not a valid CSS selector`);
+        throw invalid(css);
       }
       const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.shadowRoot) visit(node.shadowRoot);
@@ -60,7 +61,164 @@
     try {
       return [...from(root.shadowRoot, ':host'), ...from(root, ':scope')];
     } catch {
-      throw new Invalid(`"${css}" is not a valid CSS selector`);
+      throw invalid(css);
+    }
+  }
+
+  // --- CSS with Playwright's additions ---
+
+  const ADDITIONS = /:(?:has-text|text-is|text-matches|text|visible|nth-match|light|right-of|left-of|above|below|near)(?![\w-])/;
+
+  function invalid(css) {
+    return new Invalid(`"${css}" is not a valid CSS selector`);
+  }
+
+  /** The position behind the bracket, quote or escape that begins at `at`, or behind the character there. */
+  function skip(css, at) {
+    const closing = { '(': ')', '[': ']' }[css[at]];
+    if (css[at] === '\\') return at + 2;
+    if (css[at] === '"' || css[at] === "'") {
+      let end = at + 1;
+      while (end < css.length && css[end] !== css[at]) end += css[end] === '\\' ? 2 : 1;
+      if (end >= css.length) throw invalid(css);
+      return end + 1;
+    }
+    if (!closing) return at + 1;
+    let end = at + 1;
+    while (end < css.length && css[end] !== closing) end = skip(css, end);
+    if (end >= css.length) throw invalid(css);
+    return end + 1;
+  }
+
+  function splitList(css) {
+    const pieces = [''];
+    for (let at = 0; at < css.length; ) {
+      const end = skip(css, at);
+      if (css[at] === ',') pieces.push('');
+      else pieces[pieces.length - 1] += css.slice(at, end);
+      at = end;
+    }
+    return pieces.map((piece) => piece.trim());
+  }
+
+  const unquoted = (text) => (/^(["']).*\1$/s.test(text) ? text.slice(1, -1).replace(/\\(.)/gs, '$1') : text);
+
+  /** One selector without commas: what each element in the chain has to be, and how it relates to the one before. */
+  function parseChain(css) {
+    const chain = [{ relation: '', plain: '', added: [] }];
+    for (let at = 0; at < css.length; ) {
+      const [relation, sign] = /^\s*([>+~])\s*|^\s+/.exec(css.slice(at)) ?? [];
+      if (relation) {
+        chain.push({ relation: sign ?? ' ', plain: '', added: [] });
+        at += relation.length;
+        continue;
+      }
+      const last = chain[chain.length - 1];
+      const name = /^:([\w-]+)/.exec(css.slice(at))?.[1];
+      const end = name ? at + name.length + 1 : skip(css, at);
+      const behind = name && css[end] === '(' ? skip(css, end) : end;
+      const whole = css.slice(at, behind);
+      if (name && ADDITIONS.test(whole)) {
+        last.added.push({ name, given: behind > end ? splitList(css.slice(end + 1, behind - 1)) : [] });
+      } else {
+        last.plain += whole;
+      }
+      at = behind;
+    }
+    if (chain[0].relation === '' && !chain[0].plain && !chain[0].added.length && chain.length > 1) chain.shift();
+    return chain;
+  }
+
+  const DISTANCES = {
+    'right-of': (a, b) => [a.left - b.right, Math.max(b.bottom - a.bottom, 0) + Math.max(a.top - b.top, 0)],
+    'left-of': (a, b) => [b.left - a.right, Math.max(b.bottom - a.bottom, 0) + Math.max(a.top - b.top, 0)],
+    above: (a, b) => [b.top - a.bottom, Math.max(a.left - b.left, 0) + Math.max(b.right - a.right, 0)],
+    below: (a, b) => [a.top - b.bottom, Math.max(a.left - b.left, 0) + Math.max(b.right - a.right, 0)],
+    near: (a, b) => [[a.left - b.right, b.left - a.right, b.top - a.bottom, a.top - b.bottom].reduce((sum, gap) => sum + Math.max(gap, 0), 0), 0],
+  };
+
+  /** Finds what one selector describes, remembering what it has worked out on the way. */
+  class CssQuery {
+    constructor(root, css) {
+      [this.root, this.css] = [root, css];
+      this.lists = new Map();
+      this.found = new Map();
+      this.distances = new Map();
+    }
+
+    list(css) {
+      if (!this.lists.has(css)) this.lists.set(css, splitList(css).map(parseChain));
+      return this.lists.get(css);
+    }
+
+    all(css, root = this.root) {
+      if (root !== this.root) return new CssQuery(root, css).all(css);
+      if (!this.found.has(css)) {
+        const candidates = this.list(css).flatMap((chain) =>
+          queryCss(root, chain.at(-1).plain || '*').filter((element) => this.fits(element, chain, chain.length - 1)));
+        this.found.set(css, [...new Set(candidates)].sort(documentOrder));
+      }
+      return this.found.get(css);
+    }
+
+    is(element, css) {
+      return this.list(css).some((chain) => this.fits(element, chain, chain.length - 1));
+    }
+
+    fits(element, chain, at) {
+      const { relation, plain, added } = chain[at];
+      try {
+        if (plain && !element.matches(plain)) return false;
+      } catch {
+        throw invalid(this.css);
+      }
+      if (!added.every((one) => this.satisfies(element, one))) return false;
+      if (at === 0) return relation === '' || this.isRelated(element, relation, (other) => other === this.root);
+      return this.isRelated(element, relation, (other) => this.fits(other, chain, at - 1));
+    }
+
+    isRelated(element, relation, accepts) {
+      const next = relation === '+' || relation === '~' ? (from) => from.previousElementSibling : parentOf;
+      let other = next(element);
+      if (relation === '>' || relation === '+') return other !== null && accepts(other);
+      while (other && !accepts(other)) other = next(other);
+      return other !== null;
+    }
+
+    satisfies(element, { name, given }) {
+      const text = () => unquoted(given[0] ?? '');
+      const innermost = (matches) =>
+        !SILENT.has(element.nodeName) && matches(textOf(element)) && ![...childrenOf(element)].some((child) => matches(textOf(child)));
+      switch (name) {
+        case 'visible': return isVisible(element);
+        case 'light': return this.is(element, given.join(','));
+        case 'has-text': return !SILENT.has(element.nodeName) && textMatcher(text())(textOf(element));
+        case 'text': return innermost(textMatcher(text()));
+        case 'text-is': return innermost(textMatcher(text(), true));
+        case 'text-matches': return innermost(textMatcher({ regex: text(), flags: unquoted(given[1] ?? '') }));
+        case 'nth-match': return this.all(given.slice(0, -1).join(','))[Number(given.at(-1)) - 1] === element;
+        case 'is': case 'where': return this.is(element, given.join(','));
+        case 'not': return !this.is(element, given.join(','));
+        case 'has': return new CssQuery(element, this.css).all(given.join(',')).length > 0;
+      }
+      if (!DISTANCES[name]) throw invalid(this.css);
+      const isLimited = /^[\d.]+$/.test(given.at(-1));
+      const most = isLimited ? Number(given.at(-1)) : name === 'near' ? 50 : Infinity;
+      const others = (isLimited ? given.slice(0, -1) : given).join(',');
+      const box = element.getBoundingClientRect();
+      const distances = this.all(others).filter((other) => other !== element).map((other) => {
+        const [distance, offset] = DISTANCES[name](box, other.getBoundingClientRect());
+        return distance < 0 || distance > most ? Infinity : distance + offset;
+      });
+      const nearest = Math.min(...distances);
+      if (nearest < Infinity) this.distances.set(element, nearest);
+      return nearest < Infinity;
+    }
+
+    run() {
+      const found = this.all(this.css);
+      const distance = (element) => this.distances.get(element) ?? 0;
+      return this.distances.size ? [...found].sort((a, b) => distance(a) - distance(b)) : found;
     }
   }
 

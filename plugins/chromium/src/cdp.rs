@@ -47,6 +47,21 @@ impl Event {
     }
 }
 
+/// A window that a page opened. It loads nothing until it is let go.
+pub struct Newcomer {
+    pub target: String,
+    pub session: String,
+    /// The target that opened it.
+    pub opener: String,
+}
+
+/// What the browser tells about a browser context.
+pub enum News {
+    Window(Newcomer),
+    /// Of any context: the browser does not say which.
+    Download(Event),
+}
+
 #[derive(Deserialize)]
 struct RemoteError {
     message: String,
@@ -85,11 +100,71 @@ struct Routes {
     closed: bool,
     replies: HashMap<u64, Waiting>,
     sessions: HashMap<String, mpsc::UnboundedSender<Event>>,
+    /// The connections to tabs that nobody has asked for yet, by target.
+    tabs: HashMap<String, String>,
+    /// Who wants to know what happens in a browser context.
+    contexts: HashMap<String, mpsc::UnboundedSender<News>>,
+}
+
+impl Routes {
+    /// Handles what the browser tells about itself.
+    fn notice(&mut self, event: Event) -> Option<()> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Attached {
+            session_id: String,
+            target_info: Target,
+            waiting_for_debugger: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Target {
+            target_id: String,
+            browser_context_id: Option<String>,
+            opener_id: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Detached {
+            session_id: String,
+        }
+        match event.method.as_str() {
+            "Target.attachedToTarget" => {
+                let Attached { session_id: session, target_info, waiting_for_debugger } = event.parse().ok()?;
+                let Target { target_id: target, browser_context_id, opener_id } = target_info;
+                if let Some(opener) = opener_id {
+                    let news = self.contexts.get(&browser_context_id?)?;
+                    let _ = news.send(News::Window(Newcomer { target, session, opener }));
+                } else if waiting_for_debugger {
+                    self.tabs.insert(target, session);
+                }
+            }
+            "Target.detachedFromTarget" => self.leave(&event.parse::<Detached>().ok()?.session_id),
+            "Browser.downloadWillBegin" | "Browser.downloadProgress" => {
+                for news in self.contexts.values() {
+                    let Event { session, method, params } = &event;
+                    let event = Event { session: session.clone(), method: method.clone(), params: params.clone() };
+                    let _ = news.send(News::Download(event));
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn leave(&mut self, session: &str) {
+        self.sessions.remove(session);
+        for (_, waiting) in self.replies.extract_if(|_, waiting| waiting.session.as_deref() == Some(session)) {
+            let _ = waiting.reply.send(Err(PluginError::internal(SESSION_GONE)));
+        }
+    }
 }
 
 /// The reply to a command that is already on its way.
 pub enum Pending {
     Sent(oneshot::Receiver<Reply>),
+    /// Nobody waits for the reply.
+    Unheard,
     Failed(PluginError),
 }
 
@@ -99,6 +174,7 @@ impl Future for Pending {
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Reply> {
         match self.get_mut() {
             Self::Sent(receiver) => Pin::new(receiver).poll(context).map(|reply| reply.unwrap_or_else(|_| Err(disconnected()))),
+            Self::Unheard => Poll::Ready(from_json(None)),
             Self::Failed(error) => Poll::Ready(Err(error.clone())),
         }
     }
@@ -144,6 +220,7 @@ impl Cdp {
         routes.closed = true;
         routes.replies.clear();
         routes.sessions.clear();
+        routes.contexts.clear();
     }
 
     fn route(&self, incoming: Incoming) {
@@ -155,10 +232,13 @@ impl Cdp {
                     None => Ok(incoming.result.unwrap_or_else(|| RawValue::NULL.to_owned())),
                 });
             }
-        } else if let (Some(method), Some(session)) = (incoming.method, incoming.session_id)
-            && let Some(events) = routes.sessions.get(&session)
-        {
-            let _ = events.send(Event { session, method, params: incoming.params });
+        } else if let Some(method) = incoming.method {
+            let event = Event { session: incoming.session_id.unwrap_or_default(), method, params: incoming.params };
+            if event.session.is_empty() {
+                routes.notice(event);
+            } else if let Some(events) = routes.sessions.get(&event.session) {
+                let _ = events.send(event);
+            }
         }
     }
 
@@ -194,11 +274,23 @@ impl Cdp {
 
     /// Forgets a target that is gone, and tells whoever waits for it, as the browser does not.
     pub fn leave(&self, session: &str) {
-        let mut routes = self.routes.lock().unwrap();
-        routes.sessions.remove(session);
-        for (_, waiting) in routes.replies.extract_if(|_, waiting| waiting.session.as_deref() == Some(session)) {
-            let _ = waiting.reply.send(Err(PluginError::internal(SESSION_GONE)));
-        }
+        self.routes.lock().unwrap().leave(session);
+    }
+
+    /// The connection to a tab that was just created.
+    pub fn take_tab(&self, target: &str) -> Option<String> {
+        self.routes.lock().unwrap().tabs.remove(target)
+    }
+
+    /// Hears what happens in a browser context until [`Self::ignore`].
+    pub fn watch(&self, context: &str) -> mpsc::UnboundedReceiver<News> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.routes.lock().unwrap().contexts.insert(context.to_owned(), sender);
+        receiver
+    }
+
+    pub fn ignore(&self, context: &str) {
+        self.routes.lock().unwrap().contexts.remove(context);
     }
 
     /// Sends a command now and returns its pending reply, so commands can be sent back to back

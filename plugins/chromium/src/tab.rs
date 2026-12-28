@@ -3,7 +3,10 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use everytest_plugin_sdk::{Events, Json, Result, to_json};
@@ -19,6 +22,7 @@ use crate::{
 const INJECTED: &str = include_str!("injected.js");
 const WORLD: &str = "everytest";
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
+const LET_GO: &str = "Runtime.runIfWaitingForDebugger";
 const FRAME_GONE: &str = "everytest.frameGone";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -162,11 +166,33 @@ pub struct Tab {
     shared: Mutex<Shared>,
     /// Requests that a process other than the tab's own knows the answer to.
     answered: Mutex<HashMap<String, String>>,
+    is_held: AtomicBool,
 }
 
 impl Tab {
     /// Follows the tab `target` with our script installed in every document it will load.
     pub async fn follow(cdp: &Arc<Cdp>, target: &str, session: String) -> Result<Arc<Self>> {
+        let (tab, replies) = Self::join_in(cdp, target, session);
+        drop(tab.send(LET_GO, json!({})));
+        for reply in replies {
+            reply.await?;
+        }
+        Ok(tab)
+    }
+
+    /// Like [`Self::follow`], for a tab that waits. Until [`Self::let_go`] it answers nothing, so nobody waits for that.
+    pub fn hold(cdp: &Arc<Cdp>, target: &str, session: String) -> Arc<Self> {
+        let (tab, _) = Self::join_in(cdp, target, session);
+        tab.is_held.store(true, Ordering::Relaxed);
+        tab
+    }
+
+    pub fn let_go(&self) {
+        self.is_held.store(false, Ordering::Relaxed);
+        drop(self.send(LET_GO, json!({})));
+    }
+
+    fn join_in(cdp: &Arc<Cdp>, target: &str, session: String) -> (Arc<Self>, Vec<Pending>) {
         let tab = Arc::new(Self {
             cdp: Arc::clone(cdp),
             // The main frame of a page target shares the target's id.
@@ -178,14 +204,13 @@ impl Tab {
             gate: Mutex::default(),
             shared: Mutex::default(),
             answered: Mutex::default(),
+            is_held: AtomicBool::default(),
         });
         let events = cdp.subscribe(&tab.session);
         tokio::spawn(Arc::clone(&tab).track(events));
-        for reply in tab.set_up(&tab.session) {
-            reply.await?;
-        }
-        tab.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await?;
-        Ok(tab)
+        let mut replies = tab.set_up(&tab.session);
+        replies.push(tab.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })));
+        (tab, replies)
     }
 
     fn set_up(&self, session: &str) -> Vec<Pending> {
@@ -206,7 +231,8 @@ impl Tab {
     }
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {
-        self.cdp.send(Some(&self.session), method, params)
+        let reply = self.cdp.send(Some(&self.session), method, params);
+        if self.is_held.load(Ordering::Relaxed) { Pending::Unheard } else { reply }
     }
 
     /// Sends a command to the process that shows `frame`.
@@ -267,7 +293,7 @@ impl Tab {
             drop(self.cdp.send(Some(session), method, params));
         }
         shared.others.insert(session.to_owned());
-        drop(self.cdp.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({})));
+        drop(self.cdp.send(Some(session), LET_GO, json!({})));
     }
 
     /// Keeps the tab's [`State`] current from its event stream.
@@ -276,6 +302,7 @@ impl Tab {
             self.notice(&event);
         }
         self.state.send_modify(|state| state.closed = true);
+        self.report("page_gone", &());
     }
 
     fn notice(self: &Arc<Self>, event: &Event) {

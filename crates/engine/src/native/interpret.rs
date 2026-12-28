@@ -280,19 +280,25 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
             }
             Ok(())
         }
-        StmtKind::Loop { condition, after, body } => loop {
-            if let Some(condition) = condition
-                && !evaluate(world, condition, scope).await?.is_true()
-            {
-                return Ok(());
+        StmtKind::Loop { condition, after, body, counts } => {
+            let mut scope = Rc::clone(scope);
+            loop {
+                if let Some(condition) = condition
+                    && !evaluate(world, condition, &scope).await?.is_true()
+                {
+                    return Ok(());
+                }
+                if !turn(world, body, &scope).await? {
+                    return Ok(());
+                }
+                if *counts {
+                    scope = scope.next_turn();
+                }
+                if let Some(after) = after {
+                    evaluate(world, after, &scope).await?;
+                }
             }
-            if !turn(world, body, scope).await? {
-                return Ok(());
-            }
-            if let Some(after) = after {
-                evaluate(world, after, scope).await?;
-            }
-        },
+        }
         StmtKind::Block(body) => block(world, body, scope).await,
         StmtKind::Return(value) => {
             let value = match value {
@@ -830,7 +836,7 @@ async fn evaluate_call(
         let found = remote.invoke(world, &name, Some(&name), &arguments, awaited).await?;
         return Ok(bridge::as_promise(world, found).await);
     }
-    if matches!(object, Value::Host(_)) && !awaited {
+    if matches!(&object, Value::Host(host) if host.takes_time()) && !awaited {
         world.is_answer_used.set(true);
         // What takes time goes on while the test does something else.
         let (world, object) = (Rc::clone(world), object.clone());

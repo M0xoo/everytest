@@ -29,6 +29,7 @@ use super::{
     steps::{LastCall, record},
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
+    windows::{self, Download, Opened},
 };
 use crate::worker::PageView;
 
@@ -69,6 +70,11 @@ pub struct Context {
     changes: RefCell<Vec<serde_json::Value>>,
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
+    downloads: RefCell<Vec<Rc<Download>>>,
+}
+
+fn accepts_downloads(options: &Fields) -> bool {
+    options.get("acceptDownloads").is_none_or(|accepts| accepts.is_nothing() || accepts.is_true())
 }
 
 impl Context {
@@ -79,7 +85,8 @@ impl Context {
             }
         }
         let is_isolated = options.get("isolate").is_none_or(Value::is_true);
-        let config = json!({ "isolate": is_isolated, "settings": settings::from_options(&options) });
+        let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
+        let config = json!({ "isolate": is_isolated, "settings": settings::from_options(&options), "downloads": downloads });
         let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
@@ -101,6 +108,7 @@ impl Context {
             init_scripts: RefCell::default(),
             changes: RefCell::default(),
             granted: RefCell::default(),
+            downloads: RefCell::default(),
         });
         world.line.contexts.borrow_mut().insert(session, Rc::downgrade(&context));
         if let Some(test) = world.test() {
@@ -135,6 +143,33 @@ impl Context {
                         self.origins.borrow_mut().insert(origin.ascii_serialization());
                     }
                     self.urls.borrow_mut().insert(page, url);
+                }
+            }
+            "window" => {
+                if let Ok(Opened { page, opener }) = parsed(data)
+                    && let Some(this) = self.this.upgrade()
+                {
+                    // A later attempt would have no such window.
+                    world.cannot_repeat();
+                    let opener = opener.and_then(|id| self.page(id));
+                    let page = this.add_page(page);
+                    page.preparing.set(1);
+                    *page.opener.borrow_mut() = opener.as_ref().map(Rc::downgrade);
+                    tokio::task::spawn_local(windows::welcome(Rc::clone(world), page, opener));
+                }
+            }
+            "download_over" => {
+                #[derive(Deserialize)]
+                struct Over {
+                    id: String,
+                    completed: bool,
+                }
+                if let Ok(Over { id, completed }) = parsed(data) {
+                    self.downloads
+                        .borrow()
+                        .iter()
+                        .filter(|download| download.is(&id))
+                        .for_each(|download| download.end(completed));
                 }
             }
             "frame" | "frame_gone" => {
@@ -302,6 +337,7 @@ impl Context {
             action_timeout: Cell::new(limit("actionTimeout")),
             navigation_timeout: Cell::new(limit("navigationTimeout")),
             is_closed: Cell::new(false),
+            opener: RefCell::default(),
             headers: RefCell::default(),
             listeners: Listeners::default(),
             topics: RefCell::default(),
@@ -345,7 +381,17 @@ impl Context {
         if !self.routes.patterns().is_empty() {
             page.hold_requests(world).await;
         }
+        self.tell(world, "page", &Value::Host(Rc::clone(&page) as _));
         Ok(page)
+    }
+
+    pub fn accepts_downloads(&self) -> bool {
+        accepts_downloads(&self.options)
+    }
+
+    /// Tells whoever listens to the context itself.
+    pub fn tell(&self, world: &Rc<World>, event: &str, value: &Value) {
+        self.listeners.emit(world, event, value);
     }
 
     fn open_pages(&self) -> Vec<Rc<Page>> {
@@ -356,6 +402,7 @@ impl Context {
         world.line.contexts.borrow_mut().remove(&self.session);
         // Its pages know it and it knows them.
         self.pages.borrow_mut().clear();
+        self.downloads.take().iter().for_each(|download| download.forget());
         let closed = world.line.request(PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
         closed.map(drop).map_err(|error| failed("closing the browser context", &error))
     }
@@ -662,6 +709,8 @@ pub struct Page {
     pub action_timeout: Cell<Option<f64>>,
     pub navigation_timeout: Cell<Option<f64>>,
     is_closed: Cell<bool>,
+    /// The page that opened this one.
+    opener: RefCell<Option<Weak<Page>>>,
     /// Sent with its requests, besides those of the context.
     headers: RefCell<Fields>,
     listeners: Listeners,
@@ -794,8 +843,7 @@ impl Page {
         tokio::task::spawn_local(async move {
             // A page that is gone says so in the next step.
             let _ = page.tell_plugin(&world, action, asked).await;
-            page.preparing.set(page.preparing.get() - 1);
-            page.prepared.notify_waiters();
+            page.is_ready();
         });
     }
 
@@ -829,6 +877,13 @@ impl Page {
     fn hear(self: &Rc<Self>, world: &Rc<World>, event: &str, data: serde_json::Value) {
         let page = Rc::downgrade(self);
         match event {
+            "page_gone" => self.end(world),
+            "download" => {
+                world.cannot_repeat();
+                let download = Download::new(world, self, &data);
+                self.context.downloads.borrow_mut().push(Rc::clone(&download));
+                self.emit(world, event, Value::Host(download));
+            }
             "route" => network::handle(world, self, &data),
             "cdp" => {
                 let sessions = self.sessions.borrow().clone();
@@ -867,6 +922,48 @@ impl Page {
             self.frames.remove(&frame);
             self.emit(world, "framedetached", value);
         }
+    }
+
+    /// The page is gone, whoever closed it.
+    fn end(self: &Rc<Self>, world: &Rc<World>) {
+        if !self.is_closed.replace(true) {
+            self.emit(world, "close", Value::Host(Rc::clone(self) as _));
+        }
+    }
+
+    /// Tells whoever listens to the page itself.
+    pub fn tell(&self, world: &Rc<World>, event: &str, value: &Value) {
+        self.listeners.emit(world, event, value);
+    }
+
+    /// The calls that make a page of `context` what it is to be, for one that the plugin holds until then.
+    pub fn what_to_prepare(&self, context: &Context) -> Vec<(&'static str, serde_json::Value)> {
+        let mut calls: Vec<_> = Vec::new();
+        calls.extend(context.init_scripts.borrow().iter().map(|source| ("add_init_script", json!({ "source": source }))));
+        calls.extend(context.changes.borrow().iter().map(|settings| ("emulate", json!({ "settings": settings }))));
+        for event in &*context.expected.borrow() {
+            if let Ok(Some(topic)) = events::topic_of(event)
+                && self.topics.borrow_mut().insert(topic)
+            {
+                calls.push(("watch", json!({ "topic": topic })));
+            }
+        }
+        let headers = Value::object(context.headers.borrow().clone()).to_json();
+        calls.extend(
+            headers.filter(|headers| *headers != json!({})).map(|headers| ("set_headers", json!({ "headers": headers }))),
+        );
+        let patterns = context.routes.patterns();
+        if !patterns.is_empty() {
+            calls.push(("hold_requests", json!({ "patterns": patterns })));
+        }
+        calls.iter_mut().for_each(|(_, asked)| asked["page"] = self.id.into());
+        calls
+    }
+
+    /// Lets steps on the page go ahead.
+    pub fn is_ready(&self) {
+        self.preparing.set(self.preparing.get() - 1);
+        self.prepared.notify_waiters();
     }
 
     /// Tells whoever listens to the page or its context; answers whether anyone did.
@@ -1065,13 +1162,20 @@ impl Host for Page {
                 "frames" => Value::list(frames::all(&self).into_iter().map(|frame| Value::Host(frame as _))),
                 "frame" => frames::named(&self, &world, &first).await?,
                 "isClosed" => self.is_closed.get().into(),
+                "opener" => {
+                    let opener = self.opener.borrow().as_ref().and_then(Weak::upgrade).filter(|opener| !opener.is_closed.get());
+                    opener.map_or(Value::Null, |opener| Value::Host(opener))
+                }
+                "bringToFront" => {
+                    self.step(&world, || "page.bringToFront()".into(), "bring_to_front", Params::new(), None).await?;
+                    Value::Undefined
+                }
                 "close" => {
-                    if !self.is_closed.replace(true) {
+                    if !self.is_closed.get() {
                         self.ask(&world, "close_page", Params::new(), None)
                             .await
                             .map_err(|error| failed("page.close()", &error))?;
-                        let itself = Value::Host(Rc::clone(&self) as _);
-                        self.emit(&world, "close", itself);
+                        self.end(&world);
                     }
                     Value::Undefined
                 }
@@ -1312,19 +1416,19 @@ pub const METHODS: &[&str] = &[
     "newCDPSession",
     "pause",
     "send",
+    "opener",
+    "bringToFront",
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
 pub const MISSING_METHODS: &[&str] = &[
     "addLocatorHandler",
     "ariaSnapshot",
-    "bringToFront",
     "exposeBinding",
     "exposeFunction",
     "highlight",
     "launch",
     "launchPersistentContext",
-    "opener",
     "pdf",
     "routeFromHAR",
     "routeWebSocket",

@@ -204,7 +204,7 @@ pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
         }
         (Value::Regex(a), Value::Regex(b)) => a.source == b.source && a.flags == b.flags,
         (Value::Error(a), Value::Error(b)) => a.message == b.message,
-        (Value::Host(a), Value::Host(b)) if a.kind() == b.kind() && matches!(a.kind(), "Date" | "Set" | "Map") => {
+        (Value::Host(a), Value::Host(b)) if a.kind() == b.kind() && matches!(a.kind(), "Set" | "Map") => {
             match (builtins::iterate(received), builtins::iterate(expected)) {
                 (Ok(a), Ok(b)) => a.len() == b.len() && a.iter().all(|a| b.iter().any(|b| equals(a, b, strict))),
                 _ => a.describe() == b.describe(),

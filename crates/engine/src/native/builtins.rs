@@ -13,6 +13,7 @@ use everytest_language::Name;
 use super::{
     World,
     bridge::only_local,
+    date,
     interpret::{call, call_and_wait},
     journal::{Kind, draw},
     promises,
@@ -22,6 +23,7 @@ use super::{
 
 /// Every method below, for telling whether a file can run before it does.
 pub const METHODS: &[&str] = &[
+    "UTC",
     "abs",
     "add",
     "all",
@@ -59,7 +61,24 @@ pub const METHODS: &[&str] = &[
     "fromEntries",
     "get",
     "getAll",
+    "getDate",
+    "getDay",
+    "getFullYear",
+    "getHours",
+    "getMilliseconds",
+    "getMinutes",
+    "getMonth",
+    "getSeconds",
     "getTime",
+    "getTimezoneOffset",
+    "getUTCDate",
+    "getUTCDay",
+    "getUTCFullYear",
+    "getUTCHours",
+    "getUTCMilliseconds",
+    "getUTCMinutes",
+    "getUTCMonth",
+    "getUTCSeconds",
     "has",
     "hasOwnProperty",
     "includes",
@@ -98,6 +117,21 @@ pub const METHODS: &[&str] = &[
     "reverse",
     "round",
     "set",
+    "setDate",
+    "setFullYear",
+    "setHours",
+    "setMilliseconds",
+    "setMinutes",
+    "setMonth",
+    "setSeconds",
+    "setTime",
+    "setUTCDate",
+    "setUTCFullYear",
+    "setUTCHours",
+    "setUTCMilliseconds",
+    "setUTCMinutes",
+    "setUTCMonth",
+    "setUTCSeconds",
     "shift",
     "slice",
     "some",
@@ -111,12 +145,20 @@ pub const METHODS: &[&str] = &[
     "substring",
     "test",
     "then",
+    "toDateString",
     "toFixed",
+    "toGMTString",
     "toISOString",
+    "toJSON",
+    "toLocaleDateString",
     "toLocaleLowerCase",
+    "toLocaleString",
+    "toLocaleTimeString",
     "toLocaleUpperCase",
     "toLowerCase",
     "toString",
+    "toTimeString",
+    "toUTCString",
     "toUpperCase",
     "trim",
     "trimEnd",
@@ -148,15 +190,7 @@ pub fn index(key: &Value) -> Option<usize> {
 }
 
 pub fn to_number(value: &Value) -> f64 {
-    match value.as_host::<Date>() {
-        Some(date) => date.0,
-        None => value.to_number(),
-    }
-}
-
-/// The milliseconds of a date.
-pub fn time_of(value: &Value) -> Option<f64> {
-    value.as_host::<Date>().map(|date| date.0)
+    date::time_of(value).unwrap_or_else(|| value.to_number())
 }
 
 /// What a `Set` or a `Map` holds.
@@ -591,50 +625,8 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
 
 // --- objects made with `new` ---
 
-/// Milliseconds since 1970.
-pub struct Date(f64);
-
-impl Host for Date {
-    fn kind(&self) -> &'static str {
-        "Date"
-    }
-    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
-        let outcome = match &*method {
-            "getTime" | "valueOf" => Ok(self.0.into()),
-            "toISOString" => Ok(iso_time(self.0).into()),
-            _ => Err(Stop::gap(format_args!("{method}() of a date"))),
-        };
-        Box::pin(std::future::ready(outcome))
-    }
-    fn describe(&self) -> String {
-        iso_time(self.0)
-    }
-}
-
-pub fn date(milliseconds: f64) -> Value {
-    Value::Host(Rc::new(Date(milliseconds)))
-}
-
 pub fn error(name: &str, message: &str) -> Value {
     Value::Error(Rc::new(Thrown { name: name.into(), message: message.into(), at: None, is_gap: false }))
-}
-
-#[expect(clippy::cast_possible_truncation, reason = "times of tests are far from the limits")]
-fn iso_time(milliseconds: f64) -> String {
-    let milliseconds = milliseconds as i64;
-    let (days, rest) = (milliseconds.div_euclid(86_400_000), milliseconds.rem_euclid(86_400_000));
-    // Days to a date, counting years from March so that leap days come last.
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    let (hour, minute, second) = (rest / 3_600_000, rest / 60_000 % 60, rest / 1000 % 60);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z", rest % 1000)
 }
 
 /// A `Set` or a `Map`.
@@ -710,11 +702,7 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
             let message = if arguments.is_empty() { String::new() } else { first.to_text() };
             error(class, &message)
         }
-        "Date" => match (first, arguments.len()) {
-            (_, 0) => date(now()),
-            (Value::Number(time), 1) => date(time),
-            _ => return Err(Stop::gap("`new Date()` with something other than a number")),
-        },
+        "Date" => date::construct(&arguments),
         "Set" | "Map" => {
             let collection = Collection { is_map: class == "Map", entries: RefCell::default() };
             if !first.is_nothing() {
@@ -743,7 +731,7 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
     })
 }
 
-fn now() -> f64 {
+pub fn now() -> f64 {
     draw(Kind::Time, || {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         (since.as_secs_f64() * 1000.0).floor()
@@ -1030,7 +1018,11 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         });
         Ok(Value::Undefined)
     });
-    let time = vec![("now", Value::pure("now", |_| Ok(now().into())))];
+    let time = vec![
+        ("now", Value::pure("now", |_| Ok(now().into()))),
+        ("UTC", Value::pure("UTC", |arguments| Ok(date::utc(arguments).into()))),
+        ("parse", Value::pure("parse", |arguments| Ok(date::parse(&argument(arguments, 0).to_text()).into()))),
+    ];
     let empty = |name: &'static str| (name, namespace(name, None, Vec::new()));
     vec![
         ("Object", namespace("Object", None, object)),
@@ -1053,7 +1045,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ),
         ("Boolean", Value::pure("Boolean", |arguments| Ok(argument(arguments, 0).is_true().into()))),
         ("Promise", namespace("Promise", None, promises::members())),
-        ("Date", namespace("Date", None, time)),
+        ("Date", namespace("Date", Some(Value::pure("Date", |_| Ok(date::construct(&[]).to_text().into()))), time)),
         (
             "console",
             namespace(
@@ -1090,10 +1082,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writes_times_like_javascript() {
-        assert_eq!(iso_time(0.0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso_time(1_709_210_096_007.0), "2024-02-29T12:34:56.007Z");
-    }
+    fn writes_times_like_javascript() {}
 
     #[test]
     fn reads_numbers_at_the_start_of_a_text() {

@@ -35,7 +35,7 @@ function unpack(packed, handles = []) {
       case 'bigint': return BigInt(item.value);
       case 'number': return Number(item.value);
       case 'seen': return seen[item.id];
-      case 'date': return new Date(item.value);
+      case 'date': return new Date(item.value ?? NaN);
       case 'regexp': return new RegExp(item.source, item.flags);
       case 'url': return new URL(item.value);
       case 'handle': return handles[item.index];

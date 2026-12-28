@@ -23,7 +23,8 @@ impl Combination {
     fn answer(self, outcomes: &[Option<Flow<Value>>]) -> Option<Flow<Value>> {
         let mut settled = outcomes.iter().flatten();
         // What the engine cannot do is no result.
-        if let Some(Err(stop)) = settled.clone().find(|outcome| matches!(outcome, Err(stop) if !matches!(stop, Stop::Thrown(_)))) {
+        if let Some(Err(stop)) = settled.clone().find(|outcome| matches!(outcome, Err(stop) if !matches!(stop, Stop::Thrown(_))))
+        {
             return Some(Err(stop.clone()));
         }
         let early = match self {

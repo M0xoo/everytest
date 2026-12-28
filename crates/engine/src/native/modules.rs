@@ -1,8 +1,8 @@
 //! Loads test files and what they import.
 
 use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     pin::Pin,
@@ -21,10 +21,68 @@ use super::{
     journal::Chance,
     request::{self, RequestFactory},
     value::{Fields, Flow, Place, Scope, Stop, Value},
+    windows,
 };
 
-/// What a file exports, by name.
-type Exports = Rc<RefCell<Fields>>;
+/// What a file exports. Its names lead to where the values are, as those can still change, and are not there yet
+/// while two files import each other.
+#[derive(Default)]
+pub struct Exports {
+    values: RefCell<Fields>,
+    variables: RefCell<HashMap<Name, (Rc<Scope>, Name)>>,
+    passed_on: RefCell<HashMap<Name, (Rc<Exports>, Imported)>>,
+    /// The files all of whose names are passed on.
+    wholes: RefCell<Vec<Rc<Exports>>>,
+    /// Whether it is being looked at, which ends the search among files that pass on each other.
+    is_searched: Cell<bool>,
+}
+
+impl Exports {
+    fn of(values: Fields) -> Rc<Self> {
+        Rc::new(Self { values: RefCell::new(values), ..Self::default() })
+    }
+
+    pub fn get(&self, what: &Imported) -> Option<Value> {
+        match what {
+            Imported::Name(name) => self.find(name),
+            Imported::Everything => Some(Value::object(self.all())),
+        }
+    }
+
+    fn find(&self, name: &Name) -> Option<Value> {
+        if let Some(value) = self.values.borrow().get(name) {
+            return Some(value.clone());
+        }
+        if let Some((scope, local)) = self.variables.borrow().get(name) {
+            return scope.get(local);
+        }
+        if let Some((exports, what)) = self.passed_on.borrow().get(name) {
+            return exports.get(what);
+        }
+        if &**name == "default" || self.is_searched.replace(true) {
+            return None;
+        }
+        let found = self.wholes.borrow().iter().find_map(|whole| whole.find(name));
+        self.is_searched.set(false);
+        found
+    }
+
+    fn names(&self) -> BTreeSet<Name> {
+        let mut names: BTreeSet<Name> = self.values.borrow().keys().cloned().collect();
+        names.extend(self.variables.borrow().keys().cloned());
+        names.extend(self.passed_on.borrow().keys().cloned());
+        if !self.is_searched.replace(true) {
+            let passed_on = self.wholes.borrow().iter().flat_map(|whole| whole.names()).collect::<Vec<_>>();
+            names.extend(passed_on.into_iter().filter(|name| &**name != "default"));
+            self.is_searched.set(false);
+        }
+        names
+    }
+
+    pub fn all(&self) -> Fields {
+        self.names().into_iter().map(|name| (Arc::clone(&name), self.find(&name).unwrap_or_default())).collect()
+    }
+}
 
 /// Why a file cannot run here, although it may be fine.
 pub struct Gap {
@@ -56,8 +114,8 @@ enum Found {
 }
 
 enum State {
-    Loading(Exports),
-    Loaded(Exports),
+    Loading(Rc<Exports>),
+    Loaded(Rc<Exports>),
 }
 
 /// The files read so far. They stay the same for a whole run.
@@ -203,6 +261,7 @@ impl Modules {
         let is_known = |name: &Name| {
             let known = [
                 builtins::METHODS,
+                windows::METHODS,
                 browser::METHODS,
                 request::METHODS,
                 expect::METHODS,
@@ -254,12 +313,12 @@ impl Modules {
     }
 
     /// Runs the top level of a file that was read, unless it ran already, and answers what it exports.
-    pub fn exports<'a>(&'a self, world: &'a Rc<World>, path: &'a Path) -> Pin<Box<dyn Future<Output = Flow<Exports>> + 'a>> {
+    pub fn exports<'a>(&'a self, world: &'a Rc<World>, path: &'a Path) -> Pin<Box<dyn Future<Output = Flow<Rc<Exports>>> + 'a>> {
         Box::pin(async move {
             if let Some(State::Loading(exports) | State::Loaded(exports)) = self.evaluated.borrow().get(path) {
                 return Ok(Rc::clone(exports));
             }
-            let exports = Rc::new(RefCell::new(Fields::new()));
+            let exports = Rc::<Exports>::default();
             self.evaluated.borrow_mut().insert(path.to_owned(), State::Loading(Rc::clone(&exports)));
             let outcome = self.evaluate(world, path, &exports).await;
             if let Err(stop) = outcome {
@@ -307,18 +366,13 @@ impl Modules {
         Ok(suite)
     }
 
-    async fn imported(&self, world: &Rc<World>, path: &Path, file: &File, from: &Name, what: &Imported) -> Flow<Value> {
-        let exports = match file.imports.get(from) {
-            Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, from).await?,
-            Some(Found::Remote) => remote(world, path, from).await?,
-            Some(Found::File(path)) => self.exports(world, path).await?,
-            _ => Rc::new(RefCell::new(playwright(world))),
-        };
-        let exports = exports.borrow();
-        Ok(match what {
-            Imported::Everything => Value::object(exports.clone()),
-            Imported::Name(name) => exports.get(name).cloned().unwrap_or_default(),
-        })
+    async fn imported(&self, world: &Rc<World>, path: &Path, file: &File, from: &Name) -> Flow<Rc<Exports>> {
+        match file.imports.get(from) {
+            Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, from).await,
+            Some(Found::Remote) => remote(world, path, from).await,
+            Some(Found::File(path)) => self.exports(world, path).await,
+            _ => Ok(Exports::of(playwright(world))),
+        }
     }
 
     async fn evaluate(&self, world: &Rc<World>, path: &Path, exports: &Exports) -> Flow<()> {
@@ -327,9 +381,9 @@ impl Modules {
         if let Some(json) = &file.json {
             let value = Value::from_json(json);
             if let Value::Object(object) = &value {
-                exports.borrow_mut().extend(object.fields.borrow().clone());
+                exports.values.borrow_mut().extend(object.fields.borrow().clone());
             }
-            exports.borrow_mut().insert("default".into(), value);
+            exports.values.borrow_mut().insert("default".into(), value);
             return Ok(());
         }
         let scope = Scope::of_file(path.into(), Some(Rc::clone(&world.globals)));
@@ -339,39 +393,40 @@ impl Modules {
         for name in &file.borrowed {
             scope.declare(name, world.bridge.global(world, name).await?);
         }
-        for import in &file.module.imports {
-            let value = self.imported(world, path, &file, &import.from, &import.what).await?;
-            scope.declare(&import.local, value);
-        }
+        // A file that this one imports may import this one, and gets to its functions right away.
         hoist(&file.module.body, &scope);
-        for one in &file.module.body {
-            statement(world, one, &scope).await?;
+        for export in &file.module.exports {
+            if let Export::Local { local, exported } = export {
+                exports.variables.borrow_mut().insert(Arc::clone(exported), (Rc::clone(&scope), Arc::clone(local)));
+            }
+        }
+        for import in &file.module.imports {
+            let found = self.imported(world, path, &file, &import.from).await?;
+            scope.import(&import.local, found, import.what.clone());
         }
         for export in &file.module.exports {
             match export {
-                Export::Local { local, exported } => {
-                    let value = scope.get(local).unwrap_or_default();
-                    exports.borrow_mut().insert(Arc::clone(exported), value);
-                }
+                Export::Local { .. } => {}
                 Export::From { from, what, exported } => {
-                    let value = self.imported(world, path, &file, from, what).await?;
-                    exports.borrow_mut().insert(Arc::clone(exported), value);
+                    let found = self.imported(world, path, &file, from).await?;
+                    exports.passed_on.borrow_mut().insert(Arc::clone(exported), (found, what.clone()));
                 }
                 Export::AllFrom(from) => {
-                    if let Value::Object(all) = self.imported(world, path, &file, from, &Imported::Everything).await? {
-                        let all = all.fields.borrow().clone();
-                        exports.borrow_mut().extend(all.into_iter().filter(|(name, _)| &**name != "default"));
-                    }
+                    let found = self.imported(world, path, &file, from).await?;
+                    exports.wholes.borrow_mut().push(found);
                 }
             }
+        }
+        for one in &file.module.body {
+            statement(world, one, &scope).await?;
         }
         Ok(())
     }
 }
 
-async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Exports> {
+async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<Exports>> {
     match world.bridge.load(world, path, from).await? {
-        Value::Object(module) => Ok(Rc::new(RefCell::new(module.fields.take()))),
+        Value::Object(module) => Ok(Exports::of(module.fields.take())),
         _ => Err(Stop::error(format!("{from} exports nothing"))),
     }
 }

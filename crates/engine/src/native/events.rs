@@ -26,7 +26,7 @@ pub fn topic_of(event: &str) -> Flow<Option<&'static str>> {
         "console" | "pageerror" => "console",
         "dialog" => "dialog",
         "filechooser" => "filechooser",
-        "close" | "frameattached" | "framedetached" | "framenavigated" => return Ok(None),
+        "close" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page" | "popup" => return Ok(None),
         _ => return Err(Stop::gap(format_args!("the event \"{event}\""))),
     }))
 }
@@ -241,7 +241,7 @@ pub struct ConsoleMessage {
     pub sent: Json,
 }
 
-fn page_value(page: &Weak<Page>) -> Value {
+pub fn page_value(page: &Weak<Page>) -> Value {
     page.upgrade().map_or(Value::Null, |page| Value::Host(page))
 }
 

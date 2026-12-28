@@ -88,6 +88,8 @@ pub enum StmtKind {
         condition: Option<Expr>,
         after: Option<Expr>,
         body: Block,
+        /// Every turn has the variables of the block around it to itself, as those of a `for (let …)`.
+        counts: bool,
     },
     Block(Block),
     Return(Option<Expr>),

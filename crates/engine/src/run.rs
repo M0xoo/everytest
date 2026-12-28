@@ -16,11 +16,10 @@ use crate::{
     Error, Result,
     output::{Console, Output},
     report::{Report, describe, load_error},
-    runtime,
     schedule::{Group, Schedule},
     web_server::{Running, WebServer},
     worker::{
-        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Stage, Start, Status, Test, TestResult, ToWorker,
+        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test, TestResult, ToWorker,
         Worker, WorkerId,
     },
 };
@@ -105,14 +104,13 @@ impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
         let launcher = Launcher {
-            script: runtime::worker_script()?,
             directory,
             plugins: Arc::default(),
             inbox,
             console: Console::default(),
         };
         Ok(Self {
-            crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None },
+            crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None, runtime: Runtime::default() },
             kept: None,
         })
     }
@@ -120,7 +118,8 @@ impl Engine {
     /// Gets ready for a run with this many workers before anyone asks for it.
     pub fn prepare(&mut self, workers: usize) -> Result<()> {
         self.crew.launcher.plugins.prepare(SUPPORTED_BROWSER, Forecast { sessions: workers, at_once: workers });
-        while self.crew.waiting.len() < workers {
+        // Our own workers are there at once; only those in Node are worth starting early.
+        while self.crew.runtime == Runtime::Node && self.crew.waiting.len() < workers {
             self.crew.launch()?;
         }
         Ok(())
@@ -208,16 +207,83 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     Ok(false)
 }
 
+/// A run that knows its config and its tests.
+struct Opened {
+    first: WorkerId,
+    config: Config,
+    servers: JoinSet<Result<Option<Running>>>,
+    collected: Collected,
+}
+
+/// Reads the config and finds the tests, or answers why this runtime cannot run them.
+async fn open(crew: &mut Crew, runtime: Runtime, options: &Options) -> Result<std::result::Result<Opened, Vec<String>>> {
+    if crew.runtime != runtime {
+        crew.runtime = runtime;
+        for (_, unused) in crew.waiting.drain(..) {
+            unused.stop().await;
+        }
+    }
+    if let Some(run) = &mut crew.run {
+        run.started = 0;
+    }
+    let first = crew.hire()?;
+    let ready = crew.expect(|message| match message {
+        FromWorker::Ready(config) => Some(Ok(config)),
+        FromWorker::Untranslatable { reasons } => Some(Err(reasons)),
+        _ => None,
+    });
+    let config = match ready.await? {
+        Ok(config) => config,
+        Err(reasons) => return Ok(Err(reasons)),
+    };
+    // Servers take the longest to start, so they start while the tests are being collected. Our own runtime
+    // collects at once, and may yet find that it cannot run them.
+    let start = |servers| if options.list { JoinSet::new() } else { start_servers(servers) };
+    let early = (runtime == Runtime::Node).then(|| start(&config.web_servers));
+    let (filters, grep, grep_invert) = (options.filters.clone(), options.grep.clone(), options.grep_invert.clone());
+    crew.send(first, ToWorker::Collect { filters, grep, grep_invert });
+    let collected = crew.expect(|message| match message {
+        FromWorker::Collected(collected) => Some(Ok(collected)),
+        FromWorker::Untranslatable { reasons } => Some(Err(reasons)),
+        _ => None,
+    });
+    let collected = match collected.await? {
+        Ok(collected) => collected,
+        Err(reasons) => return Ok(Err(reasons)),
+    };
+    let servers = early.unwrap_or_else(|| start(&config.web_servers));
+    Ok(Ok(Opened { first, config, servers, collected }))
+}
+
+/// Says what could not be translated, so that it can be changed, or added to EveryTest.
+fn explain(reasons: &[String], directory: &Path, console: &Console) {
+    const SHOWN: usize = 5;
+    if reasons.is_empty() {
+        return;
+    }
+    console.error_line("  Node runs these tests, as EveryTest cannot translate them yet:");
+    let directory = format!("{}/", directory.display());
+    for reason in reasons.iter().take(SHOWN) {
+        console.error_line(format_args!("    {}", reason.replace(&directory, "")));
+    }
+    if reasons.len() > SHOWN {
+        console.error_line(format_args!("    and {} more", reasons.len() - SHOWN));
+    }
+}
+
 async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    let first = crew.hire()?;
-    let config = crew.expect(|message| if let FromWorker::Ready(config) = message { Some(config) } else { None }).await?;
-    // Servers take the longest to start, so they start while the tests are being collected.
-    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers) };
-    let (filters, grep, grep_invert) = (options.filters.clone(), options.grep.clone(), options.grep_invert.clone());
-    crew.send(first, ToWorker::Collect { filters, grep, grep_invert });
-    let collected = crew.expect(|message| if let FromWorker::Collected(c) = message { Some(c) } else { None }).await?;
+    let is_node = options.env.get("EVERYTEST_RUNTIME").is_some_and(|runtime| runtime == "node");
+    let opened = if is_node { Err(Vec::new()) } else { open(crew, Runtime::Native, &options).await? };
+    let Opened { first, config, servers, collected } = match opened {
+        Ok(opened) => opened,
+        Err(reasons) => {
+            explain(&reasons, &crew.launcher.directory, &console);
+            crew.stop().await;
+            open(crew, Runtime::Node, &options).await?.map_err(|_| Error::Setup("Node cannot run these tests either".into()))?
+        }
+    };
     let tests = select(collected, &config, &options, &console)?;
     if options.list {
         for test in &tests {
@@ -419,6 +485,7 @@ async fn execute(
                 }
             }
             FromWorker::Broken(failure) => return Err(Error::Setup(describe(&failure, &config.root))),
+            FromWorker::Untranslatable { reasons } => return Err(Error::Setup(reasons.join("\n"))),
             FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } | FromWorker::CarriedOn(_) => {}
         }
     }
@@ -480,6 +547,8 @@ struct Crew {
     workers: HashMap<WorkerId, Hired>,
     next: WorkerId,
     run: Option<Run>,
+    /// What runs the tests of the current run, or ran those of the last one.
+    runtime: Runtime,
 }
 
 struct Hired {
@@ -500,7 +569,7 @@ struct Run {
 
 impl Crew {
     fn launch(&mut self) -> Result<()> {
-        self.waiting.push_back((self.next, self.launcher.launch(self.next)?));
+        self.waiting.push_back((self.next, self.launcher.launch(self.next, self.runtime)?));
         self.next += 1;
         Ok(())
     }

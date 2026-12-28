@@ -1,0 +1,54 @@
+//! Translates Playwright test files, written in TypeScript or JavaScript, into EveryTest's own language.
+
+mod plain;
+mod translate;
+
+use std::{collections::HashSet, path::Path};
+
+use everytest_language::{Module, Name, Position};
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+use oxc_span::SourceType;
+
+/// A file in EveryTest's language, with what it expects from its surroundings.
+#[derive(Debug, Default)]
+pub struct Translation {
+    pub module: Module,
+    /// What the language has no words for. Such a file cannot run.
+    pub obstacles: Vec<Obstacle>,
+    /// Names the file uses without declaring them.
+    pub globals: Vec<(Name, Position)>,
+    /// Functions called as members of something.
+    pub methods: Vec<(Name, Position)>,
+    /// Everything the file gives a name to, functions of objects and classes included.
+    pub declared: HashSet<Name>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Obstacle {
+    pub at: Position,
+    pub what: String,
+}
+
+/// Why a file is not a program at all.
+#[derive(Debug, Clone)]
+pub struct SyntaxError {
+    pub at: Position,
+    pub message: String,
+}
+
+/// Translates the file called `path`, whose name says whether it holds types.
+pub fn translate(source: &str, path: &Path) -> Result<Translation, SyntaxError> {
+    let allocator = Allocator::default();
+    let kind = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    let parsed = Parser::new(&allocator, source, kind).parse();
+    let lines = translate::Lines::new(source);
+    if let Some(problem) = parsed.diagnostics.iter().next() {
+        let offset = problem.labels.first().map_or(0, |label| label.offset() as usize);
+        return Err(SyntaxError { at: lines.position(offset), message: problem.message.to_string() });
+    }
+    Ok(translate::program(&parsed.program, lines))
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,15 +8,16 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
     net::{UnixListener, UnixStream, unix::OwnedReadHalf},
     process::{Child, Command},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     task::JoinSet,
     time::timeout,
 };
 
 use crate::{
-    Error, Filter, Result,
+    Error, Filter, Result, native,
     output::{Console, Output},
     plugins::Plugins,
+    runtime,
     web_server::WebServer,
 };
 
@@ -57,6 +58,11 @@ pub enum FromWorker {
         env: HashMap<String, String>,
     },
     Broken(Failure),
+    /// This worker cannot run what it was asked to, and another kind may.
+    #[serde(skip)]
+    Untranslatable {
+        reasons: Vec<String>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -253,27 +259,52 @@ pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
 
 /// Starts worker processes. They load nothing of the project until they are told to.
 pub struct Launcher {
-    pub script: PathBuf,
     pub directory: PathBuf,
     pub plugins: Arc<Plugins>,
     pub inbox: Inbox,
     pub console: Console,
 }
 
+/// What runs the tests of a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Runtime {
+    /// Our own, for tests it can translate.
+    #[default]
+    Native,
+    /// Node, for all others.
+    Node,
+}
+
 pub struct Worker {
     pub outbox: Outbox,
-    process: Child,
-    printing: JoinSet<()>,
+    body: Body,
+}
+
+enum Body {
+    /// Tells when the thread is done.
+    Thread(oneshot::Receiver<()>),
+    Process { process: Child, printing: JoinSet<()> },
 }
 
 impl Launcher {
-    pub fn launch(&self, id: WorkerId) -> Result<Worker> {
+    pub fn launch(&self, id: WorkerId, runtime: Runtime) -> Result<Worker> {
+        if runtime == Runtime::Node {
+            return self.launch_node(id);
+        }
+        let (outbox, done) =
+            native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.clone())
+                .map_err(Error::io("cannot start a worker"))?;
+        Ok(Worker { outbox, body: Body::Thread(done) })
+    }
+
+    fn launch_node(&self, id: WorkerId) -> Result<Worker> {
         let socket = env::temp_dir().join(format!("everytest-{}-{id}.sock", std::process::id()));
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
+        let script = runtime::worker_script()?;
         let mut process = Command::new("node")
             .arg("--disable-warning=ExperimentalWarning")
-            .arg(&self.script)
+            .arg(script)
             .arg(&socket)
             .current_dir(&self.directory)
             .stdin(Stdio::null())
@@ -299,22 +330,27 @@ impl Launcher {
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
         });
-        Ok(Worker { outbox, process, printing })
+        Ok(Worker { outbox, body: Body::Process { process, printing } })
     }
 }
 
 impl Worker {
     /// Whether the process ended before it ever reached us.
     pub fn has_exited(&mut self) -> bool {
-        matches!(self.process.try_wait(), Ok(Some(_)))
+        if let Body::Process { process, .. } = &mut self.body { matches!(process.try_wait(), Ok(Some(_))) } else { false }
     }
 
     /// Lets the worker clean up, then waits until it is gone and everything it printed has arrived.
-    pub async fn stop(mut self) {
+    pub async fn stop(self) {
         let _ = self.outbox.send(ToWorker::Stop {});
-        let _ = self.process.wait().await;
-        // A process the test left behind can keep the pipes open forever.
-        let _ = timeout(Duration::from_millis(200), async { while self.printing.join_next().await.is_some() {} }).await;
+        match self.body {
+            Body::Thread(done) => drop(done.await),
+            Body::Process { mut process, mut printing } => {
+                let _ = process.wait().await;
+                // A process the test left behind can keep the pipes open forever.
+                let _ = timeout(Duration::from_millis(200), async { while printing.join_next().await.is_some() {} }).await;
+            }
+        }
     }
 }
 

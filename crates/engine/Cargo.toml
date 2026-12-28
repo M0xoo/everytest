@@ -5,12 +5,17 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-libc.workspace = true
+everytest-language.workspace = true
+everytest-playwright.workspace = true
 everytest-protocol.workspace = true
+indexmap.workspace = true
+libc.workspace = true
+regress.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,863 @@
+use std::{
+    collections::HashSet,
+    fmt::Display,
+    sync::Arc,
+};
+
+use everytest_language::{
+    Binary, Block, Catch, Class, Entry, Export, Expr, ExprKind, Field, Function, Import, Imported, Item, Logical, Method, Module,
+    Name, Parameter, Pattern, Position, Stmt, StmtKind, Unary,
+};
+use oxc_ast::ast;
+use oxc_span::{GetSpan, Span};
+use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
+
+use crate::{Obstacle, Translation, plain};
+
+/// Where the lines of a text begin.
+pub struct Lines<'s> {
+    source: &'s str,
+    starts: Vec<usize>,
+}
+
+impl<'s> Lines<'s> {
+    pub fn new(source: &'s str) -> Self {
+        let starts = std::iter::once(0).chain(source.match_indices('\n').map(|(at, _)| at + 1)).collect();
+        Self { source, starts }
+    }
+
+    pub fn position(&self, offset: usize) -> Position {
+        let line = self.starts.partition_point(|start| *start <= offset);
+        let column = self.source.get(self.starts[line - 1]..offset).map_or(0, |before| before.encode_utf16().count());
+        Position { line: number(line), column: number(column + 1) }
+    }
+}
+
+fn number(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+pub fn program(program: &ast::Program, lines: Lines) -> Translation {
+    let mut translator = Translator { lines, out: Translation::default(), used: HashSet::new() };
+    let mut module = Module::default();
+    module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
+    // An import that is only used as a type is none at all.
+    module.imports.retain(|import| translator.used.contains(&import.local));
+    let exported = |name: &Name| {
+        module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name))
+    };
+    let mut out = translator.out;
+    out.globals.retain(|(name, _)| !out.declared.contains(name) && !exported(name));
+    Translation { module, ..out }
+}
+
+struct Translator<'s> {
+    lines: Lines<'s>,
+    out: Translation,
+    /// Names something refers to as a value.
+    used: HashSet<Name>,
+}
+
+const NOTHING: ExprKind = ExprKind::Undefined;
+
+/// Methods that hand their function to the page.
+const IN_PAGE_METHODS: &[&str] = &["evaluate", "evaluateAll", "$eval", "$$eval", "waitForFunction", "addInitScript"];
+
+/// Methods of a promise, which a call must have become before they mean anything.
+const PROMISE_METHODS: &[&str] = &["then", "catch", "finally"];
+
+impl Translator<'_> {
+    fn at(&self, span: Span) -> Position {
+        self.lines.position(span.start as usize)
+    }
+
+    fn obstacle(&mut self, span: Span, what: impl Display) -> ExprKind {
+        let at = self.at(span);
+        self.out.obstacles.push(Obstacle { at, what: what.to_string() });
+        NOTHING
+    }
+
+    fn declare(&mut self, name: &str) -> Name {
+        let name = Name::from(name);
+        self.out.declared.insert(Arc::clone(&name));
+        name
+    }
+
+    fn refer(&mut self, name: &str, span: Span) -> Name {
+        let name = Name::from(name);
+        if self.used.insert(Arc::clone(&name)) {
+            self.out.globals.push((Arc::clone(&name), self.at(span)));
+        }
+        name
+    }
+
+    // --- statements ---
+
+    fn block(&mut self, body: &[ast::Statement], imports: &mut Vec<Import>, exports: &mut Vec<Export>) -> Block {
+        let mut block = Block::new();
+        for statement in body {
+            self.module_statement(statement, imports, exports, &mut block);
+        }
+        block
+    }
+
+    fn inner_block(&mut self, body: &[ast::Statement]) -> Block {
+        let mut block = Block::new();
+        for statement in body {
+            self.statement(statement, &mut block);
+        }
+        block
+    }
+
+    /// The body of a loop or a branch, which may be a single statement.
+    fn body(&mut self, statement: &ast::Statement) -> Block {
+        match statement {
+            ast::Statement::BlockStatement(block) => self.inner_block(&block.body),
+            other => self.inner_block(std::slice::from_ref(other)),
+        }
+    }
+
+    fn module_statement(
+        &mut self,
+        statement: &ast::Statement,
+        imports: &mut Vec<Import>,
+        exports: &mut Vec<Export>,
+        out: &mut Block,
+    ) {
+        match statement {
+            ast::Statement::ImportDeclaration(import) => {
+                if import.import_kind.is_type() {
+                    return;
+                }
+                let from = self.text(&import.source);
+                for specifier in import.specifiers.iter().flatten() {
+                    let (what, local) = match specifier {
+                        ast::ImportDeclarationSpecifier::ImportSpecifier(one) if one.import_kind.is_type() => continue,
+                        ast::ImportDeclarationSpecifier::ImportSpecifier(one) => {
+                            (Imported::Name(one.imported.name().as_str().into()), &one.local)
+                        }
+                        ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(one) => (Imported::Name("default".into()), &one.local),
+                        ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(one) => (Imported::Everything, &one.local),
+                    };
+                    let local = self.declare(&local.name);
+                    imports.push(Import { from: Arc::clone(&from), what, local });
+                }
+                if import.specifiers.is_none() {
+                    self.obstacle(import.span, format_args!("importing \"{from}\" only for what it does"));
+                }
+            }
+            ast::Statement::ExportNamedDeclaration(export) => {
+                if export.export_kind.is_type() {
+                    return;
+                }
+                for specifier in &export.specifiers {
+                    let local = self.refer(specifier.local.name().as_str(), specifier.span);
+                    exports.push(Export::Local { local, exported: specifier.exported.name().as_str().into() });
+                }
+            }
+            ast::Statement::ExportFromDeclaration(export) => {
+                if export.export_kind.is_type() {
+                    return;
+                }
+                let from = self.text(&export.source);
+                exports.extend(export.specifiers.iter().map(|specifier| Export::From {
+                    from: Arc::clone(&from),
+                    what: Imported::Name(specifier.local.name().as_str().into()),
+                    exported: specifier.exported.name().as_str().into(),
+                }));
+            }
+            ast::Statement::ExportAllDeclaration(export) => {
+                let from = self.text(&export.source);
+                exports.push(match &export.exported {
+                    Some(name) => Export::From { from, what: Imported::Everything, exported: name.name().as_str().into() },
+                    None => Export::AllFrom(from),
+                });
+            }
+            ast::Statement::ExportDeclaration(export) => {
+                let before = out.len();
+                self.declaration(&export.declaration, out);
+                for statement in &out[before..] {
+                    let mut names = Vec::new();
+                    match &statement.kind {
+                        StmtKind::Let { pattern, .. } => names_in(pattern, &mut names),
+                        StmtKind::Function(function) => names.extend(function.name.clone()),
+                        StmtKind::Class(class) => names.push(Arc::clone(&class.name)),
+                        _ => {}
+                    }
+                    exports.extend(names.into_iter().map(|name| Export::Local { local: Arc::clone(&name), exported: name }));
+                }
+            }
+            ast::Statement::ExportDefaultDeclaration(export) => {
+                let at = self.at(export.span);
+                let kind = match &export.declaration {
+                    ast::ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                        if let Some(function) = self.function(function) {
+                            StmtKind::Function(Arc::new(Function { name: function.name.or(Some("default".into())), ..function }))
+                        } else {
+                            return;
+                        }
+                    }
+                    ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => StmtKind::Class(Arc::new(self.class(class, "default"))),
+                    ast::ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => return,
+                    other => {
+                        let value = other.as_expression().map(|value| self.expression(value));
+                        StmtKind::Let { pattern: Pattern::Name("default".into()), value }
+                    }
+                };
+                let local = match &kind {
+                    StmtKind::Function(function) => function.name.clone(),
+                    StmtKind::Class(class) => Some(Arc::clone(&class.name)),
+                    _ => None,
+                };
+                exports.push(Export::Local { local: local.unwrap_or_else(|| "default".into()), exported: "default".into() });
+                out.push(Stmt { at, kind });
+            }
+            ast::Statement::TSExportAssignment(_) | ast::Statement::TSNamespaceExportDeclaration(_) => {
+                self.obstacle(statement.span(), "`export =`");
+            }
+            other => self.statement(other, out),
+        }
+    }
+
+    fn statement(&mut self, statement: &ast::Statement, out: &mut Block) {
+        let at = self.at(statement.span());
+        let kind = match statement {
+            ast::Statement::ExpressionStatement(statement) => StmtKind::Expr(self.expression(&statement.expression)),
+            ast::Statement::BlockStatement(block) => StmtKind::Block(self.inner_block(&block.body)),
+            ast::Statement::BreakStatement(statement) if statement.label.is_none() => StmtKind::Break,
+            ast::Statement::ContinueStatement(statement) if statement.label.is_none() => StmtKind::Continue,
+            ast::Statement::EmptyStatement(_) | ast::Statement::DebuggerStatement(_) => return,
+            ast::Statement::IfStatement(statement) => StmtKind::If {
+                condition: self.expression(&statement.test),
+                then: self.body(&statement.consequent),
+                otherwise: statement.alternate.as_ref().map(|other| self.body(other)).unwrap_or_default(),
+            },
+            ast::Statement::ReturnStatement(statement) => {
+                StmtKind::Return(statement.argument.as_ref().map(|value| self.expression(value)))
+            }
+            ast::Statement::ThrowStatement(statement) => StmtKind::Throw(self.expression(&statement.argument)),
+            ast::Statement::WhileStatement(statement) => StmtKind::Loop {
+                condition: Some(self.expression(&statement.test)),
+                after: None,
+                body: self.body(&statement.body),
+            },
+            ast::Statement::ForStatement(statement) => return self.counting_loop(statement, at, out),
+            ast::Statement::ForOfStatement(statement) => {
+                let Some(pattern) = self.loop_variable(&statement.left) else { return };
+                StmtKind::ForEach { pattern, list: self.expression(&statement.right), body: self.body(&statement.body) }
+            }
+            ast::Statement::ForInStatement(statement) => {
+                let Some(pattern) = self.loop_variable(&statement.left) else { return };
+                let object = Expr { at, kind: ExprKind::Name("Object".into()) };
+                let keys = member(at, object, "keys");
+                let list = Expr { at, kind: call(keys, vec![Item::One(self.expression(&statement.right))]) };
+                StmtKind::ForEach { pattern, list, body: self.body(&statement.body) }
+            }
+            ast::Statement::SwitchStatement(statement) => StmtKind::Switch {
+                value: self.expression(&statement.discriminant),
+                cases: statement
+                    .cases
+                    .iter()
+                    .map(|case| (case.test.as_ref().map(|value| self.expression(value)), self.inner_block(&case.consequent)))
+                    .collect(),
+            },
+            ast::Statement::TryStatement(statement) => StmtKind::Try {
+                body: self.inner_block(&statement.block.body),
+                catch: statement.handler.as_ref().map(|handler| Catch {
+                    error: handler.param.as_ref().map(|param| self.pattern(&param.pattern)),
+                    body: self.inner_block(&handler.body.body),
+                }),
+                finally: statement.finalizer.as_ref().map(|block| self.inner_block(&block.body)).unwrap_or_default(),
+            },
+            ast::Statement::DoWhileStatement(_) => return drop(self.obstacle(statement.span(), "a `do` loop")),
+            ast::Statement::LabeledStatement(_) | ast::Statement::BreakStatement(_) | ast::Statement::ContinueStatement(_) => {
+                return drop(self.obstacle(statement.span(), "a label"));
+            }
+            other => match other.as_declaration() {
+                Some(declaration) => return self.declaration(declaration, out),
+                None => return drop(self.obstacle(statement.span(), "this statement")),
+            },
+        };
+        out.push(Stmt { at, kind });
+    }
+
+    fn counting_loop(&mut self, statement: &ast::ForStatement, at: Position, out: &mut Block) {
+        let mut block = Block::new();
+        match &statement.init {
+            Some(ast::ForStatementInit::VariableDeclaration(declaration)) => self.variables(declaration, &mut block),
+            Some(other) => {
+                let value = other.as_expression().map(|value| self.expression(value));
+                block.extend(value.map(|value| Stmt { at, kind: StmtKind::Expr(value) }));
+            }
+            None => {}
+        }
+        let condition = statement.test.as_ref().map(|value| self.expression(value));
+        let after = statement.update.as_ref().map(|value| self.expression(value));
+        block.push(Stmt { at, kind: StmtKind::Loop { condition, after, body: self.body(&statement.body) } });
+        out.push(Stmt { at, kind: StmtKind::Block(block) });
+    }
+
+    fn loop_variable(&mut self, left: &ast::ForStatementLeft) -> Option<Pattern> {
+        if let ast::ForStatementLeft::VariableDeclaration(declaration) = left {
+            return declaration.declarations.first().map(|variable| self.pattern(&variable.id));
+        }
+        self.obstacle(left.span(), "a loop over a variable declared outside of it");
+        None
+    }
+
+    fn declaration(&mut self, declaration: &ast::Declaration, out: &mut Block) {
+        let at = self.at(declaration.span());
+        let kind = match declaration {
+            ast::Declaration::VariableDeclaration(declaration) => return self.variables(declaration, out),
+            ast::Declaration::FunctionDeclaration(function) => match self.function(function) {
+                Some(function) => StmtKind::Function(Arc::new(function)),
+                None => return,
+            },
+            ast::Declaration::ClassDeclaration(class) if class.declare => return,
+            ast::Declaration::ClassDeclaration(class) => StmtKind::Class(Arc::new(self.class(class, "class"))),
+            ast::Declaration::TSTypeAliasDeclaration(_)
+            | ast::Declaration::TSInterfaceDeclaration(_)
+            | ast::Declaration::TSGlobalDeclaration(_) => return,
+            ast::Declaration::TSEnumDeclaration(declaration) => {
+                if declaration.declare {
+                    return;
+                }
+                let mut next = Some(0.0);
+                let mut entries = Vec::new();
+                for item in &declaration.body.members {
+                    let at = self.at(item.span);
+                    let key = Expr { at, kind: ExprKind::Text(item.id.static_name().display().to_string().into()) };
+                    let value = match (&item.initializer, next) {
+                        (Some(value), _) => self.expression(value),
+                        (None, Some(value)) => Expr { at, kind: ExprKind::Number(value) },
+                        (None, None) => Expr { at, kind: self.obstacle(item.span, "an enum member without a value") },
+                    };
+                    next = if let ExprKind::Number(value) = value.kind { Some(value + 1.0) } else { None };
+                    entries.push(Entry::Field { key, value });
+                }
+                let value = Some(Expr { at, kind: ExprKind::Object(entries) });
+                StmtKind::Let { pattern: Pattern::Name(self.declare(&declaration.id.name)), value }
+            }
+            other => return drop(self.obstacle(other.span(), "a namespace")),
+        };
+        out.push(Stmt { at, kind });
+    }
+
+    fn variables(&mut self, declaration: &ast::VariableDeclaration, out: &mut Block) {
+        if declaration.declare {
+            return;
+        }
+        for variable in &declaration.declarations {
+            let at = self.at(variable.span);
+            let pattern = self.pattern(&variable.id);
+            let value = variable.init.as_ref().map(|value| self.expression(value));
+            out.push(Stmt { at, kind: StmtKind::Let { pattern, value } });
+        }
+    }
+
+    // --- functions and classes ---
+
+    fn function(&mut self, function: &ast::Function) -> Option<Function> {
+        // Only its types.
+        let body = function.body.as_ref()?;
+        if function.generator {
+            self.obstacle(function.span, "a generator function");
+        }
+        let name = function.id.as_ref().map(|id| self.declare(&id.name));
+        let (parameters, rest, mut start) = self.parameters(&function.params);
+        start.extend(self.inner_block(&body.statements));
+        Some(Function { name, parameters, rest, body: start, has_this: true })
+    }
+
+    fn arrow(&mut self, function: &ast::ArrowFunctionExpression) -> Function {
+        let (parameters, rest, _) = self.parameters(&function.params);
+        let body = match &function.body {
+            ast::ArrowFunctionBody::FunctionBody(body) => self.inner_block(&body.statements),
+            other => other
+                .as_expression()
+                .map(|value| {
+                    let value = self.expression(value);
+                    vec![Stmt { at: value.at, kind: StmtKind::Return(Some(value)) }]
+                })
+                .unwrap_or_default(),
+        };
+        Function { name: None, parameters, rest, body, has_this: false }
+    }
+
+    /// Also answers the assignments that `constructor(private page: Page)` stands for.
+    fn parameters(&mut self, parameters: &ast::FormalParameters) -> (Vec<Parameter>, Option<Pattern>, Block) {
+        let mut assignments = Block::new();
+        let items = parameters
+            .items
+            .iter()
+            .map(|item| {
+                let parameter = Parameter {
+                    pattern: self.pattern(&item.pattern),
+                    default: item.initializer.as_ref().map(|value| self.expression(value)),
+                };
+                if (item.accessibility.is_some() || item.readonly)
+                    && let Pattern::Name(name) = &parameter.pattern
+                {
+                    let at = self.at(item.span);
+                    let target = member(at, Expr { at, kind: ExprKind::Name("this".into()) }, name);
+                    let value = Expr { at, kind: ExprKind::Name(Arc::clone(name)) };
+                    let assign = ExprKind::Assign { target: Box::new(target), value: Box::new(value) };
+                    assignments.push(Stmt { at, kind: StmtKind::Expr(Expr { at, kind: assign }) });
+                }
+                parameter
+            })
+            .collect();
+        let rest = parameters.rest.as_ref().map(|rest| self.pattern(&rest.rest.argument));
+        (items, rest, assignments)
+    }
+
+    fn class(&mut self, class: &ast::Class, unnamed: &str) -> Class {
+        let name = match &class.id {
+            Some(id) => self.declare(&id.name),
+            None => unnamed.into(),
+        };
+        let extends = class.heritage.as_ref().map(|heritage| self.expression(&heritage.expression));
+        let mut translated = Class { name, extends, constructor: None, fields: Vec::new(), methods: Vec::new() };
+        for element in &class.body.body {
+            match element {
+                ast::ClassElement::MethodDefinition(method) => {
+                    let Some(name) = self.static_key(&method.key) else {
+                        self.obstacle(method.span, "a method with a computed name");
+                        continue;
+                    };
+                    let name = self.declare(&name);
+                    let Some(function) = self.function(&method.value) else { continue };
+                    let function = Arc::new(Function { name: Some(Arc::clone(&name)), ..function });
+                    match method.kind {
+                        ast::MethodDefinitionKind::Constructor => translated.constructor = Some(function),
+                        ast::MethodDefinitionKind::Set => drop(self.obstacle(method.span, "a setter")),
+                        kind => {
+                            let is_getter = kind == ast::MethodDefinitionKind::Get;
+                            translated.methods.push(Method { name, function, is_getter, is_static: method.r#static });
+                        }
+                    }
+                }
+                ast::ClassElement::PropertyDefinition(field) => {
+                    if field.declare {
+                        continue;
+                    }
+                    let Some(name) = self.static_key(&field.key) else {
+                        self.obstacle(field.span, "a field with a computed name");
+                        continue;
+                    };
+                    let name = self.declare(&name);
+                    let value = field.value.as_ref().map(|value| self.expression(value));
+                    translated.fields.push(Field { name, value, is_static: field.r#static });
+                }
+                ast::ClassElement::TSIndexSignature(_) => {}
+                other => drop(self.obstacle(other.span(), "this part of a class")),
+            }
+        }
+        translated
+    }
+
+    fn pattern(&mut self, pattern: &ast::BindingPattern) -> Pattern {
+        match pattern {
+            ast::BindingPattern::BindingIdentifier(id) => Pattern::Name(self.declare(&id.name)),
+            ast::BindingPattern::ObjectPattern(object) => {
+                let mut fields = Vec::new();
+                for property in &object.properties {
+                    match self.static_key(&property.key) {
+                        Some(key) => fields.push((key, self.parameter(&property.value))),
+                        None => drop(self.obstacle(property.span, "taking a field with a computed name apart")),
+                    }
+                }
+                let rest = object.rest.as_ref().and_then(|rest| match self.pattern(&rest.argument) {
+                    Pattern::Name(name) => Some(name),
+                    _ => None,
+                });
+                Pattern::Object { fields, rest }
+            }
+            ast::BindingPattern::ArrayPattern(list) => Pattern::List {
+                items: list.elements.iter().map(|item| item.as_binding_pattern().map(|item| self.parameter(item))).collect(),
+                rest: list.rest.as_ref().map(|rest| Box::new(self.pattern(&rest.argument))),
+            },
+            ast::BindingPattern::AssignmentPattern(assignment) => self.pattern(&assignment.left),
+        }
+    }
+
+    fn parameter(&mut self, pattern: &ast::BindingPattern) -> Parameter {
+        let default = match pattern {
+            ast::BindingPattern::AssignmentPattern(assignment) => Some(self.expression(&assignment.right)),
+            _ => None,
+        };
+        Parameter { pattern: self.pattern(pattern), default }
+    }
+
+    // --- expressions ---
+
+    fn expression(&mut self, expression: &ast::Expression) -> Expr {
+        let mut at = self.at(expression.span());
+        let kind = match expression {
+            ast::Expression::BooleanLiteral(value) => ExprKind::Bool(value.value),
+            ast::Expression::NullLiteral(_) => ExprKind::Null,
+            ast::Expression::NumericLiteral(value) => ExprKind::Number(value.value),
+            ast::Expression::StringLiteral(value) => ExprKind::Text(self.text(value)),
+            ast::Expression::RegExpLiteral(value) => ExprKind::Regex {
+                source: value.regex.pattern.text.as_str().into(),
+                flags: value.regex.flags.to_string().into(),
+            },
+            ast::Expression::TemplateLiteral(template) => self.template(template),
+            ast::Expression::Identifier(name) if name.name == "undefined" => ExprKind::Undefined,
+            ast::Expression::Identifier(name) => ExprKind::Name(self.refer(&name.name, name.span)),
+            ast::Expression::ThisExpression(_) => ExprKind::Name("this".into()),
+            ast::Expression::Super(_) => ExprKind::Name("super".into()),
+            ast::Expression::ArrayExpression(list) => ExprKind::List(
+                list.elements
+                    .iter()
+                    .map(|item| match item {
+                        ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
+                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        other => Item::One(self.expression(other.to_expression())),
+                    })
+                    .collect(),
+            ),
+            ast::Expression::ObjectExpression(object) => self.object(object),
+            ast::Expression::ArrowFunctionExpression(function) => ExprKind::Function(Arc::new(self.arrow(function))),
+            ast::Expression::FunctionExpression(function) => match self.function(function) {
+                Some(function) => ExprKind::Function(Arc::new(function)),
+                None => NOTHING,
+            },
+            ast::Expression::AwaitExpression(wait) => return self.wait(&wait.argument),
+            ast::Expression::CallExpression(found) => {
+                let called = self.call(found);
+                at = called.at;
+                // What waits for something is meant to overlap with what comes next.
+                match &called.kind {
+                    ExprKind::Call { callee, .. } if method_of(callee).is_some_and(|name| name.starts_with("waitFor")) => {
+                        ExprKind::Start(Box::new(called))
+                    }
+                    _ => called.kind,
+                }
+            }
+            ast::Expression::ChainExpression(chain) => {
+                let inner = match &chain.expression {
+                    ast::ChainElement::CallExpression(found) => self.call(found),
+                    ast::ChainElement::TSNonNullExpression(inner) => self.expression(&inner.expression),
+                    other => self.member(other.to_member_expression()),
+                };
+                at = inner.at;
+                ExprKind::Chain(Box::new(inner))
+            }
+            ast::Expression::NewExpression(new) => {
+                ExprKind::New { class: Box::new(self.expression(&new.callee)), arguments: self.arguments(&new.arguments) }
+            }
+            ast::Expression::UnaryExpression(unary) => match unary.operator {
+                UnaryOperator::LogicalNot => ExprKind::Unary(Unary::Not, Box::new(self.expression(&unary.argument))),
+                UnaryOperator::UnaryNegation => ExprKind::Unary(Unary::Negative, Box::new(self.expression(&unary.argument))),
+                UnaryOperator::UnaryPlus => ExprKind::Unary(Unary::Number, Box::new(self.expression(&unary.argument))),
+                UnaryOperator::Typeof => ExprKind::Unary(Unary::TypeOf, Box::new(self.expression(&unary.argument))),
+                UnaryOperator::Void => ExprKind::Unary(Unary::Nothing, Box::new(self.expression(&unary.argument))),
+                other => self.obstacle(unary.span, format_args!("the operator `{}`", other.as_str())),
+            },
+            ast::Expression::BinaryExpression(binary) => match binary_operator(binary.operator) {
+                Some(operator) => ExprKind::Binary(
+                    operator,
+                    Box::new(self.expression(&binary.left)),
+                    Box::new(self.expression(&binary.right)),
+                ),
+                None => self.obstacle(binary.span, format_args!("the operator `{}`", binary.operator.as_str())),
+            },
+            ast::Expression::LogicalExpression(logical) => {
+                let operator = match logical.operator {
+                    LogicalOperator::And => Logical::And,
+                    LogicalOperator::Or => Logical::Or,
+                    LogicalOperator::Coalesce => Logical::Default,
+                };
+                ExprKind::Logical(
+                    operator,
+                    Box::new(self.expression(&logical.left)),
+                    Box::new(self.expression(&logical.right)),
+                )
+            }
+            ast::Expression::ConditionalExpression(choice) => ExprKind::Conditional(Box::new([
+                self.expression(&choice.test),
+                self.expression(&choice.consequent),
+                self.expression(&choice.alternate),
+            ])),
+            ast::Expression::AssignmentExpression(assignment) => self.assignment(assignment),
+            ast::Expression::UpdateExpression(update) => {
+                let operator = if update.operator == UpdateOperator::Increment { Binary::Add } else { Binary::Subtract };
+                match self.target(&update.argument) {
+                    Some(target) => ExprKind::Update {
+                        target: Box::new(target),
+                        operator,
+                        value: Box::new(Expr { at, kind: ExprKind::Number(1.0) }),
+                        answers_old: !update.prefix,
+                    },
+                    None => NOTHING,
+                }
+            }
+            ast::Expression::ParenthesizedExpression(inner) => return self.expression(&inner.expression),
+            ast::Expression::TSAsExpression(inner) => return self.expression(&inner.expression),
+            ast::Expression::TSSatisfiesExpression(inner) => return self.expression(&inner.expression),
+            ast::Expression::TSTypeAssertion(inner) => return self.expression(&inner.expression),
+            ast::Expression::TSNonNullExpression(inner) => return self.expression(&inner.expression),
+            ast::Expression::TSInstantiationExpression(inner) => return self.expression(&inner.expression),
+            other => match other.as_member_expression() {
+                Some(found) => return self.member(found),
+                None => self.obstacle(other.span(), "this expression"),
+            },
+        };
+        Expr { at, kind }
+    }
+
+    /// An expression whose result is waited for, which is what calls do anyway.
+    fn wait(&mut self, awaited: &ast::Expression) -> Expr {
+        if let ast::Expression::ParenthesizedExpression(inner) = awaited {
+            return self.wait(&inner.expression);
+        }
+        let ast::Expression::CallExpression(found) = awaited else {
+            let value = self.expression(awaited);
+            return Expr { at: value.at, kind: ExprKind::Wait(Box::new(value)) };
+        };
+        if found.callee.as_member_expression().is_some_and(|callee| callee.is_specific_member_access("Promise", "all")) {
+            let at = self.at(found.span);
+            let items = match found.arguments.first() {
+                Some(ast::Argument::ArrayExpression(list)) => list
+                    .elements
+                    .iter()
+                    .map(|item| match item {
+                        ast::ArrayExpressionElement::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
+                        ast::ArrayExpressionElement::Elision(_) => Item::One(Expr { at, kind: NOTHING }),
+                        other => Item::One(self.wait(other.to_expression())),
+                    })
+                    .collect(),
+                Some(other) => other.as_expression().map(|list| Item::Spread(self.expression(list))).into_iter().collect(),
+                None => Vec::new(),
+            };
+            return Expr { at, kind: ExprKind::Together(items) };
+        }
+        let called = self.call(found);
+        Expr { at: called.at, kind: ExprKind::Wait(Box::new(called)) }
+    }
+
+    fn call(&mut self, found: &ast::CallExpression) -> Expr {
+        let mut callee = self.expression(&found.callee);
+        let at = callee.at;
+        let method = method_of(&callee).cloned();
+        if let Some(method) = method {
+            if PROMISE_METHODS.contains(&&*method)
+                && let ExprKind::Member { object, .. } = &mut callee.kind
+                && let ExprKind::Call { .. } | ExprKind::Chain(_) = object.kind
+            {
+                let begun = std::mem::replace(&mut **object, Expr { at, kind: NOTHING });
+                **object = Expr { at, kind: ExprKind::Start(Box::new(begun)) };
+            }
+            if IN_PAGE_METHODS.contains(&&*method) {
+                let arguments = found.arguments.iter().map(|argument| match argument {
+                    ast::Argument::ArrowFunctionExpression(function) => Item::One(self.in_page(argument, function.span)),
+                    ast::Argument::FunctionExpression(function) => Item::One(self.in_page(argument, function.span)),
+                    ast::Argument::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
+                    other => Item::One(self.expression(other.to_expression())),
+                });
+                let arguments = arguments.collect();
+                self.out.methods.push((method, at));
+                return Expr { at, kind: ExprKind::Call { callee: Box::new(callee), arguments, optional: found.optional } };
+            }
+            self.out.methods.push((method, at));
+        }
+        let arguments = self.arguments(&found.arguments);
+        Expr { at, kind: ExprKind::Call { callee: Box::new(callee), arguments, optional: found.optional } }
+    }
+
+    fn in_page(&mut self, function: &ast::Argument, span: Span) -> Expr {
+        let at = self.at(span);
+        match plain::javascript(self.lines.source, function) {
+            Some(source) => Expr { at, kind: ExprKind::InPage(source.into()) },
+            None => Expr { at, kind: self.obstacle(span, "TypeScript in a function for the page") },
+        }
+    }
+
+    fn arguments(&mut self, arguments: &[ast::Argument]) -> Vec<Item> {
+        arguments
+            .iter()
+            .map(|argument| match argument {
+                ast::Argument::SpreadElement(spread) => Item::Spread(self.expression(&spread.argument)),
+                other => Item::One(self.expression(other.to_expression())),
+            })
+            .collect()
+    }
+
+    fn member(&mut self, found: &ast::MemberExpression) -> Expr {
+        match found {
+            ast::MemberExpression::StaticMemberExpression(found) => {
+                let at = self.at(found.property.span);
+                let object = self.expression(&found.object);
+                let mut expr = member(at, object, &found.property.name);
+                if let ExprKind::Member { optional, .. } = &mut expr.kind {
+                    *optional = found.optional;
+                }
+                expr
+            }
+            ast::MemberExpression::ComputedMemberExpression(found) => {
+                let object = Box::new(self.expression(&found.object));
+                let key = Box::new(self.expression(&found.expression));
+                let at = self.at(found.span);
+                Expr { at, kind: ExprKind::Member { object, key, optional: found.optional } }
+            }
+            ast::MemberExpression::PrivateFieldExpression(found) => {
+                let at = self.at(found.field.span);
+                let object = self.expression(&found.object);
+                member(at, object, &format!("#{}", found.field.name))
+            }
+        }
+    }
+
+    fn assignment(&mut self, assignment: &ast::AssignmentExpression) -> ExprKind {
+        let Some(target) = assignment.left.as_simple_assignment_target() else {
+            return self.obstacle(assignment.span, "taking a value apart into existing variables");
+        };
+        let Some(target) = self.target(target) else { return NOTHING };
+        let value = self.expression(&assignment.right);
+        let logical = |operator| {
+            let value = Expr { at: value.at, kind: ExprKind::Logical(operator, Box::new(target.clone()), Box::new(value.clone())) };
+            ExprKind::Assign { target: Box::new(target.clone()), value: Box::new(value) }
+        };
+        let operator = match assignment.operator {
+            AssignmentOperator::Assign => return ExprKind::Assign { target: Box::new(target), value: Box::new(value) },
+            AssignmentOperator::LogicalOr => return logical(Logical::Or),
+            AssignmentOperator::LogicalAnd => return logical(Logical::And),
+            AssignmentOperator::LogicalNullish => return logical(Logical::Default),
+            other => other.to_binary_operator().and_then(binary_operator),
+        };
+        match operator {
+            Some(operator) => {
+                ExprKind::Update { target: Box::new(target), operator, value: Box::new(value), answers_old: false }
+            }
+            None => self.obstacle(assignment.span, format_args!("the operator `{}`", assignment.operator.as_str())),
+        }
+    }
+
+    fn target(&mut self, target: &ast::SimpleAssignmentTarget) -> Option<Expr> {
+        match target {
+            ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(name) => {
+                Some(Expr { at: self.at(name.span), kind: ExprKind::Name(self.refer(&name.name, name.span)) })
+            }
+            other => match other.as_member_expression() {
+                Some(found) => Some(self.member(found)),
+                None => {
+                    self.obstacle(other.span(), "assigning to this");
+                    None
+                }
+            },
+        }
+    }
+
+    fn object(&mut self, object: &ast::ObjectExpression) -> ExprKind {
+        let mut entries = Vec::new();
+        for property in &object.properties {
+            entries.push(match property {
+                ast::ObjectPropertyKind::SpreadProperty(spread) => Entry::Spread(self.expression(&spread.argument)),
+                ast::ObjectPropertyKind::ObjectProperty(property) => {
+                    let at = self.at(property.key.span());
+                    let key = match self.static_key(&property.key) {
+                        Some(name) => {
+                            if matches!(property.value, ast::Expression::ArrowFunctionExpression(_) | ast::Expression::FunctionExpression(_)) {
+                                self.out.declared.insert(Arc::clone(&name));
+                            }
+                            Expr { at, kind: ExprKind::Text(name) }
+                        }
+                        None => match property.key.as_expression() {
+                            Some(key) => self.expression(key),
+                            None => continue,
+                        },
+                    };
+                    Entry::Field { key, value: self.expression(&property.value) }
+                }
+                ast::ObjectPropertyKind::MethodProperty(method) => {
+                    let (Some(name), true) = (self.static_key(&method.key), method.kind == ast::ObjectMethodKind::Method) else {
+                        self.obstacle(method.span, "a getter, a setter, or a function with a computed name");
+                        continue;
+                    };
+                    let at = self.at(method.key.span());
+                    self.out.declared.insert(Arc::clone(&name));
+                    let Some(function) = self.function(&method.value) else { continue };
+                    let value = Expr { at, kind: ExprKind::Function(Arc::new(function)) };
+                    Entry::Field { key: Expr { at, kind: ExprKind::Text(name) }, value }
+                }
+            });
+        }
+        ExprKind::Object(entries)
+    }
+
+    fn template(&mut self, template: &ast::TemplateLiteral) -> ExprKind {
+        let texts = template
+            .quasis
+            .iter()
+            .map(|part| part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string())))
+            .collect();
+        ExprKind::Template { texts, values: template.expressions.iter().map(|value| self.expression(value)).collect() }
+    }
+
+    fn static_key(&mut self, key: &ast::PropertyKey) -> Option<Name> {
+        match key {
+            ast::PropertyKey::PrivateIdentifier(name) => Some(format!("#{}", name.name).into()),
+            other => other.static_name().map(|name| name.as_js_str().display().to_string().into()),
+        }
+    }
+
+    fn text(&mut self, literal: &ast::StringLiteral) -> Name {
+        literal.value.display().to_string().into()
+    }
+}
+
+fn member(at: Position, object: Expr, name: &str) -> Expr {
+    let key = Expr { at, kind: ExprKind::Text(name.into()) };
+    Expr { at, kind: ExprKind::Member { object: Box::new(object), key: Box::new(key), optional: false } }
+}
+
+fn call(callee: Expr, arguments: Vec<Item>) -> ExprKind {
+    ExprKind::Call { callee: Box::new(callee), arguments, optional: false }
+}
+
+/// The name in `object.name`.
+fn method_of(callee: &Expr) -> Option<&Name> {
+    match &callee.kind {
+        ExprKind::Member { key, .. } => match &key.kind {
+            ExprKind::Text(name) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn names_in(pattern: &Pattern, names: &mut Vec<Name>) {
+    match pattern {
+        Pattern::Name(name) => names.push(Arc::clone(name)),
+        Pattern::Object { fields, rest } => {
+            fields.iter().for_each(|(_, field)| names_in(&field.pattern, names));
+            names.extend(rest.clone());
+        }
+        Pattern::List { items, rest } => {
+            items.iter().flatten().for_each(|item| names_in(&item.pattern, names));
+            rest.iter().for_each(|rest| names_in(rest, names));
+        }
+    }
+}
+
+fn binary_operator(operator: BinaryOperator) -> Option<Binary> {
+    Some(match operator {
+        BinaryOperator::Addition => Binary::Add,
+        BinaryOperator::Subtraction => Binary::Subtract,
+        BinaryOperator::Multiplication => Binary::Multiply,
+        BinaryOperator::Division => Binary::Divide,
+        BinaryOperator::Remainder => Binary::Remainder,
+        BinaryOperator::Exponential => Binary::Power,
+        BinaryOperator::StrictEquality => Binary::Equal,
+        BinaryOperator::StrictInequality => Binary::NotEqual,
+        BinaryOperator::Equality => Binary::LooselyEqual,
+        BinaryOperator::Inequality => Binary::LooselyNotEqual,
+        BinaryOperator::LessThan => Binary::Less,
+        BinaryOperator::LessEqualThan => Binary::LessOrEqual,
+        BinaryOperator::GreaterThan => Binary::Greater,
+        BinaryOperator::GreaterEqualThan => Binary::GreaterOrEqual,
+        BinaryOperator::In => Binary::In,
+        _ => return None,
+    })
+}

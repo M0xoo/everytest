@@ -9,14 +9,19 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 everytest-engine = { path = "crates/engine" }
+everytest-language = { path = "crates/language" }
+everytest-playwright = { path = "crates/playwright" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 clap = { version = "4", features = ["derive", "env"] }
+indexmap = "2"
 libc = "0.2"
+regress = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "time", "fs"] }
+url = "2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

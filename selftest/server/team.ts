@@ -1,9 +1,9 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
+import { freePort } from '../project';
 
 export { expect };
 
@@ -50,14 +50,6 @@ async function ended(child: ChildProcess) {
   const exit = new Promise(resolve => child.once('exit', resolve));
   child.kill();
   await exit;
-}
-
-async function freePort(): Promise<number> {
-  const listener = createServer();
-  await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
-  const { port } = listener.address() as { port: number };
-  await new Promise(resolve => listener.close(resolve));
-  return port;
 }
 
 export const test = base.extend<{ person: (name: string) => Person }, { server: Server }>({

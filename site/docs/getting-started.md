@@ -69,6 +69,8 @@ Tests of web pages use Google Chrome, or the browser that Playwright downloaded.
 npx playwright install chromium-headless-shell
 ```
 
+On Linux, `--with-deps` in front of the browser's name also installs the system libraries it needs, with `sudo`.
+
 Add `.everytest/` to your `.gitignore`: it keeps what the next run needs to know about the last one.
 
 ## Run a Playwright suite

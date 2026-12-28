@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/M0xoo/everytest/main/install.sh | s
 
 If neither can be downloaded, build it: `git clone https://github.com/M0xoo/everytest`, outside the project you test, and `cargo build --release` in it. Ask before you install Rust. `everytest` and its plugins are then in `target/release`. Keep them together.
 
-- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`. `EVERYTEST_CHROMIUM=/path` names another one.
+- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`, on Linux with `--with-deps`, which uses `sudo`. `EVERYTEST_CHROMIUM=/path` names another one.
 - **Android:** needs the Android SDK and a virtual device.
 - **iPhone, iPad:** needs a Mac with Xcode, and an app built for the simulator.
 

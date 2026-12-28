@@ -232,9 +232,11 @@ impl Launch {
         let installed = ["chrome", "chromium"].into_iter().flat_map(|name| places(name).unwrap_or_default());
         let found = shell.or_else(whole).or_else(|| installed.map(PathBuf::from).find(|path| path.is_file()));
         let download = if needs_all { "chromium" } else { "chromium-headless-shell" };
+        // Linux servers do not have the libraries of a browser either.
+        let libraries = if cfg!(target_os = "linux") { "--with-deps " } else { "" };
         found.ok_or_else(|| {
             missing(format!(
-                "there is no browser yet; `npx playwright install {download}` downloads one, or install Google Chrome"
+                "there is no browser yet; `npx playwright install {libraries}{download}` downloads one, or install Google Chrome"
             ))
         })
     }

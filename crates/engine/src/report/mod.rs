@@ -50,6 +50,8 @@ pub struct Report<'a> {
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// How many tests may run at once.
+    pub workers: usize,
 }
 
 struct Entry<'a> {
@@ -147,7 +149,7 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0 }
+        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, workers: 1 }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -375,6 +377,7 @@ impl<'a> Report<'a> {
         struct File<'a> {
             totals: &'a Totals,
             duration_ms: u128,
+            workers: usize,
             tests: Vec<Line<'a>>,
         }
         #[derive(Serialize)]
@@ -420,8 +423,8 @@ impl<'a> Report<'a> {
             .collect();
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
-        let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), tests }).map_err(std::io::Error::other);
+        let content = serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, tests })
+            .map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))

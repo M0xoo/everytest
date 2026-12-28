@@ -3,14 +3,18 @@ mod mcp;
 
 use std::{
     collections::HashMap,
-    env,
+    env, fs,
     io::IsTerminal,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{
+    Engine, Error, Filter, Options, Output, Result, Shard, for_node,
+    profile::{Profile, Run, compare, trace},
+    session,
+};
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -38,9 +42,26 @@ enum Command {
     },
     #[command(hide = true)]
     Session,
+    /// Say what the time of the last run went on, without running anything again
+    Profile(ProfileArgs),
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+}
+
+#[derive(Args)]
+struct ProfileArgs {
+    /// The file of a run, a copy of `.everytest/last-run.json`; the last run in this folder if nothing is said
+    run: Option<PathBuf>,
+    /// Everything that is known, for programs and agents
+    #[arg(long)]
+    json: bool,
+    /// What became slower or faster since the run in this file
+    #[arg(long, value_name = "FILE")]
+    compare: Option<PathBuf>,
+    /// Write the run as a trace that Perfetto and Chrome open
+    #[arg(long, value_name = "FILE", conflicts_with = "compare")]
+    trace: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -162,6 +183,7 @@ async fn main() -> ExitCode {
         Command::Check(args) => check(*args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
+        Command::Profile(args) => profile(&args).map(|()| true),
         Command::Session => session::serve(env::current_dir().unwrap_or_default()).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
     };
@@ -186,6 +208,25 @@ async fn stop(all: bool) -> Result<()> {
     for directory in ended {
         println!("    {}", directory.display());
     }
+    Ok(())
+}
+
+fn profile(args: &ProfileArgs) -> Result<()> {
+    let directory = env::current_dir().unwrap_or_default();
+    let run = Run::read(&directory, args.run.as_deref())?;
+    if let Some(file) = &args.trace {
+        let context = format!("cannot write {}", file.display());
+        fs::write(file, trace(&run).to_string()).map_err(|source| Error::Io { context, source })?;
+        println!("  {} is for ui.perfetto.dev or chrome://tracing", file.display());
+        return Ok(());
+    }
+    if let Some(before) = &args.compare {
+        let comparison = compare(&Run::read(&directory, Some(before))?, &run);
+        print!("{}", if args.json { json!(comparison).to_string() + "\n" } else { comparison.to_string() });
+        return Ok(());
+    }
+    let profile = Profile::of(&run);
+    print!("{}", if args.json { json!(profile).to_string() + "\n" } else { profile.to_string() });
     Ok(())
 }
 

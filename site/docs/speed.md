@@ -3,6 +3,8 @@ title: Speed
 description: What makes runs fast, and how to make them faster.
 ---
 
+To see what your own tests spend their time on, [profile a run](/docs/profile/).
+
 ## Runs after the first
 
 EveryTest keeps a session ready in the background, so the next run does not start a browser again. It is off in CI. `everytest stop` ends it, and `--no-session` runs without it.

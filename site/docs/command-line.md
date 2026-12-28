@@ -39,6 +39,10 @@ everytest check --grep "places an order"
 
 `everytest check --help` lists all of them. `everytest test` is the same command.
 
+## See what took long
+
+`everytest profile` says what the time of the last run [went on](/docs/profile/).
+
 ## Stop the background session
 
 A session stays ready so that the next run starts faster. It ends after ten minutes without a run. To end it now, in the folder of the project:

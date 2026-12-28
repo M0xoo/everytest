@@ -17,7 +17,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Maestro's flows run as they are, on Android.
 - Plugins, in any language, for everything else.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
-- `.everytest/last-run.json` says what the time of every step went on, and plugins can say it about their actions.
+- `everytest profile` says what the time of a run went on, compares two runs, and writes a trace for Perfetto. Plugins can say it
+  about their actions.
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there.
 - A background session that makes the next run start faster, and `isolate: false` for tests that share a browser context.

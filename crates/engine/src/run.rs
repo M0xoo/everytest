@@ -304,13 +304,13 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         }
     }
 
-    // Servers take the longest to start, so they start while the tests are being collected.
-    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers) };
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
     for name in &reporters.unknown {
         console.error_line(format_args!("  ! there is no \"{name}\" reporter yet"));
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
+    // Servers take the longest to start, so they start while the tests are being collected.
+    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers, &console, options.color) };
     let mut finder = Finder { crew, idle, first, asked, for_node: HashSet::new() };
     let wanted = Wanted {
         projects,
@@ -553,8 +553,8 @@ fn only_goal<'a>(tests: &'a [Test], projects: &[Project]) -> Option<&'a Test> {
     goals.next().filter(|_| goals.next().is_none())
 }
 
-fn start_servers(servers: &[WebServer]) -> JoinSet<Result<Option<Running>>> {
-    servers.iter().cloned().map(WebServer::start).collect()
+fn start_servers(servers: &[WebServer], console: &Console, color: bool) -> JoinSet<Result<Option<Running>>> {
+    servers.iter().cloned().map(|server| server.start(console.clone(), color)).collect()
 }
 
 /// The tests found, without those for browsers that are not driven yet.

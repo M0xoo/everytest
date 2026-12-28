@@ -1,5 +1,5 @@
 // How tests share a browser and workers.
-import { everytest, expect, freePort, test } from '../project';
+import { everytest, expect, freePort, type Project, test } from '../project';
 
 /** The first test leaves what it can in its page. The second one looks for it, and both say which tab they had. */
 const LEAVES = `import { test, expect } from 'everytest';
@@ -130,4 +130,46 @@ test('waits', async ({ page }) => {
   expect(said).toContain('1 passed');
   expect(said).not.toContain('Error');
   expect(exitCode).toBe(0);
+});
+
+test.describe('what a server prints', () => {
+  /** What the run says of it: on stdout, then on stderr. */
+  const heard = async (project: Project, options: string, ...given: string[]) => {
+    const port = await freePort();
+    project.write({
+      'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, ${options} } };`,
+      'server.mjs': `import { createServer } from 'node:http';
+console.log('to stdout');
+console.error('to stderr');
+createServer((_, response) => response.end()).listen(${port});`,
+      'a.spec.ts': `import { test } from '@playwright/test'; test('passes', () => {});`,
+    });
+    const { stdout, stderr, exitCode } = await project.run([everytest, 'check', ...given]);
+    expect(exitCode).toBe(0);
+    return [stdout, stderr].map((text) => text.split('\n').filter((line) => /to std(out|err)/.test(line)));
+  };
+  const OUT = '[WebServer] to stdout';
+  const ERR = '[WebServer] to stderr';
+
+  // As Playwright does.
+  for (const [options, out, err] of [
+    ['', [], [ERR]],
+    [`stdout: 'pipe'`, [OUT], [ERR]],
+    [`stdout: 'ignore', stderr: 'pipe'`, [], [ERR]],
+    [`stderr: 'ignore'`, [], []],
+    [`stdout: 'pipe', name: 'Shop'`, ['[Shop] to stdout'], ['[Shop] to stderr']],
+  ] as const) {
+    test(options || 'by default', async ({ project }) => {
+      expect(await heard(project, options, '--no-session')).toEqual([out, err]);
+      expect(await heard(project, options)).toEqual([out, err]);
+      project.env.EVERYTEST_RUNTIME = 'node';
+      expect(await heard(project, options, '--no-session')).toEqual([out, err]);
+    });
+  }
+
+  for (const given of ['--quiet', '--reporter=json']) {
+    test(`none of it: ${given}`, async ({ project }) => {
+      expect(await heard(project, `stdout: 'pipe'`, given)).toEqual([[], []]);
+    });
+  }
 });

@@ -326,6 +326,8 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    /// The run was over before it was.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Deserialize)]

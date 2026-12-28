@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
     thread::available_parallelism,
@@ -296,6 +297,13 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     }
     idle.push(first);
 
+    let projects = projects_named(&options.projects, &config.projects)?;
+    if !options.list && options.live.is_none() {
+        for folder in output_folders(&config, &projects) {
+            empty(&folder, &config, &directory, &console)?;
+        }
+    }
+
     // Servers take the longest to start, so they start while the tests are being collected.
     let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers) };
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
@@ -305,7 +313,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     let mut finder = Finder { crew, idle, first, asked, for_node: HashSet::new() };
     let wanted = Wanted {
-        projects: projects_named(&options.projects, &config.projects)?,
+        projects,
         filters: options.filters.clone(),
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
@@ -313,6 +321,37 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
     Ok(Opened { idle, config, reporters, servers, tests, for_node })
+}
+
+/// Where the tests of `projects` put their files.
+fn output_folders(config: &Config, projects: &BTreeSet<usize>) -> BTreeSet<PathBuf> {
+    let folder = |index: &usize| config.described["projects"][index]["outputDir"].as_str().map(Path::new);
+    // Without a slash at the end, which would follow a link.
+    projects.iter().filter_map(folder).map(|folder| folder.components().collect()).collect()
+}
+
+/// Deletes what an earlier run left in an output folder.
+fn empty(folder: &Path, config: &Config, directory: &Path, console: &Console) -> Result<()> {
+    let failed = || Error::io(format!("cannot empty {}", folder.display()));
+    let kind = match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        found => found.map_err(failed())?.file_type(),
+    };
+    if !kind.is_dir() {
+        return fs::remove_file(folder).map_err(failed());
+    }
+    let folder = fs::canonicalize(folder).map_err(failed())?;
+    let test_folders = config.described["projects"].as_array().into_iter().flatten();
+    let precious = test_folders.filter_map(|project| project["testDir"].as_str().map(Path::new));
+    if precious.chain([&*config.root, directory]).any(|path| fs::canonicalize(path).is_ok_and(|path| path.starts_with(&folder))) {
+        console.error_line(format_args!("  ! {} is not emptied, as your tests are in it", folder.display()));
+        return Ok(());
+    }
+    match fs::remove_dir_all(&folder) {
+        // Something is mounted there, as in a container.
+        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => Ok(()),
+        outcome => outcome.map_err(failed()),
+    }
 }
 
 /// Finds tests with workers that know the config.

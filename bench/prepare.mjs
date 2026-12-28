@@ -79,6 +79,12 @@ export async function prepare(called, choose) {
     return suite.effect(lines, files).sort();
   }
 
+  /** The browsers that opened the app, as its server saw them. */
+  const browsersOf = () => {
+    const file = join(effects, 'browser');
+    return existsSync(file) ? [...new Set(readFileSync(file, 'utf8').trim().split('\n'))].sort() : [];
+  };
+
   const stopSessions = () => {
     for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop'], { env: { ...environment, XDG_CACHE_HOME: cache } });
   };
@@ -101,12 +107,13 @@ export async function prepare(called, choose) {
       const isSeen = suite.effect && !(isCounted && suite.isSeenOnlyInFiles);
       const report = join(work, 'reports', String(number++));
       mkdirSync(report, { recursive: true });
-      const { command, env } = tool.run({ everytest: tool.binary, report, at: tool.at, isLong, ...how });
+      const { command, env } = tool.run({ everytest: tool.binary, report, at: tool.at, isLong, browser: environment.BROWSER, ...how });
       const log = join(report, 'log');
       const written = openSync(log, 'w');
       await sleep(pause);
       rmSync(effects, { recursive: true });
       mkdirSync(effects);
+      if (suite.isBrowserSeen && !isCounted) writeFileSync(join(effects, 'look'), '');
       const began = performance.now();
       const child = spawn(command[0], command.slice(1), {
         cwd: tool.at, env: { ...environment, ...(tool.binary && { XDG_CACHE_HOME: tool.cache }), ...(isSeen && { EFFECTS: effects }), ...env }, stdio: ['ignore', written, written],
@@ -116,7 +123,7 @@ export async function prepare(called, choose) {
       const seconds = (performance.now() - began) / 1000;
       clearTimeout(timer);
       closeSync(written);
-      return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null };
+      return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null, browsers: browsersOf() };
     },
     /** Breaks a test of a tool on purpose; `repair` leaves only that test to run, and `restore` all of them. */
     breakTest(tool) {

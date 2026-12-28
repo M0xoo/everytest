@@ -1,6 +1,7 @@
 // Turns what the other comparisons in this repository wrote into rows of the board.
 // usage: node bench/read.mjs maestro|project|desktop <file> --run <number> --machine <name> [--commit <hash>] [--date <day>]
-//          [--platform mac] [--suite Notes] [--versions 4.1.0,0.0.1] [--how 'one session for all tests'] > rows.json
+//          [--platform mac] [--suite Notes] [--versions 4.1.0,0.0.1] [--how 'one session for all tests']
+//          [--browsers 'chrome 161.0.1.2,chrome 161.0.1.2'] (the rival's, then ours) > rows.json
 //
 // maestro: compat/maestro/measure.py; project: compat/real/run.mjs; desktop: bench/desktop/rounds.py, with the rival's name first
 import { readFileSync } from 'node:fs';
@@ -10,11 +11,12 @@ import { range, rowId } from './board.mjs';
 const text = { type: 'string' };
 const { values: given, positionals: [kind, file] } = parseArgs({
   allowPositionals: true,
-  options: { run: text, machine: text, commit: text, date: text, platform: text, suite: text, versions: text, how: text },
+  options: { run: text, machine: text, commit: text, date: text, platform: text, suite: text, versions: text, how: text, browsers: text },
 });
 const found = JSON.parse(readFileSync(file, 'utf8'));
 const version = (said) => /\d+(\.\d+)+/.exec(String(said))?.[0];
-const base = { run: Number(given.run), machine: given.machine, date: given.date ?? new Date().toISOString().slice(0, 10) };
+const [theirBrowser, ourBrowser] = given.browsers?.split(',') ?? [];
+const base = { ...(given.browsers && { browser: { tool: theirBrowser, everytest: ourBrowser } }), run: Number(given.run), machine: given.machine, date: given.date ?? new Date().toISOString().slice(0, 10) };
 
 /** How many of these tests got the same verdict in every round of both tools, and the one they should get. */
 const same = (names, rounds, verdict, meant) => [names.filter((name) => rounds.every((round) => verdict(round, name) === meant(name))).length, names.length];

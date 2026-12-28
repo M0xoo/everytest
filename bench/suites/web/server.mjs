@@ -1,6 +1,7 @@
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
+import { browserAt } from './browser.mjs';
 
 const app = join(import.meta.dirname, '../../todomvc/app');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -35,6 +36,11 @@ createServer(async (request, response) => {
   }
   const path = normalize(pathname);
   const file = path === '/' ? '/index.html' : path;
+  // Looking takes time, so it is only done in runs that do not count.
+  if (file === '/index.html' && existsSync(join(process.env.EFFECTS, 'look'))) {
+    const browser = browserAt(request.socket.remotePort, 4199, request.headers['user-agent']);
+    if (browser) appendFileSync(join(process.env.EFFECTS, 'browser'), `${browser}\n`);
+  }
   try {
     const content = read(file);
     response.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }).end(content);

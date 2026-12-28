@@ -44,10 +44,11 @@ const patiently = async (using, value) => {
 const id = (value) => patiently('accessibility id', value);
 const name = (value) => patiently('name', value);
 const mouse = (action, body = {}) => ask('POST', `${session}/${action}`, body);
-// It has no wheel, and keys would choose other rows on the way, so the scroll bar is clicked.
+// It has no wheel, and keys would choose other rows on the way, so the scroll bar is clicked. That of WPF has nothing to click.
 const page = async (down) => {
-  const bar = await element('accessibility id', down ? 'DownPageButton' : 'UpPageButton').catch(() => element('accessibility id', down ? 'PageDown' : 'PageUp'));
-  return bar.click();
+  const bar = await element('accessibility id', down ? 'DownPageButton' : 'UpPageButton').catch(() => undefined);
+  if (bar) return bar.click();
+  return (await element('class name', 'ListBox')).type(down ? '\uE00F' : '\uE00E');
 };
 const scrollTo = async (row) => {
   for (let pages = 0; pages < 60; pages++) {
@@ -80,8 +81,8 @@ const tests = {
     await name('📌 Important');
   },
   'chooses a color': async () => {
-    await (await id('color')).click();
-    await (await name('Blue')).click();
+    // What a click on it opens is not found, so it is told by its first letter.
+    await (await id('color')).type('b');
     await hasText(await id('summary'), '0 notes, blue, size 12');
   },
   'deletes all from the menu bar': async () => {
@@ -128,10 +129,7 @@ const actions = {
     await mouse('click', { button: 2 });
     await (await name('Copy note')).click();
   },
-  choose: async (time) => {
-    await (await id('color')).click();
-    await (await name(['Blue', 'Green'][time])).click();
-  },
+  choose: async (time) => (await id('color')).type('bg'[time]),
   type: async () => (await id('title')).type('ab c'),
   fill: async () => {
     const title = await id('title');

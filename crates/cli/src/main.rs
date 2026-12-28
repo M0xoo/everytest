@@ -39,8 +39,12 @@ enum Command {
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
-    /// Stop the background sessions that make the next run start faster
-    Stop,
+    /// Stop the background session that makes the next run in this folder start faster
+    Stop {
+        /// Stop those of every folder
+        #[arg(long)]
+        all: bool,
+    },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
     /// Sign in to the server that your team shares, in the browser
@@ -223,10 +227,7 @@ async fn main() -> ExitCode {
     let passed = match Cli::parse().command {
         Command::Check(args) => check(*args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
-        Command::Stop => {
-            println!("  stopped {} sessions", session::stop_all().await);
-            Ok(true)
-        }
+        Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
         Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
@@ -255,6 +256,20 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     }
 }
 
+async fn stop(all: bool) -> Result<()> {
+    let directory = env::current_dir().unwrap_or_default();
+    let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
+    match (ended.len(), left.len()) {
+        (0, 0) => println!("  no session"),
+        (0, left) => println!("  no session in this folder; {left} in others, which --all stops"),
+        (count, _) => println!("  stopped {count} session{}:", if count == 1 { "" } else { "s" }),
+    }
+    for directory in ended {
+        println!("    {}", directory.display());
+    }
+    Ok(())
+}
+
 async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
@@ -265,12 +280,13 @@ async fn check(args: CheckArgs) -> Result<bool> {
         options.keep_after = options.keep_after.filter(|_| use_session);
         return shown_afar(remote::check(&on, &directory, options, &|output| output.print()).await);
     }
-    if use_session && !options.list {
-        // A run that starts there can also leave a failed test there to carry on with.
-        session::ensure(&directory, false).await;
-    }
-    if use_session && let Some(outcome) = session::run(&directory, &options, |output| output.print()).await {
-        return outcome;
+    if use_session {
+        // A run there can also leave a failed test there to carry on with.
+        match session::run(&directory, &options, |output| output.print()).await {
+            Ok(Some(outcome)) => return outcome,
+            Ok(None) => {}
+            Err(error) => eprintln!("  ! {error}"),
+        }
     }
     options.keep_after = None;
     run_here(directory, options, |output| output.print()).await

@@ -294,7 +294,7 @@ impl Agent {
                 let log = home.log(&run);
                 if session::is_going_on(&log) {
                     File::create(stopped(&log)).map_err(|error| Error::Setup(error.to_string()))?;
-                    session::stop(&home.directory).await;
+                    session::stop(Some(&home.directory)).await?;
                 }
             }
             Order::Results { run } => {

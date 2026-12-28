@@ -52,7 +52,7 @@ for (const folder of folders) {
   for (const [side, on] of [['here', ['--no-session']], ['there', ['--on', machine]]]) {
     const project = join(all, side, basename(folder));
     mkdirSync(dirname(project));
-    cpSync(join(repository, folder), project, { recursive: true });
+    cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
     await run('git', ['init', '-q'], project);
     const { said, code } = await run(everytest, ['check', ...on, '--reporter=json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
     const report = join(project, 'report.json');

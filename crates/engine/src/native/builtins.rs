@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     cmp::Ordering,
+    collections::VecDeque,
     rc::Rc,
     sync::Arc,
     thread::available_parallelism,
@@ -100,6 +101,7 @@ pub const METHODS: &[&str] = &[
     "matchAll",
     "max",
     "min",
+    "next",
     "now",
     "padEnd",
     "padStart",
@@ -146,6 +148,7 @@ pub const METHODS: &[&str] = &[
     "substring",
     "test",
     "then",
+    "toArray",
     "toDateString",
     "toFixed",
     "toGMTString",
@@ -208,13 +211,47 @@ pub fn iterate(value: &Value) -> Flow<Vec<Value>> {
     match value {
         Value::List(list) => Ok(list.borrow().clone()),
         Value::Text(text) => Ok(text.chars().map(|character| character.to_string().into()).collect()),
-        Value::Host(_) => match value.as_host::<Collection>() {
-            Some(collection) => Ok(collection.items()),
-            None => Err(Stop::type_error(format!("{} is not iterable", value.show()))),
-        },
+        other if let Some(collection) = other.as_host::<Collection>() => Ok(collection.items()),
         other if let Some(query) = other.as_host::<Query>() => Ok(query.items()),
+        other if let Some(rest) = other.as_host::<Cursor>() => Ok(rest.0.take().into()),
         other if super::bridge::holds_remote(other) => Err(Stop::gap("going through something that lives in Node")),
         other => Err(Stop::type_error(format!("{} is not iterable", other.show()))),
+    }
+}
+
+/// What goes through things one by one, such as `map.keys()`.
+pub struct Cursor(RefCell<VecDeque<Value>>);
+
+impl Cursor {
+    pub fn over(items: impl IntoIterator<Item = Value>) -> Value {
+        Value::Host(Rc::new(Self(RefCell::new(items.into_iter().collect()))))
+    }
+}
+
+impl Host for Cursor {
+    fn kind(&self) -> &'static str {
+        "Iterator"
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            if *method == *"next" {
+                let next = self.0.borrow_mut().pop_front();
+                let fields = [("done", next.is_none().into()), ("value", next.unwrap_or_default())];
+                return Ok(Value::object(fields.into_iter().map(|(name, value)| (Name::from(name), value)).collect()));
+            }
+            let rest = Value::list(Vec::from(self.0.take()));
+            match &*method {
+                "toArray" => Ok(rest),
+                "every" | "find" | "forEach" | "reduce" | "some" => call_method(&world, &rest, &method, arguments).await,
+                "filter" | "flatMap" | "map" => Ok(Self::over(iterate(&call_method(&world, &rest, &method, arguments).await?)?)),
+                _ => Err(Stop::gap(format_args!("{method}() of an iterator"))),
+            }
+        })
+    }
+
+    fn takes_time(&self) -> bool {
+        false
     }
 }
 
@@ -369,7 +406,7 @@ async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Val
         }
         "matchAll" => {
             let Value::Regex(regex) = &first else { return Err(Stop::gap("matchAll() without a regular expression")) };
-            Value::list(regex.compiled().find_iter(text).map(|found| {
+            Cursor::over(regex.compiled().find_iter(text).map(|found| {
                 Value::list(
                     (0..=found.captures.len())
                         .map(|group| found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from)),
@@ -492,9 +529,9 @@ async fn list_method(
             list.borrow_mut().fill(first);
             object.clone()
         }
-        "keys" => Value::list((0..length).map(Value::from)),
-        "values" => Value::list(given),
-        "entries" => Value::list(given.into_iter().enumerate().map(|(index, item)| Value::list([index.into(), item]))),
+        "keys" => Cursor::over((0..length).map(Value::from)),
+        "values" => Cursor::over(given),
+        "entries" => Cursor::over(given.into_iter().enumerate().map(|(index, item)| Value::list([index.into(), item]))),
         "flat" => Value::list(flatten(&given, index(&first).unwrap_or(1))),
         "forEach" => {
             for (index, item) in given.iter().enumerate() {
@@ -680,9 +717,9 @@ impl Host for Collection {
                     self.entries.borrow_mut().clear();
                     Value::Undefined
                 }
-                ("keys", _) => Value::list(self.entries.borrow().iter().map(|(key, _)| key.clone())),
-                ("values", _) => Value::list(self.entries.borrow().iter().map(|(_, value)| value.clone())),
-                ("entries", true) => Value::list(self.items()),
+                ("keys", _) => Cursor::over(self.entries.borrow().iter().map(|(key, _)| key.clone())),
+                ("values", _) => Cursor::over(self.entries.borrow().iter().map(|(_, value)| value.clone())),
+                ("entries", true) => Cursor::over(self.items()),
                 ("forEach", _) => {
                     let entries = self.entries.borrow().clone();
                     for (key, value) in entries {

@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+setTimeout(() => { console.log('OUT OF TIME'); process.exit(1); }, 100_000);
 const now = () => performance.now();
 const show = (name, value) => console.log(`## ${name}:`, typeof value === 'string' ? value : JSON.stringify(value));
 const pages = {
@@ -36,7 +37,7 @@ ws.onmessage = ({ data }) => {
   if (m.type === 'event') return events.push({ at: now(), ...m });
   waiting.get(m.id)?.(m);
 };
-const raw = (method, params = {}) => new Promise((done) => { waiting.set(++id, done); ws.send(JSON.stringify({ id, method, params })); });
+const raw = (method, params = {}) => new Promise((done) => { setTimeout(() => done({ type: 'error', error: 'NO ANSWER', message: method }), 5000); waiting.set(++id, done); ws.send(JSON.stringify({ id, method, params })); });
 const send = async (method, params) => { const m = await raw(method, params); if (m.type === 'error') throw new Error(`${method}: ${m.error}: ${m.message}`); return m.result; };
 const timed = async (name, work) => { const t = now(); const r = await work(); show(`${name} ms`, +(now() - t).toFixed(1)); return r; };
 const attempt = async (name, work) => { try { show(name, await work()); } catch (e) { show(`${name} FAILED`, e.message); } };

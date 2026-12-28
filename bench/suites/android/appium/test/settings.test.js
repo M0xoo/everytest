@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { aSwitch, className, driver, scrolledTo, text, textStarting, usePhone } from './phone.js';
+import { aSwitch, className, driver, scrolledTo, text, textStarting } from './phone.js';
 
 describe('settings', () => {
-  usePhone();
-
   it('shows the settings', async () => {
     await text('Network & internet').waitForDisplayed();
     assert.equal(await driver.getCurrentActivity(), '.Settings');

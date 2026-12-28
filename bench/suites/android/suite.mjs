@@ -1,14 +1,27 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const REPAIRED = 'shows the settings';
+const adb = (...args) => spawnSync('adb', args, { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout;
 let server;
 
 export default {
   platform: 'android',
   name: 'Android settings',
   tests: ['shows the settings', 'scrolls to what is further down', 'searches', 'comes back from a screen', 'finds a switch'],
+  copies: 40,
   repaired: REPAIRED,
+  /** The phone's own log starts empty, so that it has what one run did. */
+  reset: () => adb('logcat', '-b', 'events', '-c'),
+  look: (folder) => writeFileSync(join(folder, 'log'), adb('logcat', '-b', 'events', '-d', '-v', 'brief', '-s', 'wm_create_activity', 'wm_finish_activity')),
+  /** Which screens of the settings the phone opened, and which it closed because of Back. The first one opens as often as a tool starts the app. */
+  effect: (lines) => lines('log').flatMap((line) => {
+    const screen = /com\.android\.settings[\w.]*\/[\w.$]+/.exec(line)?.[0];
+    if (!screen || /\/(com\.android\.settings)?\.(Settings|homepage\.\w+)$/.test(screen)) return [];
+    if (line.includes('wm_create_activity')) return [`opened ${screen}`];
+    return line.includes('app-request') ? [`closed ${screen}`] : [];
+  }),
   atOnce: [1], // there is one phone
   isHeldByOne: true,
   async prepare({ tools, must }) {
@@ -25,6 +38,7 @@ export default {
     {
       name: 'EveryTest',
       folder: 'everytest',
+      repeat: { files: /\.spec\.ts$/ },
       edit: { file: 'settings.spec.ts', right: "'com.android.settings/.Settings'", wrong: "'com.android.settings/.Nowhere'" },
       run: ({ everytest, report, warm, only }) => ({
         command: [everytest, 'check', ...(warm ? [] : ['--no-session']), '--reporter', 'list,junit', ...(only ? ['-g', REPAIRED] : [])],
@@ -37,10 +51,11 @@ export default {
       how: 'UiAutomator2 driver 10.13.0, Mocha, one session for all tests, its server kept running for later runs',
       folder: 'appium',
       hasWarmRuns: true,
+      repeat: { files: /\.test\.js$/ },
       edit: { file: 'test/settings.test.js', right: "'.Settings'", wrong: "'.Nowhere'" },
       run: ({ at, report, warm, only }) => ({
         command: [join(at, 'node_modules/.bin/mocha'), '--reporter', 'xunit', '--reporter-option', `output=${join(report, 'report.xml')}`,
-          'test/settings.test.js', ...(only ? ['-g', REPAIRED] : [])],
+          ...(only ? ['test/settings.test.js'] : ['test/*.test.js']), ...(only ? ['-g', REPAIRED] : [])],
         env: { WARM: warm ? '1' : '' },
       }),
     },

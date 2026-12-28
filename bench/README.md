@@ -53,9 +53,12 @@ On the web both tools have to start the same browser: another one, or another ve
 server look up, in runs that do not count for time, which program opened its page. Cypress cannot drive the headless shell of `web`, so
 `web-chrome` runs the same tests with a whole Chrome in both.
 
+On a phone a long suite takes minutes a run, so it is only measured from the start, without a session.
+
 An app that keeps something between runs has a `reset`, which is called before each.
 
-`effect` in `suite.mjs` reads what a run did, from the folder `$EFFECTS`. The app or its server writes there, never a tool or a test.
+`effect` in `suite.mjs` reads what a run did, from the folder `$EFFECTS`. The app or its server writes there, never a tool or a test. Where
+the system knows it instead, `look` fetches it after the run: Android's own log says which screens opened.
 
 ```sh
 cargo build --release

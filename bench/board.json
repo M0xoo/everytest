@@ -218,25 +218,29 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "105ae39",
-      "machine": "android",
-      "date": "2026-12-28",
-      "run": 52392987006,
+      "commit": "9964cf0",
       "same": [
         2,
         2
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 48.37
+          "rounds": 10,
+          "median": 55.83,
+          "low": 54.41,
+          "high": 57.67
         },
         "everytest": {
-          "rounds": 1,
-          "median": 21.02
+          "rounds": 10,
+          "median": 23.185,
+          "low": 22.33,
+          "high": 23.45
         }
       },
+      "run": 52396324310,
+      "machine": "android",
+      "date": "2026-12-28",
+      "effect": null,
       "app": null
     },
     {
@@ -252,25 +256,71 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "105ae39",
-      "machine": "android",
-      "date": "2026-12-28",
-      "run": 52392987006,
+      "commit": "9964cf0",
       "same": [
         2,
         2
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 55.99
+          "rounds": 10,
+          "median": 64.465,
+          "low": 63.75,
+          "high": 65.7
         },
         "everytest": {
-          "rounds": 1,
-          "median": 21.11
+          "rounds": 10,
+          "median": 23.56,
+          "low": 23.18,
+          "high": 24
         }
       },
+      "run": 52396324310,
+      "machine": "android",
+      "date": "2026-12-28",
+      "effect": null,
+      "app": null
+    },
+    {
+      "id": "android-own-flows",
+      "platform": "android",
+      "suite": "Our own flows, for most of its commands",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process, without media, on which the two differ",
+      "count": 29,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "9964cf0",
+      "same": [
+        29,
+        29
+      ],
+      "planted": [
+        15,
+        15
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 176.959,
+          "low": 172.025,
+          "high": 181.561
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 90.3284,
+          "low": 89.1155,
+          "high": 92.1565
+        }
+      },
+      "run": 52396324310,
+      "machine": "android",
+      "date": "2026-12-28",
+      "effect": null,
       "app": null
     },
     {

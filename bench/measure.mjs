@@ -26,6 +26,8 @@ const { suite, copies, tools, run, breakTest, end } = await prepare(name, (all) 
   return chosen;
 });
 const AT_ONCE = suite.atOnce ?? [1, 4];
+// A long suite on a phone takes minutes, and hardly any of that is the start that a warm tool saves.
+const hasNext = copies === 1 || !suite.isHeldByOne;
 
 const seen = [];
 const told = new Set();
@@ -53,7 +55,7 @@ const began = Date.now();
 for (let round = 0; round <= last; round++) { // the first one fills caches and does not count
   for (const atOnce of AT_ONCE) {
     const able = tools.filter((tool) => !tool.isSerial || atOnce === AT_ONCE[0]);
-    const runs = able.flatMap((tool) => (isWarm(tool) ? [[tool, 'first'], [tool, 'next']] : [[tool, 'first']]));
+    const runs = able.flatMap((tool) => (isWarm(tool) && hasNext ? [[tool, 'first'], [tool, 'next']] : [[tool, 'first']]));
     for (const [tool, mode] of turns(round, runs)) {
       keep(round, tool, mode, atOnce, await run(tool, { atOnce, warm: mode === 'next', isCounted: isCountedIn(round) }), suite.tests);
     }
@@ -62,7 +64,7 @@ for (let round = 0; round <= last; round++) { // the first one fills caches and 
     // One broken test among all of them has to be noticed too.
     for (const tool of round ? [] : tools) {
       const { restore } = breakTest(tool);
-      const broken = await run(tool, { atOnce: 4, warm: isWarm(tool), isCounted: false });
+      const broken = await run(tool, { atOnce: AT_ONCE.at(-1), warm: isWarm(tool) && hasNext, isCounted: false });
       if (broken.code !== 0 && broken.verdicts[suite.repaired] === false) noticed[tool.name]++;
       restore();
     }
@@ -99,7 +101,7 @@ const browserOf = (runs) => [...new Set(runs.flatMap(({ browsers }) => browsers)
 const results = [];
 const us = tools.find((tool) => tool.binary);
 for (const tool of tools.filter((tool) => tool !== us)) {
-  for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => [['first', atOnce], ['next', atOnce]]), ...(copies > 1 ? [] : [['failure', 1]])]) {
+  for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => (hasNext ? [['first', atOnce], ['next', atOnce]] : [['first', atOnce]])), ...(copies > 1 ? [] : [['failure', 1]])]) {
     const theirMode = mode === 'next' && !isWarm(tool) ? 'first' : mode;
     const theirAtOnce = tool.isSerial ? AT_ONCE[0] : atOnce;
     const theirs = of(tool.name, theirMode, theirAtOnce);

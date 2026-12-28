@@ -55,7 +55,8 @@ async function decode(page, { path, contentType }) {
     const context = canvas.getContext('2d')!;
     context.drawImage(shown, 0, 0);
     const pixels = new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
-    return { width: canvas.width, height: canvas.height, colors: new Set(pixels).size, seconds: shown.duration };
+    const middle = [...context.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
+    return { width: canvas.width, height: canvas.height, colors: new Set(pixels).size, middle, seconds: shown.duration };
   }, { source, contentType });
 }
 
@@ -81,7 +82,14 @@ for (const kind of ['browser', 'terminal']) {
       const { passes, fails } = await check(terminal, info, kind, "{ screenshot: 'on', video: 'on' }");
       for (const result of [passes, fails]) {
         expect(kinds(result)).toEqual(['screenshot image/png', `video ${VIDEOS[kind]}`]);
-        for (const made of result.attachments) expect((await decode(page, made)).colors).toBeGreaterThan(3);
+        for (const made of result.attachments) {
+          const { colors, middle } = await decode(page, made);
+          expect(colors).toBeGreaterThan(3);
+          if (kind === 'browser' && result === passes) {
+            expect(middle[0]).toBeGreaterThan(200);
+            expect(middle[1]).toBeLessThan(60);
+          }
+        }
       }
     });
 
@@ -135,8 +143,9 @@ for (const kind of ['browser', 'terminal']) {
     fs.mkdirSync(info.outputDir, { recursive: true });
     const use = "{ screenshot: 'only-on-failure', video: 'retain-on-failure', trace: 'retain-on-failure' }";
     fs.writeFileSync(config, `export default { testDir: '.', expect: { timeout: 500 }, use: ${use} };`);
-    // Tests only wait outside of CI, and in a session of their own nobody else ends them.
-    const env = { XDG_CACHE_HOME: info.outputPath('cache') };
+    // Tests only wait outside of CI, and in a session of their own nobody else ends them. Its socket needs a short path.
+    const cache = fs.mkdtempSync('/tmp/everytest-');
+    const env = { XDG_CACHE_HOME: cache };
     const run = (...args: string[]) => terminal.exec(['env', '-u', 'CI', everytest, ...args], { env });
     const check = () => run('check', '--config', config, '--output', info.outputPath('made'));
     const left = (name: string) => info.outputPath('made', 'kept-waits', name);
@@ -165,6 +174,7 @@ for (const kind of ['browser', 'terminal']) {
       if (kind === 'browser') expect(after.seconds).toBeGreaterThan(before.seconds + 1);
     } finally {
       await run('stop');
+      fs.rmSync(cache, { recursive: true });
     }
   });
 }

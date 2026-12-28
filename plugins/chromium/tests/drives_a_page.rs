@@ -160,6 +160,25 @@ fn says_why_a_browser_does_not_start() {
     assert!(message.contains("npx playwright install-deps"), "{message}");
 }
 
+/// A whole browser takes far longer to open a page than the one that is only for tests, which had another name before.
+#[test]
+fn prefers_the_browser_without_a_window() {
+    for name in ["chrome-headless-shell", "headless_shell"] {
+        let builds = std::env::temp_dir().join(format!("everytest-builds-{}-{name}", std::process::id()));
+        for (build, program) in [("chromium_headless_shell-1/chrome-linux", name), ("chromium-1/chrome-linux", "chrome")] {
+            let folder = builds.join(build);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(program), "#!/bin/sh\necho \"this is $0\" >&2\nexit 1\n").unwrap();
+            std::fs::set_permissions(folder.join(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut plugin = Plugin::start_in(&[("PLAYWRIGHT_BROWSERS_PATH", builds.to_str().unwrap())]);
+        let error = plugin.request(json!({ "method": "open", "params": {} })).unwrap_err();
+        std::fs::remove_dir_all(&builds).unwrap();
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(&format!("/{name}")), "{message}");
+    }
+}
+
 #[test]
 fn sessions_share_nothing() {
     let mut plugin = Plugin::start();

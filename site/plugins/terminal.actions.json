@@ -60,6 +60,11 @@
     "kind": "act"
   },
   {
+    "name": "screenshot",
+    "description": "A PNG of the screen, in base64; { path } to write it there",
+    "kind": "act"
+  },
+  {
     "name": "text",
     "description": "The text on the screen, or of what was selected",
     "kind": "read"

@@ -10,7 +10,7 @@ const none = '<span class="none">not measured yet</span>';
 
 /** Both sides of a result as they are shown: rounded once, so that what a reader subtracts is what we write. */
 function sides(row) {
-  const digits = row.total.tool.median < 3 ? 2 : 1, round = value => Math.round(value * 10 ** digits) / 10 ** digits, app = row.app === null ? 0 : round(row.app);
+  const digits = row.total.tool.median < 100 ? 2 : 1, round = value => Math.round(value * 10 ** digits) / 10 ** digits, app = row.app === null ? 0 : round(row.app);
   const side = (name, total) => ({ name, total: round(total.median), app, own: round(round(total.median) - app), text: value => `${value.toFixed(digits)} s`, us: name === 'EveryTest' });
   const both = [side('EveryTest', row.total.everytest), side(row.tool, row.total.tool)].sort((a, b) => a.total - b.total);
   return { digits, app, first: both[0], last: both[1], ahead: round(both[1].total - both[0].total) };
@@ -45,6 +45,11 @@ function lane(side, row, race) {
 }
 const words = (row, race) => verdict(row).won ? `${race.first.name} was done ${race.first.text(race.ahead)} before ${race.last.name}.` : 'The same tests, on the same machine.';
 const rounds = row => [row.total.tool.rounds, row.total.everytest.rounds].every(n => n === 1) ? 'One round' : `Median of ${row.total.tool.rounds} rounds`;
+/** The race takes 5 seconds, whatever the tests took. */
+function pace(race) {
+  const times = race.last.total / 5, much = value => value >= 10 ? Math.round(value) : +value.toFixed(1);
+  return times >= 1 ? `Played ${much(times)} times faster than it ran.` : `Slowed down, ${much(1 / times)} times slower than it ran.`;
+}
 function panel(row, shown) {
   const race = sides(row), step = [.25, .5, 1, 5, 10, 30, 60].find(size => race.last.total / size <= 8) ?? 120;
   const marks = Array.from({ length: Math.floor(race.last.total / step) + 1 }, (_, i) => i * step);
@@ -52,7 +57,7 @@ function panel(row, shown) {
   return `<div class="lanes" data-race="${row.id}" data-app="${race.app}" data-digits="${race.digits}" data-end="${words(row, race)}"${verdict(row).won ? ' data-settled' : ''} style="--full:${race.last.total}"${shown ? '' : ' hidden'}>
 <h3 class="sr">${row.race}: ${words(row, race)}</h3>${lane(us, row, race)}${lane(tool, row, race)}
 <div class="axis" aria-hidden="true">${marks.map(mark => `<span style="left:${(mark / race.last.total * 100).toFixed(2)}%">${mark}${mark ? '' : ' s'}</span>`).join('')}</div>
-<p class="about">${row.about}. ${row.parts && !race.app ? 'Each block is one test, the pale one is starting and ending. ' : ''}${verdict(row).won ? '' : `${verdict(row).text}. `}${rounds(row)}, ${day(row.date)}, ${row.tool} ${row.versions.tool}. <a href="#how">How we measured</a></p></div>`;
+<p class="about">${pace(race)} ${row.about}. ${row.parts && !race.app ? 'Each block is one test, the pale one is starting and ending. ' : ''}${verdict(row).won ? '' : `${verdict(row).text}. `}${rounds(row)}, ${day(row.date)}, ${row.tool} ${row.versions.tool}. <a href="#how">How we measured</a></p></div>`;
 }
 
 const spread = total => total.low === undefined ? '' : `${total.low.toFixed(2)} to ${total.high.toFixed(2)} s`;

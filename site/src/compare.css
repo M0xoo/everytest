@@ -46,10 +46,7 @@
 .every{font-size:.98rem}.every th,.every td{padding:12px 14px 12px 0;line-height:1.4}.every tbody th{font-weight:500;width:18%}.every td b{font-weight:600;white-space:nowrap}.every code{font-size:.88em}
 .again{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 64px;margin-top:52px}.again h3{font-size:1.2rem;font-weight:600;letter-spacing:-.01em;margin-bottom:8px}.again p{color:var(--soft)}.again .code{margin:14px 0 0}
 .names{color:var(--dock-soft);margin-top:64px;font-size:.95rem;max-width:80ch}
-.still{position:fixed;z-index:20;left:50%;bottom:20px;translate:-50%;display:flex;align-items:center;gap:18px;background:var(--dock);color:#eff1f4;padding:6px 8px 6px 20px;border-radius:14px;box-shadow:0 0 0 1px #ffffff2e,0 10px 30px #0005;overflow:hidden;white-space:nowrap}
-.still b{font-weight:600}.still .clock{font-size:1.3rem;font-weight:600;min-width:4.4em;text-align:right}.still button{min-height:44px;padding:0 16px;border-radius:9px;background:#ffffff1f;font-weight:550}
-.still i{position:absolute;left:0;bottom:0;height:3px;width:calc(var(--p,0)*100%);background:var(--dock-them)}
-.compare .end .wrap>footer{margin-top:28px;padding-bottom:52px}
+.compare .end .wrap>footer{margin-top:28px}
 @media(max-width:1100px){.compare h1{min-height:3.15em}}
 @media(max-width:860px){
  .compare h1{font-size:2.35rem;min-height:3.15em}.compare main>.race{margin-top:22px;padding:12px 0 24px}.race .ways{margin:0 -10px}.race .ways button{padding:0 10px;font-size:.95rem}
@@ -62,5 +59,4 @@
  .every td{display:grid;grid-template-columns:36% 1fr;gap:10px;margin-top:6px}.every td::before{content:attr(data-is);color:var(--soft)}
  .able{table-layout:fixed;font-size:.93rem}.able thead th:not(:first-child){writing-mode:vertical-rl;rotate:180deg;height:104px;padding:10px 0;line-height:42px}
  .able thead .us{border-radius:0 0 12px 12px;box-shadow:inset 0 -4px 0 var(--plug)}.able thead th:first-child{width:37%}.able tbody th{padding:12px 6px 12px 0}.able td{padding:12px 2px;text-align:center;font-size:.8rem}.able td::before{display:block;margin:2px auto 5px}
- .still{left:12px;right:12px;bottom:12px;translate:none;justify-content:space-between;gap:8px;padding-left:14px;font-size:.95rem}.still .clock{min-width:3.2em;font-size:1.15rem}.still button{padding:0 12px}
 }

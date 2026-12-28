@@ -9,6 +9,11 @@ allow = [
   "Unicode-3.0",
   "Zlib",
 ]
+# Allowed for these crates only. Their texts are in THIRD-PARTY-LICENSES, as those of all others.
+exceptions = [
+  { crate = "xxhash-rust", allow = ["BSL-1.0"] },
+  { crate = "zstd-sys", allow = ["BSD-2-Clause", "BSD-3-Clause"] },
+]
 
 [bans]
 multiple-versions = "allow"

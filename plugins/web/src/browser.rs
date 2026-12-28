@@ -2,6 +2,8 @@
 
 use std::{
     collections::HashMap,
+    env, fs,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -9,7 +11,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_app_sdk::{Area, Driver, Element, Finger, Point, Screen};
 use everytest_chromium::{Chromium, LoadState, Page, PageId, Session, State, World};
-use everytest_plugin_sdk::{ErrorCode, Events, Json, Plugin, PluginError, Result, from_json, to_json};
+use everytest_plugin_sdk::{ErrorCode, Events, Json, Plugin, PluginError, Result, Shot, from_json, to_json};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout_at};
@@ -52,6 +54,7 @@ pub struct Browser {
     selectors: Mutex<Vec<String>>,
     touched: Mutex<Option<Instant>>,
     clicked: Mutex<Option<(Instant, Point)>>,
+    filmed: tokio::sync::Mutex<Option<PageId>>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +191,7 @@ impl Browser {
             selectors: Mutex::default(),
             touched: Mutex::default(),
             clicked: Mutex::default(),
+            filmed: tokio::sync::Mutex::default(),
         })
     }
 
@@ -490,6 +494,34 @@ impl Driver for Browser {
         }
         let Taken { data } = from_json(Some(&*self.act("screenshot", json!({})).await?))?;
         STANDARD.decode(data).map_err(PluginError::internal)
+    }
+
+    /// Films the page that is open now.
+    async fn film(&self, shot: Shot) -> Result<()> {
+        const LONGEST: f64 = 800.0;
+        self.end_film(None).await?;
+        let window = self.look().await?.size.ok_or_else(|| PluginError::internal("the window has no size"))?;
+        let scale = (LONGEST / window.x.max(window.y)).min(1.0);
+        let (width, height) = (shot.width.unwrap_or(window.x * scale), shot.height.unwrap_or(window.y * scale));
+        let page = self.page().await?.0;
+        self.act("film", json!({ "width": width as u64, "height": height as u64 })).await?;
+        *self.filmed.lock().await = Some(page);
+        Ok(())
+    }
+
+    fn film_type(&self) -> &'static str {
+        "webm"
+    }
+
+    async fn end_film(&self, to: Option<&Path>) -> Result<()> {
+        let Some(page) = self.filmed.lock().await.take() else { return Ok(()) };
+        let unwanted = env::temp_dir().join(format!("everytest-web-{}-{page}.webm", std::process::id()));
+        let asked = to_json(&json!({ "page": page, "path": to.unwrap_or(&unwanted) }))?;
+        self.chromium.call(&self.session, "save_film", Some(&*asked)).await?;
+        if to.is_none() {
+            let _ = fs::remove_file(&unwanted);
+        }
+        Ok(())
     }
 }
 

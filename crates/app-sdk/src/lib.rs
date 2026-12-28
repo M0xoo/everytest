@@ -8,10 +8,14 @@ mod matching;
 mod picture;
 mod screen;
 
-use std::{future::Future, path::PathBuf, time::Duration};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use everytest_plugin_sdk::{Action, ActionKind, ErrorCode, PluginError, Result, Usage, VIEW, View};
+use everytest_plugin_sdk::{Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Usage, VIEW, View};
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
@@ -43,9 +47,32 @@ pub trait Driver: Send + Sync {
     }
     /// The screen as a PNG.
     fn picture(&self) -> impl Future<Output = Result<Vec<u8>>> + Send;
+    /// Films the screen until [`end_film`](Self::end_film). A platform that can has the [`film_actions`].
+    fn film(&self, _: Shot) -> impl Future<Output = Result<()>> + Send {
+        async { Err(PluginError::invalid("this platform cannot film")) }
+    }
+    /// What it writes films as.
+    fn film_type(&self) -> &'static str {
+        "mp4"
+    }
+    /// Writes what was filmed to `to`, or forgets it.
+    fn end_film(&self, _: Option<&Path>) -> impl Future<Output = Result<()>> + Send {
+        async { Err(PluginError::invalid("this platform cannot film")) }
+    }
 }
 
-/// The actions that [`answer`] knows.
+/// The actions that [`answer`] knows for a platform that can film.
+pub fn film_actions() -> [Action; 4] {
+    [
+        (FILM, "Film the screen"),
+        (END_FILM, "Stop filming, and write the video if there is a path for it"),
+        ("startRecording", "Film the screen until `stopRecording`; the option `video` films whole tests"),
+        ("stopRecording", "Write the video to { path }, with an extension, and answer the whole path"),
+    ]
+    .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
+}
+
+/// The actions that [`answer`] knows for every platform.
 pub fn actions() -> Vec<Action> {
     const ACTIONS: &[(ActionKind, &str, &str)] = &[
         (ActionKind::Act, "tap", "Tap what was selected, once it can be; { position: { x, y } }"),
@@ -437,6 +464,24 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 return Err(PluginError::invalid(format!("the picture is {}, and this is {}", size(&before), size(&now))));
             }
             return Ok(now.likeness(&before).into());
+        }
+        FILM | "startRecording" => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
+        "stopRecording" => {
+            let path = first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?;
+            let to = directory.join(format!("{path}.{}", driver.film_type()));
+            if let Some(folder) = to.parent() {
+                tokio::fs::create_dir_all(folder).await.map_err(PluginError::internal)?;
+            }
+            driver.end_film(Some(&to)).await?;
+            if !to.exists() {
+                return Err(PluginError::invalid("nothing is recorded; begin with startRecording()"));
+            }
+            return Ok(to.to_string_lossy().into());
+        }
+        END_FILM => {
+            let to = first.as_str().map(|path| format!("{path}.{}", driver.film_type()));
+            driver.end_film(to.as_ref().map(Path::new)).await?;
+            return Ok(to.into());
         }
         "textContent" if has_target => {
             let said = |screen: &Screen| Ok(only_one(screen, usage)?.map(|element| screen.text_of(element)));

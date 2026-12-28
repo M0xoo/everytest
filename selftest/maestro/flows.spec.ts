@@ -1,5 +1,5 @@
 // Runs flows of Maestro with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 
@@ -73,6 +73,16 @@ for (const [name, place, message] of [
     expect(said).not.toContain('passed');
   });
 }
+
+test('a flow that records, up to its end at the latest', async ({ check }) => {
+  const { exitCode, said } = await check(flow('records'));
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  const run = test.info().outputPath('run');
+  const videos = readdirSync(run, { recursive: true }).map(String).filter((file) => file.endsWith('.webm'));
+  expect(videos.map((file) => file.split('/').pop()).sort()).toEqual(['rest.webm', 'shop.webm']);
+  for (const video of videos) expect(readFileSync(join(run, video)).subarray(0, 4).toString('hex')).toBe('1a45dfa3');
+});
 
 test.describe('-e', () => {
   test('gives a flow its variables', async ({ check }) => {

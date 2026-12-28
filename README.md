@@ -1,4 +1,4 @@
-# EveryTest
+<h1><picture><source srcset=".github/logo/logo-on-dark.svg" media="(prefers-color-scheme: dark)"><img src=".github/logo/logo-on-light.svg" alt="EveryTest" height="44"></picture></h1>
 
 A test runner for browsers, terminals, phone and Mac apps, APIs, databases and whatever a plugin can reach, made for people and
 for coding agents. It runs Playwright suites as they are, and is written in Rust.
@@ -145,7 +145,8 @@ A flow with `url:` runs in Chromium. `--device` names a phone; `--exclude-tags`,
 A mistake in a flow is reported with its line before anything runs.
 
 Not supported: the commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) are an
-error. `startRecording` records nothing and says so. On the web, commands that only phones know are skipped with a warning.
+error. On the web, commands that only phones know are skipped with a warning, `startRecording` writes WebM instead of MP4,
+and `doubleTapOn` is a real double click, which Maestro's two slower taps are not.
 
 ## Documentation
 

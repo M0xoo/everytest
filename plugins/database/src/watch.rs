@@ -18,8 +18,8 @@ use tokio::time::{Instant, sleep};
 const LOOKS: Duration = Duration::from_millis(1);
 /// How long to wait at least before reading again, and always for what is only in memory.
 const PAUSE: Duration = Duration::from_millis(15);
-/// Two writes in a row can leave the same time, so it is read again when the last read was sooner than this after a change.
-/// Not a round number, as the pauses of apps often are: it would be read just when such an app writes again.
+/// Two writes in a row can leave the same time, so a read right after a change is followed by another, so long after the
+/// change. Not a round number, as the pauses of apps often are: it would be read just when such an app writes again.
 const AGAIN: Duration = Duration::from_millis(37);
 /// It is never left unread for longer: what a statement answers can also depend on the time of day.
 const SELDOM: Duration = Duration::from_millis(500);
@@ -27,7 +27,8 @@ const SELDOM: Duration = Duration::from_millis(500);
 const RESTS: u32 = 20;
 /// When nothing changed for so long, no write is going on. A journal that is still there is kept by the app, or was left.
 const QUIET: Duration = Duration::from_millis(43);
-/// The same when there is no journal: an app that writes again and again has begun the next write by then.
+/// The same when there is no journal: an app that writes again and again has begun the next write by then. A write that
+/// comes later than this leaves another time.
 const SETTLED: Duration = Duration::from_millis(12);
 /// How long to wait at most for an app that never stops writing.
 const HOLDS_OFF: Duration = Duration::from_millis(250);
@@ -110,12 +111,12 @@ impl Watch {
             sleep(pause.min(end - now)).await;
         }
         let now = Instant::now();
-        let pause = match now - self.changed {
-            _ if self.files.is_empty() => PAUSE,
-            since if since < AGAIN => AGAIN,
-            _ => SELDOM,
+        let next = match now - self.changed {
+            _ if self.files.is_empty() => now + PAUSE,
+            since if since < SETTLED => self.changed + AGAIN,
+            _ => now + SELDOM,
         };
-        (self.read, self.next) = (Some(now), now + pause);
+        (self.read, self.next) = (Some(now), next);
     }
 }
 
@@ -165,6 +166,21 @@ mod tests {
         }
         fs::remove_file(journal).unwrap();
         fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_read_that_was_late_does_not_make_the_next_one_late() {
+        let file = file("late");
+        let mut watch = Watch::new(vec![file.clone()]);
+        let end = Instant::now() + Duration::from_secs(60);
+        watch.until_due(end).await;
+        // The next read has to wait, as the last one was just now.
+        fs::write(&file, "ab").unwrap();
+        watch.until_due(end).await;
+        let begin = Instant::now();
+        watch.until_due(begin + Duration::from_millis(200)).await;
+        fs::remove_file(file).unwrap();
+        assert!(begin.elapsed() >= Duration::from_millis(200), "read again after {:?}", begin.elapsed());
     }
 
     #[tokio::test]

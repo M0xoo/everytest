@@ -1,0 +1,59 @@
+name: Certificates
+# What it saves not to read the certificates of the system for plain requests: main and the change take turns.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-certificates.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          for which in main http-without-certificates; do
+            git fetch -q --depth=1 origin "$which" && git worktree add -q "../$which" FETCH_HEAD
+            (cd "../$which" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
+            mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
+          done
+      - run: |
+          sudo apt-get install -qy strace > /dev/null
+          cat > one.mjs <<'END'
+          import { spawn, spawnSync } from 'node:child_process';
+          import { mkdirSync } from 'node:fs';
+          import { resolve } from 'node:path';
+          mkdirSync('fx');
+          const env = { ...process.env, EFFECTS: resolve('fx'), NO_COLOR: '1' }; delete env.CI; delete env.GITHUB_ACTIONS;
+          const server = spawn('node', ['bench/suites/api/server.mjs'], { env, stdio: 'ignore' });
+          await new Promise((done) => setTimeout(done, 500));
+          const cwd = 'bench/suites/api/playwright', builds = ['main', 'http-without-certificates'].map((name) => resolve(name, 'everytest'));
+          for (const [name, more] of [['1 test', ['-g', 'answers in JSON']], ['8 tests, 4 at once', ['-j', '4']]]) {
+            const times = [[], []];
+            for (let round = 0; round <= 100; round++) for (const which of round % 2 ? [0, 1] : [1, 0]) {
+              await fetch('http://127.0.0.1:4311/forget');
+              const began = process.hrtime.bigint();
+              const { status, stdout } = spawnSync(builds[which], ['check', '--no-session', ...more], { cwd, env, encoding: 'utf8' });
+              if (status) { console.log(stdout); process.exit(1); }
+              if (round) times[which].push(Number(process.hrtime.bigint() - began) / 1e6);
+            }
+            const said = times.map((all) => { all.sort((a, b) => a - b); return `${all[50].toFixed(2)} ms (${all[10].toFixed(2)} to ${all[90].toFixed(2)})`; });
+            console.log(`${name}: main ${said[0]}, change ${said[1]}`);
+          }
+          for (const build of builds) {
+            const { stderr } = spawnSync('strace', ['-f', '-e', 'trace=openat', build, 'check', '--no-session', '-g', 'answers in JSON'], { cwd, env, encoding: 'utf8' });
+            console.log(build.split('/').at(-2), 'opened', stderr.split('\n').filter((line) => line.includes('/etc/ssl')).length, 'certificate files');
+          }
+          server.kill();
+          END
+          node one.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - run: node bench/gate.mjs main/everytest http-without-certificates/everytest --suites api,web | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

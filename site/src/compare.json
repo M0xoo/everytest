@@ -10,21 +10,61 @@
     {
       "id": "web", "place": "kinds", "kind": "Web, 8 flows", "mode": "first", "race": "Web, 8 flows",
       "tests": "8 web flows", "about": "Maestro’s own flows, on local pages",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
-      "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [8, 8],
-      "total": { "tool": { "rounds": 1, "median": 34.63 }, "everytest": { "rounds": 1, "median": 5.89 } },
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "e416a86",
+      "machine": "linux", "date": "2026-12-28", "run": 52394284383, "same": [8, 8],
+      "total": { "tool": { "rounds": 10, "median": 34.88, "low": 34.09, "high": 35.24 }, "everytest": { "rounds": 10, "median": 5.73, "low": 5.6, "high": 5.77 } },
       "effect": null, "app": null,
       "parts": [
-        ["Tap by CSS selector", 3.518, 0.656], ["Date input", 3.106, 0.511], ["Flutter", 2.591, 0.34], ["Iframe, other origin", 5.177, 0.845],
-        ["Iframe, same origin", 7.64, 1.048], ["Screenshot", 2.286, 1.137], ["Page changes", 2.571, 0.409], ["Text area", 4.797, 0.845]
+        ["Tap by CSS selector", 3.665, 0.655], ["Date input", 3.174, 0.514], ["Flutter", 2.624, 0.344], ["Iframe, other origin", 4.892, 0.7],
+        ["Iframe, same origin", 7.665, 1.056], ["Screenshot", 2.303, 1.127], ["Page changes", 2.591, 0.415], ["Text area", 4.759, 0.849]
       ]
     },
     {
       "id": "shop", "place": "table",
       "tests": "7 web flows", "about": "Maestro’s own flows, on a public shop",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
-      "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [7, 7],
-      "total": { "tool": { "rounds": 1, "median": 95.42 }, "everytest": { "rounds": 1, "median": 11.77 } },
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "e416a86",
+      "machine": "linux", "date": "2026-12-28", "run": 52394284383, "same": [7, 7],
+      "total": { "tool": { "rounds": 10, "median": 97.22, "low": 95.93, "high": 97.89 }, "everytest": { "rounds": 10, "median": 11.835, "low": 11.76, "high": 11.9 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-one", "place": "kinds", "kind": "Web, one test", "mode": "first", "race": "Web, one test",
+      "tests": "1 web test", "about": "One test of a small to-do app",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [1, 1],
+      "total": { "tool": { "rounds": 9, "median": 1.36, "low": 1.33, "high": 1.43 }, "everytest": { "rounds": 9, "median": 0.27, "low": 0.25, "high": 0.33 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-one-next", "place": "kinds", "kind": "Web, one test", "mode": "next",
+      "tests": "1 web test, next run", "about": "One test of a small to-do app, with EveryTest’s session ready",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [1, 1],
+      "total": { "tool": { "rounds": 9, "median": 1.36, "low": 1.33, "high": 1.43 }, "everytest": { "rounds": 9, "median": 0.09, "low": 0.09, "high": 0.1 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-24", "place": "kinds", "kind": "Web, 24 tests", "mode": "first",
+      "tests": "24 web tests", "about": "The tests of a small to-do app, one after the other",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
+      "total": { "tool": { "rounds": 9, "median": 6.17, "low": 6.08, "high": 6.27 }, "everytest": { "rounds": 9, "median": 3.48, "low": 3.41, "high": 3.54 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-24-next", "place": "kinds", "kind": "Web, 24 tests", "mode": "next",
+      "tests": "24 web tests, next run", "about": "The tests of a small to-do app, one after the other, with EveryTest’s session ready",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
+      "total": { "tool": { "rounds": 9, "median": 6.17, "low": 6.08, "high": 6.27 }, "everytest": { "rounds": 9, "median": 3.08, "low": 3.0, "high": 3.16 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-24-four", "place": "table",
+      "tests": "24 web tests, 4 at a time", "about": "The tests of a small to-do app",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
+      "total": { "tool": { "rounds": 9, "median": 4.99, "low": 4.92, "high": 5.49 }, "everytest": { "rounds": 9, "median": 2.36, "low": 2.34, "high": 2.4 } },
       "effect": null, "app": null
     },
     {

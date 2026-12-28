@@ -19,7 +19,8 @@ const counts = row => row.same[0] === row.same[1];
 
 function verdict(row) {
   const { first, last } = sides(row);
-  if (first.total === last.total) return 'Both took the same time';
+  const { tool, everytest } = row.total, within = (one, other) => one.median >= other.low && one.median <= other.high;
+  if (first.total === last.total || within(tool, everytest) || within(everytest, tool)) return 'Both took about the same time';
   const times = Math.floor(last.own / first.own * 10) / 10;
   return `${first.name} was ${times >= 1.2 ? `${times.toFixed(1).replace('.0', '')} times as fast` : 'a little faster'}`;
 }

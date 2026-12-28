@@ -1,7 +1,7 @@
 //! What a browser context gets without asking: windows that its pages open, and files they download.
 
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     env, fs,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -15,9 +15,10 @@ use tokio::sync::Notify;
 use super::{
     World,
     browser::{Page, argument, parsed},
-    events::page_value,
+    events::{self, Emitter, Listeners, page_value},
     steps::record,
     value::{Flow, Host, Local, Stop, Value},
+    web::Bytes,
 };
 
 /// A window as the plugin tells of it. It waits for [`welcome`].
@@ -141,6 +142,14 @@ impl Host for Download {
                     record(&world, || format!("download.saveAs('{to}')"), "call", self.save(&world, &to)).await?;
                     Value::Undefined
                 }
+                "createReadStream" => {
+                    let read = async {
+                        let file = self.finished("createReadStream").await?;
+                        fs::read(file).map_err(|error| Stop::error(format!("download.createReadStream: {error}")))
+                    };
+                    let bytes = record(&world, || "download.createReadStream()".into(), "call", read).await?;
+                    Value::Host(Rc::new(ReadStream { bytes, is_told: Cell::default(), listeners: Listeners::default() }))
+                }
                 "failure" if !self.is_accepted => REFUSED.into(),
                 "failure" => {
                     if self.is_whole().await {
@@ -169,5 +178,67 @@ impl Host for Download {
     }
 }
 
+/// What a download holds, for scripts that take it piece by piece.
+pub struct ReadStream {
+    bytes: Vec<u8>,
+    /// Whether listeners are told already.
+    is_told: Cell<bool>,
+    listeners: Listeners,
+}
+
+impl ReadStream {
+    pub fn pieces(&self) -> impl Iterator<Item = Value> {
+        self.bytes.chunks(1 << 20).map(|piece| Bytes::value(piece.to_vec()))
+    }
+}
+
+impl Emitter for ReadStream {
+    fn listeners(&self) -> &Listeners {
+        &self.listeners
+    }
+
+    fn expect(self: &Rc<Self>, world: &Rc<World>, event: &str) -> Flow<()> {
+        match event {
+            // It flows from the first listener on, once the script has added the others.
+            "data" if !self.is_told.replace(true) => {
+                let (stream, world) = (Rc::clone(self), Rc::clone(world));
+                tokio::task::spawn_local(async move {
+                    for piece in stream.pieces() {
+                        stream.listeners.emit(&world, "data", &piece);
+                    }
+                    for event in ["end", "close"] {
+                        stream.listeners.emit(&world, event, &Value::Undefined);
+                    }
+                });
+                Ok(())
+            }
+            "close" | "data" | "end" | "error" => Ok(()),
+            _ => Err(Stop::gap(format_args!("the event \"{event}\" of a stream"))),
+        }
+    }
+
+    fn patience(&self) -> Option<f64> {
+        None
+    }
+}
+
+impl Host for ReadStream {
+    fn kind(&self) -> &'static str {
+        "readable"
+    }
+
+    fn takes_time(&self, _: &str) -> bool {
+        false
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            let outcome = events::call(&self, &world, &method, &arguments).await;
+            outcome.unwrap_or_else(|| Err(Stop::gap(format_args!("{method}() of a stream"))))
+        })
+    }
+}
+
 /// What scripts can call on a [`Download`].
-pub const METHODS: &[&str] = &["cancel", "delete", "failure", "page", "path", "saveAs", "suggestedFilename", "url"];
+pub const METHODS: &[&str] =
+    &["cancel", "createReadStream", "delete", "failure", "page", "path", "saveAs", "suggestedFilename", "url"];

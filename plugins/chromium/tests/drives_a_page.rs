@@ -486,3 +486,28 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     plugin.call(a, "press", json!({ "key": chord })).unwrap();
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
 }
+
+/// Containers give it 64 MB, and a page can be much slower with it.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_browser_keeps_nothing_in_dev_shm() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<h1>Hi</h1>")).unwrap();
+
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    let processes = std::fs::read_dir("/proc").unwrap().map(|entry| entry.unwrap().path());
+    let browsers: Vec<_> =
+        processes.filter(|process| parent_of(&read(process.join("stat"))) == Some(plugin.process.id())).collect();
+    assert_eq!(browsers.len(), 1, "{browsers:?}");
+    let maps = read(browsers[0].join("maps"));
+    assert!(maps.contains("chrom"), "{maps}");
+    let kept: Vec<_> = maps.lines().filter(|line| line.contains("/dev/shm/")).collect();
+    assert!(kept.is_empty(), "{kept:#?}");
+}
+
+/// The parent in the `stat` of a process, behind its name and state.
+#[cfg(target_os = "linux")]
+fn parent_of(stat: &str) -> Option<u32> {
+    stat.rsplit_once(") ")?.1.split(' ').nth(1)?.parse().ok()
+}

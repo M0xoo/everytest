@@ -129,25 +129,30 @@ public final class Device {
     /** Apps that go deeper than this have lost themselves. */
     private static final int DEEPEST = 200;
 
+    /** How many elements of a window did not answer. */
+    private int lost;
+
     private JSONObject look() throws Exception {
         long since = changes();
         if (Build.VERSION.SDK_INT >= 34) automation.clearCache();
         JSONArray windows = new JSONArray();
         for (AccessibilityWindowInfo window : automation.getWindows()) {
             AccessibilityNodeInfo root = Build.VERSION.SDK_INT >= 33 ? window.getRoot(PREFETCH) : window.getRoot();
-            if (root == null) continue;
             // The keys of a keyboard are not what an app shows.
             boolean isKeyboard = window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD;
-            windows.put(new JSONObject()
+            JSONObject told = new JSONObject()
                     .put("title", window.getTitle())
                     .put("keyboard", isKeyboard)
-                    .put("active", window.isActive())
-                    .put("root", describe(root, isKeyboard ? DEEPEST : 0)));
+                    .put("active", window.isActive());
+            lost = 0;
+            // An app that is stuck does not answer, and neither do elements that are gone by now.
+            if (root != null) told.put("root", describe(root, isKeyboard ? DEEPEST : 0));
+            windows.put(told.put("lost", lost));
         }
         return new JSONObject().put("changes", since).put("windows", windows);
     }
 
-    private static JSONObject describe(AccessibilityNodeInfo node, int depth) throws Exception {
+    private JSONObject describe(AccessibilityNodeInfo node, int depth) throws Exception {
         JSONObject told = new JSONObject();
         put(told, "class", node.getClassName());
         put(told, "package", node.getPackageName());
@@ -180,7 +185,8 @@ public final class Device {
         JSONArray children = new JSONArray();
         for (int index = 0; depth < DEEPEST && index < node.getChildCount(); index++) {
             AccessibilityNodeInfo child = Build.VERSION.SDK_INT >= 33 ? node.getChild(index, PREFETCH) : node.getChild(index);
-            if (child != null) children.put(describe(child, depth + 1));
+            if (child == null) lost++;
+            else children.put(describe(child, depth + 1));
         }
         if (children.length() > 0) told.put("children", children);
         return told;

@@ -293,8 +293,16 @@ impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
         let told = self.ask(json!({ "do": "look" })).await?;
         let mut screen = Screen { changes: told["changes"].as_u64().unwrap_or_default(), ..Screen::default() };
-        for (index, window) in told["windows"].as_array().into_iter().flatten().enumerate() {
-            let root = &window["root"];
+        for window in told["windows"].as_array().into_iter().flatten() {
+            let (root, title) = (&window["root"], window["title"].as_str().unwrap_or("without a title"));
+            if root.is_null() {
+                screen.silent.push(format!("the window {title:?} does not answer"));
+                continue;
+            }
+            if let Some(lost @ 1..) = window["lost"].as_u64() {
+                screen.silent.push(format!("{lost} elements of the window {title:?} do not answer"));
+            }
+            let index = screen.windows.len();
             screen.windows.push(area(&root["box"]));
             if window["keyboard"] == true {
                 screen.keyboard = Some(index);

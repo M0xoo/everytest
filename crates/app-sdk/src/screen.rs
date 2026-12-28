@@ -67,6 +67,8 @@ pub struct Screen {
     pub windows: Vec<Area>,
     /// Which of them is the keyboard, while there is one.
     pub keyboard: Option<usize>,
+    /// What there is but did not say what is in it, for reports.
+    pub silent: Vec<String>,
 }
 
 impl Screen {
@@ -170,6 +172,7 @@ impl Screen {
                 lines.push(format!("{}{}{value}", "  ".repeat(depth), self.describe(index)));
             }
         }
+        lines.extend(self.silent.iter().cloned());
         lines
     }
 }
@@ -324,5 +327,7 @@ mod tests {
     #[test]
     fn says_the_text_of_a_button_once() {
         assert_eq!(screen().outline(), ["button \"Save  all\"", "button \"Save\"", "textbox \"Your name\": \"me\""]);
+        let silent = Screen { silent: vec!["the window \"Search\" does not answer".into()], ..Screen::default() };
+        assert_eq!(silent.outline(), silent.silent);
     }
 }

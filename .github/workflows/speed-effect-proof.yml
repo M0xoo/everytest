@@ -1,0 +1,46 @@
+name: Effect proof
+# Each rival does one thing more than its test says, still passes, and the board has to notice.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-effect-proof.yml]
+permissions:
+  contents: read
+jobs:
+  planted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - name: Plant one more action in each suite
+        run: |
+          cd bench/suites
+          printf '\nPOST http://127.0.0.1:4311/todos\nAuthorization: Bearer test-token\n{ "title": "Buy milk" }\nHTTP 201\n' >> api/hurl/creates-a-todo.hurl
+          sed -i "s/^    await seesCount('1 item left');/&\n    await add('One more');/" web/puppeteer/test/adding.test.js
+          sed -i 's/^  \[ "\$output" = "added 1" \]/&\n  todo add "One more"/' commands/bats/commands.bats
+          sed -i "s/^    await terminal.press('Down', 'Down');/    await terminal.press('Down', 'Up', 'Down', 'Down');/" terminal/tui-test/programs.test.mjs
+          sed -i "s/^  expect(run('UPDATE customers.*/&\n  run(\"INSERT INTO customers (name) VALUES ('Eve')\");/" database/vitest/orders.test.ts
+          git diff --stat; test "$(git diff --name-only | wc -l)" = 5
+      - run: |
+          for pair in api:hurl web:puppeteer commands:bats terminal:tui-test database:vitest; do
+            node bench/measure.mjs "${pair%%:*}" target/release/everytest --rounds 1 --tools "${pair##*:}" --out planted
+          done
+          node bench/board.mjs show planted/*.json | tee -a "$GITHUB_STEP_SUMMARY"
+          node -e '
+            let bad = 0;
+            for (const suite of ["api", "web", "commands", "terminal", "database"]) {
+              const { results } = JSON.parse(require("fs").readFileSync(`planted/${suite}.json`));
+              for (const { mode, atOnce, same, effect } of results.filter(({ mode }) => mode !== "failure")) {
+                const isRight = same[0] === same[1] && effect === false;
+                if (!isRight) bad++;
+                console.log(isRight ? "noticed" : "NOT NOTICED", suite, mode, atOnce, same.join(" of "), effect);
+              }
+            }
+            process.exit(bad ? 1 : 0)'

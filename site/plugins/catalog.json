@@ -47,7 +47,7 @@
       "about": "Fills an SQLite, Postgres or MySQL database, runs statements, and waits until your app has written a row. Every test gets a database of its own.",
       "needs": "macOS, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('adds a customer', async ({ database }) => {", "  await database.run('CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)');", "  await database.insert('customers', { name: 'Ada' });", "  await expect(database.table('customers')).toContainRow({ name: 'Ada' });", "});"],
-      "options": { "under": "databaseOptions", "list": [["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
+      "options": { "under": "databaseOptions", "list": [["server", "Where every test gets a database of its own: a server that runs already, an image to start one from, or <code>postgres</code> for the one that is installed"], ["url", "The one database that all tests use"], ["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
     }
   ],
   "ideas": [

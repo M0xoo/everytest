@@ -46,17 +46,19 @@ last changed after it, and when the test began and ended. Check it there with kn
 
 | what takes time | known, ms | found with Playwright | off by | found with EveryTest | off by |
 |---|---|---|---|---|---|
-| the server | 200 | 201.2 | 1.2 | 194.8 | -5.2 |
-| a timer after the click | 300 | 300.1 | 0.1 | 299.6 | -0.4 |
-| a busy script | 150 | 150.1 | 0.1 | 147.5 | -2.5 |
-| a request after the click | 250 | 252.6 | 2.6 | 249.2 | -0.8 |
-| content that comes after the load | 120 | 120.0 | 0.0 | 117.7 | -2.3 |
-| nothing, but the page changes all the time | 0 | 0.3 | 0.3 | -2.5 | -2.5 |
-| nothing, a script of the test changes it | 0 | -0.9 | -0.9 | -1.0 | -1.0 |
+| the server | 200 | 202.0 | 2.0 | 196.0 | -4.0 |
+| a timer after the click | 300 | 299.9 | -0.1 | 297.4 | -2.6 |
+| a busy script | 150 | 150.4 | 0.4 | 147.7 | -2.3 |
+| a request after the click | 250 | 252.4 | 2.4 | 248.4 | -1.6 |
+| content that comes after the load | 120 | 121.4 | 1.4 | 118.5 | -1.5 |
+| nothing, but the page changes all the time | 0 | 49.0 | 49.0 | -2.7 | -2.7 |
+| nothing, a script of the test changes it | 0 | -0.7 | -0.7 | -2.7 | -2.7 |
 
-The largest error is 5.2 ms. It is the error of the delay on top of the plain page; how long the plain page itself takes is not
-known from elsewhere, so that part is unchecked. This recording kept every event (`TIME_ALL=1`). Without it, the relay ended
-recordings too early; that is fixed, and the check has yet to be repeated that way.
+Every real delay is found within 4 ms. The page that changes all the time, every 50 ms, shows the weak spot below: with the slower
+tool one more of its changes counted. As the lowest measurement is taken off every tool, that did not reach the comparison.
+
+These are errors of the delay on top of the plain page; how long the plain page itself takes is not known from elsewhere, so that
+part is unchecked.
 
 Known weak spots: an app that keeps changing for its own reasons, such as a clock, is counted up to its last change before the next
 beginning, so a slow tool sees more of it. Only Chromium is measured so far.

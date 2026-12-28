@@ -209,6 +209,9 @@ export class Locator extends Finders(Object) {
   textContent(options) {
     return this.#read('textContent', 'text', options);
   }
+  ariaSnapshot(options) {
+    return this.#read('ariaSnapshot', 'aria', options);
+  }
   innerText(options) {
     return this.#read('innerText', 'inner_text', options);
   }

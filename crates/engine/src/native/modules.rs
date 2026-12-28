@@ -193,7 +193,6 @@ const OF_NODE: &[&str] = &[
     "global",
     "globalThis",
     "module",
-    "navigator",
     "performance",
     "queueMicrotask",
     "require",

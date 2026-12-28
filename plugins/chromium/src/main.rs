@@ -105,11 +105,13 @@ struct Config {
     settings: Settings,
     /// Where the files go that its pages download; without one they get none.
     downloads: Option<PathBuf>,
+    /// Whether windows that its pages open wait until `begin_page` sets them up.
+    holds_windows: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { isolate: true, settings: Settings::default(), downloads: None }
+        Self { isolate: true, settings: Settings::default(), holds_windows: false, downloads: None }
     }
 }
 
@@ -193,7 +195,12 @@ impl Pages {
 impl Session {
     async fn begin(cdp: Arc<Cdp>, Prepared { context, page }: Prepared, config: Config, events: Events) -> Result<Self> {
         let pages = Arc::<Mutex<Pages>>::default();
-        let watch = Watch { cdp: Arc::clone(&cdp), events: events.clone(), pages: Arc::clone(&pages) };
+        let watch = Watch {
+            cdp: Arc::clone(&cdp),
+            events: events.clone(),
+            pages: Arc::clone(&pages),
+            holds_windows: config.holds_windows,
+        };
         tokio::spawn(watch.run(cdp.watch(&context)));
         keep_downloads(&cdp, &context, config.downloads.as_deref());
         let session = Self { cdp, context, config, events, pages, is_altered: AtomicBool::default() };

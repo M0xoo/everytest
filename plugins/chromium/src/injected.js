@@ -550,6 +550,25 @@
     });
   }
 
+  /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
+  function whenDrawn(then) {
+    let isOver = false;
+    const once = () => {
+      if (!isOver) then();
+      isOver = true;
+    };
+    requestAnimationFrame(() => setTimeout(once));
+    setTimeout(once, 100); // a page in the background is not drawn
+  }
+
+  /** Elements came or went since the page was drawn. */
+  let isTreeFresh = false;
+  new MutationObserver(() => {
+    if (isTreeFresh) return;
+    isTreeFresh = true;
+    whenDrawn(() => (isTreeFresh = false));
+  }).observe(document, { childList: true, subtree: true });
+
   // --- pointer actions ---
 
   /** An element still being moved by an animation would be missed. */
@@ -661,7 +680,6 @@
 
   // --- the caret ---
 
-  const whenDrawn = (then) => requestAnimationFrame(() => setTimeout(then));
 
   /** Something got the focus since the page was drawn, by a test or by the page itself. */
   let isFocusFresh = false;
@@ -758,71 +776,180 @@
 
   // --- aria snapshots ---
 
-  function ariaTree(element) {
-    const collect = (node, into) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        const text = normalize(node.data);
-        if (text) into.push({ role: 'text', name: text, children: [] });
-        return;
+  const STATES = {
+    checked: ['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem'],
+    disabled: null,
+    expanded: ['application', 'button', 'checkbox', 'combobox', 'gridcell', 'link', 'listbox', 'menuitem', 'row', 'rowheader', 'tab', 'treeitem'],
+    level: ['heading', 'listitem', 'row', 'treeitem'],
+    pressed: ['button'],
+    selected: ['columnheader', 'gridcell', 'option', 'row', 'rowheader', 'tab', 'treeitem'],
+  };
+  const threeWay = (value) => (value === 'mixed' ? 'mixed' : value === 'true');
+
+  function stateOf(element, role, state) {
+    if (STATES[state] && !STATES[state].includes(role)) return undefined;
+    switch (state) {
+      case 'checked': return element.indeterminate || element.getAttribute('aria-checked') === 'mixed' ? 'mixed' : isChecked(element);
+      case 'disabled': return isDisabled(element);
+      case 'expanded': {
+        if (element.nodeName === 'DETAILS') return element.open;
+        const expanded = element.getAttribute('aria-expanded');
+        return expanded === null ? undefined : expanded === 'true';
       }
-      if (node.nodeType !== Node.ELEMENT_NODE || hiddenFromAccessibility(node)) return;
-      const role = roleOf(node);
-      const skipped = !role || ['presentation', 'document'].includes(role);
-      const item = skipped ? null : { role, name: nameOf(node), children: [] };
-      if (item) into.push(item);
-      if (item && 'value' in node && ['INPUT', 'TEXTAREA'].includes(node.nodeName)) {
-        if (role === 'textbox' && node.value) item.children.push({ role: 'text', name: node.value, children: [] });
-        return;
-      }
-      for (const child of node.childNodes) collect(child, item ? item.children : into);
-    };
-    const root = [];
-    collect(element, root);
-    return root;
+      case 'level': return Number(/^H(\d)$/.exec(element.nodeName)?.[1] ?? element.getAttribute('aria-level')) || undefined;
+      case 'pressed': return threeWay(element.getAttribute('aria-pressed'));
+      case 'selected': return element.nodeName === 'OPTION' ? element.selected : element.getAttribute('aria-selected') === 'true';
+    }
   }
 
-  const ariaText = (item) => (item.role === 'text' ? item.name : normalize(item.children.map(ariaText).join(' ')));
+  const generated = (element, place) => {
+    const { content, display } = getComputedStyle(element, place);
+    const text = /^"(.*)"$/s.exec(content)?.[1].replace(/\\(.)/gs, '$1') ?? '';
+    return display === 'inline' ? text : ` ${text} `;
+  };
+
+  /** What an element shows to people who cannot see it: nested items, and texts in between. */
+  function ariaTree(root) {
+    const collect = (node, into) => {
+      if (node.nodeType === Node.TEXT_NODE) return void into.push(node.data);
+      if (node.nodeType !== Node.ELEMENT_NODE || hiddenFromAccessibility(node)) return;
+      const role = roleOf(node);
+      const isPlain = !role || ['presentation', 'document', 'generic'].includes(role);
+      const item = isPlain ? null : { role, name: nameOf(node), states: {}, props: {}, children: [] };
+      if (item) {
+        for (const state of Object.keys(STATES)) item.states[state] = stateOf(node, role, state);
+        if (role === 'link' && node.hasAttribute('href')) item.props.url = node.getAttribute('href');
+        if (role === 'textbox' && node.placeholder && node.placeholder !== item.name) item.props.placeholder = node.placeholder;
+        into.push(item);
+      }
+      const inside = item ? item.children : into;
+      const isApart = !item && getComputedStyle(node).display !== 'inline' || node.nodeName === 'BR';
+      if (isApart) inside.push(' ');
+      inside.push(generated(node, '::before'));
+      if (['INPUT', 'TEXTAREA'].includes(node.nodeName)) {
+        if (!['checkbox', 'radio', 'file'].includes(node.type)) inside.push(node.type === 'password' ? '' : node.value);
+      } else {
+        const nodes = node.nodeName === 'SLOT' && node.assignedNodes().length ? node.assignedNodes() : (node.shadowRoot ?? node).childNodes;
+        for (const child of nodes) if (node.nodeName === 'SLOT' || !child.assignedSlot || node.shadowRoot) collect(child, inside);
+      }
+      inside.push(generated(node, '::after'));
+      if (isApart) inside.push(' ');
+      if (item) item.children = joinTexts(item.children);
+      // The name says it already.
+      if (item?.children.length === 1 && item.children[0] === item.name) item.children = [];
+    };
+    const found = [];
+    collect(root, found);
+    return joinTexts(found);
+  }
+
+  /** Makes one text of those side by side. */
+  function joinTexts(children) {
+    const joined = [];
+    let text = '';
+    const finish = () => {
+      if (normalize(text)) joined.push(normalize(text));
+      text = '';
+    };
+    for (const child of children) {
+      if (typeof child === 'string') text += child;
+      else {
+        finish();
+        joined.push(child);
+      }
+    }
+    finish();
+    return joined;
+  }
+
+  const inYaml = (text) =>
+    /^[\s"'#%&*!|>@`{}[\],?-]|: |:$|\s$|\s#|^(true|false|null|yes|no|on|off|~|[\d.+-]+)$|^$/i.test(text) || /[\n\r\t]/.test(text) ? JSON.stringify(text) : text;
 
   function renderAria(items, depth = 0) {
-    return items
-      .map((item) => {
-        const head = `${'  '.repeat(depth)}- ${item.role}${item.role === 'text' ? `: ${item.name}` : item.name ? ` ${JSON.stringify(item.name)}` : ''}`;
-        return item.children.length ? `${head}:\n${renderAria(item.children, depth + 1)}` : head;
-      })
-      .join('\n');
+    const lines = [];
+    for (const item of items) {
+      const indent = '  '.repeat(depth);
+      if (typeof item === 'string') {
+        lines.push(`${indent}- text: ${inYaml(item)}`);
+        continue;
+      }
+      let key = item.role + (item.name ? ` ${JSON.stringify(item.name)}` : '');
+      for (const state of Object.keys(STATES)) {
+        const value = item.states[state];
+        if (value) key += value === true ? ` [${state}]` : ` [${state}=${value}]`;
+      }
+      if (/: |:$| #/.test(key)) key = `'${key.replaceAll("'", "''")}'`;
+      const props = Object.entries(item.props).map(([name, value]) => `${indent}  - /${name}: ${inYaml(value)}`);
+      if (!props.length && !item.children.length) lines.push(`${indent}- ${key}`);
+      else if (!props.length && item.children.length === 1 && typeof item.children[0] === 'string') lines.push(`${indent}- ${key}: ${inYaml(item.children[0])}`);
+      else lines.push(`${indent}- ${key}:`, ...props, ...(item.children.length ? [renderAria(item.children, depth + 1)] : []));
+    }
+    return lines.join('\n');
+  }
+
+  const fromYaml = (text) => {
+    if (text.startsWith('"')) return JSON.parse(text);
+    return /^'.*'$/s.test(text) ? text.slice(1, -1).replaceAll("''", "'") : text;
+  };
+  const ariaPattern = (text) => (/^\/.+\/$/s.test(text) ? { regex: text.slice(1, -1), flags: '' } : text);
+
+  /** Reads `role "name" [state]` or `/property`. */
+  function parseAriaKey(key, line) {
+    const parsed = /^(\/?[\w-]+)(?:\s+("(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/))?((?:\s*\[[^\]]*\])*)$/.exec(key);
+    if (!parsed) throw new Invalid(`cannot read this aria snapshot line: ${line}`);
+    const [, role, name, states] = parsed;
+    const item = { role, name: name && (name.startsWith('"') ? JSON.parse(name) : ariaPattern(name)), states: {}, props: {}, children: [] };
+    for (const [, state, value] of states.matchAll(/\[\s*([\w-]+)\s*(?:=\s*"?([\w-]+)"?\s*)?\]/g)) {
+      if (!(state in STATES)) throw new Invalid(`unknown state [${state}] in this aria snapshot line: ${line}`);
+      item.states[state] = value === undefined || value === 'true' ? true : value === 'false' ? false : value === 'mixed' ? value : Number(value);
+    }
+    return item;
   }
 
   function parseAria(source) {
-    const root = { depth: -1, children: [] };
+    const root = { depth: -1, children: [], props: {} };
     const stack = [root];
-    for (const line of source.split('\n')) {
-      if (!line.trim()) continue;
-      const parsed = /^(\s*)- (\w+)(?:\s+("(?:[^"\\]|\\.)*"|\/.*?\/))?\s*(?::\s*(.*))?$/.exec(line);
-      if (!parsed) throw new Invalid(`cannot read this aria snapshot line: ${line.trim()}`);
-      const [, indent, role, name, value] = parsed;
-      const pattern = (text) => (/^\/.*\/$/.test(text) ? { regex: text.slice(1, -1), flags: '' } : text.startsWith('"') ? JSON.parse(text) : text);
-      const item = { depth: indent.length, role, name: name && pattern(name), text: value ? pattern(value) : undefined, children: [] };
-      while (stack.at(-1).depth >= item.depth) stack.pop();
-      stack.at(-1).children.push(item);
-      stack.push(item);
+    for (const whole of source.split('\n')) {
+      const line = whole.trim();
+      if (!line || line.startsWith('#')) continue;
+      const [, indent, quoted, plain, after = ''] =
+        /^(\s*)- (?:('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?=:|\s*$)|(\/\w+(?=:)|(?:"(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/|[^:"/])+))(?::\s*(.*))?$/.exec(whole) ?? [];
+      if (indent === undefined) throw new Invalid(`cannot read this aria snapshot line: ${line}`);
+      while (stack.at(-1).depth >= indent.length) stack.pop();
+      const parent = stack.at(-1);
+      const item = { depth: indent.length, ...parseAriaKey(quoted ? fromYaml(quoted) : plain.trim(), line) };
+      const value = after && fromYaml(after.trim());
+      if (item.role.startsWith('/')) parent.props[item.role.slice(1)] = value;
+      else if (item.role === 'text') parent.children.push({ text: ariaPattern(value) });
+      else {
+        if (value) item.children.push({ text: ariaPattern(value) });
+        parent.children.push(item);
+        stack.push(item);
+      }
     }
-    return root.children;
+    return root;
   }
 
-  function ariaContains(received, expected) {
-    const matches = (item, wanted) => {
+  function ariaContains(received, wanted) {
+    const isText = (pattern, text) => textEquals(pattern, {})(text);
+    const matches = (item, wanted, isDeep) => {
+      if (wanted.text !== undefined) return typeof item === 'string' && isText(wanted.text, item);
       if (item.role !== wanted.role) return false;
-      if (wanted.role === 'text') return textMatcher(wanted.text, true)(item.name);
-      if (wanted.name !== undefined && !textMatcher(wanted.name, true)(item.name)) return false;
-      if (wanted.text !== undefined && !textMatcher(wanted.text, true)(ariaText(item))) return false;
-      return inOrder(item.children, wanted.children);
+      if (wanted.name !== undefined && !isText(wanted.name, item.name)) return false;
+      if (Object.entries(wanted.states).some(([state, value]) => (item.states[state] ?? false) !== value)) return false;
+      const { children: mode, ...props } = wanted.props;
+      if (Object.entries(props).some(([name, value]) => !isText(ariaPattern(value), item.props[name] ?? ''))) return false;
+      return fits(item.children, wanted.children, mode, isDeep);
     };
-    const inOrder = (items, wanted) => {
+    const fits = (items, wanted, mode, isDeep) => {
+      if (isDeep || mode === 'equal' || mode === 'deep-equal') {
+        return items.length === wanted.length && items.every((item, at) => matches(item, wanted[at], isDeep || mode === 'deep-equal'));
+      }
       let next = 0;
-      for (const item of items) if (next < wanted.length && matches(item, wanted[next])) next++;
+      for (const item of items) if (next < wanted.length && matches(item, wanted[next], false)) next++;
       return next === wanted.length;
     };
-    const search = (items) => inOrder(items, expected) || items.some((item) => search(item.children));
+    const search = (items) => fits(items, wanted.children, wanted.props.children, false) || items.some((item) => typeof item !== 'string' && search(item.children));
     return search(received);
   }
 
@@ -934,13 +1061,22 @@
   // --- entry points ---
 
   const FUNCTIONS = {
-    aim: (wanted, timeout) =>
-      until(() => {
+    aim: async (wanted, timeout) => {
+      const end = performance.now() + timeout;
+      let attempts = 0;
+      const attempt = () => {
+        attempts++;
         const aimed = aimAt(wanted);
         if (typeof aimed === 'string') return aimed;
         press = wanted.press ? { element: aimed.element, landed: undefined } : null;
         return { value: aimed.point };
-      }, timeout),
+      };
+      const found = await until(attempt, timeout);
+      // Many apps only listen to what they show once it is drawn.
+      if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
+      await new Promise(whenDrawn);
+      return until(attempt, Math.max(end - performance.now(), 0));
+    },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */
     watch_drag: () => {
@@ -1098,7 +1234,7 @@
     /** Reads now for `count` and `state`; other properties wait for the element. */
     read: ({ target, property, name }, timeout) => {
       const READ = {
-        text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
+        aria: (e) => renderAria(ariaTree(e)), text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
         attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: isDisabled, enabled: (e) => !isDisabled(e), editable: isEditable,
         box: (e) => {
           const { x, y, width, height } = e.getBoundingClientRect();

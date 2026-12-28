@@ -30,3 +30,9 @@ test('calls functions with templates', () => {
   expect(describe`\n`).toBe('\n');
   expect(String.raw`\n${2}`).toBe('\\n2');
 });
+
+test('a page function given to a helper speaks of the page', async ({ page }) => {
+  const inPage = <T,>(what: () => T) => page.evaluate(what);
+  expect(await inPage(() => navigator.userAgent)).toContain('Mozilla');
+  expect(navigator.hardwareConcurrency).toBeGreaterThan(0);
+});

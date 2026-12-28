@@ -86,7 +86,8 @@ impl Context {
         }
         let is_isolated = options.get("isolate").is_none_or(Value::is_true);
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
-        let config = json!({ "isolate": is_isolated, "settings": settings::from_options(&options), "downloads": downloads });
+        let settings = settings::from_options(&options);
+        let config = json!({ "isolate": is_isolated, "settings": settings, "downloads": downloads, "holds_windows": true });
         let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
@@ -1260,6 +1261,7 @@ pub const METHODS: &[&str] = &[
     "allInnerTexts",
     "allTextContents",
     "and",
+    "ariaSnapshot",
     "blur",
     "boundingBox",
     "check",
@@ -1423,7 +1425,6 @@ pub const METHODS: &[&str] = &[
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
 pub const MISSING_METHODS: &[&str] = &[
     "addLocatorHandler",
-    "ariaSnapshot",
     "exposeBinding",
     "exposeFunction",
     "highlight",
@@ -1451,6 +1452,7 @@ pub struct Locator {
 const PROPERTIES: &[(&str, &str)] = &[
     ("allInnerTexts", "all_inner_text"),
     ("allTextContents", "all_text"),
+    ("ariaSnapshot", "aria"),
     ("boundingBox", "box"),
     ("count", "count"),
     ("getAttribute", "attribute"),

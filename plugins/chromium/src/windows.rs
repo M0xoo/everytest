@@ -20,6 +20,7 @@ pub struct Watch {
     pub cdp: Arc<Cdp>,
     pub events: Events,
     pub pages: Arc<Mutex<Pages>>,
+    pub holds_windows: bool,
 }
 
 impl Watch {
@@ -38,13 +39,18 @@ impl Watch {
         }
     }
 
-    /// The window waits until the engine has said how it is to be set up.
+    /// The window waits until the engine has said how it is to be set up, if the engine wants to.
     fn welcome(&self, Newcomer { target, session, opener }: Newcomer) {
         let page = Page::waiting(&self.cdp, target, session);
+        if !self.holds_windows {
+            page.tab.let_go();
+        }
         let mut pages = self.pages.lock().unwrap();
         let opener = pages.find(|page| page.target == opener);
         let id = pages.add(page, &self.events);
-        self.emit("window", &json!({ "page": id, "opener": opener }));
+        if self.holds_windows {
+            self.emit("window", &json!({ "page": id, "opener": opener }));
+        }
     }
 
     fn follow_download(&self, event: &Event) -> Option<()> {

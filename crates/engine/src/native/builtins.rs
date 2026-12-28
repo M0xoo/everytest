@@ -5,6 +5,7 @@ use std::{
     cmp::Ordering,
     rc::Rc,
     sync::Arc,
+    thread::available_parallelism,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -890,6 +891,23 @@ fn decoder(name: &'static str, keep: &'static str) -> Value {
 }
 
 /// Every global name but `process`, which belongs to a run.
+/// What Node says about the machine here. In a page it is the browser's own.
+fn navigator() -> [(&'static str, Value); 5] {
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => "MacIntel",
+        ("windows", _) => "Win32",
+        ("linux", "aarch64") => "Linux arm64",
+        _ => "Linux x86_64",
+    };
+    [
+        ("hardwareConcurrency", available_parallelism().map_or(1, usize::from).into()),
+        ("language", "en-US".into()),
+        ("languages", Value::list(["en-US".into()])),
+        ("platform", platform.into()),
+        ("userAgent", "Node.js/24".into()),
+    ]
+}
+
 pub fn globals() -> Vec<(&'static str, Value)> {
     let object = vec![
         (
@@ -1054,6 +1072,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
                 vec![print("log", false), print("info", false), print("warn", true), print("error", true)],
             ),
         ),
+        ("navigator", Value::object(navigator().into_iter().map(|(name, value)| (Name::from(name), value)).collect())),
         ("setTimeout", wait),
         ("parseFloat", float),
         ("parseInt", whole),

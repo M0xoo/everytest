@@ -154,11 +154,11 @@ fn parse_words(text: &str) -> Option<f64> {
             zoned.or_else(|| (word == "Z").then_some("")).or_else(|| word.starts_with(['+', '-']).then_some(word))
         {
             zone = Some(if rest.is_empty() { TimeZone::UTC } else { offset(rest)? });
-        } else if let Some(at) = MONTHS.iter().position(|name| begins(name)) {
+        } else if let Some(at) = MONTHS.iter().position(&begins) {
             month = i8::try_from(at + 1).ok();
         } else if let Ok(number) = word.trim_end_matches("st").trim_end_matches("nd").trim_end_matches("th").parse::<i16>() {
             numbers.push(number);
-        } else if !DAYS.iter().any(|name| begins(name)) {
+        } else if !DAYS.iter().any(begins) {
             return None;
         }
     }

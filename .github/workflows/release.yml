@@ -234,7 +234,9 @@ jobs:
           path: target/dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: target/dist/*.tar.gz
+          subject-path: |
+            target/dist/*.tar.gz
+            target/dist/npm/*.tgz
       - name: Draft the release
         run: |
           node scripts/release/workspace.mjs notes "$VERSION" >notes.md
@@ -263,6 +265,10 @@ jobs:
         with:
           name: release
           path: dist
+      - name: npm knows the package
+        run: |
+          npm view everytest name >/dev/null 2>&1 ||
+            { echo "::error::npm trusts a workflow only for a package that exists: see \"The first release\" in scripts/release/README.md"; exit 1; }
       # The programs first: nobody can install an `everytest` whose program is not there. Run again, it goes on where it stopped.
       - run: |
           publish() {

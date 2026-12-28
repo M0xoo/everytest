@@ -7,6 +7,21 @@
 [release.yml](../../.github/workflows/release.yml) does the rest. Started by hand on GitHub it is a rehearsal: it
 builds, packs and tries everything but publishes nothing, on Linux and, if asked, on Macs.
 
+### The first release
+
+npm trusts a workflow only for a package that exists. So the job `npm` of the first release stops, with everything else done and
+the release on GitHub still a draft. Publish one of the programs yourself, let npm trust the workflow, and start the job again,
+which publishes the rest. An unused trust ends after 48 hours, so do not set it up earlier. It needs npm 11.15 or newer.
+
+```sh
+run=$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$run" --name release --dir release
+npm login
+npm publish release/npm/everytest-0.1.0-darwin-arm64.tgz --access public --tag darwin-arm64
+npm trust github everytest --file release.yml --repo M0xoo/everytest --env npm --allow-publish
+gh run rerun "$run" --failed
+```
+
 ## On your own Mac
 
 It needs [zig](https://ziglang.org) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) for the Linux programs.

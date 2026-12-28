@@ -56,8 +56,8 @@ pub enum Reply {
     Busy {},
 }
 
-/// Runs in the session of `directory`; `None` when there is none to use.
-pub async fn run(directory: &Path, options: &Options) -> Option<Result<bool>> {
+/// Runs in the session of `directory` and hands what it prints to `show`; `None` when there is none to use.
+pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Result<bool>> {
     let stream = socket::connect(&address(directory)?).await.ok()?;
     let (reader, mut writer) = tokio::io::split(stream);
     write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.ok()?;
@@ -65,7 +65,7 @@ pub async fn run(directory: &Path, options: &Options) -> Option<Result<bool>> {
     let mut buffer = String::new();
     loop {
         match read_frame::<Reply, _>(&mut reader, &mut buffer).await {
-            Ok(Some(Reply::Output(output))) => output.print(),
+            Ok(Some(Reply::Output(output))) => show(output),
             Ok(Some(Reply::Finished(outcome))) => return Some(outcome.map_err(Error::Setup)),
             Ok(Some(Reply::Busy {})) => return None,
             Ok(Some(Reply::Started {} | Reply::Leaves(_))) => {}
@@ -119,6 +119,18 @@ pub async fn ensure(directory: &Path, is_afar: bool) {
         }
     };
     let _ = timeout(Duration::from_secs(3), up).await;
+}
+
+/// Waits until the session that an interrupted run leaves behind is gone. It ends by itself, but until then it would
+/// turn the next run away or take it along.
+pub async fn ended(directory: &Path) {
+    let Some(address) = address(directory) else { return };
+    let gone = async {
+        while socket::connect(&address).await.is_ok() {
+            sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let _ = timeout(Duration::from_secs(5), gone).await;
 }
 
 fn start(directory: &Path, is_afar: bool) -> io::Result<Child> {

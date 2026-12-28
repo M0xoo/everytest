@@ -26,6 +26,8 @@ use crate::{
 const SHOWN_STEPS: usize = 8;
 /// Lines of the page shown with a failure; the file has all of them.
 const SHOWN_LINES: usize = 20;
+/// Lines of the page shown after steps that were tried, which no file has.
+const LIVE_LINES: usize = 200;
 
 /// Where the file for agents is, from the root of the project.
 pub const LAST_RUN: &str = ".everytest/last-run.json";
@@ -453,6 +455,37 @@ pub fn describe(failure: &Failure, root: &Path) -> String {
     if let Some(snippet) = &failure.snippet {
         let _ = writeln!(text, "{}", indent(snippet, 4));
     }
+    text
+}
+
+/// How steps of a live test went, and what there is to see after them.
+pub fn live(result: &TestResult, root: &Path) -> String {
+    let mut text = match &result.errors[..] {
+        [] => "  ✓ done\n".to_owned(),
+        errors => format!("  ✗ stopped\n{}", errors.iter().map(|error| describe(error, root)).collect::<String>()),
+    };
+    if let Some(page) = result.page.as_ref().filter(|page| page.missing && !page.similar.is_empty()) {
+        text += "\n    Nothing on the page matches. The closest:\n";
+        for element in &page.similar {
+            let _ = writeln!(text, "      {element}");
+        }
+    }
+    if !result.page_errors.is_empty() {
+        text += "\n    Errors in the page:\n";
+        for error in &result.page_errors {
+            let _ = writeln!(text, "{}", indent(error, 6));
+        }
+    }
+    if let Some(page) = &result.page {
+        let _ = writeln!(text, "\n    The page now: {} {:?}", page.url, page.title);
+        for line in page.outline.iter().take(LIVE_LINES) {
+            let _ = writeln!(text, "      {line}");
+        }
+        if let Some(more @ 1..) = page.outline.len().checked_sub(LIVE_LINES) {
+            let _ = writeln!(text, "      … {more} more lines; print a part with console.log(await locator.ariaSnapshot())");
+        }
+    }
+    text.extend(result.views.iter().map(sight));
     text
 }
 

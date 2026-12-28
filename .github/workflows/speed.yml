@@ -2,7 +2,7 @@ name: Speed board
 on:
   push:
     branches: [speed-board-trial]
-    paths: [bench/suites/**, bench/measure.mjs, bench/prepare.mjs]
+    paths: [bench/suites/**, bench/measure.mjs, bench/prepare.mjs, .github/workflows/speed.yml]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -30,7 +30,7 @@ jobs:
       - id: suites
         run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
         env:
-          SUITES: ${{ inputs.suites || 'web web-chrome android terminal commands api terminal-long commands-long api-long database-long web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome-long' }}
+          SUITES: ${{ inputs.suites || 'android android-long' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
@@ -83,14 +83,8 @@ jobs:
           node bench/measure.mjs "${SUITE%%@*}" target/release/everytest --rounds "$ROUNDS" ${tools:+--tools "$tools"} --out results
         env:
           SUITE: ${{ matrix.suite }}
-<<<<<<< HEAD
-          ROUNDS: ${{ inputs.rounds || '5' }}
-          TOOLS: ${{ inputs.tools }}
-          MACHINE: ${{ matrix.suite == 'android' && 'android-34' || 'linux' }}
-=======
-          ROUNDS: ${{ matrix.suite == 'android-long' && '5' || inputs.rounds || '7' }}
+          ROUNDS: ${{ matrix.suite == 'android-long' && '5' || inputs.rounds || '5' }}
           MACHINE: ${{ startsWith(matrix.suite, 'android') && 'android-34' || 'linux' }}
->>>>>>> speed-board
       - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

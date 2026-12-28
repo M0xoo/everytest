@@ -1,0 +1,25 @@
+name: Speed
+on:
+  push:
+    branches: [real-repos-speed]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: gh run download 52397562321 -n everytest && tar -xf real.tar built
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: npm install --no-audit --no-fund @playwright/test@1.66.1 && npx playwright install --with-deps --only-shell chromium
+        working-directory: speed
+      - run: node speed.mjs "$GITHUB_WORKSPACE/built/everytest"
+        working-directory: speed

@@ -1,4 +1,0 @@
-appId: com.android.settings
----
-- evalScript: ${output.a = 0}
-- assertTrue: ${output.a}

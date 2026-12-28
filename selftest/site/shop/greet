@@ -1,4 +1,0 @@
-#!/bin/sh
-printf "Name? "
-read -r name
-printf "\033[1;32mHello %s\033[0m\n" "$name"

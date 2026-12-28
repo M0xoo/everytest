@@ -1001,7 +1001,6 @@ impl Attempt<'_> {
         };
         let before = Rc::clone(&self.running);
         self.replace(test).map_err(|stop| stop.message())?;
-        self.running.connections.swap(&before.connections);
         let last_page = before.last_call.borrow().as_ref().map(|last| LastCall { page: Rc::clone(&last.page), target: None });
         *self.running.last_call.borrow_mut() = last_page;
         self.run_body(None).await;

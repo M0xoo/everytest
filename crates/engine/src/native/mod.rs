@@ -29,6 +29,7 @@ pub use modules::resolve;
 mod network;
 mod overlays;
 mod plugin;
+mod process;
 mod promises;
 mod proxies;
 mod request;
@@ -57,7 +58,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_language::{Expr, Name};
+use everytest_language::Expr;
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -117,11 +118,7 @@ impl World {
             globals.declare(&name.into(), value);
         }
         let environment = Value::object(Fields::new());
-        let process = [("env", environment.clone()), ("platform", platform().into())];
-        globals.declare(
-            &"process".into(),
-            Value::object(process.into_iter().map(|(name, value)| (Name::from(name), value)).collect()),
-        );
+        globals.declare(&"process".into(), process::process(&directory, environment.clone()));
         Rc::new(Self {
             directory,
             bridge: bridge::Bridge::default(),
@@ -202,15 +199,6 @@ impl World {
         state ^= state << 17;
         self.random.set(state);
         (state >> 11) as f64 / (1_u64 << 53) as f64
-    }
-}
-
-/// The system, by the name Node has for it.
-fn platform() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "win32",
-        other => other,
     }
 }
 

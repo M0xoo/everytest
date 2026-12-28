@@ -480,7 +480,7 @@ impl Tracing {
             "version": VERSION, "type": "context-options", "origin": if self.context.is_some() { "library" } else { "testRunner" },
             "browserName": if self.context.is_some() { "chromium" } else { "" },
             "options": { "viewport": context_options("viewport"), "isMobile": context_options("isMobile") == json!(true) },
-            "platform": super::platform(), "wallTime": chunk.began, "monotonicTime": chunk.began,
+            "platform": super::process::platform(), "wallTime": chunk.began, "monotonicTime": chunk.began,
             "sdkLanguage": "javascript", "testIdAttributeName": world.option("testIdAttribute").as_text().map_or("data-testid", |name| name),
             "title": chunk.title,
         });

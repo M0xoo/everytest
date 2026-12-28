@@ -212,7 +212,8 @@ pub fn index(key: &Value) -> Option<usize> {
 }
 
 pub fn to_number(value: &Value) -> f64 {
-    date::time_of(value).unwrap_or_else(|| value.to_number())
+    let big = || value.as_host::<Big>().map(|big| big.as_number());
+    date::time_of(value).or_else(big).unwrap_or_else(|| value.to_number())
 }
 
 /// What a `Set` or a `Map` holds.
@@ -967,14 +968,25 @@ fn round(value: f64) -> f64 {
 fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     let body = move |world: Rc<World>, arguments: Vec<Value>| {
         let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
-        let line = shown.collect::<Vec<_>>().join(" ");
-        let kind = if is_error { crate::Output::Err } else { crate::Output::Out };
-        let line = line + "\n";
-        world.tracers.printed(&line, is_error);
-        world.console.told(kind(line));
+        tell(&world, shown.collect::<Vec<_>>().join(" ") + "\n", is_error);
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))
+}
+
+/// `process.stdout.write` and its like.
+pub fn print_as_is(is_error: bool) -> (&'static str, Value) {
+    let body = move |world: Rc<World>, arguments: Vec<Value>| {
+        tell(&world, to_text(&argument(&arguments, 0)), is_error);
+        std::future::ready(Ok(true.into()))
+    };
+    ("write", Value::native("write", body))
+}
+
+fn tell(world: &World, text: String, is_error: bool) {
+    let kind = if is_error { crate::Output::Err } else { crate::Output::Out };
+    world.tracers.printed(&text, is_error);
+    world.console.told(kind(text));
 }
 
 /// Calls `change` with every part of a value, those further in first if `inner_first`, and answers what it makes of them.

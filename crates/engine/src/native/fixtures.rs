@@ -505,12 +505,14 @@ async fn run(world: &Rc<World>, name: &Name, function: &Value, needs: Value, inf
         })
     });
     let (world, function, info) = (Rc::clone(world), function.clone(), info.clone());
-    let finished = steps::spawn(async move { call_and_wait(&world, &function, vec![needs, hand_over, info]).await.map(drop) });
-    match is_ready.await {
-        Ok(value) => Ok((value, Ending::Function { release, finished })),
-        // It ended without ever calling `use()`.
-        Err(_) => {
-            finished.await.unwrap_or(Ok(()))?;
+    let mut finished =
+        steps::spawn(async move { call_and_wait(&world, &function, vec![needs, hand_over, info]).await.map(drop) });
+    tokio::select! {
+        biased;
+        Ok(value) = is_ready => Ok((value, Ending::Function { release, finished })),
+        // Its closures may keep `use` for good, so only its end tells that it was never called.
+        ended = &mut finished => {
+            ended.unwrap_or(Ok(()))?;
             Err(Stop::error(format!("the \"{name}\" fixture never called use()")))
         }
     }

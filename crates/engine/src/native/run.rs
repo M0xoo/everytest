@@ -568,7 +568,7 @@ impl Worker {
             ("annotations".into(), Value::list(annotations(test))),
             ("repeatEachIndex".into(), (round as f64).into()),
             ("snapshotDir".into(), snapshots.display().to_string().into()),
-            ("snapshotSuffix".into(), super::platform().into()),
+            ("snapshotSuffix".into(), super::process::platform().into()),
             ("status".into(), "passed".into()),
             ("duration".into(), 0.0.into()),
             ("titlePath".into(), Value::list([file].into_iter().chain(titles).map(Value::from))),

@@ -85,6 +85,10 @@ fn stopper(name: &'static str) -> (&'static str, Value) {
     (name, Value::pure(name, stop))
 }
 
+pub fn next_tick() -> (&'static str, Value) {
+    starter("nextTick", false, false)
+}
+
 pub fn members() -> [(&'static str, Value); 6] {
     [
         starter("setTimeout", true, false),

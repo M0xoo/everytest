@@ -20,6 +20,7 @@ use super::{
     interpret::{hoist, statement},
     journal::Chance,
     launched::{self, BrowserType},
+    process,
     request::{self, RequestFactory},
     sockets, tracing,
     value::{Fields, Flow, Place, Scope, Stop, Value},
@@ -282,6 +283,7 @@ impl Modules {
             let known = [
                 artifacts::METHODS,
                 builtins::METHODS,
+                process::METHODS,
                 windows::METHODS,
                 browser::METHODS,
                 launched::METHODS,

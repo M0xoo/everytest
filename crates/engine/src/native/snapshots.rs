@@ -18,7 +18,7 @@ use super::{
     browser::{Locator, Page, Params, argument, failed},
     config::Project,
     images::{self, Difference, Tolerance},
-    platform,
+    process::platform,
     request::read_file,
     scripts::picture_in,
     steps::RunningTest,

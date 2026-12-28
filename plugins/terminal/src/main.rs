@@ -37,6 +37,7 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Read, "title", "The title the program gave its window"),
     (ActionKind::Read, "cursor", "Where the cursor is: { row, column, visible }"),
     (ActionKind::Read, "count", "How many times what was selected is on the screen"),
+    (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
     (ActionKind::Read, VIEW, "What there is to see"),
     (ActionKind::Select, "getByText", "Text on the screen, or a regular expression; { exact } minds the case"),
     (ActionKind::Select, "row", "One row of the screen, from 0, or from the end if negative"),
@@ -162,6 +163,7 @@ async fn answer(terminal: &Terminal, action: &str, usage: &Usage) -> Result<Valu
             return Ok(json!({ "row": row, "column": column, "visible": screen.modes.cursor_visible }));
         }
         "count" => return Ok(find(&terminal.state().screen, &usage.target)?.len().into()),
+        "isVisible" => return Ok((!find(&terminal.state().screen, &usage.target)?.is_empty()).into()),
         matcher => {
             let check = matcher_of(matcher, usage)?;
             terminal

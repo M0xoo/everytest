@@ -3,6 +3,8 @@ name = "everytest-plugin-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Write EveryTest plugins in Rust"
 
 [dependencies]
 everytest-protocol.workspace = true

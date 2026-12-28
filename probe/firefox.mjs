@@ -50,83 +50,42 @@ await timed('preload', () => send('script.addPreloadScript', { functionDeclarati
 const call = (context, functionDeclaration, args = [], sandbox) => raw('script.callFunction', { functionDeclaration, awaitPromise: true, target: { context, ...(sandbox && { sandbox }) }, arguments: args.map((value) => typeof value === 'object' ? value : { type: typeof value, value }), userActivation: true });
 const value = (m) => m.type === 'error' ? `${m.error}: ${m.message}` : m.result.type === 'exception' ? `THROWN ${m.result.exceptionDetails.text}` : m.result.result.value ?? m.result.result;
 
-show('tree', await send('browsingContext.getTree', {}));
-for (const [type, background] of [['tab', false], ['tab', false], ['tab', true], ['tab', true], ['window', false], ['window', false], ['window', true]]) {
-  const { userContext } = await send('browser.createUserContext');
-  const { context } = await timed(`create ${type} background=${background}`, () => send('browsingContext.create', { type, background, userContext }));
-  await timed('  viewport', () => send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 720 } }));
-  await timed('  goto', () => send('browsingContext.navigate', { context, url: `${base}/a`, wait: 'complete' }));
-  show('  state', value(await call(context, `async () => JSON.stringify([document.visibilityState, document.hasFocus(), innerWidth, innerHeight, order, typeof __everytest, await Promise.race([new Promise(d => requestAnimationFrame(() => d('raf'))), new Promise(d => setTimeout(d, 1000, 'no raf'))])])`)));
-  await timed('  remove', () => send('browser.removeUserContext', { userContext }));
-}
-const { userContext } = await send('browser.createUserContext');
-const one = (await send('browsingContext.create', { type: 'tab', userContext })).context;
-const two = (await send('browsingContext.create', { type: 'window', userContext })).context;
-const state = `async () => JSON.stringify([document.visibilityState, document.hasFocus(), await Promise.race([new Promise(d => requestAnimationFrame(() => d('raf'))), new Promise(d => setTimeout(d, 1500, 'no raf'))])])`;
-show('tab beside window', [value(await call(one, state)), value(await call(two, state))]);
-await send('browsingContext.activate', { context: one });
-show('after activate of the tab', [value(await call(one, state)), value(await call(two, state))]);
-const three = (await send('browsingContext.create', { type: 'tab', userContext })).context;
-show('tab in front of tab', [value(await call(one, state)), value(await call(three, state))]);
 
+const replace = `(html) => { window.stop(); document.open(); document.write(html); document.close(); return document.readyState; }`;
+const brief = () => { for (const { method, params } of events) if (!/^log|^input/.test(method)) show(`   ${method}`, { c: (params.context ?? params.source?.context)?.slice(0, 4), nav: params.navigation?.slice(0, 4), url: params.url, realm: params.realm?.slice(0, 4), sandbox: params.sandbox, origin: params.origin, opener: params.originalOpener?.slice(0, 4) }); events.length = 0; };
+const pause = (ms) => new Promise((d) => setTimeout(d, ms));
+const fresh = async () => { const { userContext } = await send('browser.createUserContext'); const { context } = await send('browsingContext.create', { type: 'window', background: false, userContext }); return context; };
 events.length = 0;
-t = now();
-await send('browsingContext.navigate', { context: one, url: `${base}/a`, wait: 'complete' });
-show('events of goto', events.map((e) => [+(e.at - t).toFixed(1), e.method, e.params.sandbox ?? '', e.params.url ?? e.params.origin ?? '', e.params.context === one, e.params.type ?? '']));
-show('in the sandbox', value(await call(one, '() => typeof __everytest', [], 'everytest')));
-const run = `async (name, argument, timeout) => JSON.stringify(await __everytest.run(name, JSON.parse(argument), timeout))`;
-const css = (v) => [{ kind: 'css', value: v }];
-for (const [name, argument] of [['title', null], ['aim', { target: css('#b'), enabled: true, press: true }], ['find', { target: css('#b') }], ['look', {}], ['idle', null], ['drawn', null], ['extent', null], ['expect', { target: css('h1'), matcher: 'toHaveText', expected: 'A' }]]) {
-  await timed(`run ${name}`, async () => show(`run ${name}`, String(value(await call(one, run, [name, JSON.stringify(argument), 2000], 'everytest'))).slice(0, 300)));
+const one = await fresh(); await pause(300); show('fresh window'); brief();
+for (const [name, sandbox] of [['page', undefined], ['sandbox', 'everytest']]) for (let i = 0; i < 2; i++) {
+  show(`replace ${i} in ${name}`, value(await call(one, replace, ['<p>hi</p><iframe srcdoc="<b>x</b>"></iframe><script>window.ran = 1</script>'], sandbox)));
+  await pause(300); brief();
+  show('  then', value(await call(one, '() => document.readyState + document.body.innerHTML + window.ran + typeof __everytest', [], sandbox)));
 }
-await call(one, run, ['find', JSON.stringify({ target: css('#b') }), 2000], 'everytest');
-const node = await call(one, '() => __everytest.found[0]', [], 'everytest');
-show('node', node);
-show('node in page', value(await call(one, '(e) => e.id + e.outerHTML', [{ sharedId: node.result.result.sharedId }])));
-show('iframe window', await call(one, '() => document.querySelector("iframe").contentWindow', [], 'everytest'));
-
-const aim = JSON.parse(value(await call(one, run, ['aim', JSON.stringify({ target: css('#b'), enabled: true, press: true }), 2000], 'everytest')));
-const { x, y } = aim.ok;
-const click = (context, x, y) => send('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', actions: [{ type: 'pointerMove', x: Math.floor(x), y: Math.floor(y) }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
-for (let i = 0; i < 4; i++) await timed('click', () => click(one, x, y));
-show('clicked', value(await call(one, '() => document.querySelector("#b").textContent')));
-show('landed', value(await call(one, run, ['landed', '{}', 100], 'everytest')));
-await call(one, '() => document.querySelector("#i").focus()');
-await timed('keys', () => send('input.performActions', { context: one, actions: [{ type: 'key', id: 'k', actions: [...'hello'].flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] }));
-show('typed', value(await call(one, '() => document.querySelector("#i").value + document.hasFocus()')));
-await attempt('fractional move', () => send('input.performActions', { context: one, actions: [{ type: 'pointer', id: 'mouse', actions: [{ type: 'pointerMove', x: 10.5, y: 10.25 }] }] }));
-
-if (0) await 0;
-const gone = call(one, '() => new Promise(() => {})', [], 'everytest');
-const long = call(one, '() => new Promise(() => {})');
-await send('browsingContext.navigate', { context: one, url: `${base}/b`, wait: 'none' });
-t = now();
-show('gone in sandbox', value(await gone)); show('gone in page', value(await long)); show('gone after ms', now() - t);
-let races = {};
-for (let i = 0; i < 30; i++) {
-  void raw('browsingContext.navigate', { context: one, url: `${base}/${i % 2 ? 'a' : 'b'}`, wait: 'none' });
-  for (let j = 0; j < 4; j++) { const said = String(value(await call(one, '() => typeof __everytest + document.readyState + location.pathname', [], 'everytest'))); races[said] = (races[said] ?? 0) + 1; }
-}
-show('races', races);
+await send('browsingContext.navigate', { context: one, url: `${base}/a`, wait: 'complete' }); events.length = 0;
+show('replace after goto', value(await call(one, replace, ['<p>hi</p>']))); await pause(300); brief();
+for (const url of ['chrome://browser/content/browser.xhtml', 'about:config', 'file:///etc/hostname']) { show(url, await raw('browsingContext.navigate', { context: one, url, wait: 'complete' })); await pause(100); brief(); }
 
 const { contexts: chrome } = await send('browsingContext.getTree', { 'moz:scope': 'chrome' });
-show('chrome', chrome.map(({ context, url, 'moz:name': name }) => ({ context, url, name })));
-await attempt('chrome call', async () => value(await call(chrome[0].context, `() => JSON.stringify([typeof Services, typeof gBrowser, gBrowser.browsers.length, gBrowser.selectedBrowser.browsingContext.id, Object.getOwnPropertyNames(BrowsingContext.prototype).concat(Object.getOwnPropertyNames(CanonicalBrowsingContext.prototype))])`)));
-await attempt('force active', async () => value(await call(chrome[0].context, `() => JSON.stringify(gBrowser.browsers.map((b) => { b.browsingContext.isActive = true; return [b.browsingContext.isActive, b.docShellIsActive]; }))`)));
-show('all active?', [value(await call(one, state)), value(await call(three, state))]);
-
-await send('session.subscribe', { events: ['network'] });
-const { collector } = await send('network.addDataCollector', { dataTypes: ['request', 'response'], maxEncodedDataSize: 1e7 });
-events.length = 0;
-await call(one, `() => { console.log('hi', { a: 1 }, [1, 2], document.body); console.error('bad'); setTimeout(() => { throw new TypeError('oops'); }); return fetch('/echo', { method: 'POST', body: 'x=1' }).then((r) => r.text()); }`);
-await new Promise((d) => setTimeout(d, 200));
-for (const e of events) show(e.method, e.params);
-const request = events.find((e) => e.method === 'network.responseCompleted')?.params.request.request;
-await attempt('request body', () => send('network.getData', { dataType: 'request', request }));
-await attempt('response body', () => send('network.getData', { dataType: 'response', request }));
-await timed('screenshot', async () => show('screenshot bytes', (await send('browsingContext.captureScreenshot', { context: one })).data.length));
-events.length = 0;
-await send('browsingContext.reload', { context: one, wait: 'complete' });
-show('reload events', events.map((e) => [e.method, e.params.navigation]));
-child.kill(); server.close(); server.closeAllConnections();
-setTimeout(() => process.exit(), 500);
+const inChrome = (body) => call(chrome[0].context, `async () => { ${body} }`).then(value);
+show('overrides', await inChrome(`return JSON.stringify([...Object.getOwnPropertyNames(BrowsingContext.prototype), ...Object.getOwnPropertyNames(CanonicalBrowsingContext.prototype)].filter((name) => /override|allow|touch|csp|emul|print|medium/i.test(name)))`));
+show('prefs', await inChrome(`return JSON.stringify(['ui.prefersReducedMotion', 'ui.prefersContrast', 'browser.display.document_color_use', 'layout.css.prefers-contrast.enabled', 'ui.useAccessibilityTheme', 'security.csp.enable'].map((name) => [name, Services.prefs.getPrefType(name)]))`));
+const two = await fresh();
+await send('browsingContext.navigate', { context: two, url: `${base}/a`, wait: 'complete' });
+const seen = `() => JSON.stringify(['(prefers-reduced-motion: reduce)', '(forced-colors: active)', '(prefers-contrast: more)', 'print'].map((q) => matchMedia(q).matches))`;
+show('media before', value(await call(two, seen)));
+await inChrome(`Services.prefs.setIntPref('ui.prefersReducedMotion', 1); Services.prefs.setIntPref('ui.prefersContrast', 1);`); await pause(300);
+show('media with prefs', value(await call(two, seen)));
+for (const [name, set] of [['forced', "forcedColorsOverride = 'active'"], ['contrast', "prefersContrastOverride = 'more'"], ['motion', "prefersReducedMotionOverride = 'reduce'"], ['print', "mediumOverride = 'print'"]]) {
+  show(name, await inChrome(`for (const w of Services.wm.getEnumerator('navigator:browser')) w.gBrowser.selectedBrowser.browsingContext.${set}; return 'set'`)); await pause(150); show('  media', value(await call(two, seen)));
+}
+const three = await fresh(); events.length = 0;
+show('no scripts', await inChrome(`for (const w of Services.wm.getEnumerator('navigator:browser')) w.gBrowser.selectedBrowser.browsingContext.allowJavascript = false; return 'set'`));
+show('  call in page', value(await call(three, '() => 1 + 1')));
+show('  call in sandbox', value(await call(three, '() => 1 + 1', [], 'everytest')));
+show('  replace in sandbox', value(await call(three, replace, ['<noscript>off</noscript><p>sent</p><script>document.querySelector("p").textContent = "ran"</script>'], 'everytest'))); await pause(300); brief();
+await raw('browsingContext.navigate', { context: three, url: `${base}/a`, wait: 'complete' }); await pause(200); brief();
+show('  call in page', value(await call(three, '() => document.title + typeof order')));
+show('  call in sandbox', value(await call(three, '() => document.title + typeof __everytest', [], 'everytest')));
+show('  timer in sandbox', value(await call(three, '() => new Promise((d) => requestAnimationFrame(() => d("drawn")))', [], 'everytest')));
+child.kill('SIGKILL'); process.exit(0);

@@ -15,6 +15,7 @@ mod declare;
 mod events;
 mod expect;
 mod exposed;
+mod files;
 mod fixtures;
 mod frames;
 mod handles;

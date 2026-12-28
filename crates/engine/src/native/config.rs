@@ -60,6 +60,8 @@ pub struct Config {
 pub struct Project {
     pub name: String,
     pub test_dir: PathBuf,
+    /// Leaves out the tests that `.gitignore` names.
+    pub respects_git_ignore: bool,
     pub matches: Patterns,
     pub ignores: Patterns,
     pub grep: Patterns,
@@ -217,7 +219,9 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             Value::List(list) => list.borrow().iter().map(Value::to_text).collect(),
             _ => Vec::new(),
         };
-        let project_dir = path(first_of([project.field("testDir"), test_dir.clone()]), "");
+        let given_dir = first_of([project.field("testDir"), test_dir.clone()]);
+        let respects_git_ignore = first_of([either("respectGitIgnore"), (!given_dir.is_true()).into()]).is_true();
+        let project_dir = path(given_dir, "");
         Ok(Rc::new(Project {
             name: project.field("name").as_text().map(ToString::to_string).unwrap_or_default(),
             snapshot_dir: match either("snapshotDir") {
@@ -225,6 +229,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
                 _ => project_dir.clone(),
             },
             test_dir: project_dir,
+            respects_git_ignore,
             root: root.to_owned(),
             snapshot_template: either("snapshotPathTemplate").as_text().map(ToString::to_string),
             update_snapshots: config.field("updateSnapshots").as_text().and_then(|mode| Snapshots::read(mode)),

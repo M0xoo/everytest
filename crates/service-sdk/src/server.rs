@@ -30,7 +30,8 @@ const ENDS_WITHIN: Duration = Duration::from_secs(10);
 const IN_CONTAINER: &str = r#"
 exec 3<&0
 (cat <&3 >/dev/null; while kill -INT 1 && kill -TERM 1; do sleep 0.1; done) &
-exec docker-entrypoint.sh "$@" </dev/null
+case "$1" in /*) ;; *) set -- docker-entrypoint.sh "$@" ;; esac
+exec "$@" </dev/null
 "#;
 
 pub struct Server {
@@ -65,7 +66,8 @@ pub fn folders(parent: &str, start: &str, below: &str) -> Vec<PathBuf> {
 }
 
 impl Server {
-    /// Starts `server`, which listens on `ports` in the container and keeps its data below `data`.
+    /// Starts `server`, which listens on `ports` in the container and keeps its data below `data`. Without a path, it is
+    /// started by the entry point of the image. `{port}` in the environment is the first port outside.
     pub fn in_container(image: &str, ports: &[u16], data: &str, environment: &[(&str, &str)], server: &[&str]) -> Result<Self> {
         let is_there = |name: &&str| path().iter().any(|folder| folder.join(name).is_file());
         let program = ["docker", "podman"].into_iter().find(is_there);
@@ -79,7 +81,7 @@ impl Server {
         command.args(["--tmpfs", data]);
         for (name, value) in environment {
             // Only the name is an argument, as everybody on this computer can read those.
-            command.args(["-e", name]).env(name, value);
+            command.args(["-e", name]).env(name, value.replace("{port}", &outside[0].to_string()));
         }
         command.args(["--entrypoint", "sh", image, "-c", IN_CONTAINER, "sh"]).args(server);
         Self::start(command, outside)

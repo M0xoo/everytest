@@ -72,6 +72,14 @@
       "needs": "macOS, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('sends a mail to Ada', async ({ rabbitmq }) => {", "  await rabbitmq.declare('mails');", "  await rabbitmq.publish('mails', { to: 'ada@example.com', tries: 0 });", "  await expect(rabbitmq.published('mails')).toContainMessage({ to: 'ada@example.com' });", "});"],
       "options": { "under": "rabbitmqOptions", "list": [["server", "A server that runs already, or an image to start one from"], ["management", "Where the management plugin of that server is, if not at port 15672"]] }
+    },
+    {
+      "id": "kafka", "picture": "database", "name": "Kafka", "program": "everytest-kafka", "fixture": "kafka", "guide": "kafka", "actions": true, "tags": ["kafka", "topic", "queue", "messages", "events"],
+      "summary": "What your app sends through Kafka.",
+      "about": "Sends messages through Kafka, and waits until your app has sent one. Every test gets a broker without topics.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('says that order 1 is paid', async ({ kafka }) => {", "  await kafka.send('orders', { id: 1, state: 'paid' }, { key: 'ada' });", "  await expect(kafka.topic('orders', 'ada')).toContainMessage({ state: 'paid' });", "});"],
+      "options": { "under": "kafkaOptions", "list": [["server", "An image to start brokers from"], ["url", "The address of a broker that runs already, which one test at a time uses"]] }
     }
   ],
   "ideas": [

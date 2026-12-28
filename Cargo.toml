@@ -37,6 +37,7 @@ num-bigint = "0.5"
 percent-encoding = "2"
 png = "0.18"
 regress = "0.12"
+rskafka = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-lz4", "compression-snappy", "compression-zstd"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 rusqlite = { version = "0.41", features = ["bundled"] }

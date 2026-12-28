@@ -96,6 +96,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `redis` | [Redis and Valkey](site/docs/redis.md): put keys in, read them, wait for what an app writes | |
 | `mongodb` | [MongoDB](site/docs/mongodb.md): add documents, ask for them, wait for what an app writes | |
 | `rabbitmq` | [RabbitMQ](site/docs/rabbitmq.md): send messages, and see what an app sends and gets | |
+| `kafka` | [Kafka](site/docs/kafka.md): send messages, and wait for what an app sends | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
 One test can ask for several.

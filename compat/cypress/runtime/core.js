@@ -25,6 +25,7 @@ const state = {
 };
 
 const commands = new Map();
+const cy = {};
 let chains = 0;
 
 class Command {
@@ -133,8 +134,7 @@ const checkSubject = (command, subject) => {
   const last = previousName(command);
   const all = wanted.length > 1 ? ` one of the following types: \`${wanted.join('` or `')}\`` : '';
   stop(
-    `\`cy.${name}()\` failed because it requires ${wanted[0] === 'element' && !all ? 'a DOM element' : all || `a \`${wanted[0]}\``}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\`` +
-      (all ? '' : `\n\nAll 2 subject validations failed on this subject.`).slice(0, 0),
+    `\`cy.${name}()\` failed because it requires ${wanted[0] === 'element' && !all ? 'a DOM element' : all || `a \`${wanted[0]}\``}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
   );
 };
 
@@ -145,9 +145,8 @@ const checkAttached = (command, subject) => {
   if (!isElements(subject) || !subject.length) return;
   const all = subject.jquery ? subject.toArray() : [subject].flat();
   if (all.every(isAttached)) return;
-  const last = previousName(command);
   stop(
-    `\`cy.${command.name}()\` failed because the page updated as a result of this command, but you tried to continue the command chain. The subject is no longer attached to the DOM, and Cypress cannot requery the page after commands such as \`cy.${last}()\`.`,
+    `\`cy.${command.name}()\` failed because the page updated as a result of this command, but you tried to continue the command chain. The subject is no longer attached to the DOM, and Cypress cannot requery the page after commands such as \`cy.${command.name}()\`.\n\nCommon situations why this happens:\n  - Your JS framework re-rendered asynchronously\n  - Your app code reacted to an event firing and removed the element\n\nYou can typically solve this by breaking up a chain. For example, rewrite:\n\n> \`cy.get('button').click().should('have.class', 'active')\`\n\nto\n\n> \`cy.get('button').as('btn').click()\`\n> \`cy.get('@btn').should('have.class', 'active')\``,
   );
 };
 
@@ -225,7 +224,7 @@ const runQuery = async (command, list, at) => {
   if (isPromise(ask)) stop(`\`cy.${command.name}()\` failed because it is a query that returned a promise. Queries must be synchronous functions.`);
   if (typeof ask !== 'function') stop(`\`cy.${command.name}()\` failed because it is a query that did not return a function.`);
   const { within } = state;
-  chain.push((subject) => {
+  const step = (subject) => {
     const outside = state.within;
     state.within = within;
     try {
@@ -233,13 +232,15 @@ const runQuery = async (command, list, at) => {
     } finally {
       state.within = outside;
     }
-  });
+  };
+  step.label = `${command.name}(${command.args.filter((one) => ['string', 'number'].includes(typeof one) || isRegExp(one)).join(', ')})`;
+  chain.push(step);
   const mayBeNothing = command.extra.ensureExistenceFor === false || asksForExistence(assertions);
   let base;
   const result = await retry(
     () => {
       base = subjectOf(chain);
-      if (!mayBeNothing) checkExistence(command, base);
+      if (!mayBeNothing) checkExistence(command, base, chain);
       return [hold(assertions, base, command)];
     },
     command.timeout,
@@ -247,18 +248,23 @@ const runQuery = async (command, list, at) => {
   );
   assertions.forEach((assertion) => (assertion.isDone = true));
   [command.subject] = result;
-  if (result[0] !== base && !(isJQuery(base) && result[0] === base)) state.subjects.set(command.chain, [result[0]]);
+  if (result[0] !== base) state.subjects.set(command.chain, [result[0]]);
 };
 
 /** Where nobody says otherwise, elements that are asked for have to be there. */
-const checkExistence = (command, subject) => {
+const checkExistence = (command, subject, chain) => {
   if (command.extra.ensureExistenceFor === 'dom' || command.extra.ensureExistenceFor === undefined) {
-    if (isJQuery(subject) && !subject.length) stop(notFound(subject));
+    if (isJQuery(subject) && !subject.length) stop(notFound(command, chain), { name: 'AssertionError' });
     if (isJQuery(subject) && command.definition.isOwn !== true && !subject.toArray().every(isAttached)) stop('The element is no longer attached to the DOM.');
   }
 };
 
-const notFound = ({ selector, startedIn }) => `Expected to find element: \`${selector ?? ''}\`, but never found it.${startedIn ? ` Queried from:\n\n              > ${startedIn}` : ''}`;
+const notFound = ({ args }, chain) => {
+  const before = chain.slice(1, -1).map(({ label }) => label);
+  const from = before.length ? `${chain[0] === undefined ? 'cy' : describeSubject(chain[0])}.${before.join('.')}` : isElements(chain[0]) ? describeElements(chain[0]) : '';
+  const wanted = args.filter((one) => ['string', 'number'].includes(typeof one)).join(', ');
+  return `Expected to find element: \`${wanted}\`, but never found it.${from ? ` Queried from:\n\n              > ${from}` : ''}`;
+};
 
 const MIXED = (name, value) =>
   `\`cy.${name}()\` failed because you are mixing up async and sync code.\n\nIn your callback function you invoked 1 or more cy commands but then returned a synchronous value.\n\nCypress commands are asynchronous and it doesn't make sense to queue cy commands and yet return a synchronous value.\n\nYou likely forgot to properly chain the cy commands using another \`cy.then()\`.\n\nThe value you synchronously returned was: \`${describeSubject(value)}\``;
@@ -284,6 +290,7 @@ const runAction = async (command, list, at) => {
     };
   }
   command.subject = subject;
+  command.assertions = assertionsBehind(list, at);
   state.running.push(command);
   let gives;
   let inner = [];
@@ -306,17 +313,14 @@ const runAction = async (command, list, at) => {
     const last = await runList(inner, command);
     const from = gives instanceof Chainer ? gives.chainerId : last;
     // What is behind it goes on from there, and may ask again what was asked inside.
-    if (command.keeps === undefined) state.subjects.set(command.chain, [...chainOf(from)]);
-    else state.subjects.set(command.chain, [command.keeps]);
-  } else {
+    if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
+  } else if (!command.keepsChain) {
     if (gives instanceof Chainer) state.subjects.set(command.chain, [...chainOf(gives.chainerId)]);
     else if (command.keeps !== undefined) state.subjects.set(command.chain, [command.keeps]);
     else state.subjects.set(command.chain, [gives === undefined ? subject : gives]);
   }
-  if (!definition.checksItself) {
-    const assertions = assertionsBehind(list, at);
-    if (assertions.length) await runAssertions(command, assertions);
-  }
+  const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
+  if (open.length) await runAssertions(command, open);
 };
 
 /** Assertions behind something that is not asked again: what it gave is looked at until they hold. */
@@ -325,10 +329,20 @@ const runAssertions = async (command, assertions) => {
   let base;
   const result = await retry(() => {
     base = subjectOf(chain);
+    if (!asksForExistence(assertions)) checkAttached(assertions[0], base);
     return [hold(assertions, base, command)];
   }, command.extra.timeout ?? setting('defaultCommandTimeout'));
   assertions.forEach((assertion) => (assertion.isDone = true));
   if (result[0] !== base) state.subjects.set(command.chain, [result[0]]);
+};
+
+/** For what is fetched: it is fetched again until the assertions behind it hold. */
+const refetch = async (command, fetch, timeout, onFail) => {
+  const { assertions } = command;
+  const [value] = await retry(async () => [hold(assertions, await fetch(asksForExistence(assertions)), command)], timeout, { onFail });
+  assertions.forEach((assertion) => (assertion.isDone = true));
+  command.keeps = value;
+  return value;
 };
 
 /** Waits for a promise no longer than the command may take. */
@@ -345,7 +359,9 @@ const limited = (promise, command) => {
 };
 
 const childAlone = ({ name, args }) =>
-  stop(`Oops, it looks like you are trying to call a child command before running a parent command.\n\nYou wrote code that looks like this:\n\n\`cy.${name}(${args.map((one) => (typeof one === 'string' ? `"${one}"` : describeSubject(one))).join(', ')})\`\n\nA child command must be chained after a parent because it operates on a previous subject.\n\nFor example - if we were issuing the child command \`click\`...\n\n  cy\n  .get('button') // parent command must come first\n  .click()       // then child command comes second`);
+  isVersion(16)
+    ? stop(`\`cy.${name}()\` failed because it is not chained off a command that yields a subject.\n\n\`cy.${name}()\` runs on the subject yielded by the command it is chained off, so calling it directly off \`cy\` gives it no subject. Chain it off a command that yields a subject, such as \`cy.get()\` or \`cy.wrap()\`.`)
+    : stop(`Oops, it looks like you are trying to call a child command before running a parent command.\n\nYou wrote code that looks like this:\n\n\`\`cy.${name}(${args.map((one) => (typeof one === 'string' ? `"${one}"` : describeSubject(one))).join(', ')})\`\`\n\nA child command must be chained after a parent because it operates on a previous subject.\n\nFor example - if we were issuing the child command \`click\`...\n\ncy\n  .get('button') // parent command must come first\n  .click()       // then child command comes second`);
 
 /** Runs commands one after another, also those that are added meanwhile. Answers the chain of the last one. */
 const runList = async (list, outer) => {

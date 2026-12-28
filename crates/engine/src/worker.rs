@@ -493,9 +493,10 @@ enum Body {
 }
 
 impl Launcher {
-    pub fn launch(&self, id: WorkerId, runtime: Runtime) -> Result<Worker> {
+    /// `script`: what Node runs, if it is to run the tests.
+    pub fn launch(&self, id: WorkerId, runtime: Runtime, script: &str) -> Result<Worker> {
         if runtime == Runtime::Node {
-            return self.launch_node(id);
+            return self.launch_node(id, script);
         }
         let (outbox, done) =
             native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.of(id))
@@ -503,11 +504,11 @@ impl Launcher {
         Ok(Worker { outbox, body: Body::Thread(done) })
     }
 
-    fn launch_node(&self, id: WorkerId) -> Result<Worker> {
+    fn launch_node(&self, id: WorkerId, script: &str) -> Result<Worker> {
         let socket = env::temp_dir().join(format!("everytest-{}-{id}.sock", std::process::id()));
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
-        let script = runtime::script("worker.mjs")?;
+        let script = runtime::script(script)?;
         let mut process = Command::new("node")
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(script)
@@ -519,7 +520,7 @@ impl Launcher {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(Error::io("cannot start node; EveryTest needs Node.js 22.15 or newer to run Playwright tests"))?;
+            .map_err(Error::io("cannot start node; EveryTest needs Node.js 22.15 or newer to run these tests"))?;
 
         let mut printing = JoinSet::new();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {

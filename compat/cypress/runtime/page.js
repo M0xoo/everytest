@@ -49,6 +49,8 @@ const sizePage = (given) => {
   const [width, height] = given ?? [setting('viewportWidth'), setting('viewportHeight')];
   if (size?.[0] === width && size?.[1] === height) return;
   size = [width, height];
+  // The tab around it has to be large enough.
+  if (width > innerWidth || height > innerHeight) call('resize', { width, height });
   Object.assign(page.frame.style, { width: `${width}px`, height: `${height}px` });
 };
 
@@ -65,7 +67,8 @@ const page = {
     try {
       void contentWindow.document;
     } catch {
-      stop(`The command was expected to run against origin \`${location.origin}\` but the application is at another origin.\n\nThis commonly happens when you have either not navigated to the expected origin or have navigated away unexpectedly.\n\nUsing \`cy.origin()\` to wrap the commands run on the other origin will likely fix this issue.\n\n\`cy.origin('<other origin>', () => {\`\n\`  <commands targeting the other origin go here>\`\n\`})\``);
+      const other = this.elsewhere ?? 'another origin';
+      stop(`The command was expected to run against origin \`${location.origin}\` but the application is at origin \`${other}\`.\n\nThis commonly happens when you have either not navigated to the expected origin or have navigated away unexpectedly.\n\n${isVersion(16) ? `Use \`cy.origin()\` to wrap the commands run on \`${other}\`.` : `Using \`cy.origin()\` to wrap the commands run on \`${other}\` will likely fix this issue.`}\n\n\`cy.origin('${other}', () => {\`\n\`  <commands targeting ${other} go here>\`\n\`})\``);
     }
     return contentWindow;
   },
@@ -239,6 +242,8 @@ const isolate = async (test) => {
   boxes.restore();
   time.restore();
   Object.keys(root.ctx).forEach((name) => delete root.ctx[name]);
+  keyboard.letGo();
+  mouse.over = null;
   const isShared = settingsOf(test).testIsolation ?? config.values.testIsolation;
   if (isShared === false && page.frame) return void (await call('begin', { keeps: true }));
   page.renew();
@@ -275,7 +280,7 @@ parent('visit', async function (url, options = {}) {
     options = url;
     ({ url } = options);
   }
-  if (typeof url !== 'string') stop('`cy.visit()` must be called with a `url` or an `options` object containing a `url` as its 1st argument.');
+  if (typeof url !== 'string') stop('`cy.visit()` must be called with a `url` or an `options` object containing a `url` as its 1st argument');
   const { method = 'GET', failOnStatusCode = true, qs, body, headers, auth } = options;
   if (!['GET', 'POST'].includes(method)) stop(`\`cy.visit()\` was called with an invalid method: \`${method}\`. Method can only be \`GET\` or \`POST\`.`);
   this.limit = Infinity;
@@ -286,8 +291,17 @@ parent('visit', async function (url, options = {}) {
     target.username = target.password = '';
   }
   if (target.origin !== location.origin) {
-    if (page.hasVisited) {
+    if (page.hasVisited && !isVersion(12)) {
       stop(`\`cy.visit()\` failed because you are attempting to visit a URL from a different origin.\n\nYou likely need to use \`cy.origin()\`.\n\nThe new URL is considered a different origin because the following parts of the URL are different:\n\n  > ${differing(target)}\n\nYou may only \`cy.visit()\` same-origin URLs within a single test.\n\nThe previous URL you visited was:\n\n  > '${location.origin}'\n\nYou're attempting to visit this URL:\n\n  > '${target.origin}'`);
+    }
+    if (page.hasVisited) {
+      // The commands behind it stay here, and those about the page have to say so.
+      page.come();
+      page.frame.src = target.href;
+      await page.stable();
+      page.elsewhere = target.origin;
+      this.keeps = null;
+      return null;
     }
     // The tests go on from this one, in a page of that origin.
     await call('move', { origin: target.origin, test: state.test.index, attempt: state.test.attempt ?? 0, passed: resumed.list() });
@@ -307,11 +321,7 @@ parent('visit', async function (url, options = {}) {
       if (now === target.href) win.location.reload();
       else if (page.hasVisited) win.location.href = target.href;
       else page.frame.src = target.href;
-      try {
-        await page.stable();
-      } catch (error) {
-        throw error;
-      }
+      await page.stable();
       await checkLoaded(target.href, failOnStatusCode);
     }
   } finally {

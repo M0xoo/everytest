@@ -15,6 +15,7 @@ const stop = (message, more) => {
 /** A command that is not there yet. A test never goes on without it. */
 const missing = (what) => stop(`EveryTest cannot do ${what} yet.`, { isMissing: true });
 
+const isRegExp = (value) => Object.prototype.toString.call(value) === '[object RegExp]';
 const isDefined = (value) => value !== undefined && value !== null;
 const isPromise = (value) => isDefined(value) && typeof value.then === 'function' && !(value instanceof Chainer);
 

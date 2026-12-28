@@ -1,6 +1,13 @@
 // Typing: every key with its events, and what it does to the text.
 
-const keyboard = { held: { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, down: new Set(), delay: null };
+const keyboard = {
+  held: { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false },
+  /** What `Cypress.Keyboard.defaults` says. */
+  delay: null,
+  letGo() {
+    for (const name of Object.keys(this.held)) this.held[name] = false;
+  },
+};
 
 const MODIFIERS = { alt: 'altKey', option: 'altKey', ctrl: 'ctrlKey', control: 'ctrlKey', meta: 'metaKey', command: 'metaKey', cmd: 'metaKey', shift: 'shiftKey' };
 const MODIFIER_KEYS = { altKey: ['Alt', 'AltLeft', 18], ctrlKey: ['Control', 'ControlLeft', 17], metaKey: ['Meta', 'MetaLeft', 91], shiftKey: ['Shift', 'ShiftLeft', 16] };
@@ -39,7 +46,7 @@ const parseKeys = (text, isParsed) => {
             return { key, code, keyCode, text: key === 'Enter' ? '\n' : null };
           }
           if (word.length === 1 && words.length > 1) return keyOf(word);
-          return stop(`Special character sequence: \`${part}\` is not recognized. Available sequences are: \`{${Object.keys(NAMED).concat(SELECTIONS, Object.keys(MODIFIERS)).join('}`, `{')}}\`\n\nIf you want to skip parsing special character sequences and type the text exactly as written, pass the option: \`{ parseSpecialCharSequences: false }\``);
+          return stop(`Special character sequence: \`${part}\` is not recognized. Available sequences are: \`selectAll, moveToStart, moveToEnd, del, backspace, esc, enter, rightArrow, leftArrow, upArrow, downArrow, home, end, insert, pageUp, pageDown, {, alt, option, ctrl, control, meta, command, cmd, shift\`\n\nIf you want to skip parsing special character sequences and type the text exactly as written, pass the option: \`{ parseSpecialCharSequences: false }\``);
         });
         steps.push({ keys: known, isTogether: words.length > 1 });
       }
@@ -49,12 +56,18 @@ const parseKeys = (text, isParsed) => {
 };
 
 const DATES = {
-  date: [/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'yyyy-MM-dd'], month: [/^\d{4}-(0[1-9]|1[0-2])$/, 'yyyy-MM'], week: [/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/, 'yyyy-Www'],
-  time: [/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?$/, 'HH:mm`, `HH:mm:ss` or `HH:mm:ss.SSS'], 'datetime-local': [/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/, 'yyyy-MM-ddThh:mm'],
+  date: [/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'YYYY-MM-DD'], month: [/^\d{4}-(0[1-9]|1[0-2])$/, 'YYYY-MM'], week: [/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/, 'YYYY-Www'],
+  time: [/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?$/, 'HH:mm`, `HH:mm:ss` or `HH:mm:ss.SSS'], 'datetime-local': [/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/, 'YYYY-MM-DDThh:mm'],
 };
 const TEXTLESS = ['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'hidden'];
 const isTextField = (element) => nameOf(element) === 'textarea' || (nameOf(element) === 'input' && !TEXTLESS.includes(element.type));
 const isTypeable = (element) => isTextField(element) || element.isContentEditable || ['body', 'html'].includes(nameOf(element)) || isFocusable(element) || page.document.designMode === 'on';
+
+const TYPEABLE = ['a[href]', 'area[href]', 'input', 'select', 'textarea', 'button', 'iframe', '[tabindex]', '[contenteditable]'];
+const CLEARABLE = () =>
+  isVersion(16)
+    ? 'A clearable element is one of the following:\n  - a `<textarea>`\n  - an `<input>` with no `type`, or with a `type` of `text`, `password`, `email`, `number`, `date`, `week`, `month`, `time`, `datetime`, `datetime-local`, `search`, `url`, `tel`\n  - an element made editable by `contenteditable`, or any element in a document with `designMode` set to `on`'
+    : `A clearable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `'${one}'`).join('\n  ')}`;
 
 const canSelect = (element) => ['text', 'search', 'url', 'tel', 'password', 'textarea'].includes(element.type);
 
@@ -83,6 +96,11 @@ const change = (element, kind, data, edit) => {
   const doc = element.ownerDocument;
   const { isPrevented } = send(element, 'InputEvent', 'beforeinput', { inputType: kind, data });
   if (isPrevented) return false;
+  if (kind === 'insertText') {
+    const event = doc.createEvent('TextEvent');
+    event.initTextEvent('textInput', true, true, doc.defaultView, data);
+    if (!element.dispatchEvent(event)) return false;
+  }
   if (element.isContentEditable) {
     const ways = { insertText: ['insertText', data], insertLineBreak: ['insertLineBreak'], insertParagraph: ['insertParagraph'], deleteContentBackward: ['delete'], deleteContentForward: ['forwardDelete'] };
     const [command, value] = ways[kind] ?? [];
@@ -101,7 +119,7 @@ const change = (element, kind, data, edit) => {
     if (element.value === value) drafts.delete(element);
   } else writeValue(element, value);
   setCaret(element, Math.min(at, element.value.length));
-  send(element, 'InputEvent', 'input', { inputType: kind, data, cancelable: false });
+  send(element, 'InputEvent', 'input', { data, cancelable: false });
   return true;
 };
 
@@ -201,13 +219,11 @@ class Typist {
     keyboard.held[name] = false;
     this.event('keyup', { key, code, keyCode });
   }
-  down(key) {
-    this.last = this.target;
+  /** Keys pressed together, as `{ctrl+a}`, are a shortcut and type nothing. */
+  down(key, isShortcut) {
     const isAllowed = this.event('keydown', key);
     if (!isAllowed) return;
-    const { ctrlKey, metaKey, altKey } = keyboard.held;
-    const isShortcut = ctrlKey || metaKey || altKey;
-    if (key.text && !(isShortcut && key.key !== 'Enter')) {
+    if (key.text && !isShortcut) {
       const charCode = key.key === 'Enter' ? 13 : key.text.charCodeAt(0);
       if (!this.event('keypress', key, { charCode })) return;
     }
@@ -217,6 +233,7 @@ class Typist {
     const { target } = this;
     const drop = (kind, edit) => change(target, kind, null, edit);
     if (key === 'Enter') {
+      if (isTextField(target) && nameOf(target) === 'input') send(target, 'InputEvent', 'beforeinput', { inputType: 'insertLineBreak' });
       if (nameOf(target) === 'textarea') this.changed = change(target, 'insertLineBreak', null, (value, start, end) => [`${value.slice(0, start)}\n${value.slice(end)}`, start + 1]) || this.changed;
       else if (target.isContentEditable) change(target, 'insertParagraph', null);
       else if (isTextField(target)) {
@@ -263,7 +280,6 @@ const typeInto = async (command, text, options) => {
   const typist = new Typist(doc);
   const delay = options.delay ?? setting('keystrokeDelay') ?? keyboard.delay ?? (isVersion(16) ? 0 : 10);
   if (typeof delay !== 'number' || delay < 0 || Number.isNaN(delay)) stop(`The \`cy.type()\` \`delay\` option must be 0 (zero) or a positive number. You passed: \`${delay}\``);
-  // Between keys the page gets its turn; a pause as long as in Cypress would only cost time.
   for (const [index, step] of steps.entries()) {
     if (index) await (delay ? wait(delay) : breathe());
     if (step.jump) jump(typist.target, step.jump);
@@ -272,7 +288,8 @@ const typeInto = async (command, text, options) => {
       const held = step.keys.filter(({ hold }) => hold);
       const keys = step.keys.filter(({ hold }) => !hold);
       for (const { hold } of held) typist.hold(hold);
-      for (const key of keys) typist.down(key);
+      const isShortcut = held.length > 0 && keyboard.held.ctrlKey + keyboard.held.altKey + keyboard.held.metaKey > 0;
+      for (const key of keys) typist.down(key, isShortcut);
       for (const key of keys) typist.up(key);
       for (const { hold } of held.toReversed()) typist.release(hold);
     }
@@ -287,7 +304,7 @@ const typed = async (command, subject, text, options) => {
   if (text === '') stop('`cy.type()` cannot accept an empty string. You need to actually type something.');
   const [first] = subject;
   if (!isTypeable(first)) {
-    stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${first.outerHTML.slice(0, 100)}\`\n\nA typeable element matches one of the following selectors:\n  > \`a[href]\`\n  > \`button\`\n  > \`input\`\n  > \`textarea\`\n  > \`[contenteditable]\`\n  > \`[tabindex]\`\n\nThe subject was not a typeable element.`);
+    stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${first.outerHTML.slice(0, 100)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
   }
   const [pattern, form] = DATES[nameOf(first) === 'input' ? first.type : ''] ?? [];
   if (pattern) {
@@ -324,7 +341,7 @@ action('clear', async function (subject, options = {}) {
   this.limit = Infinity;
   for (const element of subject.toArray()) {
     if (!isTextField(element) && !element.isContentEditable) {
-      stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${element.outerHTML.slice(0, 100)}\`\n\nA clearable element matches one of the following selectors:\n  > \`a[href]\`\n  > \`[contenteditable]\`\n  > \`input\`\n  > \`textarea\``);
+      stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${element.outerHTML.slice(0, 100)}\`\n\n${CLEARABLE()}`);
     }
   }
   const { ask } = this;

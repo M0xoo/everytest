@@ -1,0 +1,202 @@
+const after = (ms, code) => `<script>setTimeout(() => { ${code} }, ${ms})</script>`;
+
+describe('trying again', () => {
+  it('waits for an element', () => {
+    show(`<div id="a"></div>${after(200, 'a.innerHTML = "<p>here</p>"')}`);
+    cy.get('#a p').should('have.text', 'here');
+  });
+
+  it('gives up on an element', () => {
+    failsWith('Expected to find element: `.never`, but never found it.');
+    show('');
+    cy.get('.never', { timeout: 200 });
+  });
+
+  it('waits for an element to go', () => {
+    show(`<p id="a">x</p>${after(200, 'a.remove()')}`);
+    cy.get('#a').should('not.exist');
+  });
+
+  it('gives up on an element that stays', () => {
+    failsWith('Expected');
+    show('<p id="a">x</p>');
+    cy.get('#a', { timeout: 200 }).should('not.exist');
+  });
+
+  it('asks the whole chain again', () => {
+    show(`<ul id="a"><li><b>old</b></li></ul>${after(200, 'a.innerHTML = "<li></li><li><b>new</b></li>"')}`);
+    cy.get('#a').find('li').last().find('b').should('have.text', 'new');
+  });
+
+  it('asks a callback again', () => {
+    show(`<p id="a">1</p>${after(150, 'a.textContent = 2')}`);
+    let turns = 0;
+    cy.get('#a').should(($a) => {
+      turns++;
+      expect($a.text()).to.equal('2');
+    }).then(() => expect(turns).to.be.greaterThan(1));
+  });
+
+  it('keeps every assertion true at once', () => {
+    show(`<p id="a" class="x">1</p>${after(150, 'a.textContent = 2; a.className = "y"')}`);
+    cy.get('#a').should('have.text', '2').and('have.class', 'y').and('be.visible');
+  });
+
+  it('does not ask an action again', () => {
+    show('<button onclick="this.textContent = Number(this.textContent) + 1">0</button>');
+    cy.get('button').click().should('have.text', '1');
+    cy.get('button').click().click().should('have.text', '3');
+  });
+
+  it('does not ask a then again', () => {
+    let turns = 0;
+    failsWith('expected 1 to equal 2');
+    cy.wrap({}).then(() => ++turns).should('equal', 2);
+  });
+
+  it('asks its and invoke again', () => {
+    const thing = { count: 0, next() { return ++this.count; } };
+    cy.wrap(thing).invoke('next').should('be.greaterThan', 2).then((value) => note('at least', value >= 3));
+    const late = {};
+    setTimeout(() => (late.value = 'came'), 100);
+    cy.wrap(late).its('value').should('equal', 'came');
+  });
+
+  it('gives up on a property', () => {
+    failsWith('its');
+    cy.wrap({ a: 1 }).its('b', { timeout: 100 });
+  });
+
+  it('gives up on a property in between', () => {
+    failsWith('its');
+    cy.wrap({ a: {} }).its('a.b.c', { timeout: 100 });
+  });
+
+  it('gives up on a function', () => {
+    failsWith('invoke');
+    cy.wrap({ a: 1 }).invoke('a', { timeout: 100 });
+  });
+
+  it('may expect nothing of a property', () => {
+    cy.wrap({ a: 1 }).its('b').should('be.undefined');
+    cy.wrap({ a: 1 }).its('b').should('not.exist');
+    cy.wrap({ a: null }).its('a').should('be.null');
+  });
+
+  it('gives its and invoke what they need', () => {
+    cy.wrap([5, 6]).its(1).should('eq', 6);
+    cy.wrap({ add: (a, b) => a + b }).invoke('add', 1, 2).should('eq', 3);
+    cy.wrap({ deep: { up: (s) => s.toUpperCase() } }).invoke('deep.up', 'x').should('eq', 'X');
+    cy.wrap({ soon: () => Promise.resolve('p') }).invoke('soon').then((value) => note('promise', value));
+    cy.wrap([(n) => n * 2]).invoke(0, 4).should('eq', 8);
+    show('<a href="/x" data-n="5" style="color: rgb(1, 2, 3)">link</a><input value="v">');
+    cy.get('a').invoke('attr', 'href').should('eq', '/x');
+    cy.get('a').invoke('text').should('match', /li/);
+    cy.get('a').invoke('data', 'n').then((value) => note('data', value));
+    cy.get('a').invoke('css', 'color').then((value) => note('css', value));
+    cy.get('input').invoke('val').should('eq', 'v');
+    cy.get('input').invoke('val', 'set').should('have.value', 'set');
+    cy.get('a').its('length').should('eq', 1);
+    cy.get('a').its(0).its('tagName').should('eq', 'A');
+  });
+
+  it('changes the subject with some assertions', () => {
+    show('<a href="/x" data-n="5" class="c">link</a>');
+    cy.get('a').should('have.attr', 'href').then((value) => note('have.attr', value));
+    cy.get('a').should('have.attr', 'href', '/x').then((value) => note('have.attr with value', value));
+    cy.get('a').should('have.attr', 'href').and('include', 'x');
+    cy.get('a').should('have.prop', 'tagName').then((value) => note('have.prop', value));
+    cy.get('a').should('have.css', 'display').then((value) => note('have.css', value));
+    cy.get('a').should('have.data', 'n').then((value) => note('have.data', value));
+    cy.get('a').should('have.class', 'c').then((value) => note('have.class', value));
+    cy.wrap({ a: 1 }).should('have.property', 'a').then((value) => note('have.property', value));
+    cy.wrap({ a: 1 }).should('have.property', 'a', 1).then((value) => note('have.property with value', value));
+    cy.wrap([1, 2]).should('have.length', 2).then((value) => note('have.length', value));
+  });
+
+  it('ignores what a callback returns', () => {
+    cy.wrap(1).should(() => 5).then((value) => note('kept', value));
+  });
+
+  it('refuses commands in a should', () => {
+    failsWith('should');
+    cy.wrap(1).should(() => {
+      cy.wrap(2);
+    });
+  });
+
+  it('refuses a chainer nobody knows', () => {
+    failsWith('is not a valid', 'be.wonderful');
+    cy.wrap(1).should('be.wonderful');
+  });
+
+  it('knows an empty list from no list', () => {
+    show('<ul></ul>');
+    cy.get('li').should('have.length', 0);
+    cy.get('ul').find('li').should('not.exist');
+  });
+
+  it('says how many there were', () => {
+    failsWith('Not enough elements found. Found `1`, expected `3`.');
+    show('<p>x</p>');
+    cy.get('p', { timeout: 100 }).should('have.length', 3);
+  });
+
+  it('says that there were too many', () => {
+    failsWith('Too many elements found. Found `2`, expected `1`.');
+    show('<p>x</p><p>y</p>');
+    cy.get('p', { timeout: 100 }).should('have.length', 1);
+  });
+
+  it('says what a text was', () => {
+    failsWith('expected');
+    show('<p id="a" class="b c">x</p>');
+    cy.get('p', { timeout: 100 }).should('have.text', 'y');
+  });
+
+  it('says when an element is gone from the page', () => {
+    show('<p id="a">x</p><button onclick="a.remove()">go</button>');
+    failsWith('');
+    cy.get('#a').then(($a) => {
+      cy.get('button').click();
+      cy.wrap($a, { timeout: 100 }).click();
+    });
+  });
+
+  it('has the time of the command before an assertion', () => {
+    failsWith('300ms');
+    show('<p>x</p>');
+    cy.get('p', { timeout: 300 }).should('have.text', 'y');
+  });
+
+  it('asks earlier assertions again, or not', () => {
+    show(`<ul id="a"><li>1</li></ul>${after(200, 'a.innerHTML = "<li>1</li><li class=new>2</li>"')}`);
+    let first = 0;
+    let second = 0;
+    cy.get('#a').should(() => { first++; }).find('.new').should(() => { second++; }).then(() => note('first asked again', [first > 1, second > 1]));
+  });
+
+  it('reads a changed subject anew', () => {
+    show(`<a id="a" href="/one">x</a>${after(200, 'a.setAttribute("href", "/two")')}`);
+    cy.get('#a').should('have.attr', 'href').and('eq', '/two').then((value) => note('href', value));
+  });
+
+  it('starts from what an action gave', () => {
+    let given = 0;
+    show('<p id="a">x</p>');
+    cy.get('#a').then(($a) => { given++; return $a; }).invoke('text').should('eq', 'x').then(() => note('given', given));
+  });
+
+  it('gives an element anew after an action', () => {
+    show('<div id="a"><button onclick="a.innerHTML = \'<button>new</button>\'">old</button></div>');
+    cy.get('#a button').click().should('have.text', 'new');
+  });
+
+  it('knows how long it tried', () => {
+    failsWith('Timed out retrying after 250ms');
+    show('');
+    const start = Date.now();
+    cy.on('fail', () => { note('time', Date.now() - start < 1500); });
+    cy.get('.none', { timeout: 250 });
+  });
+});

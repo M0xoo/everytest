@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, Options, Output, Result, Shard, for_node, session};
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -41,6 +41,9 @@ enum Command {
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
+    #[command(hide = true)]
+    ForCypress { output: PathBuf, files: Vec<PathBuf> },
 }
 
 #[derive(Args)]
@@ -164,6 +167,10 @@ async fn main() -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Session => session::serve(env::current_dir().unwrap_or_default()).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::ForCypress { output, files } => {
+            let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
+            everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
+        }
     };
     match passed {
         Ok(true) => ExitCode::SUCCESS,

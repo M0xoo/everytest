@@ -548,6 +548,7 @@ name = "everytest"
 version = "0.0.1"
 dependencies = [
  "clap",
+ "everytest-cypress",
  "everytest-engine",
  "everytest-maestro",
  "everytest-protocol",

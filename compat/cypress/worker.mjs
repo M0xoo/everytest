@@ -1,0 +1,306 @@
+// Runs the test files of a Cypress project. They run in the browser, next to the page; this is their way to Node.
+import { spawnSync } from 'node:child_process';
+import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, extname, join, matchesGlob, relative } from 'node:path';
+// The next two are those of `compat/playwright`, which lie here when it runs.
+import { Connection } from '../connection.mjs';
+import '../loader.mjs';
+import { runtime } from './assemble.mjs';
+import { keepPicture, Tab } from './browser.mjs';
+import { readFixture, readForTest, request, runProgram, runTask, writeForTest } from './node.mjs';
+import { placeOf, snippetAt } from './places.mjs';
+import { loadProject } from './project.mjs';
+
+let connection;
+let project;
+let tab = null;
+/** By file: its script, and the modules in it. */
+const bundled = new Map();
+const scripts = new Map();
+const sharedSessions = new Map();
+const totals = { totalTests: 0, totalPassed: 0, totalFailed: 0, totalPending: 0, totalSkipped: 0, runs: [], startedTestsAt: new Date().toISOString() };
+
+// --- scripts ---
+
+/** Puts files together with what they import: with the project's own means where it has some, otherwise with ours. */
+const bundle = async (files) => {
+  const wanted = files.filter((file) => !bundled.has(file));
+  if (!wanted.length) return;
+  const own = project.handlers.get('file:preprocessor');
+  if (own) {
+    for (const file of wanted) {
+      const outputPath = join(tmpdir(), `everytest-${process.pid}`, `${relative(project.root, file).replace(/[/\\]/g, '-')}.js`);
+      const made = await own({ filePath: file, outputPath, shouldWatch: false, on() {}, once() {}, emit() {} });
+      keep(file, readFileSync(made ?? file, 'utf8'), []);
+    }
+    return;
+  }
+  const output = mkdtempSync(join(tmpdir(), 'everytest-cypress-'));
+  try {
+    const { status, stderr } = spawnSync(process.env.EVERYTEST_EXECUTABLE, ['for-cypress', output, ...wanted], { encoding: 'utf8' });
+    if (status !== 0) throw new Error(stderr.trim() || 'the test files could not be read');
+    const index = JSON.parse(readFileSync(join(output, 'index.json'), 'utf8'));
+    for (const [file, { script, modules }] of Object.entries(index)) keep(file, readFileSync(join(output, script), 'utf8'), modules);
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+};
+const keep = (file, text, modules) => {
+  const name = `${bundled.size}-${basename(file).replace(/[^\w.-]/g, '_').replace(/\.[^.]+$/, '')}.js`;
+  scripts.set(name, modules);
+  bundled.set(file, { name, text });
+};
+const scriptsFor = (files) => new Map([['runtime.js', runtimeText()], ...files.map((file) => [bundled.get(file).name, bundled.get(file).text])]);
+let runtimeKept;
+const runtimeText = () => (runtimeKept ??= runtime());
+
+// --- what a page is told ---
+
+const HIDDEN = ['env', 'e2e', 'component', 'setupNodeEvents'];
+const originOf = () => {
+  const { baseUrl } = project.config;
+  return baseUrl ? new URL(baseUrl).origin : 'http://localhost:4599';
+};
+const specOf = (file) => {
+  const local = relative(project.root, file);
+  const name = basename(file);
+  return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
+};
+const givenFor = (file, resumed = null) => {
+  const { config, major, version } = project;
+  const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
+  if (major < 16) values.env = config.env;
+  if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
+  const browserVersion = tab.version;
+  const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
+  return { config: values, major, version, isBefore16: major < 16, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed };
+};
+
+const openTab = async (heard) => {
+  tab = await Tab.open(connection, project.config, heard);
+  if (!project.config.baseUrl) {
+    tab.files = { origin: originOf(), folder: project.config.fileServerFolder };
+    await tab.asked.routes({ clear: true });
+  }
+};
+
+// --- errors ---
+
+const describeError = ({ message, stack, place }, file) => {
+  const location = placeOf(place, scripts) ?? placeOf(stack, scripts);
+  return { message: String(message), location: location ?? (file ? { file, line: 1, column: 1 } : null), snippet: location ? snippetAt(location) : null };
+};
+const ownError = (error, file = null) => ({ message: String(error?.message ?? error), location: file ? { file, line: 1, column: 1 } : null, snippet: null });
+
+// --- finding tests ---
+
+const specFiles = () => {
+  const { specPattern, excludeSpecPattern } = project.config;
+  const excluded = [excludeSpecPattern].flat().filter(Boolean);
+  const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
+  const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
+  return [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+};
+const selects = ({ file }, path) => {
+  if (path.includes(file)) return true;
+  try {
+    return new RegExp(file, 'i').test(path);
+  } catch {
+    return false;
+  }
+};
+
+const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = grepInvert }) => {
+  const files = specFiles().filter((path) => !filters.length || filters.some((filter) => selects(filter, path)));
+  const { support } = project;
+  const tests = [];
+  const errors = [];
+  if (!files.length) return { tests, errors, has_only: false };
+  await bundle([...(support ? [support] : []), ...files]);
+  await openTab(() => {});
+  try {
+    await tab.show(originOf(), scriptsFor([]), givenFor(null));
+    for (const path of files) {
+      const parts = [...(support ? [support] : []), path].map((file) => bundled.get(file));
+      for (const { name, text } of parts) tab.add(name, text);
+      const list = JSON.parse(await tab.evaluate(`(async () => { __everytest_forget(${JSON.stringify(specOf(path))}); for (const src of ${JSON.stringify(parts.map(({ name }) => `/__everytest/${name}`))}) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next }))); return __everytest_list(); })()`));
+      for (const error of list.errors) errors.push({ file: path, ...describeError(error, path) });
+      if (list.errors.length) continue;
+      const local = relative(project.root, path);
+      for (const [index, { titles, written }] of list.tests.entries()) {
+        const { line, column } = placeOf(written, scripts) ?? { line: 1, column: 1 };
+        const full = [local, ...titles].join(' ');
+        if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === line))) continue;
+        if (grep && !new RegExp(grep).test(full)) continue;
+        if (invert && new RegExp(invert).test(full)) continue;
+        tests.push({ project: 0, file: path, index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line, column, only: list.only, timeout: 0, group: `0:${path}`, is_divisible: false, serial: null, retries: 0 });
+      }
+    }
+  } finally {
+    await tab.close();
+    tab = null;
+  }
+  // `only` counts within its file here, not for all of them.
+  return { tests, errors, has_only: false };
+};
+
+// --- running tests ---
+
+const told = async (event, ...given) => project.handlers.get(event)?.(...given);
+
+const runFile = async ({ file, tests }) => {
+  const { support, config } = project;
+  const spec = specOf(file);
+  const chosen = tests.map(({ index }) => index);
+  const left = new Set(chosen);
+  const begun = new Map();
+  const seen = [];
+  let finish;
+  const over = new Promise((resolve, reject) => (finish = { resolve, reject }));
+  await bundle([...(support ? [support] : []), file]);
+
+  const begin = (index) => {
+    if (begun.has(index)) return;
+    begun.set(index, performance.now());
+    connection.send({ begin: { index } });
+  };
+  const end = (index, status, errors = []) => {
+    if (!left.delete(index)) return;
+    begin(index);
+    seen.push({ index, state: status });
+    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: [], page_errors: [], page: null } });
+  };
+  const load = async (origin, resumed) => {
+    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed));
+    await tab.send('Runtime.evaluate', { expression: `__everytest_run(${JSON.stringify(chosen)})` });
+  };
+  const says = {
+    begin: ({ index }) => begin(index),
+    end: ({ index, errors }) => end(index, errors.length ? 'failed' : 'passed', errors),
+    skip: ({ index }) => end(index, 'skipped'),
+    leave: ({ index }) => end(index, 'skipped'),
+    broken({ errors }) {
+      const [first, ...others] = [...left];
+      if (first !== undefined) end(first, 'failed', errors);
+      for (const index of others) end(index, 'skipped');
+      finish.resolve();
+    },
+    over: () => finish.resolve(),
+  };
+  const picture = async (given) => {
+    const details = await keepPicture(tab, { folder: config.screenshotsFolder, spec: relative(commonFolder(), file), ...given });
+    const changed = await told('after:screenshot', details);
+    return changed && typeof changed === 'object' ? { ...details, ...changed } : details;
+  };
+  const asked = {
+    move: ({ origin, ...resumed }) => {
+      load(origin, resumed).catch(finish.reject);
+    },
+    task: (given) => runTask(project, given),
+    exec: (given) => runProgram(project, given),
+    readFile: (given) => readForTest(project, given),
+    writeFile: (given) => writeForTest(project, given),
+    fixture: (given) => readFixture(project, given),
+    request: (given) => request(tab.jar, tab.userAgent, given),
+    env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
+    screenshot: picture,
+    failed: async ({ titles, attempt }) => {
+      await picture({ titles, attempt, isFailure: true, clip: { x: 0, y: 0, width: tab.width, height: tab.height } });
+    },
+    sharedSession: ({ key, session, clear }) => {
+      if (clear) sharedSessions.clear();
+      else if (session) sharedSessions.set(key, session);
+      else return sharedSessions.get(key) ?? null;
+    },
+  };
+  const heard = async ({ id, name, given }) => {
+    if (id === undefined) return says[name]?.(given);
+    try {
+      const answer = asked[name] ?? tab.asked[name];
+      if (!answer) throw new Error(`the worker does not know "${name}"`);
+      tab.tell({ id, value: (await answer(given)) ?? null });
+    } catch (error) {
+      tab?.tell({ id, error: { message: error.message } });
+    }
+  };
+
+  const startedAt = new Date();
+  await told('before:spec', spec);
+  await openTab(heard);
+  try {
+    await load(originOf(), null);
+    await over;
+  } finally {
+    await tab.close();
+    tab = null;
+  }
+  const count = (state) => seen.filter((one) => one.state === state).length;
+  const endedAt = new Date();
+  const stats = { suites: 0, tests: seen.length, passes: count('passed'), pending: count('skipped'), skipped: 0, failures: count('failed'), startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), duration: endedAt - startedAt };
+  const results = { stats, spec, tests: seen.map(({ state }) => ({ state, attempts: [{ state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
+  await told('after:spec', spec, results);
+  totals.runs.push(results);
+  totals.totalTests += stats.tests;
+  totals.totalPassed += stats.passes;
+  totals.totalFailed += stats.failures;
+  totals.totalPending += stats.pending;
+};
+
+/** The folder that all test files are in, as pictures are kept below it. */
+let common;
+const commonFolder = () => {
+  if (common) return common;
+  const folders = specFiles().map((path) => path.split('/').slice(0, -1));
+  const [first = []] = folders;
+  let depth = 0;
+  while (depth < first.length && folders.every((one) => one[depth] === first[depth])) depth++;
+  return (common = first.slice(0, depth).join('/') || project.root);
+};
+
+const HANDLERS = {
+  async start({ config: path, env, worker_index, parallel_index }) {
+    for (const name of Object.keys(process.env)) if (!(name in env) && name !== 'EVERYTEST_EXECUTABLE') delete process.env[name];
+    Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
+    project = await loadProject(path ?? undefined, process.cwd());
+    connection.send({
+      ready: {
+        root: project.root, workers: '1', forbid_only: false, max_failures: 0, shard: null, global_timeout: 0, fail_on_flaky_tests: false, quiet: false, test_root: project.root, reporter: null, described: {},
+        global_setup: project.handlers.has('before:run'), global_teardown: project.handlers.has('after:run'), web_servers: [], projects: [{ name: '', dependencies: [], teardown: null, browser: 'chromium' }], settled: null,
+      },
+    });
+  },
+  async collect(asked) {
+    connection.send({ collected: await collectAll(asked) });
+  },
+  async run(group) {
+    try {
+      await runFile(group);
+    } catch (error) {
+      const [first] = group.tests;
+      connection.send({ end: { index: first.index, status: 'failed', duration: 0, errors: [ownError(error, group.file)], steps: [], page_errors: [], page: null } });
+    }
+    connection.send({ done: { remaining: [], failed: false, kept: false } });
+  },
+  async global({ stage }) {
+    const { config } = project;
+    if (stage === 'globalSetup') await told('before:run', { config, specs: specFiles().map(specOf), specPattern: config.specPattern, browser: { name: 'chrome', family: 'chromium' }, system: { osName: config.platform, osVersion: '' }, cypressVersion: project.version });
+    else await told('after:run', { ...totals, endedTestsAt: new Date().toISOString(), config, cypressVersion: project.version, status: 'finished' });
+    connection.send({ global_done: { env: { ...process.env } } });
+  },
+  async stop() {
+    process.exit(0);
+  },
+};
+
+process.on('uncaughtException', (error) => {
+  console.error(error);
+  process.exit(1);
+});
+
+connection = await Connection.open(process.argv[2]);
+let queue = Promise.resolve();
+connection.onmessage = (message) => {
+  const [[kind, payload]] = Object.entries(message);
+  queue = queue.then(() => HANDLERS[kind]?.(payload)).catch((error) => connection.send({ broken: ownError(error) }));
+};

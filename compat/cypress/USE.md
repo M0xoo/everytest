@@ -113,7 +113,7 @@ The projects have Cypress 4 to 16; most have 15. Version 16 changed what some th
 |---|---:|---|
 | Queue | 44 | Commands wait in line; `then` (44,266 calls) puts what it adds right behind itself; mixing them with returned values is an error |
 | Retries | 44 | A chain of queries is asked again from its last action, with all assertions behind it, until it holds or its time is up |
-| Assertions | 44 | `should` and `and` with 250 chainers of chai, chai-jquery and sinon-chai, or a function; `expect` and `assert` in the test |
+| Assertions | 44 | `should` and `and` with 165 chainers of chai, chai-jquery and sinon-chai, or a function; `expect` and `assert` in the test |
 | Own commands | 40 | `Commands.add` (2,991), `overwrite` (18), `addQuery`, `overwriteQuery` (24), with every kind of `prevSubject` |
 | Aliases | 43 | For elements (asked again), values, requests, stubs and fixtures, also as `this.name` |
 | Actions | 43 | Seen, enabled, still, not covered; the events of a browser in their order; `force` (3,333 with `click`) |

@@ -337,8 +337,8 @@ class Run {
     for (const test of suite.tests) {
       if (!this.chosen.has(test.index) || resumed.isDone(test)) continue;
       if (!isAwake(test)) this.report.skip(test);
-      else if (stopped) this.report.leave(test);
-      else stopped = await this.test(test, isLastOf(test, tests, isAwake));
+      else if (stopped || root.isStopped) this.report.leave(test);
+      else stopped = await this.test(test);
     }
     for (const inner of suite.suites) {
       if (stopped) {
@@ -372,7 +372,7 @@ class Run {
     context.currentTest = test;
     try {
       const error = await run(hook, context);
-      return error && hookError(error, hook, test);
+      return error && hookError(error, hook);
     } catch (skipped) {
       if (!(skipped instanceof Skipped)) throw skipped;
       return skipped;
@@ -459,7 +459,6 @@ class Run {
   }
 }
 
-const isLastOf = () => false;
 /** Whether nothing is left to run in `outer` once `inner` is over. */
 const isLastIn = (outer, inner, { chosen }) => {
   const all = [...outer.allTests()].filter((test) => chosen.has(test.index));
@@ -469,7 +468,7 @@ const isLastIn = (outer, inner, { chosen }) => {
 
 const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
 
-const hookError = (error, hook, test) => {
+const hookError = (error, hook) => {
   if (error instanceof Skipped) return error;
   const which = hook.hookName;
   const suite = hook.parent.title;
@@ -477,6 +476,5 @@ const hookError = (error, hook, test) => {
   const about = what
     ? `Because this error occurred during a \`${which}\` hook we are skipping ${suite ? `${what} in the current suite: \`${suite}\`` : 'all of the remaining tests.'}`
     : `Because this error occurred during a \`${which}\` hook we are skipping all of the remaining tests.`;
-  void test;
   return reworded(error, `${error.message}\n\n${about}`);
 };

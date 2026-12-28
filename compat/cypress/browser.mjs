@@ -1,0 +1,310 @@
+// The tab in which a file's tests run: it is spoken to in the browser's own protocol.
+import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { matching } from './assemble.mjs';
+import { fileFor, whyNot } from './node.mjs';
+
+const PLUGIN = 'chromium';
+/** Our own scripts have addresses here, at the origin of the application. */
+const OWN = '/__everytest/';
+
+const scope = {};
+runInNewContext(matching(), { window: scope, URL, atob });
+const { matchesRequest } = scope;
+
+const BEGIN = 'if (window !== window.top) { try { window.frameElement?.__everytest_begin?.(window); } catch {} }';
+const lowered = (headers) => Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+const listed = (headers) => Object.entries(headers).flatMap(([name, value]) => [value].flat().map((one) => ({ name, value: String(one) })));
+const isText = (type = '') => !type || /text|json|xml|javascript|urlencoded|svg|graphql/.test(type);
+
+export class Tab {
+  #connection;
+  #session;
+  #cdp;
+  #heard;
+  #assets = new Map();
+  #routes = new Map();
+  /** Requests whose response the page wants to see. */
+  #watched = new Map();
+  #visit = null;
+  #pending = Promise.resolve();
+  files = null;
+
+  /** `heard` is told what the page says. */
+  static async open(connection, config, heard) {
+    const tab = new Tab();
+    tab.#connection = connection;
+    tab.#heard = heard;
+    tab.config = config;
+    const settings = { viewport: { width: config.viewportWidth, height: config.viewportHeight } };
+    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings } });
+    connection.listen(PLUGIN, tab.#session, (event, data) => {
+      if (event === 'cdp') tab.#event(data.data ?? data);
+    });
+    tab.#cdp = await tab.#call('cdp_attach', {});
+    const { userAgent, product } = await tab.send('Browser.getVersion');
+    tab.userAgent = config.userAgent ?? userAgent;
+    tab.version = product.split('/').at(-1);
+    await Promise.all([
+      tab.send('Page.enable'),
+      tab.send('Runtime.enable'),
+      tab.send('Runtime.addBinding', { name: '__everytest_send' }),
+      tab.send('Page.addScriptToEvaluateOnNewDocument', { source: BEGIN }),
+      tab.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
+      tab.send('Security.setIgnoreCertificateErrors', { ignore: true }),
+      tab.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: config.downloadsFolder }),
+      tab.resize(config.viewportWidth, config.viewportHeight),
+      config.userAgent && tab.send('Emulation.setUserAgentOverride', { userAgent: config.userAgent }),
+      config.blockHosts && tab.send('Network.enable').then(() => tab.send('Network.setBlockedURLs', { urls: [config.blockHosts].flat().map((host) => `*://${host}/*`) })),
+      tab.#listen(),
+    ]);
+    return tab;
+  }
+
+  #call(action, params) {
+    return this.#connection.request(PLUGIN, 'call', { session: this.#session, action, params: { timeout: 60000, ...params } });
+  }
+  send(method, params = {}) {
+    return this.#call('cdp_send', { session: this.#cdp, method, params });
+  }
+  async close() {
+    this.#connection.unlisten(PLUGIN, this.#session);
+    await this.#connection.request(PLUGIN, 'close', { session: this.#session });
+  }
+
+  resize(width, height) {
+    if (width <= (this.width ?? 0) && height <= (this.height ?? 0)) return null;
+    [this.width, this.height] = [Math.max(width, this.width ?? 0), Math.max(height, this.height ?? 0)];
+    return this.send('Emulation.setDeviceMetricsOverride', { width: this.width, height: this.height, deviceScaleFactor: 1, mobile: false });
+  }
+
+  /** Opens our own page at an origin, with these scripts. */
+  async show(origin, scripts, given) {
+    this.#assets = new Map([...scripts, ['given.js', `window.__everytest_given = ${JSON.stringify(given)};`]]);
+    const page = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}iframe{position:absolute;left:0;top:0;border:0;background:#fff}</style><body>${['given.js', ...scripts.keys()].map((name) => `<script src="${OWN}${name}"></script>`).join('')}`;
+    this.#assets.set('run', page);
+    const loaded = this.#loaded;
+    const { errorText } = await this.send('Page.navigate', { url: `${origin}${OWN}run` });
+    if (errorText) throw new Error(`cannot open a page at ${origin}: ${errorText}`);
+    await loaded;
+  }
+  #arrive;
+  #loaded = new Promise((resolve) => (this.#arrive = resolve));
+
+  add(name, script) {
+    this.#assets.set(name, script);
+  }
+
+  async evaluate(expression) {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  }
+  /** Tells the page something, in the order in which it is told. */
+  tell(message) {
+    const expression = `__everytest_receive(${JSON.stringify(JSON.stringify(message))})`;
+    return this.send('Runtime.evaluate', { expression }).catch(() => {});
+  }
+
+  #event({ method, params }) {
+    if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload));
+    else if (method === 'Page.loadEventFired') {
+      this.#arrive();
+      this.#loaded = new Promise((resolve) => (this.#arrive = resolve));
+    } else if (method === 'Fetch.requestPaused') {
+      this.#paused(params).catch(() => {
+        // The page has moved on, and its requests with it.
+      });
+    }
+  }
+
+  // --- requests ---
+
+  #listen() {
+    const patterns = [{ urlPattern: `*${OWN}*` }, { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }];
+    if (this.#routes.size || this.files) patterns.push({ urlPattern: '*' });
+    else if (this.#visit) patterns.push({ urlPattern: '*', resourceType: 'Document' });
+    return this.send('Fetch.enable', { patterns });
+  }
+
+  async #paused(params) {
+    const { requestId, request, resourceType, responseStatusCode, responseErrorReason, responseHeaders } = params;
+    const url = new URL(request.url);
+    if (responseStatusCode !== undefined || responseErrorReason) {
+      const id = this.#watched.get(requestId);
+      if (id) return this.#answered(id, params);
+      if (responseErrorReason) return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
+      return this.send('Fetch.continueResponse', { requestId, responseCode: responseStatusCode, responseHeaders: responseHeaders.filter(({ name }) => !/^(x-frame-options|content-security-policy(-report-only)?)$/i.test(name)) });
+    }
+    if (url.pathname.startsWith(OWN)) {
+      const name = url.pathname.slice(OWN.length);
+      const text = this.#assets.get(name);
+      const type = name === 'run' ? 'text/html' : 'text/javascript';
+      return this.send('Fetch.fulfillRequest', { requestId, responseCode: text === undefined ? 404 : 200, responseHeaders: listed({ 'content-type': `${type}; charset=utf-8` }), body: Buffer.from(text ?? '').toString('base64') });
+    }
+    const headers = lowered(request.headers);
+    const about = { url: request.url.split('#')[0], method: request.method, headers, resourceType: resourceType.toLowerCase() };
+    const asks = headers['access-control-request-method'];
+    if (request.method === 'OPTIONS' && asks && [...this.#routes.values()].some((route) => matchesRequest(route, { ...about, method: asks }))) {
+      // What is answered by a test has to be allowed as well.
+      return this.send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: listed({ 'access-control-allow-origin': headers.origin ?? '*', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': asks, 'access-control-allow-headers': headers['access-control-request-headers'] ?? '*' }) });
+    }
+    const routes = [...this.#routes].filter(([, route]) => matchesRequest(route, about)).map(([id]) => id);
+    if (routes.length) {
+      const bytes = Buffer.concat((request.postDataEntries ?? []).map((entry) => Buffer.from(entry.bytes ?? '', 'base64')));
+      const body = isText(headers['content-type']) ? { text: bytes.toString() } : { bytes: bytes.toString('base64') };
+      return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } });
+    }
+    return this.#pass(requestId, request, resourceType);
+  }
+
+  #pass(requestId, request, resourceType, changes = {}, more = {}) {
+    if (this.files && request && new URL(request.url).origin === this.files.origin) {
+      const { status, body, type } = fileFor(this.files.folder, request.url);
+      return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type }), body: body.toString('base64') });
+    }
+    let own = changes;
+    if (this.#visit && resourceType === 'Document') {
+      own = { ...this.#visit, ...changes };
+      this.#visit = null;
+      this.#pending = this.#pending.then(() => this.#listen());
+    }
+    const { url, method, headers, text, bytes } = own;
+    const body = bytes ?? (text === undefined ? undefined : Buffer.from(text).toString('base64'));
+    return this.send('Fetch.continueRequest', { requestId, ...more, ...(url && { url }), ...(method && { method }), ...(body !== undefined && { postData: body }), ...(headers && { headers: listed({ ...(request ? lowered(request.headers) : {}), ...headers }) }) });
+  }
+
+  async #answered(id, { requestId, responseStatusCode, responseErrorReason, responseHeaders = [] }) {
+    if (responseErrorReason) {
+      this.#watched.delete(requestId);
+      this.tell({ news: { kind: 'failed', id, message: `net::ERR_${responseErrorReason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}` } });
+      return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
+    }
+    const headers = {};
+    for (const { name, value } of responseHeaders) {
+      const key = name.toLowerCase();
+      headers[key] = key in headers ? [headers[key], value].flat() : value;
+    }
+    const isRedirect = responseStatusCode >= 300 && responseStatusCode < 400;
+    const read = isRedirect || responseStatusCode === 204 ? null : await this.send('Fetch.getResponseBody', { requestId }).catch(() => null);
+    const buffer = Buffer.from(read?.body ?? '', read?.base64Encoded ? 'base64' : 'utf8');
+    const body = isText(headers['content-type']) ? { text: buffer.toString() } : { bytes: buffer.toString('base64') };
+    return this.tell({ news: { kind: 'response', id, response: { status: responseStatusCode, headers, ...body } } });
+  }
+
+  /** What the page can ask for. */
+  asked = {
+    routes: async ({ id, matcher, clear }) => {
+      const before = this.#routes.size;
+      if (clear) this.#routes.clear();
+      else this.#routes.set(id, matcher);
+      if (!before !== !this.#routes.size) await this.#listen();
+    },
+    goOn: async ({ id, changes, wantsResponse }) => {
+      if (this.#watched.has(id)) {
+        this.#watched.delete(id);
+        return this.send('Fetch.continueRequest', { requestId: id });
+      }
+      if (wantsResponse) this.#watched.set(id, id);
+      return this.#pass(id, null, null, changes, wantsResponse ? { interceptResponse: true } : {});
+    },
+    answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
+      this.#watched.delete(id);
+      const body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
+      if (throttleKbps) await new Promise((next) => setTimeout(next, (body.length * 8) / throttleKbps));
+      await this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: listed(headers), body: body.toString('base64') });
+    },
+    fail: ({ id }) => this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' }),
+    visitWith: async ({ method, headers, body, auth }) => {
+      const more = { ...headers };
+      if (auth) more.authorization = `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString('base64')}`;
+      const isForm = body && typeof body === 'object';
+      if (isForm) more['content-type'] ??= 'application/x-www-form-urlencoded';
+      this.#visit = { method, headers: more, ...(body && { text: isForm ? new URLSearchParams(body).toString() : String(body) }) };
+      await this.#listen();
+    },
+    whyNot: ({ url }) => whyNot(url),
+    resize: ({ width, height }) => this.resize(width, height),
+    begin: async ({ keeps }) => {
+      if (!keeps) await this.send('Network.clearBrowserCookies');
+    },
+    hover: ({ x, y }) => this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
+    press: async ({ key }) => {
+      const [name, code, number, text] = KEYS[key] ?? [key, /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : '', key.toUpperCase().charCodeAt(0), key];
+      const about = { key: name, code, windowsVirtualKeyCode: number };
+      await this.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...about, ...(text && { text }) });
+      await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...about });
+    },
+    automation: ({ name, given }) => {
+      if (name !== 'remote:debugger:protocol') throw new Error(`EveryTest cannot do Cypress.automation('${name}') yet.`);
+      return this.send(given.command, given.params ?? {});
+    },
+    cookies: async ({ url, domain }) => {
+      const { cookies } = url ? await this.send('Network.getCookies', { urls: [url] }) : await this.send('Network.getAllCookies');
+      return cookies.filter((one) => !domain || one.domain.replace(/^\./, '') === domain.replace(/^\./, '')).map(shownCookie);
+    },
+    setCookies: ({ cookies }) => this.send('Network.setCookies', { cookies: cookies.map(ownCookie) }),
+    clearCookies: async ({ url, domain, name }) => {
+      if (!url && !domain) return void (await this.send('Network.clearBrowserCookies'));
+      const { cookies } = await this.send('Network.getCookies', { urls: [url] });
+      for (const one of cookies) if (!name || one.name === name) await this.send('Network.deleteCookies', { name: one.name, domain: one.domain, path: one.path });
+    },
+  };
+
+  async picture(clip) {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { ...clip, scale: 1 } });
+    return Buffer.from(data, 'base64');
+  }
+
+  jar = {
+    read: async (url) => {
+      const { cookies } = await this.send('Network.getCookies', { urls: [url] });
+      return cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
+    },
+    write: async (url, lines) => {
+      for (const line of lines) await this.send('Network.setCookies', { cookies: [cookieFrom(line, new URL(url))] }).catch(() => {});
+    },
+  };
+}
+
+const KEYS = {
+  Tab: ['Tab', 'Tab', 9], Enter: ['Enter', 'Enter', 13, '\r'], Escape: ['Escape', 'Escape', 27], Space: [' ', 'Space', 32, ' '], Backspace: ['Backspace', 'Backspace', 8], Delete: ['Delete', 'Delete', 46], Insert: ['Insert', 'Insert', 45],
+  ArrowDown: ['ArrowDown', 'ArrowDown', 40], ArrowUp: ['ArrowUp', 'ArrowUp', 38], ArrowLeft: ['ArrowLeft', 'ArrowLeft', 37], ArrowRight: ['ArrowRight', 'ArrowRight', 39], Home: ['Home', 'Home', 36], End: ['End', 'End', 35], PageUp: ['PageUp', 'PageUp', 33], PageDown: ['PageDown', 'PageDown', 34],
+};
+
+const SAME_SITE = { None: 'no_restriction', Lax: 'lax', Strict: 'strict' };
+const shownCookie = ({ name, value, path, secure, httpOnly, expires, domain, sameSite }) => ({
+  name, value, path, secure, httpOnly, ...(expires > 0 && { expiry: expires }), domain, ...(sameSite && { sameSite: SAME_SITE[sameSite] }),
+});
+const ownCookie = ({ name, value, path, secure, httpOnly, expiry, domain, sameSite, url }) => ({
+  name, value, path, secure, httpOnly, ...(expiry !== undefined && { expires: expiry }), ...(domain ? { domain } : { url }), ...(sameSite && sameSite !== 'unspecified' && { sameSite: { no_restriction: 'None', none: 'None', lax: 'Lax', strict: 'Strict' }[String(sameSite).toLowerCase()] }),
+});
+const cookieFrom = (line, url) => {
+  const [first, ...rest] = line.split(';');
+  const at = first.indexOf('=');
+  const more = Object.fromEntries(rest.map((part) => part.trim().split(/=(.*)/s)).map(([name, value]) => [name.toLowerCase(), value ?? '']));
+  const cookie = { name: first.slice(0, at).trim(), value: first.slice(at + 1).trim(), path: more.path || '/', secure: 'secure' in more, httpOnly: 'httponly' in more };
+  if (more.domain) cookie.domain = more.domain.startsWith('.') ? more.domain : `.${more.domain}`;
+  else cookie.url = url.origin;
+  if (more['max-age']) cookie.expires = Date.now() / 1000 + Number(more['max-age']);
+  else if (more.expires) cookie.expires = Date.parse(more.expires) / 1000;
+  if (more.samesite) cookie.sameSite = more.samesite[0].toUpperCase() + more.samesite.slice(1).toLowerCase();
+  return cookie;
+};
+
+/** Keeps a picture where Cypress would, and answers what it tells about it. */
+export const keepPicture = async (tab, { folder, spec, name, titles, clip, blackout = [], overwrite = false, attempt = 0, isFailure = false }) => {
+  const began = Date.now();
+  const clean = (text) => text.replace(/[/\\?%*:|"<>]/g, '');
+  const base = `${name ?? titles.map(clean).join(' -- ')}${isFailure ? ' (failed)' : ''}${attempt ? ` (attempt ${attempt + 1})` : ''}`.slice(0, 220);
+  let path = join(folder, spec, `${base}.png`);
+  for (let count = 1; !overwrite && existsSync(path); count++) path = join(folder, spec, `${base} (${count}).png`);
+  const data = await tab.picture(clip);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+  return {
+    ...(name && { name }), blackout, dimensions: { width: data.readUInt32BE(16), height: data.readUInt32BE(20) }, duration: Date.now() - began, multipart: false, path, pixelRatio: 1, scaled: false, size: data.length, specName: spec, takenAt: new Date(began).toISOString(),
+    testAttemptIndex: attempt, ...(isFailure && { testFailure: true }),
+  };
+};

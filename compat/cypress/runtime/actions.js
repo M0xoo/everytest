@@ -28,7 +28,12 @@ const send = (element, kind, type, init) => {
   return { event, isPrevented: !element.dispatchEvent(event) };
 };
 
-const failure = (command, why) => `\`cy.${command.name}()\` failed because ${why}\n\nFix this problem, or use \`{force: true}\` to disable error checking.`;
+const failure = (command, why, force = '`{force: true}`') => `\`cy.${command.name}()\` failed because ${why}\n\nFix this problem, or use ${force} to disable error checking.`;
+/** An element as it is written, without most of what is in it. */
+const shortHtml = (element) => {
+  const { outerHTML: html, innerHTML: inside } = element;
+  return inside.length > 50 || element.children.length ? html.replace(inside, '...') : html;
+};
 
 /** Whether an element, or a disabled fieldset around it, refuses events. */
 const isDisabled = (element) => element.matches(':disabled');
@@ -77,14 +82,14 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
     if (force) return { element, subject, point: pointIn(element, place), target: element };
     if (isScrolled) scrollInto(element, options.scrollBehavior ?? setting('scrollBehavior'));
     const style = styleOf(element);
-    if (whyHidden(element, { checksOpacity: false }) && !(isVersion(16) && false)) stop(failure(command, `this element is not visible:\n\n\`${element.outerHTML.slice(0, 100)}\`\n\n${hiddenBecause(element)}`));
-    if (isDisabled(element)) stop(failure(command, `this element is \`disabled\`:\n\n\`${element.outerHTML.slice(0, 100)}\``));
+    if (whyHidden(element, { checksOpacity: false })) stop(failure(command, `this element is not visible:\n\n\`${shortHtml(element)}\`\n\n${hiddenBecause(element)}`));
+    if (isDisabled(element)) stop(failure(command, `this element is \`disabled\`:\n\n\`${shortHtml(element)}\``));
     if (style.pointerEvents === 'none' && !mayBeCovered) {
       let holder = element;
       while (parentOf(holder) && styleOf(parentOf(holder)).pointerEvents === 'none') holder = parentOf(holder);
-      stop(failure(command, `this element has CSS \`pointer-events: none\`${holder === element ? '' : `, inherited from this element:\n\n\`${describeElement(holder)}\`\n\n`}\n\n\`pointer-events: none\` prevents user mouse interaction.`));
+      stop(failure(command, `this element:\n\n\`${shortHtml(element)}\`\n\nhas CSS \`pointer-events: none\`${holder === element ? '' : `, inherited from this element:\n\n\`${shortHtml(holder)}\``}\n\n\`pointer-events: none\` prevents user mouse interaction.`, '{force: true}'));
     }
-    if (!mayBeReadonly && element.readOnly && element.matches('input, textarea')) stop(failure(command, `this element is readonly:\n\n\`${element.outerHTML.slice(0, 100)}\``));
+    if (!mayBeReadonly && element.readOnly && element.matches('input, textarea')) stop(failure(command, `this element is readonly:\n\n\`${shortHtml(element)}\``));
     if ((options.waitForAnimations ?? setting('waitForAnimations')) !== false && !(await standsStill(element))) {
       stop(`\`cy.${command.name}()\` could not be issued because this element is currently animating:\n\n\`${shown}\`\n\nYou can fix this problem by:\n  - Passing \`{force: true}\` which disables all error checking\n  - Passing \`{waitForAnimations: false}\` which disables waiting on animations\n  - Passing \`{animationDistanceThreshold: 20}\` which decreases the sensitivity`);
     }
@@ -96,6 +101,10 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
 };
 
 const hiddenBecause = (element) => {
+  if (isModern()) {
+    const { display, visibility, opacity, contentVisibility } = styleOf(element);
+    return `This element \`${describeElement(element)}\` is not visible per \`Element.checkVisibility()\`. Computed: \`display: ${display}\`, \`visibility: ${visibility}\`, \`opacity: ${opacity}\`, \`content-visibility: ${contentVisibility}\`.`;
+  }
   const { width, height } = element.getBoundingClientRect();
   for (let one = element; one; one = parentOf(one)) {
     const { display, visibility } = styleOf(one);
@@ -125,10 +134,8 @@ const uncovered = (command, element, place, options) => {
     over = look();
   }
   if (isOwn(over)) return over;
-  const label = element.closest?.('label') ?? null;
-  if (label && over && label === over) return over;
-  if (!over) stop(failure(command, `the center of this element is hidden from view:\n\n\`${element.outerHTML.slice(0, 100)}\``));
-  return stop(failure(command, `this element is being covered by another element:\n\n\`${over.outerHTML.slice(0, 100)}\``.replace(/^this element/, `this element:\n\n\`${element.outerHTML.slice(0, 100)}\`\n\n`)));
+  if (!over) stop(failure(command, `the center of this element is hidden from view:\n\n\`${shortHtml(element)}\``));
+  return stop(failure(command, `this element:\n\n\`${shortHtml(element)}\`\n\nis being covered by another element:\n\n\`${shortHtml(over)}\``, '{force: true}'));
 };
 const isInside = (inner, outer) => {
   for (let one = inner; one; one = parentOf(one)) if (one === outer) return true;
@@ -215,12 +222,12 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, onFocus } = 
     }
   }
   onFocus?.(hasFocus);
-  if (button === 2) send(isAttached(element) ? element : at(), 'PointerEvent', 'contextmenu', { ...init, ...POINTER, buttons: 0 });
+  if (button === 2) send(isAttached(element) ? element : at(), 'MouseEvent', 'contextmenu', { ...init, buttons, detail: 0 });
+  const still = button === 2 && !isVersion(16) ? buttons : 0;
   const release = isAttached(element) ? element : at();
-  send(release, 'PointerEvent', 'pointerup', { ...init, ...POINTER, buttons: 0, detail: 0 });
-  if (!pointerDown.isPrevented && !isDisabled(release)) send(release, 'MouseEvent', 'mouseup', { ...init, buttons: 0 });
-  if (!isAttached(release)) return;
-  if (button === 2) return void send(release, 'PointerEvent', 'auxclick', { ...init, ...POINTER, buttons: 0 });
+  send(release, 'PointerEvent', 'pointerup', { ...init, ...POINTER, buttons: still, detail: 0 });
+  if (!pointerDown.isPrevented && !isDisabled(release)) send(release, 'MouseEvent', 'mouseup', { ...init, buttons: still });
+  if (!isAttached(release) || button === 2) return;
   if (!disabled) send(release, 'PointerEvent', 'click', { ...init, ...POINTER, buttons: 0 });
 };
 /** A press puts the caret at the end, as nothing says between which letters it was. */
@@ -321,10 +328,12 @@ const ticking = (name, isTicked) =>
     this.limit = Infinity;
     const kinds = isTicked ? 'checkbox"], input[type="radio' : 'checkbox';
     const wrong = subject.toArray().find((one) => !one.matches(`input[type="${kinds}"]`));
-    if (wrong) stop(`\`cy.${name}()\` can only be called on \`:checkbox\`${isTicked ? ' and `:radio`' : ''}. Your subject contains a: \`${wrong.outerHTML.slice(0, 100)}\``);
+    if (wrong) stop(`\`cy.${name}()\` can only be called on \`:checkbox\`${isTicked ? ' and `:radio`' : ''}. Your subject ${subject.length > 1 ? 'contains' : 'is'} a: \`${shortHtml(wrong)}\``);
     const { ask } = this;
-    for (const element of subject.toArray()) {
-      if (values && !values.includes(element.value)) continue;
+    const wanted = subject.toArray().filter((element) => !values || values.includes(element.value));
+    // Those that were left alone are no longer spoken of.
+    if (wanted.length < subject.length) this.keeps = $(wanted);
+    for (const element of wanted) {
       this.ask = subject.length === 1 ? ask : () => $(element);
       const { element: now, point, target } = await ready(this, options, undefined);
       if (now.checked === isTicked) continue;
@@ -340,7 +349,7 @@ ticking('uncheck', false);
 action('select', async function (subject, wanted, options = {}) {
   this.limit = Infinity;
   if (wanted === undefined || (!['string', 'number'].includes(typeof wanted) && !Array.isArray(wanted))) stop('`cy.select()` must be passed a string, number, or array as its 1st argument. You passed: `' + describeSubject(wanted) + '`');
-  if (!subject.is('select')) stop(`\`cy.select()\` can only be called on a \`<select>\`. Your subject is a: \`${subject[0].outerHTML.slice(0, 100)}\``);
+  if (!subject.is('select')) stop(`\`cy.select()\` can only be called on a \`<select>\`. Your subject is a: \`${shortHtml(subject[0])}\``);
   if (subject.length > 1) stop(`\`cy.select()\` can only be called on a single \`<select>\`. Your subject contained ${subject.length} elements.`);
   const all = [wanted].flat();
   if (!subject[0].multiple && Array.isArray(wanted)) stop('`cy.select()` was called with an array of arguments but does not have a `multiple` attribute set.');
@@ -349,19 +358,14 @@ action('select', async function (subject, wanted, options = {}) {
     const { element: now, point: at } = await ready(this, { ...options, timeout: 0 }, undefined, { mayBeCovered: true });
     if (!options.force && isDisabled(menu)) stop(failure(this, 'this element is currently disabled'));
     const every = [...menu.options];
-    const chosen = all.flatMap((one) => {
-      if (typeof one === 'number') return every[one] ? [every[one]] : [];
-      const byValue = every.filter(({ value }) => value === one);
-      if (byValue.length) return byValue;
-      const byText = every.filter((option) => tidy(option.textContent) === tidy(one));
-      if (byText.length > 1 && !menu.multiple) stop(`\`cy.select()\` matched more than one \`option\` by value or text: \`${one}\``);
-      return byText;
-    });
-    const missed = all.filter((one) => !every.some((option, index) => index === one || option.value === one || tidy(option.textContent) === tidy(String(one))));
-    if (missed.length) stop(`\`cy.select()\` failed because it could not find a single \`<option>\` with value, index, or text matching: \`${missed.join(', ')}\``);
+    // Texts count only where no value fits.
+    let chosen = every.filter((option, index) => all.includes(index) || all.includes(option.value));
+    if (!chosen.length) chosen = every.filter((option) => all.includes(option.textContent.replaceAll('\u00a0', ' ').trim()));
+    if (chosen.length > 1 && !menu.multiple) stop(`\`cy.select()\` matched more than one \`option\` by value, index, or text: \`${all.join(', ')}\``);
+    if (!chosen.length && all.length) stop(`\`cy.select()\` failed because it could not find a single \`<option>\` with value, index, or text matching: \`${all.join(', ')}\``);
     if (!options.force) {
       const off = chosen.find((option) => option.disabled || option.parentElement?.disabled);
-      if (off) stop(`\`cy.select()\` failed because this \`<option>\` you are trying to select is currently disabled:\n\n\`${off.outerHTML.slice(0, 100)}\``);
+      if (off) stop(`\`cy.select()\` failed because this \`<option>\` you are trying to select is currently disabled:\n\n\`${shortHtml(off)}\``);
     }
     return { element: now, options: chosen, point: at };
   }, options.timeout ?? setting('defaultCommandTimeout'));
@@ -387,10 +391,10 @@ action('select', async function (subject, wanted, options = {}) {
 action('focus', async function (subject, options = {}) {
   this.limit = Infinity;
   if (subject.length > 1) stop(`\`cy.focus()\` can only be called on a single element. Your subject contained ${subject.length} elements.`);
-  if (!isFocusable(subject[0])) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${subject[0].outerHTML.slice(0, 100)}\``);
+  if (!isFocusable(subject[0])) stop(`\`cy.focus()\` can only be called on a valid focusable element. Your subject is a: \`${shortHtml(subject[0])}\``);
   await retry(() => {
     const [element] = this.ask();
-    if (isDisabled(element)) stop(failure(this, `this element is \`disabled\`:\n\n\`${element.outerHTML.slice(0, 100)}\``));
+    if (isDisabled(element)) stop(failure(this, `this element is \`disabled\`:\n\n\`${shortHtml(element)}\``));
     focusOn(element);
     if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
   }, options.timeout ?? setting('defaultCommandTimeout'));
@@ -404,7 +408,7 @@ action('blur', async function (subject, options = {}) {
   const { activeElement } = element.getRootNode();
   if (activeElement !== element && !options.force) {
     stop(activeElement && nameOf(activeElement) !== 'body'
-      ? `\`cy.blur()\` can only be called on the focused element. Currently the focused element is a: \`${activeElement.outerHTML.slice(0, 100)}\``
+      ? `\`cy.blur()\` can only be called on the focused element. Currently the focused element is a: \`${shortHtml(activeElement)}\``
       : '`cy.blur()` can only be called when there is a currently focused element.');
   }
   if (activeElement === element) element.blur();
@@ -417,7 +421,7 @@ action('blur', async function (subject, options = {}) {
 
 action('submit', async function (subject) {
   this.limit = Infinity;
-  if (!subject.is('form')) stop(`\`cy.submit()\` can only be called on a \`<form>\`. Your subject contains a: \`${subject[0].outerHTML.slice(0, 100)}\``);
+  if (!subject.is('form')) stop(`\`cy.submit()\` can only be called on a \`<form>\`. Your subject is a: \`${shortHtml(subject[0])}\``);
   if (subject.length > 1) stop(`\`cy.submit()\` can only be called on a single \`form\`. Your subject contained ${subject.length} form elements.`);
   const [form] = subject;
   const { isPrevented } = send(form, 'SubmitEvent', 'submit', { composed: false });
@@ -425,11 +429,6 @@ action('submit', async function (subject) {
   await settle();
 }, { subject: 'element' });
 
-const KINDS_OF_EVENTS = [
-  [/^(click|dblclick|mouse|contextmenu|auxclick)/, 'MouseEvent'], [/^(pointer|gotpointer|lostpointer)/, 'PointerEvent'], [/^key/, 'KeyboardEvent'], [/^touch/, 'TouchEvent'], [/^wheel$/, 'WheelEvent'],
-  [/^(drag|drop)/, 'DragEvent'], [/^(focus|blur)/, 'FocusEvent'], [/^(input|beforeinput)$/, 'InputEvent'], [/^composition/, 'CompositionEvent'], [/^(animation)/, 'AnimationEvent'], [/^transition/, 'TransitionEvent'],
-  [/^(paste|copy|cut)$/, 'ClipboardEvent'], [/^storage$/, 'StorageEvent'], [/^submit$/, 'SubmitEvent'], [/^popstate$/, 'PopStateEvent'], [/^hashchange$/, 'HashChangeEvent'],
-];
 action('trigger', async function (subject, type, ...given) {
   const [place, options] = placed(given);
   this.limit = Infinity;
@@ -440,15 +439,15 @@ action('trigger', async function (subject, type, ...given) {
   const isPlain = isWindow(subject) || isDocument(subject) || isWindow(subject?.[0]) || isDocument(subject?.[0]);
   const fire = (target, point) => {
     const win = isWindow(target) ? target : (target.defaultView ?? target.ownerDocument.defaultView);
-    const kind = eventConstructor ?? KINDS_OF_EVENTS.find(([names]) => names.test(type))?.[1] ?? 'Event';
+    const kind = eventConstructor ?? 'Event';
     if (typeof win[kind] !== 'function') stop(`Timed out retrying: The \`${kind}\` constructor is not available in your application.`);
     const where = point && { clientX: point.x, clientY: point.y, screenX: point.x, screenY: point.y, pageX: point.x + win.scrollX, pageY: point.y + win.scrollY };
-    const init = { bubbles, cancelable, composed: true, ...(kind !== 'Event' && { detail: 0, view: win }), ...where, ...more };
+    const init = { bubbles, cancelable, ...(kind !== 'Event' && { view: win }), ...where, ...more };
     let event;
     try {
       event = new win[kind](type, init);
     } catch {
-      event = new win[kind](type, { bubbles, cancelable, composed: true });
+      event = new win[kind](type, { bubbles, cancelable });
     }
     // What a constructor does not take is written on the event.
     for (const [name, value] of Object.entries({ ...where, ...more })) {
@@ -514,16 +513,15 @@ action('scrollTo', async function (subject, first, second, third) {
   if (options.ensureScrollable !== false && !options.force) {
     await retry(() => {
       const { wide, high, across: seenAcross, down: seenDown } = sizes();
-      if (isWhole ? wide <= seenAcross && high <= seenDown : !isScrollable(target)) stop(failure(this, `this element is not scrollable:\n\n\`${isWhole ? '<window>' : describeElement(target)}\`\n\nMake sure you're targeting the correct element`).replace('{force: true}', '{ensureScrollable: false}'));
+      if (isWhole ? wide <= seenAcross && high <= seenDown : !isScrollable(target)) stop(failure(this, `this element is not scrollable:\n\n\`${isWhole ? '<window>' : describeElement(target)}\`\n\nMake sure you're targeting the correct element or use \`{ensureScrollable: false}\` to disable the scrollable check.`).replace(/\n\nFix this problem.*$/, ''));
     }, options.timeout ?? setting('defaultCommandTimeout'));
   }
   const now = sizes();
-  const current = isWhole ? { left: page.window.scrollX, top: page.window.scrollY } : { left: target.scrollLeft, top: target.scrollTop };
   let left;
   let top;
   if (across in POSITIONS && typeof across === 'string') {
     const [partAcross, partDown] = POSITIONS[across];
-    left = ['top', 'bottom'].includes(across) && false ? current.left : (now.wide - now.across) * (across === 'top' || across === 'bottom' ? 0.5 : partAcross);
+    left = (now.wide - now.across) * (across === 'top' || across === 'bottom' ? 0.5 : partAcross);
     top = (now.high - now.down) * (across === 'left' || across === 'right' ? 0.5 : partDown);
   } else {
     down ??= 0;
@@ -544,7 +542,7 @@ action('scrollIntoView', async function (subject, options = {}) {
   if (offset) element.ownerDocument.defaultView.scrollBy({ left: offset.left ?? 0, top: offset.top ?? 0, behavior: 'instant' });
   if (options.duration) await wait(options.duration);
   await settle();
-}, { subject: ['element', 'window', 'document'].slice(0, 1) });
+}, { subject: 'element' });
 
 // --- files ---
 
@@ -560,7 +558,8 @@ const toFile = async (command, given) => {
     data = alias.value ?? subjectOf(alias.chain);
     name ??= alias.fileName;
   } else if (typeof contents === 'string') {
-    const read = await call('readFile', { path: contents, encoding: null, for: 'selectFile' }).catch((error) => stop(`\`cy.selectFile("${contents}")\` failed because the file does not exist at the following path:\n\n\`${error.path ?? contents}\``));
+    const read = await call('readFile', { path: contents, encoding: null, isGiven: true });
+    if (read.isMissing) stop(`\`cy.selectFile("${contents}")\` failed because the file does not exist at the following path:\n\n\`${read.path}\``);
     data = bytesOf(read.bytes);
     name ??= contents.split(/[\\/]/).at(-1);
   }
@@ -585,7 +584,7 @@ action('selectFile', async function (subject, files, options = {}) {
   for (const file of made) transfer.items.add(file);
   if (how === 'select') {
     const input = found.matches('input') ? found : (found.closest('label')?.control ?? found);
-    if (!input.matches('input[type="file"]')) stop(`\`cy.selectFile()\` can only be called on an \`<input type="file">\` or a \`<label for="fileInput">\` pointing to or containing one. Your subject is: \`${found.outerHTML.slice(0, 100)}\`.`);
+    if (!input.matches('input[type="file"]')) stop(`\`cy.selectFile()\` can only be called on an \`<input type="file">\` or a \`<label for="fileInput">\` pointing to or containing one. Your subject is: \`${shortHtml(found)}\`.`);
     if (made.length > 1 && !input.multiple) stop(`\`cy.selectFile()\` can only be called with multiple files when the element has the \`multiple\` attribute.`);
     input.files = transfer.files;
     send(input, 'Event', 'input', { cancelable: false });

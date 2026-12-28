@@ -1,6 +1,5 @@
 // What is known about elements: what they are called, whether they are seen, and whether they can be touched.
 
-const $ = window.jQuery;
 /** jQuery that looks at the page, not at the tests. */
 const isJQuery = (value) => Boolean(value?.jquery && typeof value.toArray === 'function');
 const isElement = (value) => value?.nodeType === 1;
@@ -38,6 +37,7 @@ const describeElements = (value) => {
 const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
 const parentOf = (element) => element.assignedSlot ?? element.parentElement ?? element.getRootNode()?.host ?? null;
 
+const isModern = () => (setting('visibilityStrategy') ?? (isVersion(16) ? 'modern' : 'legacy')) === 'modern';
 /** Why an element is not seen, or nothing if it is. */
 const whyHidden = (element, { checksOpacity = true } = {}) => {
   if (!isAttached(element)) return 'detached';
@@ -48,7 +48,7 @@ const whyHidden = (element, { checksOpacity = true } = {}) => {
     return menu ? whyHidden(menu, { checksOpacity }) : null;
   }
   const { width, height } = element.getBoundingClientRect();
-  return (setting('visibilityStrategy') ?? (isVersion(16) ? 'modern' : 'legacy')) === 'modern'
+  return isModern()
     ? whyHiddenNow(element, checksOpacity, width, height)
     : whyHiddenBefore(element, checksOpacity);
 };
@@ -149,15 +149,3 @@ const isScrollable = (element) => {
 $.expr.pseudos.visible = (element) => isVisible(element);
 $.expr.pseudos.hidden = (element) => !isVisible(element);
 $.expr.pseudos.focus = $.expr.pseudos.focused = (element) => element.getRootNode().activeElement === element && nameOf(element) !== 'body';
-
-const dom = {
-  isJquery: isJQuery, isJQuery, isElement: (value) => isElement(value) || isElements(value), isDocument, isWindow,
-  isVisible: (value) => isVisible(isJQuery(value) ? value[0] : value), isHidden: (value) => !isVisible(isJQuery(value) ? value[0] : value), isStrictlyHidden: (value) => Boolean(whyHidden(isJQuery(value) ? value[0] : value, { checksOpacity: false })),
-  isFocusable: (value) => isFocusable(isJQuery(value) ? value[0] : value), isFocused: (value) => { const element = isJQuery(value) ? value[0] : value; return element.getRootNode().activeElement === element; },
-  isAttached: (value) => (isJQuery(value) ? value.toArray() : [value]).every(isAttached), isDetached: (value) => !dom.isAttached(value), isScrollable: (value) => isScrollable(isJQuery(value) ? value[0] : value),
-  isDescendent: (outer, inner) => Boolean(outer[0]?.contains(inner[0])), isType: (value, type) => [type].flat().includes((isJQuery(value) ? value[0] : value).type), isInputType: (value, type) => [type].flat().includes((isJQuery(value) ? value[0] : value).type),
-  wrap: (value) => $(value), unwrap: (value) => (isJQuery(value) ? value.get() : value), stringify: (value) => describeElements(value), getElements: (value) => (value.length === 1 ? value[0] : value.toArray()),
-  getFirstFocusableEl: (value) => { for (let one = (isJQuery(value) ? value[0] : value); one; one = parentOf(one)) if (isFocusable(one)) return $(one); return $(page.document.body); },
-  getContainsSelector: (text, filter = '') => containsSelector(text, filter), getFirstDeepestElement: (value) => $(deepest(value.toArray())), getActiveElByDocument: (value) => value[0].ownerDocument.activeElement, getHostContenteditable: (element) => editableHost(element),
-  getElementAtPointFromViewport: (doc, x, y) => doc.elementFromPoint(x, y), query: (selector, context) => $(selector, context), isUndefinedOrHTMLBodyDoc: (value) => !value?.[0] || ['body', 'html'].includes(nameOf(value[0])), isSelector: (value, selector) => value.is(selector),
-};

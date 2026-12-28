@@ -119,14 +119,14 @@ const SPACES = /[\s\u00a0]+/g;
 const tidy = (text) => text.replace(SPACES, ' ').trim();
 /** What an element says, without its scripts and styles. */
 const textOf = (element) => {
-  if (nameOf(element) === 'input' && ['submit', 'button', 'reset'].includes(element.type)) return element.value;
+  if (nameOf(element) === 'input' && element.type === 'submit') return element.value;
   if (!element.querySelector('script, style')) return element.textContent;
   const copy = element.cloneNode(true);
   copy.querySelectorAll('script, style').forEach((one) => one.remove());
   return copy.textContent;
 };
 const fits = (wanted, { matchCase = true } = {}) => {
-  if (wanted instanceof RegExp || Object.prototype.toString.call(wanted) === '[object RegExp]') {
+  if (isRegExp(wanted)) {
     const pattern = matchCase ? new RegExp(wanted.source, wanted.flags.replace('g', '')) : new RegExp(wanted.source, [...new Set(`${wanted.flags.replace('g', '')}i`)].join(''));
     return (element) => {
       // Lines and spaces count for an expression in a `pre` only.
@@ -141,7 +141,7 @@ const fits = (wanted, { matchCase = true } = {}) => {
   };
 };
 
-const PREFERRED = ['input[type="submit"], input[type="button"], input[type="reset"]', 'button', 'a', 'label'];
+const PREFERRED = ['input[type="submit"]', 'button', 'a', 'label'];
 /** Those that hold no other of them. */
 const deepest = (all) => {
   const [first] = all;
@@ -181,10 +181,10 @@ const findText = (roots, filter, isWanted, shadows) => {
 const containsSelector = (text, filter = '') => `${filter || ''}:cy-contains(${typeof text === 'object' ? text : JSON.stringify(String(text))})`;
 
 query('contains', function (filter, text, options) {
-  if (text === undefined || (text && typeof text === 'object' && Object.prototype.toString.call(text) !== '[object RegExp]')) [filter, text, options] = [undefined, filter, text ?? options];
+  if (text === undefined || (text && typeof text === 'object' && !isRegExp(text))) [filter, text, options] = [undefined, filter, text ?? options];
   options ??= {};
   this.set('timeout', options.timeout ?? this.extra.timeout);
-  const isRegex = Object.prototype.toString.call(text) === '[object RegExp]';
+  const isRegex = isRegExp(text);
   if (!['string', 'number'].includes(typeof text) && !isRegex) stop('`cy.contains()` can only accept a string, number or regular expression.');
   if (text === '') stop('`cy.contains()` cannot be passed an empty string.');
   if (isRegex && options.matchCase !== undefined && /i/.test(text.flags) && options.matchCase) stop('You passed a regular expression with the case-insensitive (_i_) flag and `{ matchCase: true }` to `cy.contains()`. Those options conflict with each other, so please choose one or the other.');
@@ -194,9 +194,9 @@ query('contains', function (filter, text, options) {
   const shown = isRegex ? String(text) : text;
   this.set('onFail', (error) => {
     if (!/never found it/.test(error.message)) return error;
-    const place = filter ? ` within the selector: \`${filter}\`` : '';
-    const inside = !isFirst && this.from ? ` within the element: \`${describeElements(this.from)}\`` : '';
-    error.message = `Expected to find content: \`${shown}\`${inside}${inside && filter ? ` and with the selector: \`${filter}\`` : place} but never did.`;
+    const place = filter ? ` within the selector: '${filter}'` : '';
+    const inside = !isFirst && this.from ? ` within the element: '${describeElements(this.from)}'` : '';
+    error.message = `Expected to find content: '${shown}'${inside}${inside && filter ? ` and with the selector: '${filter}'` : place} but never did.`;
     return error;
   });
   return (subject) => {
@@ -226,12 +226,11 @@ const valueAt = (command, subject, name, allowsNothing) => {
   const steps = pathOf(name);
   let value = subject;
   for (const [index, step] of steps.entries()) {
-    const holder = value;
     value = value[step];
     if (index === steps.length - 1) break;
     if (!isDefined(value)) {
       if (allowsNothing) return undefined;
-      stop(`Timed out retrying: \`cy.${command}()\` errored because the property: \`${step}\` ${step in Object(holder) ? `returned a \`${value}\` value` : 'does not exist on your subject'}. The property: \`${steps[index + 1]}\` was never accessed.`.replace(/^Timed out retrying: /, ''));
+      stop(`\`cy.${command}()\` errored because the property: \`${name}\` does not exist on your subject.\n\n\`cy.${command}()\` waited for the specified property \`${name}\` to exist, but it never did.\n\nIf you do not expect the property \`${name}\` to exist, then add an assertion such as:\n\n\`cy.wrap({ foo: 'bar' }).its('quux').should('not.exist')\``);
     }
   }
   if (isDefined(value) || allowsNothing) return value;
@@ -240,7 +239,7 @@ const valueAt = (command, subject, name, allowsNothing) => {
   stop(
     last in Object(holder)
       ? `\`cy.${command}()\` errored because the property: \`${last}\` returned a \`${value}\` value.\n\n\`cy.${command}()\` waited for the specified property \`${last}\` to become accessible, but it never did.\n\nIf you expect the property \`${last}\` to be \`${value}\`, then add an assertion such as:\n\n\`cy.wrap({ foo: ${value} }).its('foo').should('be.${value}')\``
-      : `\`cy.${command}()\` errored because the property: \`${last}\` does not exist on your subject.\n\n\`cy.${command}()\` waited for the specified property \`${last}\` to exist, but it never did.\n\nIf you do not expect the property \`${last}\` to exist, then add an assertion such as:\n\n\`cy.wrap({ foo: 'bar' }).its('quux').should('not.exist')\``,
+      : `\`cy.${command}()\` errored because the property: \`${name}\` does not exist on your subject.\n\n\`cy.${command}()\` waited for the specified property \`${name}\` to exist, but it never did.\n\nIf you do not expect the property \`${name}\` to exist, then add an assertion such as:\n\n\`cy.wrap({ foo: 'bar' }).its('quux').should('not.exist')\``,
   );
 };
 

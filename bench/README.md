@@ -53,6 +53,8 @@ On the web both tools have to start the same browser: another one, or another ve
 server look up, in runs that do not count for time, which program opened its page. Cypress cannot drive the headless shell of `web`, so
 `web-chrome` runs the same tests with a whole Chrome in both.
 
+An app that keeps something between runs has a `reset`, which is called before each.
+
 `effect` in `suite.mjs` reads what a run did, from the folder `$EFFECTS`. The app or its server writes there, never a tool or a test.
 
 ```sh

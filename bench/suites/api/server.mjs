@@ -14,6 +14,7 @@ http.createServer(async (request, response) => {
     appendFileSync(join(process.env.EFFECTS, 'log'), `${asked} ${status}\n`);
     response.writeHead(status, { 'content-type': 'application/json' }).end(body && JSON.stringify(body));
   };
+  if (pathname === '/forget') return todos.clear(), response.writeHead(204).end();
   if (pathname === '/health') return answer(200, { ok: true });
   if (request.headers.authorization !== 'Bearer test-token') return answer(401, { error: 'who are you?' });
   const id = Number(pathname.split('/')[2]);

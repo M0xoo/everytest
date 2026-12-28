@@ -25,6 +25,8 @@ export default {
     }
     throw new Error('the server does not answer');
   },
+  /** Without this every run would get a longer list than the one before it. */
+  reset: () => fetch('http://127.0.0.1:4311/forget'),
   prepare({ tools, must, work }) {
     if (!tools.some(({ name }) => name === 'Hurl')) return {};
     const name = `hurl-${HURL.version}-x86_64-unknown-linux-gnu`;

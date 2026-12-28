@@ -111,6 +111,7 @@ export async function prepare(called, choose) {
       const log = join(report, 'log');
       const written = openSync(log, 'w');
       await sleep(pause);
+      await suite.reset?.();
       rmSync(effects, { recursive: true });
       mkdirSync(effects);
       if (suite.isBrowserSeen && !isCounted) writeFileSync(join(effects, 'look'), '');

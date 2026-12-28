@@ -485,8 +485,22 @@ fn day(time: SystemTime) -> String {
     jiff::Timestamp::try_from(time).map_or_else(|_| String::new(), |time| format!("{time:.3}"))
 }
 
+/// Test files that could not be read, as text. A reason that all of them share is said once.
+pub fn load_errors(errors: &[LoadError], root: &Path) -> String {
+    let (first, others) = match errors {
+        [first, others @ ..] if !others.is_empty() => (&first.failure, others),
+        _ => return errors.iter().map(|error| load_error(error, root)).collect(),
+    };
+    let is_shared = |error: &LoadError| error.failure.location.is_none() && error.failure.message == first.message;
+    if first.location.is_some() || !others.iter().all(is_shared) {
+        return errors.iter().map(|error| load_error(error, root)).collect();
+    }
+    let files = errors.iter().map(|error| format!("\n  ✗ {}", relative(&error.file, root)));
+    format!("{}\n{}", files.collect::<String>(), describe(first, root))
+}
+
 /// A test file that could not be read, as text.
-pub fn load_error(error: &LoadError, root: &Path) -> String {
+fn load_error(error: &LoadError, root: &Path) -> String {
     let file = error.file.strip_prefix(root).unwrap_or(&error.file);
     format!("\n  ✗ {} could not be loaded\n{}", file.display(), describe(&error.failure, root))
 }

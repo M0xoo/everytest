@@ -63,4 +63,12 @@ use: { androidOptions: { app: 'build/app-debug.apk', serial: '192.168.1.20:5555'
 
 On Android 11 and newer, pair it once with `adb pair` first.
 
+## Pictures and videos
+
+```ts
+use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
+```
+
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces): the files are in `test-results`, and reports name them. Videos are MP4. Their longest side has 1280 pixels, unless you ask for another `size`: `video: { mode: 'on', size: { width: 720, height: 1600 } }`.
+
 > Everything an Android test can do is on the [plugin page](/plugins/android/).

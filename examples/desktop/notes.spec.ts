@@ -57,8 +57,10 @@ test('starts over, tells what it wrote and has its picture taken', async ({ desk
   await desktop.launch();
   await expect(desktop.getByTestId('title')).toHaveValue('');
   expect(await desktop.logs()).toContain('Notes is ready');
-  const picture = await desktop.screenshot({ path: '.everytest/notes.png' });
-  expect(picture.length).toBeGreaterThan(1000);
+  const picture = Buffer.from(await desktop.screenshot({ path: '.everytest/notes.png' }), 'base64');
+  // the header of a PNG has its size: that of the window, and not of one that is never shown
+  const [width, height] = [picture.readUInt32BE(16), picture.readUInt32BE(20)];
+  expect(height / width).toBeCloseTo(512 / 420, 1);
 });
 
 test('notices a crash', async ({ desktop }) => {

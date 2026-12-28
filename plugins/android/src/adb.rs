@@ -159,6 +159,13 @@ impl Adb {
     }
 
     pub async fn run(&self, command: &str) -> Result<Output> {
+        let (stdout, stderr, code) = self.run_raw(command).await?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        Ok(Output { stdout: text(&stdout), stderr: text(&stderr), code })
+    }
+
+    /// Its output, its errors and its exit code.
+    async fn run_raw(&self, command: &str) -> Result<(Vec<u8>, Vec<u8>, u8)> {
         let mut stream = self.open(&format!("shell,v2,raw:{command}")).await?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         loop {
@@ -169,10 +176,7 @@ impl Adb {
             match head[0] {
                 1 => stdout.extend(data),
                 2 => stderr.extend(data),
-                3 => {
-                    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-                    return Ok(Output { stdout: text(&stdout), stderr: text(&stderr), code: data.first().copied().unwrap_or(0) });
-                }
+                3 => return Ok((stdout, stderr, data.first().copied().unwrap_or(0))),
                 _ => {}
             }
         }
@@ -185,6 +189,15 @@ impl Adb {
             return Ok(stdout);
         }
         Err(PluginError::internal(format!("`{command}` failed on the device: {}{}", stdout.trim(), stderr.trim())))
+    }
+
+    /// What is in a file on the device.
+    pub async fn pull(&self, path: &str) -> Result<Vec<u8>> {
+        let (content, stderr, code) = self.run_raw(&format!("cat {path}")).await?;
+        if code == 0 {
+            return Ok(content);
+        }
+        Err(PluginError::internal(format!("cannot read {path}: {}", String::from_utf8_lossy(&stderr).trim())))
     }
 
     pub async fn push(&self, content: &[u8], path: &str) -> Result<()> {

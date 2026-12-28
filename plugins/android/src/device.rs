@@ -332,7 +332,15 @@ fn screen(told: &Value) -> Screen {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        Ok(screen(&self.ask(json!({ "do": "look" })).await?))
+        let mut tries = 0;
+        loop {
+            match self.ask(json!({ "do": "look" })).await {
+                // Android trips over itself now and then while an app opens its windows.
+                Err(error) if error.message.contains("NullPointerException") && tries < 5 => tries += 1,
+                seen => return Ok(screen(&seen?)),
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {

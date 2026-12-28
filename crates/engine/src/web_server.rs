@@ -154,12 +154,12 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use super::address_of;
 
-    use super::{WebServer, accepts, address_of};
-
+    #[cfg(unix)]
     #[tokio::test]
     async fn waits_for_what_the_shell_started() {
+        use super::{WebServer, accepts};
         // The shell ends at once; the server takes its time.
         let server = "import os, signal, socket, time
 def leave(*_):
@@ -174,9 +174,29 @@ while True: listener.accept()";
             url: Some("http://127.0.0.1:47319".to_owned()),
             reuse: false,
             timeout: 10_000,
-            env: HashMap::new(),
+            env: std::collections::HashMap::new(),
         };
         server.start().await.unwrap().unwrap().stop().await;
+        assert!(!accepts("127.0.0.1:47319").await);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ends_what_the_shell_started() {
+        use super::{WebServer, accepts};
+
+        let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
+        let server = WebServer {
+            command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
+            cwd: std::env::temp_dir(),
+            url: Some("http://127.0.0.1:47319".to_owned()),
+            reuse: false,
+            timeout: 20_000,
+            env: std::collections::HashMap::new(),
+        };
+        let running = server.start().await.unwrap().unwrap();
+        assert!(accepts("127.0.0.1:47319").await);
+        running.stop().await;
         assert!(!accepts("127.0.0.1:47319").await);
     }
 

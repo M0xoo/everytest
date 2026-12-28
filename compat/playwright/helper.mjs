@@ -40,8 +40,25 @@ function describe(thing) {
   }
 }
 
+/** How often the other side was told of each thing: it may let go of one while it is told of it again. */
+const told = new Map();
+
+function tell(thing) {
+  const id = keep(thing);
+  told.set(id, (told.get(id) ?? 0) + 1);
+  return id;
+}
+
+function letGo([id, times]) {
+  const left = told.get(id) - times;
+  told.set(id, left);
+  if (left > 0 || shared.has(id)) return;
+  things.delete(id);
+  told.delete(id);
+}
+
 const reference = (thing) => ({
-  $: 'ref', id: keep(thing), callable: typeof thing === 'function', thenable: isThenable(thing),
+  $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing),
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
 });
 
@@ -113,6 +130,8 @@ function share(value) {
   if (typeof value !== 'object' || value === null || isThenable(value)) return pack(value);
   const packed = pack(value);
   if (packed.$ !== 'array' && packed.$ !== 'object') return packed;
+  // What holds itself is a library rather than data, such as `posix` of node:path.
+  if (JSON.stringify(packed).includes('{"$":"seen"')) return reference(value);
   const id = keep(value);
   if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed) });
   return { $: 'shared', id, value: packed };
@@ -162,18 +181,13 @@ function applyEnvironment(changed) {
   environment = { ...process.env };
 }
 
-const modules = new Map();
-
 async function load({ from, specifier }) {
   const key = `${FROM}${encodeURIComponent(pathToFileURL(from).href)}|${encodeURIComponent(specifier)}`;
   const module = await import(key);
   if (globalThis[Symbol.for('everytest.playwright')]) return { refused: `${specifier}, which uses Playwright itself` };
-  if (!modules.has(key)) {
-    // What a module that is no ES module exports is all in its default export, too.
-    const entries = Object.keys(module).filter((name) => name !== 'module.exports').map((name) => [name, share(module[name])]);
-    modules.set(key, { $: 'object', id: 0, entries });
-  }
-  return { ok: modules.get(key) };
+  // What a module that is no ES module exports is all in its default export, too.
+  const names = Object.keys(module).filter((name) => name !== 'module.exports');
+  return { ok: { $: 'object', id: 0, entries: names.map((name) => [name, share(module[name])]) } };
 }
 
 const operations = {
@@ -219,7 +233,7 @@ const send = (message) => writing.write(`${JSON.stringify(message)}\n`);
 async function receive(message) {
   applyChanges(message.shared ?? []);
   applyEnvironment(message.env ?? []);
-  if (message.drop) return message.drop.forEach((id) => shared.has(id) || things.delete(id));
+  if (message.drop) return message.drop.forEach(letGo);
   if (message.answer) {
     const { call, ok, error } = message.answer;
     const pending = pendingCallbacks.get(call);

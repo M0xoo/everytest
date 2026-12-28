@@ -232,6 +232,14 @@ pub enum ExprKind {
         target: Box<Expr>,
         value: Box<Expr>,
     },
+    /// Takes a value apart into names of its own, and gives each `targets` what is under its name.
+    TakeApart {
+        pattern: Pattern,
+        targets: Vec<(Name, Expr)>,
+        value: Box<Expr>,
+    },
+    /// Removes a member.
+    Delete(Box<Expr>),
     /// `x += y` and the like.
     Update {
         target: Box<Expr>,
@@ -267,6 +275,8 @@ pub enum Unary {
     Number,
     TypeOf,
     Nothing,
+    /// All bits the other way round.
+    Flip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +297,13 @@ pub enum Binary {
     Greater,
     GreaterOrEqual,
     In,
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
+    /// Fills up with zeros.
+    ShiftRightUnsigned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

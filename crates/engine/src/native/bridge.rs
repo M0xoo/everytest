@@ -79,13 +79,15 @@ pub struct Remote {
     pub is_callable: bool,
     /// Whether it still has to be waited for, such as a query that has not begun.
     pub is_pending: bool,
+    /// How often the helper told of it. It is kept there until all of them are taken back.
+    received: Cell<u64>,
 }
 
 impl Drop for Remote {
     fn drop(&mut self) {
         if let Some(helper) = self.helper.upgrade() {
             helper.remotes.borrow_mut().remove(&self.id);
-            let _ = helper.outgoing.send(json!({ "drop": [self.id] }));
+            let _ = helper.outgoing.send(json!({ "drop": [[self.id, self.received.get()]] }));
         }
     }
 }
@@ -354,11 +356,13 @@ impl Helper {
             return Ok(value);
         }
         if let Some(remote) = self.remotes.borrow().get(&id).and_then(Weak::upgrade) {
+            remote.received.set(remote.received.get() + 1);
             return Ok(Value::Host(remote));
         }
         let text = |name: &str| packed.get(name).and_then(Json::as_str).unwrap_or_default().to_owned();
         let holds = |name: &str| packed.get(name).and_then(Json::as_bool).unwrap_or_default();
         let remote = Rc::new(Remote {
+            received: Cell::new(1),
             helper: Rc::downgrade(self),
             id,
             kind: text("kind"),

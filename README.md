@@ -154,9 +154,12 @@ The whole page and every step are in `.everytest/last-run.json`. What is typed i
 `everytest check` takes what `playwright test` does: `--last-failed`, `--only-changed`, `--shard=2/5`, `--repeat-each`,
 `--forbid-only`, `--timeout` and the rest; `everytest check --help` lists them.
 
-`--reporter` takes `list`, `line`, `dot`, `github`, `json` and `junit`, or several at once (`--reporter=list,junit`), and a
-config the same with their options. The files are what Playwright writes. Of a test file that Node still has to run, they
-leave out annotations and ids.
+`--reporter` takes `list`, `line`, `dot`, `github`, `json`, `junit` and `blob`, or several at once (`--reporter=list,junit`),
+and a config the same with their options. The files are what Playwright writes. Of a test file that Node still has to run,
+they leave out annotations and ids.
+
+`html`, reporters from packages and your own ones get the run once it is over, from the `playwright merge-reports` of your
+project, which starts Node once. So they cannot show progress while tests run.
 
 `video`, `screenshot` and `trace` in `use` leave the same files as in Playwright. The browser encodes videos itself, so there is
 nothing else to install, and `trace.zip` opens in Playwright's trace viewer.

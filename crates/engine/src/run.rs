@@ -217,7 +217,13 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
             let (goes_on, passed) = (result.kept, result.status == Status::Passed);
             let tests = std::slice::from_ref(&kept.test);
-            let reporters = Reporters::read(&kept.config.reporter, &options.env, &kept.config.root, &crew.launcher.directory);
+            let reporters = Reporters::read(
+                &kept.config.reporter,
+                &options.env,
+                &kept.config.root,
+                &crew.launcher.directory,
+                kept.config.shard,
+            );
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -292,10 +298,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
 
     // Servers take the longest to start, so they start while the tests are being collected.
     let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers, &console) };
-    let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
-    for name in &reporters.unknown {
-        console.error_line(format_args!("  ! there is no \"{name}\" reporter yet"));
-    }
+    let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory, config.shard);
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     let mut finder = Finder { crew, idle, first, asked, for_node: HashSet::new() };
     let wanted = Wanted {

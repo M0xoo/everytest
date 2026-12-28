@@ -28,10 +28,7 @@ Then run what can break from your change:
 |---|---|---|
 | How tests run | `node compare.mjs <everytest>`, again with `EVERYTEST_RUNTIME=node` | `compat/playwright/conformance` |
 | A feature of Playwright | `node features.mjs <everytest>` | `compat/playwright/conformance` |
-| The command line | `node options.mjs <everytest>` | `compat/playwright/conformance` |
-| Reports | `node reporters.mjs <everytest>` | `compat/playwright/conformance` |
-| Carrying on after a failure | `node carry-on.mjs <everytest>` | `compat/playwright/conformance` |
-| The MCP server | `node mcp.mjs <everytest>` | `compat/playwright/conformance` |
+| The command line, reports, carrying on or the MCP server | `node selftest/run.mjs core` | the root |
 | A plugin | `everytest check` | its folder in `examples` |
 | The site or its docs | `npm ci && npm run build` | `site` |
 | Links in Markdown | `node .github/check-links.mjs` | the root |
@@ -54,6 +51,7 @@ Then run what can break from your change:
 | `compat/playwright` | `@playwright/test` for the files that run in Node |
 | `compat/playwright/conformance` | The suites that compare EveryTest with Playwright |
 | `compat/maestro` | Flows that compare EveryTest with Maestro |
+| `selftest` | EveryTest, tested with EveryTest |
 | `examples` | A small project for each kind of test |
 | `bench` | The comparisons with other tools, and the check that no change makes EveryTest slower |
 | `site` | The website and the docs |

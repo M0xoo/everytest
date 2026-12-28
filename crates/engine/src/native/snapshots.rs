@@ -339,7 +339,7 @@ impl Snapshot<'_> {
 }
 
 /// The lines around the first difference of two texts.
-fn first_difference(received: &str, expected: &str) -> Option<String> {
+pub fn first_difference(received: &str, expected: &str) -> Option<String> {
     const AROUND: usize = 3;
     const SHOWN: usize = 12;
     let (received, expected) = (received.strip_suffix('\n').unwrap_or(received), expected.strip_suffix('\n').unwrap_or(expected));

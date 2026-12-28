@@ -562,7 +562,7 @@ impl Worker {
     }
 }
 
-pub async fn forward(from: impl AsyncRead + Unpin, kind: fn(String) -> Output, console: Console) {
+pub async fn forward(from: impl AsyncRead + Unpin, kind: impl Fn(String) -> Output, console: Console) {
     let mut reader = BufReader::new(from);
     let mut line = Vec::new();
     while matches!(reader.read_until(b'\n', &mut line).await, Ok(count) if count > 0) {

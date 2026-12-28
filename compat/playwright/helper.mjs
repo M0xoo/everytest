@@ -96,7 +96,15 @@ function withMaker(object) {
 /** Whether what it holds is only known once it is asked for. */
 const isMadeUp = (value) => types.isProxy(value) && Reflect.ownKeys(value).length === 0;
 
-function pack(value) {
+/** Whether its functions work on something that a copy would not have: `{ get data() {…}, set(name, value) {…} }`. */
+function hidesState(value) {
+  const names = Object.keys(value);
+  if (!names.some((name) => typeof value[name] === 'function')) return false;
+  return names.some((name) => Object.getOwnPropertyDescriptor(value, name).get);
+}
+
+/** `isExported` is for what a module exports: compiled ones have getters for everything. */
+function pack(value, isExported = false) {
   const seen = new Map();
   const visit = (item) => {
     if (item === undefined || typeof item === 'symbol') return { $: 'undefined' };
@@ -112,6 +120,7 @@ function pack(value) {
     const isList = Array.isArray(item);
     if (!isList && isElement(item)) return visit(withoutMaker(item));
     if (isThenable(item) || !(isList || isPlain(item)) || isMadeUp(item)) return reference(item);
+    if (!isExported && !isList && hidesState(item)) return reference(item);
     const id = seen.size;
     seen.set(item, id);
     if (isList) return { $: 'array', id, items: item.map(visit) };
@@ -160,8 +169,8 @@ function unpack(packed) {
 const shared = new Map();
 
 function share(value) {
-  if (typeof value !== 'object' || value === null || isThenable(value)) return pack(value);
-  const packed = pack(value);
+  if (typeof value !== 'object' || value === null || isThenable(value)) return pack(value, true);
+  const packed = pack(value, true);
   if (packed.$ !== 'array' && packed.$ !== 'object') return packed;
   // What holds itself is a library rather than data, such as `posix` of node:path.
   if (JSON.stringify(packed).includes('{"$":"seen"')) return reference(value);
@@ -173,7 +182,7 @@ function share(value) {
 function changes() {
   const changed = [];
   for (const [id, entry] of shared) {
-    const packed = pack(entry.value);
+    const packed = pack(entry.value, true);
     const now = JSON.stringify(packed);
     if (now === entry.last) continue;
     entry.last = now;
@@ -191,7 +200,7 @@ function applyChanges(changed) {
       for (const name of Object.keys(entry.value)) if (!(name in fresh)) delete entry.value[name];
       Object.assign(entry.value, fresh);
     }
-    entry.last = JSON.stringify(pack(entry.value));
+    entry.last = JSON.stringify(pack(entry.value, true));
   }
 }
 

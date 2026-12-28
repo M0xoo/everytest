@@ -30,6 +30,7 @@ pub const SPEED: f64 = 25.0;
 const REST: f64 = 1.0;
 const PATIENCE: Duration = Duration::from_secs(60);
 
+#[derive(Clone)]
 struct Picture {
     /// Seconds since 1970.
     at: f64,
@@ -82,8 +83,8 @@ impl Film {
         Some((ACKNOWLEDGE, json!({ "sessionId": session_id })))
     }
 
-    /// Writes the video to `path`.
-    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path) -> Result<()> {
+    /// Writes the video to `path`, and keeps the pictures if filming goes on.
+    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path, goes_on: bool) -> Result<()> {
         #[derive(Serialize)]
         struct Frame<'a> {
             at: u64,
@@ -95,7 +96,10 @@ impl Film {
             key: bool,
             data: String,
         }
-        let pictures = std::mem::take(&mut *self.pictures.lock().unwrap());
+        let pictures = {
+            let mut pictures = self.pictures.lock().unwrap();
+            if goes_on { pictures.clone() } else { std::mem::take(&mut *pictures) }
+        };
         let Some(begin) = pictures.first().map(|picture| picture.at) else {
             return Err(PluginError::internal("the page was gone before it showed anything"));
         };

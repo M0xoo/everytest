@@ -87,6 +87,8 @@ impl Running {
             signal(group, libc::SIGKILL);
             let _ = timeout(PATIENCE, self.ended()).await;
         }
+        // Some may have closed the port and still be there.
+        signal(group, libc::SIGKILL);
     }
 
     /// The command runs in a shell, which may end before the server it started.
@@ -257,6 +259,10 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use tokio::time::sleep;
+
     use super::{Pattern, WebServer, accepts, address_of, without_colors};
     use crate::output::Console;
 
@@ -301,6 +307,27 @@ while True: listener.accept()";
         };
         server.start(Console::default()).await.unwrap().unwrap().stop().await;
         assert!(!accepts("127.0.0.1:47319").await);
+    }
+
+    #[tokio::test]
+    async fn leaves_nobody_behind() {
+        let folder = std::env::temp_dir().join(format!("everytest-behind-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let server = WebServer {
+            command: "(trap '' TERM; while :; do echo here >> alive; sleep 0.05; done) & printf ready; wait".to_owned(),
+            cwd: folder.clone(),
+            timeout: 10_000,
+            env: std::env::vars().collect(),
+            out_when_ready: Some(Pattern { source: "ready".to_owned(), flags: String::new() }),
+            ..WebServer::default()
+        };
+        server.start(Console::default()).await.unwrap().unwrap().stop().await;
+        let size = || std::fs::metadata(folder.join("alive")).map_or(0, |file| file.len());
+        sleep(Duration::from_millis(100)).await;
+        let before = size();
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(size(), before);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

@@ -58,12 +58,12 @@ EveryTest translates the TypeScript and runs it in Rust, without starting Node. 
 | What | Same result | Same effect |
 |---|---|---|
 | Our suite of tests that pass, fail, are skipped or flaky | 251 of 251 | not checked |
-| Our suite with one file for each part of Playwright | 190 of 190 | 190 of 190 left the same files |
+| Our suite with one file for each feature it covers | 190 of 190 | 190 of 190 left the same files |
 
 These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04, in [this run](https://github.com/M0xoo/everytest/actions/runs/52397588288) of 28 December 2026. They run again on every change. Suites of other projects are not in these numbers.
 
 - **Same result:** passed, failed, flaky, skipped or not run, as Playwright says. For the second suite, every attempt counts.
-- **Same files:** the pictures, videos, traces and other attachments of an attempt have the same names and types. What is in them was not compared, nor what the app under test received.
+- **Same files:** the pictures, videos, traces and other attachments of an attempt have the same names and types, or there are none in both. What is in them was not compared, nor what the app under test received.
 
 ## What does not run yet
 

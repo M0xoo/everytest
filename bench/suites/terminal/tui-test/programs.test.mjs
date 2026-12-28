@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { withTerminal } from '@microsoft/tui-test/test';
 
+// It takes colours by their number only: 1 is red, 2 is green.
 // expectExitCode() only knows the commands of a shell, and says so of a program that runs by itself.
 const using = (name, run) => () => withTerminal({ cols: 80, rows: 24, program: ['bash', `${process.env.PROGRAMS}/${name}.sh`] }, run);
 
@@ -40,8 +41,8 @@ describe('programs', { concurrency: Number(process.env.AT_ONCE) }, () => {
   }));
 
   test('shows a failure in red', using('build', async (terminal) => {
-    await terminal.getByText('compiled').withStyle({ foreground: 'green' }).expect();
-    await terminal.getByText('failed').withStyle({ foreground: 'red' }).expect();
+    await terminal.getByText('compiled').withStyle({ foreground: '2' }).expect();
+    await terminal.getByText('failed').withStyle({ foreground: '1' }).expect();
   }));
 
   test('says its exit code', using('build', async (terminal) => {

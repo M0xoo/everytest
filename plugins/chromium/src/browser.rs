@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     env, fs, io,
+    net::Ipv4Addr,
     os::fd::{AsRawFd, OwnedFd, RawFd},
     path::{Path, PathBuf},
     process::Stdio,
@@ -17,7 +18,7 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
-    net::unix::pipe,
+    net::{TcpStream, unix::pipe},
     process::{Child, Command},
     sync::Mutex,
     time::{sleep, timeout},
@@ -123,6 +124,12 @@ impl Launch {
         self.remote.is_some()
     }
 
+    /// The port on which others can join it, if a flag says which.
+    fn port(&self) -> Option<u16> {
+        let port = self.args.iter().rev().find_map(|flag| flag.strip_prefix("--remote-debugging-port="))?;
+        port.parse().ok().filter(|port| *port != 0)
+    }
+
     fn flags(&self) -> Vec<String> {
         let is_kept = |flag: &str| match &self.ignored {
             Ignored::All(all) => !all || flag == PIPE,
@@ -176,6 +183,9 @@ struct Process {
 /// How long a browser may take to write down what it has to keep.
 const FAREWELL: Duration = Duration::from_secs(10);
 
+/// How long a browser may take to open the port it was given.
+const OPENING: Duration = Duration::from_secs(5);
+
 /// How long a browser may take to say where it can be joined.
 const ANNOUNCEMENT: Duration = Duration::from_secs(30);
 
@@ -190,8 +200,22 @@ impl Browser {
         let own = || env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
         let profile = launch.profile.clone().unwrap_or_else(own);
         fs::create_dir_all(&profile).map_err(PluginError::internal)?;
-        let (cdp, child) =
+        let (cdp, mut child) =
             spawn(&executable, launch, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+        if let Some(port) = launch.port() {
+            // It answers us before others can join it, who may try to at once.
+            let opened = async {
+                while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err() {
+                    sleep(Duration::from_millis(2)).await;
+                }
+            };
+            // One that cannot have the port runs without it.
+            tokio::select! {
+                () = opened => {}
+                _ = child.wait() => {}
+                () = sleep(OPENING) => {}
+            }
+        }
         let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
         Ok(Self { cdp, process: Some(process) })
     }

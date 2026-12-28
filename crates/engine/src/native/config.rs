@@ -18,7 +18,10 @@ use crate::{
     worker::{self, Snapshots},
 };
 
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 9] = [
+    "everytest.config.ts",
+    "everytest.config.js",
+    "everytest.config.mjs",
     "playwright.config.ts",
     "playwright.config.mts",
     "playwright.config.js",

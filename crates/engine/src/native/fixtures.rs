@@ -1,19 +1,26 @@
 //! Fixtures: values tests ask for by name, set up on demand and torn down in reverse.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use everytest_language::Name;
 use indexmap::IndexMap;
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
 use super::{
     World,
     browser::{Browser, Context},
     interpret::{call_and_wait, wanted_fixtures},
+    plugin::{self, Connection},
     request::{self, RequestFactory, Requests},
     steps,
     value::{Fields, Flow, Local, Stop, Value},
 };
+use crate::worker::BROWSER;
 
 /// Options that change how tests run or what a page sees.
 pub const OPTIONS: &[&str] = &[
@@ -69,6 +76,7 @@ enum Source {
     Request,
     Browser,
     Playwright,
+    Plugin,
 }
 
 pub struct Definition {
@@ -169,7 +177,8 @@ impl Tables {
         }
         let mut next = (**table).clone();
         for (name, value) in &*object.fields.borrow() {
-            let known = table.get(name);
+            let known = table.get(name).cloned().or_else(|| from_plugin(name));
+            let known = known.as_ref();
             if only_options {
                 if known.is_none_or(|known| known.is_option) && !matches!(value, Value::Undefined) {
                     let option = Definition {
@@ -218,6 +227,7 @@ enum Ending {
         finished: JoinHandle<Flow<()>>,
     },
     Context(Rc<Context>),
+    Connection(Rc<Connection>),
     None,
 }
 
@@ -245,7 +255,7 @@ impl Pool {
     pub async fn values(self: &Rc<Self>, world: &Rc<World>, names: &[Name], table: &Table, info: &Value) -> Flow<Value> {
         let mut values = Fields::new();
         for name in names {
-            let definition = find(table, name)?;
+            let definition = &find(table, name)?;
             values.insert(Arc::clone(name), self.get(world, definition, table, info).await?);
         }
         Ok(Value::object(values))
@@ -306,7 +316,7 @@ impl Pool {
                 // A fixture that asks for its own name gets the one it replaces.
                 let needed = match &item.previous {
                     Some(previous) if *name == item.name => previous,
-                    _ => find(table, name)?,
+                    _ => &find(table, name)?,
                 };
                 needs.insert(Arc::clone(name), self.get(world, needed, table, info).await?);
             }
@@ -322,6 +332,14 @@ impl Pool {
                     (Value::Host(context.new_page(world).await?), Ending::None)
                 }
                 Source::Request => (Requests::open(world, needs)?, Ending::None),
+                Source::Plugin => {
+                    let options = match table.get(&plugin::option_of(&item.name)) {
+                        Some(options) => self.get(world, options, table, info).await?,
+                        None => Value::Undefined,
+                    };
+                    let (connection, subject) = Connection::open(world, &item.name, &options).await?;
+                    (subject, Ending::Connection(connection))
+                }
                 Source::Browser => (Value::Host(Rc::new(Browser)), Ending::None),
                 Source::Playwright => {
                     let factory = [(Name::from("request"), Value::Host(Rc::new(RequestFactory)))];
@@ -342,9 +360,21 @@ impl Pool {
             let ended = match live.ending {
                 Ending::Function { release, finished } => {
                     let _ = release.send(());
-                    finished.await.unwrap_or(Ok(()))
+                    // A test has a limit of its own for this.
+                    let limit = world.project.borrow().as_ref().map(|project| project.timeout);
+                    match limit.filter(|limit| self.life == Life::Worker && !limit.is_zero()) {
+                        None => finished.await.unwrap_or(Ok(())),
+                        Some(limit) => timeout(limit, finished).await.map_or_else(
+                            |_| {
+                                let name = &live.definition.name;
+                                Err(Stop::error(format!("the \"{name}\" fixture was not done after {}ms", limit.as_millis())))
+                            },
+                            |ended| ended.unwrap_or(Ok(())),
+                        ),
+                    }
                 }
                 Ending::Context(context) => context.close(world).await,
+                Ending::Connection(connection) => connection.close(world).await,
                 Ending::None => Ok(()),
             };
             errors.extend(ended.err());
@@ -354,8 +384,64 @@ impl Pool {
 
 type Local2<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
 
-fn find<'t>(table: &'t Table, name: &str) -> Flow<&'t Rc<Definition>> {
-    table.get(name).ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\"")))
+/// The plugins that fixtures cannot be set up without.
+pub fn plugins(table: &Table, names: &[Name]) -> BTreeSet<String> {
+    fn add(definition: &Rc<Definition>, table: &Table, seen: &mut HashSet<usize>, plugins: &mut BTreeSet<String>) {
+        if !seen.insert(address(definition)) {
+            return;
+        }
+        match definition.source {
+            Source::Context | Source::Page | Source::Browser => drop(plugins.insert(BROWSER.to_owned())),
+            Source::Plugin => {
+                plugins.insert(definition.name.to_string());
+                table.get(&plugin::option_of(&definition.name)).iter().for_each(|options| add(options, table, seen, plugins));
+            }
+            Source::Value(_) | Source::Request | Source::Playwright => {}
+        }
+        for name in &definition.needs {
+            let needed = match &definition.previous {
+                Some(previous) if *name == definition.name => Some(Rc::clone(previous)),
+                _ => find(table, name).ok(),
+            };
+            needed.iter().for_each(|needed| add(needed, table, seen, plugins));
+        }
+    }
+    let (mut seen, mut plugins) = (HashSet::new(), BTreeSet::new());
+    let automatic = table.values().filter(|definition| definition.is_auto).cloned();
+    for definition in names.iter().filter_map(|name| find(table, name).ok()).chain(automatic) {
+        add(&definition, table, &mut seen, &mut plugins);
+    }
+    plugins
+}
+
+fn find(table: &Table, name: &str) -> Flow<Rc<Definition>> {
+    let found = table.get(name).cloned().or_else(|| from_plugin(name));
+    found.ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")))
+}
+
+thread_local! {
+    /// Fixtures are the same when their definition is.
+    static FROM_PLUGINS: RefCell<HashMap<Name, Rc<Definition>>> = RefCell::default();
+}
+
+/// Every plugin is a fixture, unless a test means another one by its name.
+fn from_plugin(name: &str) -> Option<Rc<Definition>> {
+    FROM_PLUGINS.with_borrow_mut(|known| {
+        if !known.contains_key(name) && plugin::exists(name) {
+            let (name, source, scope) = (Name::from(name), Source::Plugin, Scope::Test);
+            let definition = Definition {
+                name: Arc::clone(&name),
+                source,
+                previous: None,
+                scope,
+                is_auto: false,
+                is_option: false,
+                needs: Vec::new(),
+            };
+            known.insert(name, Rc::new(definition));
+        }
+        known.get(name).cloned()
+    })
 }
 
 fn sources(item: &Rc<Definition>, table: &Table) -> Flow<Vec<Value>> {
@@ -364,7 +450,7 @@ fn sources(item: &Rc<Definition>, table: &Table) -> Flow<Vec<Value>> {
     for name in &item.needs {
         let needed = match &item.previous {
             Some(previous) if *name == item.name => previous,
-            _ => find(table, name)?,
+            _ => &find(table, name)?,
         };
         all.extend(sources(needed, table)?);
     }

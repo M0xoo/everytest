@@ -15,16 +15,15 @@ use tokio::{sync::mpsc, task::JoinSet};
 use crate::{
     Error, Result,
     output::{Console, Output},
+    plugins::Plugins,
     report::{Report, describe, load_error},
     schedule::{Group, Schedule},
     web_server::{Running, WebServer},
     worker::{
-        CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Snapshots, Stage, Start, Status, Test,
-        TestResult, ToWorker, Worker, WorkerId,
+        BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Snapshots, Stage, Start, Status,
+        Test, TestResult, ToWorker, Worker, WorkerId,
     },
 };
-
-const SUPPORTED_BROWSER: &str = "chromium";
 
 /// A part of a path, and optionally one line in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,7 +102,7 @@ enum Outcome {
 impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
-        let launcher = Launcher { directory, plugins: Arc::default(), inbox, console: Console::default() };
+        let launcher = Launcher { directory, plugins: Arc::new(Plugins::new()), inbox, console: Console::default() };
         Ok(Self {
             crew: Crew {
                 launcher,
@@ -120,7 +119,11 @@ impl Engine {
 
     /// Gets ready for a run with this many workers before anyone asks for it.
     pub fn prepare(&mut self, workers: usize) -> Result<()> {
-        self.crew.launcher.plugins.prepare(SUPPORTED_BROWSER, Forecast { sessions: workers, at_once: workers });
+        if let Some(run) = &self.crew.run {
+            for plugin in &run.plugins {
+                self.crew.launcher.plugins.prepare(plugin, Forecast { sessions: workers, at_once: workers });
+            }
+        }
         // Our own workers are there at once; only those in Node are worth starting early.
         let in_node = self.crew.run.as_ref().map_or(0, |run| run.most_in_node);
         while self.crew.waiting.len() < in_node.min(workers) {
@@ -155,6 +158,7 @@ impl Engine {
             env: options.env.clone(),
             started: 0,
             most_at_once: 0,
+            plugins: Vec::new(),
             most_in_node: 0,
             settled: None,
         });
@@ -379,10 +383,10 @@ fn select(collected: Collected, config: &Config, options: &Options, console: &Co
         if !wanted.contains(&test.project) {
             return false;
         }
-        if project.browser != SUPPORTED_BROWSER {
+        if project.browser != BROWSER {
             unsupported.insert((&project.name, &project.browser));
         }
-        project.browser == SUPPORTED_BROWSER
+        project.browser == BROWSER
     });
     for (name, browser) in unsupported {
         console.error_line(format_args!("  ! the project \"{name}\" was left out: EveryTest does not drive {browser} yet"));
@@ -456,7 +460,16 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let count = worker_count(options.workers.as_deref().or(config.workers.as_deref()))?.min(schedule.width());
     let retries: HashMap<_, _> = tests.iter().map(|t| ((t.project, t.file.as_path(), t.index), t.retries)).collect();
 
-    crew.launcher.plugins.prepare(SUPPORTED_BROWSER, Forecast { sessions: tests.len(), at_once: count });
+    let mut plugins: BTreeMap<&str, usize> = BTreeMap::new();
+    for plugin in tests.iter().flat_map(|test| &test.plugins) {
+        *plugins.entry(plugin).or_default() += 1;
+    }
+    for (plugin, sessions) in &plugins {
+        crew.launcher.plugins.prepare(plugin, Forecast { sessions: *sessions, at_once: count.min(*sessions) });
+    }
+    if let Some(run) = &mut crew.run {
+        run.plugins = plugins.into_keys().map(ToOwned::to_owned).collect();
+    }
     let mut busy: HashMap<WorkerId, Assignment> = HashMap::new();
     let mut starting: HashSet<WorkerId> = HashSet::new();
     let mut failures = 0;
@@ -608,6 +621,7 @@ impl Assignment {
             steps: Vec::new(),
             page_errors: Vec::new(),
             page: None,
+            views: Vec::new(),
             is_final: false,
             kept: false,
         };
@@ -652,6 +666,8 @@ struct Run {
     env: HashMap<String, String>,
     started: usize,
     most_at_once: usize,
+    /// What the tests need.
+    plugins: Vec<String>,
     most_in_node: usize,
     /// The config as Node read it, for workers that cannot read it.
     settled: Option<Json>,

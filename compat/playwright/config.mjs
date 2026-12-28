@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const NAMES = ['playwright.config.ts', 'playwright.config.mts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs', 'playwright.config.cts'];
+const NAMES = ['everytest.config.ts', 'everytest.config.js', 'everytest.config.mjs', 'playwright.config.ts', 'playwright.config.mts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs', 'playwright.config.cts'];
 
 export async function loadConfig(path, directory) {
   const file = path ? resolve(directory, path) : NAMES.map((name) => join(directory, name)).find(existsSync);

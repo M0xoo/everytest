@@ -133,9 +133,6 @@ async fn check(args: CheckArgs) -> Result<bool> {
 
 async fn run_here(directory: PathBuf, options: Options) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
-    if !options.list {
-        engine.prepare(1)?;
-    }
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let printer = tokio::spawn(async move {
         while let Some(output) = output.recv().await {

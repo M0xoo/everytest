@@ -474,7 +474,7 @@ fn placed_cookies(cookies: &Value) -> Flow<Vec<Cookie>> {
 }
 
 /// The answer to a call that no longer matches the one it repeats. The run is given up, so nobody reads it.
-fn diverged() -> PluginError {
+pub fn diverged() -> PluginError {
     PluginError::closed("the test changed before the step it stopped at")
 }
 

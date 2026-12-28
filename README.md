@@ -20,6 +20,28 @@ works:
 A run names every file that needed Node, with the line and the reason. `EVERYTEST_RUNTIME=native` makes that an error, and
 `EVERYTEST_RUNTIME=node` runs everything in Node.
 
+## Tests of anything
+
+A plugin is a program named `everytest-<name>`, next to `everytest` or on the `PATH`. It speaks JSON over stdin and stdout, and
+says what it can do; that becomes the fixture `<name>`, with steps, waiting expectations and failure reports like those of a
+page. The option `<name>Options` sets it up.
+
+`terminal` comes with EveryTest and runs command line programs, full-screen ones too:
+
+```ts
+import { test, expect } from 'everytest';
+
+test('asks for a name', async ({ terminal }) => {
+  await terminal.run('./greet --color');
+  await expect(terminal.getByText('Name?')).toBeVisible();
+  await terminal.submit('Ada');
+  await expect(terminal.getByText('Hello Ada')).toHaveStyle({ color: 'green', bold: true });
+  await expect(terminal).toHaveExitCode(0);
+});
+```
+
+More in `examples/terminal`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
+
 ## Fix and carry on
 
 A single test that fails after a second or more is kept where it stopped, with its page, fixtures and servers. Fix the
@@ -68,6 +90,6 @@ use: { isolate: false } // or for one run: everytest check --isolate false
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
 - `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
 - `crates/language`, `crates/playwright`: what tests are translated into, and the translation
-- `plugins/chromium`: the browser driver
+- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal
 - `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
 - `bench`: the same suite timed under Playwright, Flashwright and EveryTest

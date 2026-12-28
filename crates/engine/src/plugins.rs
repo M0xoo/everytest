@@ -16,6 +16,7 @@ use everytest_protocol::{
 use tokio::{
     io::{BufReader, BufWriter},
     process::{ChildStdin, ChildStdout, Command},
+    runtime::Handle,
     sync::mpsc,
 };
 
@@ -52,12 +53,25 @@ struct Plugin {
 }
 
 /// The running plugins, by name.
-#[derive(Default)]
 pub struct Plugins {
+    /// Plugins outlive the workers that call them, and with those their runtimes.
+    runtime: Handle,
     running: Mutex<HashMap<String, Arc<Plugin>>>,
 }
 
 impl Plugins {
+    /// Has to be called where the plugins are to live.
+    pub fn new() -> Self {
+        Self { runtime: Handle::current(), running: Mutex::default() }
+    }
+
+    /// Starts a plugin, unless it runs, so that it is there when a test needs it.
+    pub fn warm_up(&self, name: &str) {
+        if !self.running.lock().unwrap().contains_key(name) {
+            self.prepare(name, Forecast { sessions: 1, at_once: 1 });
+        }
+    }
+
     /// Tells a plugin what is coming, starting it if needed. A failure is reported by the first call.
     pub fn prepare(&self, name: &str, forecast: Forecast) {
         if let (Ok(plugin), Ok(forecast)) = (self.get(name), to_json(&forecast)) {
@@ -99,14 +113,16 @@ impl Plugins {
         if let Some(plugin) = running.get(name).filter(|plugin| plugin.routes.lock().unwrap().failure.is_none()) {
             return Ok(Arc::clone(plugin));
         }
-        let plugin = Plugin::start(name)?;
+        let plugin = Plugin::start(name, &self.runtime)?;
         running.insert(name.to_owned(), Arc::clone(&plugin));
         Ok(plugin)
     }
 }
 
 impl Plugin {
-    fn start(name: &str) -> Result<Arc<Self>, PluginError> {
+    fn start(name: &str, runtime: &Handle) -> Result<Arc<Self>, PluginError> {
+        // Processes are watched over by the runtime they are started in.
+        let _here = runtime.enter();
         let executable = find(name);
         let built = modified(&executable);
         let mut process = Command::new(&executable)
@@ -237,6 +253,11 @@ fn find(name: &str) -> PathBuf {
     let on_path = env::var_os("PATH").unwrap_or_default();
     let mut candidates = beside.into_iter().chain(env::split_paths(&on_path).map(|folder| folder.join(&file)));
     candidates.find(|path| path.is_file()).unwrap_or_else(|| file.into())
+}
+
+/// Whether there is a plugin by this name.
+pub fn exists(name: &str) -> bool {
+    find(name).is_file()
 }
 
 fn modified(file: &Path) -> Option<SystemTime> {

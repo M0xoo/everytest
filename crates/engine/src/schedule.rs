@@ -123,7 +123,17 @@ mod tests {
     }
 
     fn test(project: usize, file: &str, index: usize, group: &str) -> Test {
-        Test { project, file: file.into(), index, titles: vec![], line: 1, group: group.into(), serial: false, retries: 0 }
+        Test {
+            project,
+            file: file.into(),
+            index,
+            titles: vec![],
+            line: 1,
+            group: group.into(),
+            serial: false,
+            retries: 0,
+            plugins: std::collections::BTreeSet::new(),
+        }
     }
 
     #[test]

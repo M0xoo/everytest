@@ -19,6 +19,7 @@ mod line;
 mod modules;
 pub use modules::resolve;
 mod network;
+mod plugin;
 mod promises;
 mod request;
 mod run;
@@ -74,6 +75,7 @@ struct World {
     console: Console,
     line: Line,
     modules: Modules,
+    manifests: plugin::Manifests,
     globals: Rc<Scope>,
     environment: Value,
     test_function: Value,
@@ -112,6 +114,7 @@ impl World {
             console,
             line,
             modules: Modules::default(),
+            manifests: plugin::Manifests::default(),
             globals,
             environment,
             test_function: TestFunction::value(Rc::new([])),

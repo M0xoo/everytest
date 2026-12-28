@@ -45,6 +45,7 @@ pub struct Journal {
     pub diverged: Cell<bool>,
     /// The test handed out functions that are called when something happens, or changed what cannot be rebuilt.
     pub cannot_repeat: Cell<bool>,
+    pub uses_plugins: Cell<bool>,
     kept: Vec<Entry>,
     next: Cell<usize>,
     began: Instant,
@@ -90,6 +91,7 @@ impl Journal {
             entries: RefCell::default(),
             diverged: Cell::default(),
             cannot_repeat: Cell::default(),
+            uses_plugins: Cell::default(),
             kept,
             next: Cell::default(),
             began,
@@ -129,7 +131,8 @@ impl Journal {
     /// Where a new attempt can start. A changed test builds on everything that had an effect. When the test is the
     /// same, what it tests was changed, so the page loads that anew and only what came before the last load is kept.
     pub fn resume_at(&self, has_test_changed: bool) -> Option<Resume> {
-        if self.cannot_repeat.get() {
+        // A page can be loaded again. What a plugin started goes on as it was before the change.
+        if self.cannot_repeat.get() || (self.uses_plugins.get() && !has_test_changed) {
             return None;
         }
         let entries = self.entries.borrow();

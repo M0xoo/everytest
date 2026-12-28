@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::{
     Error, Result,
     output::Console,
-    worker::{Failure, LoadError, PageView, Project, Status, Step, Test, TestResult},
+    worker::{Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
 
 /// Steps shown before a failure; the file has all of them.
@@ -156,6 +156,7 @@ impl<'a> Report<'a> {
         if let Some(page) = &result.page {
             text += &outline(page);
         }
+        text.extend(result.views.iter().map(sight));
         let file = test.file.strip_prefix(self.root).unwrap_or(&test.file);
         let _ = write!(text, "\n    Run it again: everytest check {}:{}", file.display(), test.line);
         if result.kept {
@@ -228,6 +229,16 @@ pub fn describe(failure: &Failure, root: &Path) -> String {
     }
     if let Some(snippet) = &failure.snippet {
         let _ = writeln!(text, "{}", indent(snippet, 4));
+    }
+    text
+}
+
+/// What the fixture of a plugin showed at the end.
+fn sight(subject: &SubjectView) -> String {
+    let SubjectView { name, view } = subject;
+    let mut text = format!("\n    The {name} then: {}\n", view.title);
+    for line in &view.lines {
+        let _ = writeln!(text, "      {line}");
     }
     text
 }

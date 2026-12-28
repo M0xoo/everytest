@@ -27,7 +27,7 @@ use super::{
     interpret::{call_and_wait, start},
     journal::perform,
     steps::record,
-    value::{Closure, Fields, Flow, Host, Local, Stop, Thrown, Value},
+    value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
     web::{self, Address, Bytes},
 };
 use crate::{output::Output, runtime, worker::forward};
@@ -308,7 +308,7 @@ impl Helper {
                 json!({ "$": "object", "entries": entries.collect::<Flow<Vec<_>>>()? })
             }
             Value::Function(function) => {
-                json!({ "$": "callback", "id": self.callback(value, function), "is_async": function.function.is_async })
+                json!({ "$": "callback", "id": self.callback(value), "is_async": function.function.is_async })
             }
             Value::Host(_) => {
                 if let Some(remote) = value.as_host::<Remote>() {
@@ -332,7 +332,9 @@ impl Helper {
             | Value::Text(_)
             | Value::Regex(_)
             | Value::Error(_) => super::values::pack(value),
-            Value::Native(_) | Value::Class(_) | Value::InPage(_) => {
+            // One of ours, such as what settles a promise.
+            Value::Native(_) => json!({ "$": "callback", "id": self.callback(value), "is_async": false }),
+            Value::Class(_) | Value::InPage(_) => {
                 return Err(Stop::gap("giving Node a function that is not one of the test"));
             }
             Value::Object(_) => return Err(Stop::gap("giving Node an object of a class")),
@@ -340,9 +342,9 @@ impl Helper {
         })
     }
 
-    fn callback(&self, value: &Value, function: &Rc<Closure>) -> usize {
+    fn callback(&self, value: &Value) -> usize {
         let mut callbacks = self.callbacks.borrow_mut();
-        let known = callbacks.iter().position(|known| matches!(known, Value::Function(known) if Rc::ptr_eq(known, function)));
+        let known = callbacks.iter().position(|known| known.is_identical(value));
         known.unwrap_or_else(|| {
             callbacks.push(value.clone());
             callbacks.len() - 1
@@ -429,6 +431,13 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<toki
             if let Some(waiting) = helper.waiting.borrow_mut().remove(&call) {
                 let _ = waiting.send(message);
             }
+            // Node stands still after an answer. This runs once the test waits for something, unless that is Node again.
+            let asked = helper.next.get();
+            tokio::task::spawn_local(async move {
+                if helper.next.get() == asked {
+                    let _ = helper.outgoing.send(json!({ "go_on": true }));
+                }
+            });
         } else if let Some(fault) = message.get("fault") {
             world.blame(thrown(fault));
         } else if let Some(callback) = message.get("callback") {

@@ -147,6 +147,11 @@ impl File {
         self.imports.values().filter_map(|found| if let Found::File(path) = found { Some(path.as_path()) } else { None })
     }
 
+    /// Whether it was written for EveryTest, so that Node cannot run it.
+    fn is_ours(&self) -> bool {
+        self.imports.contains_key(OURS)
+    }
+
     /// Whether it uses something that lives in Node, where the files `in_node` are.
     fn uses_node(&self, in_node: &HashSet<PathBuf>) -> bool {
         !self.borrowed.is_empty()
@@ -213,6 +218,8 @@ const OF_NODE: &[&str] = &[
 ];
 
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
+/// What tests import that were written for EveryTest. It has everything Playwright has.
+const OURS: &str = "everytest";
 const PLAYWRIGHT_EXPORTS: [&str; 7] = ["default", "defineConfig", "devices", "expect", "mergeTests", "request", "test"];
 
 /// The file an import means, trying the endings that may be left out.
@@ -284,11 +291,17 @@ impl Modules {
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
         };
         let gaps = reached.iter().flat_map(|(path, file)| {
-            let unknown = file.methods.iter().filter(|(name, _)| !is_known(name));
+            // Plugins have methods of their own, which only show when a test runs.
+            let unknown = file.methods.iter().filter(|(name, _)| !file.is_ours() && !is_known(name));
             let unknown = unknown.map(|(name, at)| Obstacle { at: *at, what: format!("{name}()") });
             file.obstacles.iter().cloned().chain(unknown).map(|obstacle| Gap { file: path.clone(), obstacle })
         });
         Ok(gaps.collect())
+    }
+
+    /// Whether a file was written for EveryTest, so that Node cannot run it.
+    pub fn is_ours(&self, path: &Path) -> bool {
+        self.files.borrow().get(path).is_some_and(|file| file.is_ours())
     }
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
@@ -475,7 +488,7 @@ fn read(path: &Path) -> Flow<File> {
         Export::Local { .. } => None,
     });
     for (from, what) in wanted.chain(handed_on) {
-        if PLAYWRIGHT.contains(&&**from) {
+        if PLAYWRIGHT.contains(&&**from) || &**from == OURS {
             if let Some(Imported::Name(name)) = what
                 && !PLAYWRIGHT_EXPORTS.contains(&&**name)
             {

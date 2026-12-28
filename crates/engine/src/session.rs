@@ -115,8 +115,7 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
         DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(failed())?;
     }
     let _ = fs::remove_file(&address);
-    let mut engine = Engine::new(directory)?;
-    engine.prepare(1)?;
+    let engine = Engine::new(directory)?;
     let listener = UnixListener::bind(&address).map_err(failed())?;
     let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
     let turn = Arc::new(Mutex::new(()));

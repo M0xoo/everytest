@@ -1,8 +1,15 @@
 //! A Node process that loads test files and runs the tests it is told to.
 
-use std::{collections::HashMap, env, fs, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env, fs,
+    path::PathBuf,
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 
-use everytest_protocol::{Json, Method, PluginError, SessionId, read_frame, write_frame};
+use everytest_protocol::{Json, Method, PluginError, SessionId, View, read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -215,6 +222,15 @@ pub struct Test {
     pub group: String,
     pub serial: bool,
     pub retries: u32,
+    /// What its fixtures need. Node does not say, and only knows browsers.
+    #[serde(default = "only_browser")]
+    pub plugins: BTreeSet<String>,
+}
+
+pub const BROWSER: &str = "chromium";
+
+fn only_browser() -> BTreeSet<String> {
+    BTreeSet::from([BROWSER.to_owned()])
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,12 +284,23 @@ pub struct TestResult {
     /// The page the test used last, as it was when the test failed.
     #[serde(default)]
     pub page: Option<Box<PageView>>,
+    /// What the fixtures of plugins showed then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<SubjectView>,
     /// Trying again would say nothing.
     #[serde(default)]
     pub is_final: bool,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,
+}
+
+/// What the fixture of a plugin showed.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SubjectView {
+    pub name: String,
+    #[serde(flatten)]
+    pub view: View,
 }
 
 /// What a page showed.

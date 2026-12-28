@@ -26,7 +26,7 @@ use std::{
 
 use browser::Browser;
 use cdp::Cdp;
-use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
+use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
 use page::Page;
@@ -388,7 +388,10 @@ impl Plugin for Chromium {
     }
 
     fn actions(&self) -> Vec<Action> {
-        ACTIONS.iter().map(|(name, about)| Action { name: (*name).into(), description: (*about).into() }).collect()
+        ACTIONS
+            .iter()
+            .map(|(name, about)| Action { name: (*name).into(), description: (*about).into(), kind: ActionKind::Act })
+            .collect()
     }
 
     async fn prepare(&self, forecast: Forecast) {

@@ -11,6 +11,7 @@ use super::{
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call_and_wait, wait},
+    plugin::Subject,
     request::ApiResponse,
     snapshots,
     steps::record,
@@ -516,6 +517,10 @@ impl Expectation {
         }
         if &**method == "toMatchSnapshot" {
             return snapshots::check_value(world, &received, self.not, arguments);
+        }
+        if let Some(subject) = received.as_host::<Subject>() {
+            let limit = self.settings.timeout.or_else(|| world.expect_timeout());
+            return subject.expect(world, method, self.not, arguments, limit).await;
         }
         let is_page = received.as_host::<Page>().is_some();
         if &**method == "toHaveScreenshot" {

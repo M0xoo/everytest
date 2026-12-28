@@ -298,7 +298,21 @@ function waitHereFor(pending) {
     take(chunk.subarray(0, size));
   }
   waits -= 1;
-  if (waits === 0) isHeldUp = false;
+  if (waits > 0) return;
+  isHeldUp = false;
+  if (inbox.length > 0) setImmediate(receiveAll); // read along with the last message, so no more data may come
+}
+
+let stillness = {};
+
+/**
+ * Lets nothing happen until the test waits for something. Its next lines may listen for an event that would otherwise
+ * be over by then, as in `server.kill(); server.once('exit', …)`.
+ */
+function standStill() {
+  if (waits > 0) return;
+  stillness = {};
+  waitHereFor(stillness);
 }
 
 const failure = (error) =>
@@ -340,7 +354,14 @@ function receive(message) {
   applyEnvironment(message.env ?? []);
   if (message.drop) return message.drop.forEach(letGo);
   if (message.answer) return answered(message.answer);
-  const reply = (outcome) => send({ reply: message.call, ...outcome, shared: changes(), env: environmentChanges() });
+  if (message.go_on) {
+    stillness.is_later = true;
+    return;
+  }
+  const reply = (outcome) => {
+    send({ reply: message.call, ...outcome, shared: changes(), env: environmentChanges() });
+    standStill();
+  };
   const fail = (error) => reply({ error: failure(error) });
   try {
     const outcome = operations[message.op](message);
@@ -365,9 +386,13 @@ function take(bytes) {
   inbox.push(...lines.map((line) => JSON.parse(line)));
 }
 
+function receiveAll() {
+  while (inbox.length > 0) receive(inbox.shift());
+}
+
 writing.on('data', (bytes) => {
   take(bytes);
-  while (inbox.length > 0) receive(inbox.shift());
+  receiveAll();
 });
 // Without the test there is nothing left to do.
 writing.on('close', () => process.exit(0));

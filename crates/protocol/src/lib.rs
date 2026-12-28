@@ -88,7 +88,67 @@ pub struct Manifest {
 pub struct Action {
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub kind: ActionKind,
 }
+
+/// How a test uses an action. In a test, the plugin `x` is the fixture `x`, and its actions are the methods of that.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    /// Does something.
+    #[default]
+    Act,
+    /// Answers something and changes nothing.
+    Read,
+    /// Says which part of the subject the actions after it are about. It is never called: the engine collects
+    /// these as the [`Usage::target`] of the action that follows.
+    Select,
+    /// Checks something, waiting for it. `expect(fixture)` has it as a method.
+    Expect,
+}
+
+/// The parameters of an action that a test called as a method.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Usage {
+    /// What was selected before, one narrowing the other.
+    pub target: Vec<Selected>,
+    /// What the test passed, without what has no JSON. A regular expression is `{ "regex": "…", "flags": "…" }`.
+    pub args: Vec<serde_json::Value>,
+    /// Whether an [`ActionKind::Expect`] should not be met.
+    pub not: bool,
+    /// How many milliseconds it may take.
+    pub timeout: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Selected {
+    pub name: String,
+    pub args: Vec<serde_json::Value>,
+}
+
+/// What a session begins with when a test asked for the fixture.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    /// Where the project is.
+    pub directory: std::path::PathBuf,
+    /// The environment of the test.
+    pub env: std::collections::HashMap<String, String>,
+    /// The option `<name>Options` of the test.
+    pub options: Option<Json>,
+}
+
+/// What the action [`VIEW`] answers: what there is to see, for the report of a failure.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct View {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+/// An action by this name is called when a test fails.
+pub const VIEW: &str = "view";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

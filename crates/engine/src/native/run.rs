@@ -2,7 +2,7 @@
 
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     ffi::OsStr,
     fs,
     ops::ControlFlow,
@@ -21,7 +21,7 @@ use super::{
     World,
     config::{self, Config, Patterns, Project},
     declare::{Hook, Order, Suite, Test, apply, info_members},
-    fixtures::{Life, Pool, Table, UNSUPPORTED_OPTIONS},
+    fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
@@ -32,8 +32,8 @@ use super::{
 use crate::{
     Filter, worker,
     worker::{
-        CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, TestIndex,
-        TestResult, ToWorker,
+        CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
+        TestIndex, TestResult, ToWorker,
     },
 };
 
@@ -86,6 +86,19 @@ enum Refusal {
     /// It may be fine, but uses what is not there yet.
     Gaps(Vec<String>),
     Broken(Failure),
+}
+
+impl Refusal {
+    /// What to say when Node is no way out.
+    fn into_failure(self) -> Failure {
+        match self {
+            Self::Broken(failure) => failure,
+            Self::Gaps(reasons) => {
+                let message = format!("EveryTest cannot run this yet:\n  {}", reasons.join("\n  "));
+                Failure { message, location: None, snippet: None }
+            }
+        }
+    }
 }
 
 impl From<Stop> for Refusal {
@@ -269,23 +282,24 @@ impl Worker {
                 }
                 let loaded = match self.load(&path).await {
                     Ok(tests) => {
-                        tests.iter().try_for_each(|test| self.find_gaps(test, project)).map(|()| tests).map_err(Refusal::from)
+                        let needs = tests.iter().map(|test| self.needs(test, project)).collect::<Flow<Vec<_>>>();
+                        needs.map(|needs| tests.into_iter().zip(needs).collect::<Vec<_>>()).map_err(Refusal::from)
                     }
-                    refused => refused,
+                    Err(refusal) => Err(refusal),
                 };
                 let tests = match loaded {
                     Ok(tests) => tests,
-                    Err(Refusal::Broken(failure)) => {
-                        errors.push(LoadError { file: path, failure });
+                    Err(Refusal::Gaps(reasons)) if !self.world.modules.is_ours(&path) => {
+                        left.push(LeftOver { file: path, reasons });
                         continue;
                     }
-                    Err(Refusal::Gaps(reasons)) => {
-                        left.push(LeftOver { file: path, reasons });
+                    Err(refusal) => {
+                        errors.push(LoadError { file: path, failure: refusal.into_failure() });
                         continue;
                     }
                 };
                 let lines: Vec<_> = wanted.iter().filter_map(|filter| filter.line).collect();
-                for (at, test) in tests.iter().enumerate() {
+                for (at, (test, plugins)) in tests.into_iter().enumerate() {
                     let titles = test.titles();
                     let full = format!("{} {local} {}", project.name, titles.join(" "));
                     let is_left_out = |only: &Patterns, never: &Patterns| {
@@ -297,7 +311,8 @@ impl Worker {
                     {
                         continue;
                     }
-                    let (key, serial) = group(test, project, at);
+                    plugins.iter().for_each(|plugin| self.world.line.plugins.warm_up(plugin));
+                    let (key, serial) = group(&test, project, at);
                     let described = worker::Test {
                         project: index,
                         file: path.clone(),
@@ -307,6 +322,7 @@ impl Worker {
                         group: format!("{index}:{}:{key}", path.display()),
                         serial,
                         retries: test.setting(|suite| suite.retries.get()).unwrap_or(project.retries),
+                        plugins,
                     };
                     chosen.push((described, test.is_chosen()));
                 }
@@ -320,14 +336,24 @@ impl Worker {
     }
 
     /// Whether a test asks for something this worker cannot give it.
-    fn find_gaps(&self, test: &Test, project: &Project) -> Flow<()> {
+    /// The plugins a test needs, unless there is a gap that keeps it from running.
+    fn needs(&self, test: &Test, project: &Project) -> Flow<BTreeSet<String>> {
         let table = self.table(&test.layers, &test.suites, project)?;
         for name in UNSUPPORTED_OPTIONS {
             if !Pool::option(&table, name).is_nothing() {
                 return Err(Stop::gap(format_args!("the option \"{name}\"")).at(|| test.place.clone()));
             }
         }
-        Ok(())
+        // What is wrong with a function is for the test to tell.
+        let mut wanted = wanted_fixtures(&test.body).unwrap_or_default();
+        for suite in &test.suites {
+            for hook in [&suite.hooks.before_all, &suite.hooks.before_each, &suite.hooks.after_each, &suite.hooks.after_all] {
+                for hook in &*hook.borrow() {
+                    wanted.extend(wanted_fixtures(&hook.body).unwrap_or_default());
+                }
+            }
+        }
+        Ok(fixtures::plugins(&table, &wanted))
     }
 
     fn config(&self) -> Rc<Config> {
@@ -363,11 +389,12 @@ impl Worker {
         *self.world.project.borrow_mut() = Some(Rc::clone(&project));
         let all = match self.load(file).await {
             Ok(all) => all,
-            Err(Refusal::Gaps(reasons)) => {
+            Err(Refusal::Gaps(reasons)) if !self.world.modules.is_ours(file) => {
                 send(FromWorker::Untranslatable { reasons });
                 return ControlFlow::Continue(());
             }
-            Err(Refusal::Broken(failure)) => {
+            Err(refusal) => {
+                let failure = refusal.into_failure();
                 let failed = TestResult { errors: vec![failure], ..result(tests[0], Status::Failed, Duration::ZERO) };
                 send(FromWorker::End(failed));
                 send(FromWorker::Done { remaining: tests[1..].to_vec(), failed: true, kept: false });
@@ -425,7 +452,7 @@ impl Worker {
                 }
             }
             let reasons = value::missed();
-            if !reasons.is_empty() {
+            if !reasons.is_empty() && !self.world.modules.is_ours(file) {
                 // Whatever came of it says nothing about the test.
                 self.leave(&mut open, 0, &project).await;
                 self.pool.tear_down(&self.world).await;
@@ -541,6 +568,7 @@ impl Worker {
             is_settled: false,
             body_start: 0.0,
             page: None,
+            views: Vec::new(),
             page_errors: Vec::new(),
             journal: None,
             chance: Rc::default(),
@@ -569,6 +597,7 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
         steps: Vec::new(),
         page_errors: Vec::new(),
         page: None,
+        views: Vec::new(),
         is_final: false,
         kept: false,
     }
@@ -592,6 +621,7 @@ struct Attempt<'w> {
     /// Milliseconds before the test's function began.
     body_start: f64,
     page: Option<Box<PageView>>,
+    views: Vec<SubjectView>,
     page_errors: Vec<String>,
     journal: Option<Rc<Journal>>,
     chance: Rc<Chance>,
@@ -694,6 +724,10 @@ impl Attempt<'_> {
     async fn examine(&mut self) {
         if !self.has_failed() || self.is_skipped {
             return;
+        }
+        let connections = self.running.connections.borrow().clone();
+        for connection in connections {
+            self.views.extend(timeout(Duration::from_secs(2), connection.look(self.world())).await.ok().flatten());
         }
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
@@ -854,6 +888,7 @@ impl Attempt<'_> {
             steps: self.running.timeline.steps(),
             page_errors: if is_failure { self.page_errors.clone() } else { Vec::new() },
             page: self.page.clone().filter(|_| is_failure),
+            views: if is_failure { self.views.clone() } else { Vec::new() },
             is_final: self.running.is_final.get(),
             kept: is_kept,
             ..result(index, self.status, self.running.started.elapsed())

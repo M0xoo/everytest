@@ -15,6 +15,7 @@ use tokio::{
 use super::{
     World,
     browser::{Context, Page},
+    plugin::Connection,
     value::{Flow, Stop, Value},
 };
 use crate::worker::Step;
@@ -118,6 +119,8 @@ pub struct RunningTest {
     /// Trying again would say nothing.
     pub is_final: Cell<bool>,
     pub contexts: RefCell<Vec<Rc<Context>>>,
+    /// The fixtures of plugins it has used.
+    pub connections: RefCell<Vec<Rc<Connection>>>,
     pub last_call: RefCell<Option<LastCall>>,
 }
 
@@ -135,6 +138,7 @@ impl RunningTest {
             snapshots: Cell::default(),
             is_final: Cell::default(),
             contexts: RefCell::default(),
+            connections: RefCell::default(),
             last_call: RefCell::default(),
         })
     }

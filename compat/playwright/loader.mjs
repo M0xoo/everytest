@@ -8,7 +8,7 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const API = new URL('./index.mjs', import.meta.url).href;
-const PROVIDED = new Set(['@playwright/test', 'playwright/test', '@playwright/test/reporter']);
+const PROVIDED = new Set(['everytest', '@playwright/test', 'playwright/test', '@playwright/test/reporter']);
 /** What our own compiler imports for elements. */
 const ELEMENTS = 'everytest/jsx-runtime';
 const DECORATORS = 'everytest/decorators';

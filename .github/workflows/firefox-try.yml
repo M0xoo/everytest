@@ -8,44 +8,53 @@ concurrency:
   group: firefox-try
   cancel-in-progress: true
 jobs:
-  try:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: programs.tar.gz
+          retention-days: 1
+  try:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: examples, self-tests
+            run: |
+              (cd examples/pages && timeout 120 "$EVERYTEST" check) || failed=1
+              EVERYTEST_UNDER_TEST="$EVERYTEST" timeout 900 node selftest/run.mjs firefox || failed=1
+              test -z "$failed"
+          - name: verdicts
+            run: |
+              cd compat/playwright/conformance
+              timeout 900 node compare.mjs "$EVERYTEST" || failed=1
+              node -e '
+                const { tests } = JSON.parse(require("fs").readFileSync(".everytest/last-run.json", "utf8"));
+                for (const test of tests) if (test.verdict !== "passed") console.log(test.verdict, JSON.stringify(test).slice(0, 900));
+              '
+              test -z "$failed"
     env:
-      EVERYTEST: ${{ github.workspace }}/target/debug/everytest
+      EVERYTEST: ${{ github.workspace }}/target/release/everytest
       COMPARED_DEVICE: Desktop Firefox
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --locked
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps firefox && npx playwright install --only-shell chromium
         working-directory: compat/playwright/conformance
-      - run: firefox --version
-      - name: The page examples
-        if: always()
-        run: timeout 120 "$EVERYTEST" check
-        working-directory: examples/pages
-      - name: A spec by itself, with what the plugin says
-        if: always()
-        run: timeout 120 "$EVERYTEST" check pages text frames
-        working-directory: compat/playwright/conformance
-      - name: Self-tests
-        if: always()
-        run: timeout 900 node selftest/run.mjs firefox
-        env:
-          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/debug/everytest
-      - name: Verdicts
-        if: always()
-        run: timeout 600 node compare.mjs "$EVERYTEST"
-        working-directory: compat/playwright/conformance
-      - name: What failed
-        if: always()
-        run: |
-          node -e '
-            const { tests } = JSON.parse(require("fs").readFileSync(".everytest/last-run.json", "utf8"));
-            for (const test of tests) if (test.verdict !== "passed") console.log(test.verdict, test.title, JSON.stringify(test.error ?? test.errors ?? "").slice(0, 700));
-          '
-        working-directory: compat/playwright/conformance
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+      - run: ${{ matrix.run }}

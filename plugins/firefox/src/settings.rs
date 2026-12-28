@@ -2,7 +2,7 @@
 
 use everytest_plugin_sdk::{PluginError, Result};
 use everytest_web::params::{Media, Settings, Viewport};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::page::Page;
 
@@ -15,6 +15,14 @@ const PERMISSIONS: &[(&str, &str)] = &[
 ];
 /// Pages may do these without asking.
 const GRANTED: &[&str] = &["clipboard-read", "clipboard-write"];
+
+const COLOR_SCHEME: &str = "prefers-color-scheme";
+/// What the browser calls the other media features, for which the protocol has no words.
+const FEATURES: &[(&str, &str)] = &[
+    ("forced-colors", "forcedColorsOverride"),
+    ("prefers-contrast", "prefersContrastOverride"),
+    ("prefers-reduced-motion", "prefersReducedMotionOverride"),
+];
 
 const GRANT: &str = "(_, [all, granted]) => {
     for (const name of all) {
@@ -61,8 +69,8 @@ impl Page {
             let unknown = |_| PluginError::invalid(format!("unknown time zone `{timezone}`"));
             bidi.send("emulation.setTimezoneOverride", of(json!({ "timezone": timezone }))).await.map_err(unknown)?;
         }
-        if let Some(Media { features, .. }) = &settings.media {
-            let features: Vec<_> = features.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
+        if let Some(scheme) = settings.media.as_ref().and_then(|media| media.features.get(COLOR_SCHEME)) {
+            let features = json!({ COLOR_SCHEME: Some(scheme).filter(|scheme| !scheme.is_empty()) });
             sent.push(bidi.send("emulation.setMediaFeaturesOverride", of(json!({ "features": features }))));
         }
         if let Some(place) = &settings.geolocation {
@@ -75,8 +83,15 @@ impl Page {
         for reply in sent {
             reply.await?;
         }
-        if let Some(kind) = settings.media.as_ref().and_then(|media| media.r#type.as_ref()) {
-            self.chrome("(page, type) => { page.mediumOverride = type; }", &json!(kind)).await?;
+        if let Some(media) = &settings.media {
+            let is_known = |name: &str| name == COLOR_SCHEME || FEATURES.iter().any(|(known, _)| *known == name);
+            if let Some(unknown) = media.features.keys().find(|name| !is_known(name)) {
+                return Err(PluginError::invalid(format!("Firefox cannot change {unknown}")));
+            }
+            let forced = forced(media);
+            if forced != std::mem::replace(&mut *self.forced.lock().unwrap(), forced.clone()) {
+                self.chrome("(page, forced) => { Object.assign(page, forced); }", &json!(forced)).await?;
+            }
         }
         if settings.has_touch {
             self.chrome("(page) => { page.touchEventsOverride = 'enabled'; }", &Value::Null).await?;
@@ -111,6 +126,14 @@ impl Page {
         *self.viewport.lock().unwrap() = Some(viewport);
         self.send("browsingContext.setViewport", json!({ "viewport": size_of(viewport) })).await.map(drop)
     }
+}
+
+/// What the browser makes a page believe of the media it is shown on.
+pub fn forced(media: &Media) -> Map<String, Value> {
+    let value = |name: &str| media.features.get(name).filter(|value| !value.is_empty()).map_or("none", String::as_str);
+    let mut forced: Map<_, _> = FEATURES.iter().map(|(name, ours)| ((*ours).to_owned(), value(name).into())).collect();
+    forced.insert("mediumOverride".to_owned(), media.r#type.as_deref().unwrap_or_default().into());
+    forced
 }
 
 fn size_of(viewport: Viewport) -> Value {

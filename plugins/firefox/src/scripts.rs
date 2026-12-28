@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, to_json};
-use everytest_web::params::{Call, Elements, Outcome, Point};
+use everytest_web::{
+    WORLD,
+    params::{Call, Elements, LoadState, Outcome, Point},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
 use tokio::time::{Instant, sleep, timeout_at};
@@ -27,6 +30,13 @@ const FIND: &str = "async (argument, timeout) => {
     const outcome = await __everytest.run('find', JSON.parse(argument), timeout);
     const found = 'ok' in outcome || 'fresh' in outcome ? __everytest.found : [];
     return [JSON.stringify(outcome), ...found.flatMap((element) => [element, element.contentWindow ?? null])];
+}";
+
+/// Waits until the document has loaded, whether it came from an address or was written.
+const LOADED: &str = "async (isParsed) => {
+    const isThere = () => document.readyState === 'complete' || (isParsed && document.readyState === 'interactive');
+    const [from, event] = isParsed ? [document, 'readystatechange'] : [window, 'load'];
+    while (!isThere()) await new Promise((done) => from.addEventListener(event, done, { once: true }));
 }";
 
 /// What a call that kept its answer left in the page. Only objects have an `object`; the rest is its `value`.
@@ -102,6 +112,12 @@ impl Page {
                 _ => sleep(PAUSE).await,
             }
         }
+    }
+
+    /// `None` when the document went away before it had loaded.
+    pub async fn loaded(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<Option<()>> {
+        let is_parsed = json!({ "type": "boolean", "value": until == LoadState::DomContentLoaded });
+        Ok(self.start(World::Injected, frame, LOADED, vec![is_parsed], false, deadline).await?.map(drop))
     }
 
     /// `None` when the document went away before the function answered.
@@ -444,22 +460,29 @@ impl Page {
         struct Exception {
             text: String,
         }
-        let is_ready = |state: &State| state.frames.get(frame).is_none_or(|frame| frame.realm(world).is_some());
+        let is_ready = |state: &State| state.frames.get(frame).is_none_or(|frame| frame.has(world));
         self.wait(deadline + GRACE, || "the page has no document to run in".into(), is_ready).await?;
-        let realm = self.tab.state.borrow().frames.get(frame).and_then(|frame| frame.realm(world).cloned());
-        let Some(realm) = realm else { return Ok(None) };
+        let gone = |state: &State| state.frames.get(frame).map(|frame| frame.gone);
+        let before = gone(&self.tab.state.borrow());
+        if before.is_none() {
+            return Ok(None);
+        }
+        let target = match world {
+            World::Injected => json!({ "context": frame, "sandbox": WORLD }),
+            World::Page => json!({ "context": frame }),
+        };
 
         let reply = self.tab.bidi.send(
             "script.callFunction",
             json!({
-                "functionDeclaration": declaration, "arguments": arguments, "target": { "realm": realm }, "awaitPromise": true,
+                "functionDeclaration": declaration, "arguments": arguments, "target": target, "awaitPromise": true,
                 "resultOwnership": if keeps { "root" } else { "none" },
                 "serializationOptions": { "maxDomDepth": 0, "maxObjectDepth": 1 },
                 "userActivation": matches!(world, World::Page),
             }),
         );
         // The browser does not answer once the document is gone.
-        let is_over = |state: &State| state.frames.get(frame).and_then(|frame| frame.realm(world)) != Some(&realm);
+        let is_over = |state: &State| gone(state) != before;
         let mut state = self.tab.state.subscribe();
         let reply = tokio::select! {
             biased;

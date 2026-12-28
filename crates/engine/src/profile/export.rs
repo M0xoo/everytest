@@ -60,7 +60,7 @@ pub fn trace(run: &Run) -> Value {
         }
         for segment in test.segments() {
             let (from, to) = (test.began + super::ms(segment.from), test.began + super::ms(segment.to));
-            let more = json!({ "detail": segment.detail, "owner": super::Owner::of(segment.kind) });
+            let more = json!({ "detail": segment.detail, "owner": segment.owner });
             events.push(bar(segment.kind.to_owned(), "phase", first + ROWS - 1, from, to, more));
         }
     }

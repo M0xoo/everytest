@@ -41,6 +41,8 @@ struct Ran {
     worker: usize,
     #[serde(default)]
     began: f64,
+    #[serde(default)]
+    verdict: String,
     /// Missing for a test that did not run.
     duration: Option<f64>,
     #[serde(default)]
@@ -62,7 +64,7 @@ struct Step {
     steps: Vec<Step>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Location {
     file: PathBuf,
     line: u32,
@@ -89,8 +91,9 @@ impl Owner {
             | phase::CONDITION
             | phase::REQUEST
             | phase::HANDLE => Self::App,
-            phase::SLEEP | phase::CODE | phase::LIMIT => Self::Test,
+            phase::SLEEP | phase::CODE => Self::Test,
             phase::START | phase::CLOSE | phase::INPUT | phase::EVIDENCE | phase::NOTICE | phase::ENGINE => Self::EveryTest,
+            // Why a wait ran out is not known: the app may be broken.
             _ => Self::Unexplained,
         }
     }
@@ -175,6 +178,7 @@ struct Segment<'a> {
     from: u64,
     to: u64,
     kind: &'a str,
+    owner: Owner,
     detail: Option<&'a str>,
 }
 
@@ -227,17 +231,19 @@ impl Run {
 impl Ran {
     /// Gives every moment of the test to one phase.
     fn segments(&self) -> Vec<Segment<'_>> {
-        fn add<'a>(phases: &'a [Phase], steps: &'a [Step], into: &mut Vec<&'a Phase>) {
-            into.extend(phases);
-            steps.iter().for_each(|step| add(&step.phases, &step.steps, into));
+        fn add<'a>(steps: &'a [Step], into: &mut Vec<(Option<&'a Step>, &'a Phase)>) {
+            for step in steps {
+                into.extend(step.phases.iter().map(|phase| (Some(step), phase)));
+                add(&step.steps, into);
+            }
         }
         let end = tenths(self.duration.unwrap_or_default());
-        let mut phases = Vec::new();
-        add(&self.phases, &self.steps, &mut phases);
+        let mut phases: Vec<_> = self.phases.iter().map(|phase| (None, phase)).collect();
+        add(&self.steps, &mut phases);
         let mut edges: BTreeMap<u64, (Vec<usize>, Vec<usize>)> =
             BTreeMap::from([(0, Default::default()), (end, Default::default())]);
         let of = |phase: &Phase| (tenths(phase.at).min(end), tenths(phase.at + phase.ms).min(end));
-        for (index, phase) in phases.iter().enumerate() {
+        for (index, (_, phase)) in phases.iter().enumerate() {
             let (from, to) = of(phase);
             if from < to {
                 edges.entry(from).or_default().0.push(index);
@@ -246,7 +252,7 @@ impl Ran {
         }
         // The one that began last comes last, and of those that began together the shortest.
         let rank = |index: usize| {
-            let (from, to) = of(phases[index]);
+            let (from, to) = of(phases[index].1);
             (from, Reverse(to), index)
         };
         let mut open = BTreeSet::new();
@@ -255,11 +261,14 @@ impl Ran {
         for (at, (begin, over)) in edges {
             if at > before {
                 let phase = open.last().map(|(_, _, index): &(u64, Reverse<u64>, usize)| phases[*index]);
-                let kind = phase.map_or(phase::UNEXPLAINED, |phase| phase.kind.as_str());
-                let detail = phase.and_then(|phase| phase.detail.as_deref());
+                let kind = phase.map_or(phase::UNEXPLAINED, |(_, phase)| phase.kind.as_str());
+                let detail = phase.and_then(|(_, phase)| phase.detail.as_deref());
+                let is_meant =
+                    kind == phase::LIMIT && phase.and_then(|(step, _)| step).is_some_and(|step| self.may_run_out(step));
+                let owner = if is_meant { Owner::Test } else { Owner::of(kind) };
                 match segments.last_mut() {
-                    Some(last) if last.kind == kind && last.detail == detail => last.to = at,
-                    _ => segments.push(Segment { from: before, to: at, kind, detail }),
+                    Some(last) if last.kind == kind && last.owner == owner && last.detail == detail => last.to = at,
+                    _ => segments.push(Segment { from: before, to: at, kind, owner, detail }),
                 }
             }
             over.into_iter().for_each(|index| drop(open.remove(&rank(index))));
@@ -268,19 +277,33 @@ impl Ran {
         }
         segments
     }
+
+    /// Whether the test counts on it that a wait in `step` may run out: it passed, and did not just try again until it came true.
+    fn may_run_out(&self, step: &Step) -> bool {
+        fn has_run_out(step: &Step) -> bool {
+            step.phases.iter().any(|phase| phase.kind == phase::LIMIT) || step.steps.iter().any(has_run_out)
+        }
+        fn comes_true(steps: &[Step], after: &Step) -> bool {
+            steps.iter().any(|step| {
+                let is_again = step.start > after.start && step.location.is_some() && step.location == after.location;
+                (is_again && !has_run_out(step)) || comes_true(&step.steps, after)
+            })
+        }
+        matches!(self.verdict.as_str(), "passed" | "flaky") && !comes_true(&self.steps, step)
+    }
 }
 
 /// Adds up phases, the longest first.
 fn shares<'a>(segments: impl IntoIterator<Item = Segment<'a>>, with_details: bool) -> Vec<Share> {
-    let mut sums: BTreeMap<(&str, Option<&str>), u64> = BTreeMap::new();
-    for Segment { from, to, kind, detail } in segments {
-        *sums.entry((kind, detail.filter(|_| with_details))).or_default() += to - from;
+    let mut sums: BTreeMap<(&str, Owner, Option<&str>), u64> = BTreeMap::new();
+    for Segment { from, to, kind, owner, detail } in segments {
+        *sums.entry((kind, owner, detail.filter(|_| with_details))).or_default() += to - from;
     }
     let mut shares: Vec<_> = sums.into_iter().collect();
     shares.sort_by_key(|(_, time)| Reverse(*time));
-    let share = |((kind, detail), time): ((&str, Option<&str>), u64)| Share {
+    let share = |((kind, owner, detail), time): ((&str, Owner, Option<&str>), u64)| Share {
         kind: kind.to_owned(),
-        owner: Owner::of(kind),
+        owner,
         ms: ms(time),
         detail: detail.map(ToOwned::to_owned),
     };
@@ -464,6 +487,23 @@ mod tests {
         assert_eq!(kinds(&run), expected);
         let Owners { app, test, everytest, unexplained } = Profile::of(&run).owners;
         assert_eq!((app, test, everytest, unexplained), (0.0, 70.0, 25.0, 5.0));
+    }
+
+    #[test]
+    fn a_wait_that_ran_out_is_the_tests_only_if_it_counts_on_that() {
+        let wait = |start: u64, kind: &str| {
+            json!({ "title": "page.getByText('a').click()", "kind": "call", "start": start, "duration": 100, "location": { "file": "a.ts", "line": 3 },
+                "phases": [{ "kind": kind, "at": start, "ms": 100, "detail": "find" }] })
+        };
+        for (verdict, steps, expected) in [
+            ("passed", json!([wait(0, "limit")]), 100.0),
+            ("failed", json!([wait(0, "limit")]), 0.0),
+            ("passed", json!([wait(0, "limit"), wait(100, "find")]), 0.0),
+        ] {
+            let mut ran = test("a", 0, 0, 200, json!([]));
+            (ran["verdict"], ran["steps"]) = (verdict.into(), steps);
+            assert_eq!(Profile::of(&run(json!([ran]))).owners.test, expected);
+        }
     }
 
     #[test]

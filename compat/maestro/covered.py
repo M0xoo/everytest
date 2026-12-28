@@ -131,7 +131,7 @@ def named(folder):
 def of_effect(effect, commands):
     """What an effect proves: what was taken out of its flow, and what says which effect that has."""
     for wanted in effect["proves"]:
-        yield wanted.replace("tapOn.", "tap.") if wanted.startswith("tapOn.") else wanted
+        yield "selector.point" if wanted == "tapOn.point" else wanted.replace("tapOn.", "tap.") if wanted.startswith("tapOn.") else wanted
         name = wanted.split(".")[0]
         for command in commands:
             if command == name or isinstance(command, dict) and name in command:
@@ -143,11 +143,12 @@ def main():
     parser.add_argument("--workspaces", type=Path, required=True)
     parser.add_argument("results", nargs="+", type=Path, help="what measure.py and effects.py wrote")
     options = parser.parse_args()
-    proofs, seen = {}, set()
+    proofs, seen, both_ways = {}, set(), set()
     flows_of = {(on, effect["name"]): effect["commands"] for effect in yaml.safe_load((HERE / "effects/effects.yaml").read_text()) for on in effect["platforms"]}
     for result in options.results:
         result = json.loads(result.read_text())
         if "effects" in result:
+            both_ways.update(name for way in result.get("both ways", []) if not way["wrong"] for name in way["proves"])
             for effect in result["effects"]:
                 if not effect["wrong"]:
                     seen.update(of_effect(effect, flows_of[result["platform"], effect["name"]]))
@@ -169,15 +170,18 @@ def main():
         raise SystemExit(f"not in the list: {', '.join(unknown)}")
     works = [name for name in KNOWN if name in proofs and NOTES.get(name) != CLOUD]
     print(f"{len(works)} of {len(KNOWN)} commands and options pass in both tools ({len(works) / len(KNOWN):.0%})")
-    changing = [name for name in works if name.split(".")[0] in CHANGES]
+    changing = [name for name in works if name.split(".")[0] in CHANGES or name == "selector.point"]
     by_effect = [name for name in changing if name in seen]
     print(f"- {len(by_effect)} change something, and are proven by effect")
     print(f"- {len(changing) - len(by_effect)} change something, and only have the same verdict")
-    print(f"- {len(works) - len(changing)} change nothing\n")
+    still = [name for name in works if name not in changing]
+    both = [name for name in still if name in both_ways]
+    print(f"- {len(both)} change nothing, and are proven both ways: they hold where they have to, and fail where they have to")
+    print(f"- {len(still) - len(both)} change nothing, and only have the same verdict\n")
     print("| command or option | state | Android | iPhone | web |\n| --- | --- | --- | --- | --- |")
     for name in KNOWN:
         state = NOTES.get(name, "works") if name in proofs or NOTES.get(name) == CLOUD else "not proven"
-        if name in changing and name not in seen:
+        if name in works and name not in (seen if name in changing else both_ways):
             state = "same verdict only"
         print(f"| `{name}` | {state} | {' | '.join(proofs.get(name, {}).get(platform, '') for platform in FOLDERS)} |")
 

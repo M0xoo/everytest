@@ -2,16 +2,21 @@
 
     effects.py web --maestro PATH --everytest PATH [--only NAME]
     effects.py android --device emulator-5554 --app effects.apk ...
+    effects.py plant; cargo build --release; effects.py web --planted ...
 
 Each tool runs every flow of effects/effects.yaml twice in a row, from the same beginning. After each run the state is read
 from outside both tools: from the phone itself, from the log of an app, or from what a page tells its server. An effect is
 proven when that state is the same for both after each run, and another one once the command is taken out of the flow. The
-last is how a command is found that says it passed and does nothing. It needs PyYAML.
+last is how a command is found that says it passed and does nothing.
+
+What changes nothing is in effects/both-ways.yaml: it has to pass in both tools where the screen is as it says, and to fail in
+both where it is not. --planted instead sees to it that the bugs of effects/planted.yaml are found. It needs PyYAML.
 """
 
 import argparse
 import copy
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -162,6 +167,70 @@ def is_same(one, other):
     return True
 
 
+def both_ways(options, phone):
+    """Whether what checks, finds and decides says yes and no where both tools have to."""
+    checks = [check for check in yaml.safe_load((SOURCE / "both-ways.yaml").read_text()) if options.platform in check.get("platforms", PLATFORMS)]
+    head = {"url": PAGE} if options.platform == "web" else {"appId": APP}
+    said = {}
+    for tool, check_with in TOOLS.items():
+        phone.begin()
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copytree(SOURCE / "parts", Path(folder, "flows", "parts"))
+            part = Path(folder, "flows", "parts", "part.yaml")
+            part.write_text(f"{yaml.safe_dump(head)}---\n{part.read_text()}")
+            for at, check in enumerate(checks):
+                for way in ("holds", "not"):
+                    name = f"{way}-{at}"
+                    above = yaml.safe_dump({**head, "name": name, **check.get("head", {})}, sort_keys=False)
+                    Path(folder, "flows", f"{name}.yaml").write_text(f"{above}---\n{yaml.safe_dump(check[way], sort_keys=False)}")
+            done, _, cases = check_with(options, [str(Path(folder, "flows"))], folder)
+        if not cases:
+            raise SystemExit(f"{tool} did not run what goes both ways:\n{done.stdout[-2000:]}\n{done.stderr[-2000:]}")
+        said[tool] = cases
+    results = []
+    for at, check in enumerate(checks):
+        wrong = []
+        for tool, cases in said.items():
+            for way, is_right in (("holds", lambda why: why is None), ("not", lambda why: why is not None)):
+                why = cases.get(f"{way}-{at}", ("it did not run",))[0]
+                if f"{way}-{at}" not in cases or not is_right(why):
+                    wrong.append(f"{tool} {'fails where it holds: ' + ' '.join(why.split())[:200] if why else 'passes where it does not hold'}")
+        results.append({"proves": check["proves"], "wrong": wrong})
+    return results
+
+
+def bugs():
+    return yaml.safe_load((SOURCE / "planted.yaml").read_text())
+
+
+def plant():
+    path = compare.HERE.parents[1] / "crates/engine/src/native/maestro.ts"
+    code = path.read_text()
+    for bug in bugs():
+        if code.count(bug["old"]) != 1:
+            raise SystemExit(f"{bug['name']} has no place in {path}")
+        code = code.replace(bug["old"], f"if (process.env.PLANTED === {json.dumps(bug['name'])}) {{ {bug['new']} }} else {{ {bug['old']} }}")
+    path.write_text(code)
+
+
+def find_planted(options, phone, effects):
+    """Whether every bug that is in this build makes its effect another one."""
+    missed = 0
+    print("| planted bug | what the effect says |\n| --- | --- |")
+    for bug in bugs():
+        effect = next((effect for effect in effects if effect["name"] == bug["effect"]), None)
+        if effect is None:
+            continue
+        os.environ.pop("PLANTED", None)
+        sound = compared(options, phone, effect)["wrong"]
+        os.environ["PLANTED"] = bug["name"]
+        wrong = [why for why in compared(options, phone, effect)["wrong"] if "Maestro leaves" in why]
+        missed += bool(sound) or not wrong
+        said = f"wrong without the bug too: {sound[0]}" if sound else wrong[0] if wrong else "MISSED"
+        print(f"| {bug['name']} | {said.replace('|', '/')} |", flush=True)
+    raise SystemExit(missed > 0)
+
+
 def compared(options, phone, effect):
     found = {"name": effect["name"], "proves": effect["proves"], "runs": {}, "without": {}, "wrong": []}
     for tool in TOOLS:
@@ -185,27 +254,37 @@ def compared(options, phone, effect):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("platform", choices=PLATFORMS)
+    parser.add_argument("platform", choices=[*PLATFORMS, "plant"])
     parser.add_argument("--device")
     parser.add_argument("--app")
     parser.add_argument("--maestro", default="maestro")
     parser.add_argument("--everytest", default="everytest")
     parser.add_argument("--only", default="")
+    parser.add_argument("--planted", action="store_true", help="find the bugs that `plant` put into this build")
     parser.add_argument("--output", type=Path, default=Path("effects.json"))
     options = parser.parse_args()
+    if options.platform == "plant":
+        return plant()
     effects = [effect for effect in yaml.safe_load((SOURCE / "effects.yaml").read_text()) if options.platform in effect["platforms"]]
     phone, results = PLATFORMS[options.platform](options), []
+    if options.planted:
+        find_planted(options, phone, effects)
+    ways = [] if options.only else both_ways(options, phone)
+    print("| check | |\n| --- | --- |")
+    for way in ways:
+        print(f"| {', '.join(way['proves'])} | {'<br>'.join(way['wrong']).replace('|', '/') or 'proven both ways'} |")
+    print()
     print("| effect | proves | |\n| --- | --- | --- |")
     for effect in effects:
         if options.only not in effect["name"]:
             continue
         results.append(compared(options, phone, effect))
-        options.output.write_text(json.dumps({"platform": options.platform, "effects": results}, indent=1))
+        options.output.write_text(json.dumps({"platform": options.platform, "effects": results, "both ways": ways}, indent=1))
         proves, wrong = ", ".join(effect["proves"]), "<br>".join(results[-1]["wrong"])
         print(f"| {effect['name']} | {proves} | {wrong.replace('|', '/') or 'same effect'} |", flush=True)
     wrong = sum(bool(result["wrong"]) for result in results)
-    print(f"\n{len(results) - wrong} of {len(results)} effects are the same")
-    raise SystemExit(wrong > 0)
+    print(f"\n{len(results) - wrong} of {len(results)} effects are the same, {sum(not way['wrong'] for way in ways)} of {len(ways)} checks are proven both ways")
+    raise SystemExit(wrong > 0 or any(way["wrong"] for way in ways))
 
 
 if __name__ == "__main__":

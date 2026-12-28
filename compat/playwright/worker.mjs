@@ -118,6 +118,7 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
             project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
           });

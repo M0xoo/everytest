@@ -27,6 +27,9 @@ const element = async (using, value) => {
   const at = `${session}/element/${found.ELEMENT ?? Object.values(found)[0]}`;
   return {
     click: () => ask('POST', `${at}/click`, {}),
+    point: () => ask('POST', `${session}/moveto`, { element: at.split('/').at(-1) }),
+    clear: () => ask('POST', `${at}/clear`, {}),
+    isShown: async () => (await ask('GET', `${at}/displayed`)).value === true,
     type: (text) => ask('POST', `${at}/value`, { value: [...text] }),
     text: async () => (await ask('GET', `${at}/text`)).value,
     isSelected: async () => (await ask('GET', `${at}/selected`)).value === true,
@@ -40,6 +43,23 @@ const patiently = async (using, value) => {
 };
 const id = (value) => patiently('accessibility id', value);
 const name = (value) => patiently('name', value);
+const mouse = (action, body = {}) => ask('POST', `${session}/${action}`, body);
+// It has no wheel, and keys would choose other rows on the way, so the scroll bar is clicked.
+const page = async (down) => {
+  const bar = await element('accessibility id', down ? 'DownPageButton' : 'UpPageButton').catch(() => element('accessibility id', down ? 'PageDown' : 'PageUp'));
+  return bar.click();
+};
+const scrollTo = async (row) => {
+  for (let pages = 0; pages < 60; pages++) {
+    const found = await element('name', row).catch(() => undefined);
+    if (await found?.isShown()) return found;
+    await page(true);
+  }
+  throw new Error(`no ${row} in sight`);
+};
+const scrollToEnd = async (down) => {
+  for (let pages = 0; pages < 60; pages++) if (await page(down).then(() => false, () => true)) return;
+};
 const hasText = async (field, text) => until(text, async () => (await field.text()) === text);
 
 const tests = {
@@ -77,18 +97,13 @@ const tests = {
     await (await name('Tools')).click();
     await (await name('Tool 2')).click();
     await hasText(await id('status'), 'Chose Tool 2');
-    // It clicks nothing that is out of sight, so the keyboard brings the row there.
-    await (await name('Tool 2')).type('\uE00F'.repeat(8));
-    await (await name('Tool 150')).click();
+    await (await scrollTo('Tool 150')).click();
     await hasText(await id('status'), 'Chose Tool 150');
     await (await name('Weight')).click();
     await hasText(await id('status'), 'Sorted by Weight');
   },
   'long: scrolls a list': async () => {
-    await (await name('Part 1')).click();
-    await (await name('Part 1')).type('\uE010');
-    await (await name('Part 100')).type('\uE00E\uE00E');
-    const part = await name('Part 90');
+    const part = await scrollTo('Part 90');
     await part.click();
     await until('Part 90', part.isSelected);
   },
@@ -102,7 +117,53 @@ const tests = {
   },
 };
 
-const APPS = { 'long: chooses from a table': 'Workbench', 'long: scrolls a list': 'Order' };
+const actions = {
+  click: async () => (await name('Pinned')).click(),
+  'double click': async () => {
+    await (await name('Idea 3')).point();
+    await mouse('doubleclick');
+  },
+  'context menu': async () => {
+    await (await name('Idea 3')).point();
+    await mouse('click', { button: 2 });
+    await (await name('Copy note')).click();
+  },
+  choose: async (time) => {
+    await (await id('color')).click();
+    await (await name(['Blue', 'Green'][time])).click();
+  },
+  type: async () => (await id('title')).type('ab c'),
+  fill: async () => {
+    const title = await id('title');
+    await title.clear();
+    await title.type('Paint');
+  },
+  key: async () => {
+    const title = await id('title');
+    await title.type('ab');
+    await title.type('\uE003');
+  },
+  slide: async (time) => (await id('size')).type(['\uE010', '\uE011'][time]),
+  menu: async () => {
+    await (await name('Edit')).click();
+    await (await name('Delete All…')).click();
+    await (await name('OK')).click();
+  },
+  scroll: (time) => scrollToEnd(!time),
+  drag: async (time) => {
+    if (!time) await (await name('Tray')).click();
+    await (await name('Card')).point();
+    await mouse('buttondown');
+    await mouse('moveto', { xoffset: [130, -130][time], yoffset: 0 });
+    await mouse('buttonup');
+  },
+};
+for (const [action, act] of Object.entries(actions)) {
+  tests[`effect: ${action}, once`] = () => act(0);
+  tests[`effect: ${action}, twice`] = () => act(0).then(() => act(1));
+}
+
+const APPS = { 'effect: drag, once': 'Workbench', 'effect: drag, twice': 'Workbench', 'long: chooses from a table': 'Workbench', 'long: scrolls a list': 'Order' };
 const only = new RegExp(process.env.ONLY ?? '');
 for (const [title, run] of Object.entries(tests).filter(([title]) => only.test(title))) {
   const app = `${folder}\\${APPS[title] ?? 'Notes'}.exe`;

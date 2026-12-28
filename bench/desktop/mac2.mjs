@@ -4,15 +4,19 @@ import { pathToFileURL } from 'node:url';
 
 const [rival, app, port] = process.argv.slice(2);
 const { remote } = await import(pathToFileURL(createRequire(`${rival}/`).resolve('webdriverio')).href);
-const bundleId = 'dev.everytest.notes';
-const driver = await remote({
+const only = new RegExp(process.env.ONLY ?? '');
+const inWorkbench = /^effect: (double click|context menu|scroll|drag),/;
+const environment = { EFFECTS: process.env.EFFECTS ?? '' };
+let [bundleId, path] = ['dev.everytest.notes', app];
+const start = () => remote({
   hostname: '127.0.0.1',
   port: Number(port),
   logLevel: 'silent',
   waitforTimeout: 2000,
   waitforInterval: 50,
-  capabilities: { platformName: 'mac', 'appium:automationName': 'mac2', 'appium:appPath': app, 'appium:bundleId': bundleId, 'appium:skipAppKill': false },
+  capabilities: { platformName: 'mac', 'appium:automationName': 'mac2', 'appium:appPath': path, 'appium:bundleId': bundleId, 'appium:environment': environment, 'appium:skipAppKill': false },
 });
+let driver = await start();
 await driver.setTimeout({ implicit: 2000 });
 
 const by = (predicate) => driver.$(`-ios predicate string:${predicate}`);
@@ -66,16 +70,54 @@ const tests = {
   },
 };
 
-const only = new RegExp(process.env.ONLY ?? '');
+const asked = (command, element, more) => driver.execute(`macos: ${command}`, { elementId: element.elementId, ...more });
+const actions = {
+  click: () => by("elementType == 12 AND label == 'Pinned'").click(),
+  choose: async (time) => {
+    await by('elementType == 14').click();
+    await by(`elementType == 54 AND title == '${['Blue', 'Green'][time]}'`).click();
+  },
+  type: () => title().addValue('ab c'),
+  fill: () => title().setValue('Paint'),
+  key: async () => {
+    await title().addValue('ab');
+    await driver.execute('macos: keys', { keys: ['XCUIKeyboardKeyDelete'] });
+  },
+  menu: async () => {
+    await by("elementType == 56 AND title == 'Edit'").click();
+    await by("elementType == 54 AND title == 'Delete All…'").click();
+    await button('Delete').click();
+  },
+  'double click': async () => asked('doubleClick', await text('Tool 2').getElement()),
+  'context menu': async () => {
+    await asked('rightClick', await text('Tool 3').getElement());
+    await by("elementType == 54 AND title == 'Lend out'").click();
+  },
+  scroll: async (time) => asked('scroll', await driver.$('~tools').getElement(), { deltaX: 0, deltaY: [-10000, 10000][time] }),
+  drag: async () => {
+    const [card, tray] = [await text('Card').getElement(), await by("title == 'Tray' OR label == 'Tray'").getElement()];
+    await driver.execute('macos: clickAndDrag', { sourceElementId: card.elementId, destinationElementId: tray.elementId, duration: 0.5 });
+  },
+};
+for (const [action, act] of Object.entries(actions)) {
+  tests[`effect: ${action}, once`] = () => act(0);
+  tests[`effect: ${action}, twice`] = () => act(0).then(() => act(1));
+}
+
 let isFirst = true;
 for (const [name, run] of Object.entries(tests).filter(([name]) => only.test(name))) {
-  if (!isFirst) {
+  if (inWorkbench.test(name) && path === app) {
+    await driver.deleteSession();
+    [bundleId, path] = ['dev.everytest.workbench', app.replace('Notes.app', 'Workbench.app')];
+    driver = await start();
+    await driver.setTimeout({ implicit: 2000 });
+  } else if (!isFirst) {
     await driver.execute('macos: terminateApp', { bundleId });
-    await driver.execute('macos: launchApp', { path: app });
+    await driver.execute('macos: launchApp', { path, environment });
   }
   isFirst = false;
-  const start = performance.now();
+  const began = performance.now();
   const outcome = await run().then(() => 'pass', (error) => `fail ${String(error.message).split('\n')[0].slice(0, 90)}`);
-  console.log(`${outcome.split(' ')[0]}\t${Math.round(performance.now() - start)}\t${name}\t${outcome.slice(5)}`);
+  console.log(`${outcome.split(' ')[0]}\t${Math.round(performance.now() - began)}\t${name}\t${outcome.slice(5)}`);
 }
 await driver.deleteSession();

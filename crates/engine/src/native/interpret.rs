@@ -245,7 +245,8 @@ async fn turn(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<bool>
 pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -> Flow<()> {
     match &statement.kind {
         StmtKind::Expr(value) => {
-            if let ExprKind::Call { callee, .. } = &value.kind {
+            let called = if let ExprKind::Wait(called) = &value.kind { called } else { value };
+            if let ExprKind::Call { callee, .. } = &called.kind {
                 world.unused.set(std::ptr::from_ref::<Expr>(callee.as_ref()));
             }
             evaluate(world, value, scope).await.map(drop)

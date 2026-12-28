@@ -1,7 +1,7 @@
 // Compares the reports for other programs that Playwright and EveryTest write about the same tests.
 // usage: node reporters.mjs <everytest binary>   (with @playwright/test installed here)
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -64,7 +64,10 @@ function merged(command) {
   for (const shard of ['1/2', '2/2']) {
     run([...command, `--shard=${shard}`], 'blob', { PLAYWRIGHT_BLOB_OUTPUT_FILE: join(folder, `${shard[0]}.zip`) });
   }
-  const text = run([PLAYWRIGHT[0], 'merge-reports', folder], 'json');
+  // Playwright may end before all of a long report is through a pipe.
+  const report = join(folder, 'report.json');
+  run([PLAYWRIGHT[0], 'merge-reports', folder], 'json', { PLAYWRIGHT_JSON_OUTPUT_NAME: report });
+  const text = existsSync(report) ? readFileSync(report, 'utf8') : '{"config":{"projects":[]}}';
   rmSync(folder, { recursive: true });
   return text;
 }

@@ -144,6 +144,10 @@ public final class Device {
                     .put("title", window.getTitle())
                     .put("keyboard", isKeyboard)
                     .put("active", window.isActive());
+            // The window of a keyboard goes up to the top of the screen, but the keys do not.
+            Rect box = new Rect();
+            window.getBoundsInScreen(box);
+            told.put("box", sides(box));
             lost = 0;
             // An app that is stuck does not answer, and neither do elements that are gone by now.
             if (root != null) told.put("root", describe(root, isKeyboard ? DEEPEST : 0));
@@ -167,7 +171,7 @@ public final class Device {
         put(told, "role", node.getExtras().getCharSequence("AccessibilityNodeInfo.roleDescription"));
         Rect box = new Rect();
         node.getBoundsInScreen(box);
-        told.put("box", new JSONArray().put(box.left).put(box.top).put(box.right).put(box.bottom));
+        told.put("box", sides(box));
         StringBuilder is = new StringBuilder();
         if (node.isVisibleToUser()) is.append('v');
         if (node.isEnabled()) is.append('e');
@@ -190,6 +194,10 @@ public final class Device {
         }
         if (children.length() > 0) told.put("children", children);
         return told;
+    }
+
+    private static JSONArray sides(Rect box) {
+        return new JSONArray().put(box.left).put(box.top).put(box.right).put(box.bottom);
     }
 
     private static void put(JSONObject told, String name, CharSequence value) throws Exception {

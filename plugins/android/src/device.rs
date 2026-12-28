@@ -289,31 +289,36 @@ fn area(sides: &Value) -> Area {
     Area { left: side(0), top: side(1), right: side(2), bottom: side(3) }
 }
 
+/// What the helper says is on the screen.
+fn screen(told: &Value) -> Screen {
+    let mut screen = Screen { changes: told["changes"].as_u64().unwrap_or_default(), ..Screen::default() };
+    for window in told["windows"].as_array().into_iter().flatten() {
+        let (root, title) = (&window["root"], window["title"].as_str().unwrap_or("without a title"));
+        if root.is_null() {
+            screen.silent.push(format!("the window {title:?} does not answer"));
+            continue;
+        }
+        if let Some(lost @ 1..) = window["lost"].as_u64() {
+            screen.silent.push(format!("{lost} elements of the window {title:?} do not answer"));
+        }
+        let index = screen.windows.len();
+        if window["keyboard"] == true {
+            screen.windows.push(area(&window["box"]));
+            screen.keyboard = Some(index);
+            continue;
+        }
+        screen.windows.push(area(&root["box"]));
+        if window["active"] == true {
+            root["package"].as_str().unwrap_or_default().clone_into(&mut screen.title);
+        }
+        add(root, index, None, &mut screen.elements);
+    }
+    screen
+}
+
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        let told = self.ask(json!({ "do": "look" })).await?;
-        let mut screen = Screen { changes: told["changes"].as_u64().unwrap_or_default(), ..Screen::default() };
-        for window in told["windows"].as_array().into_iter().flatten() {
-            let (root, title) = (&window["root"], window["title"].as_str().unwrap_or("without a title"));
-            if root.is_null() {
-                screen.silent.push(format!("the window {title:?} does not answer"));
-                continue;
-            }
-            if let Some(lost @ 1..) = window["lost"].as_u64() {
-                screen.silent.push(format!("{lost} elements of the window {title:?} do not answer"));
-            }
-            let index = screen.windows.len();
-            screen.windows.push(area(&root["box"]));
-            if window["keyboard"] == true {
-                screen.keyboard = Some(index);
-                continue;
-            }
-            if window["active"] == true {
-                root["package"].as_str().unwrap_or_default().clone_into(&mut screen.title);
-            }
-            add(root, index, None, &mut screen.elements);
-        }
-        Ok(screen)
+        Ok(screen(&self.ask(json!({ "do": "look" })).await?))
     }
 
     async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
@@ -326,7 +331,10 @@ impl Driver for Device {
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
-        self.key(BACK, 0).await?;
+        // The app would get the key if the keyboard is about to go, and close what is on the screen.
+        if self.keyboard_is(true, Duration::ZERO).await? {
+            self.key(BACK, 0).await?;
+        }
         Ok(true)
     }
 
@@ -385,5 +393,26 @@ impl Driver for Device {
     async fn picture(&self) -> Result<Vec<u8>> {
         let picture = self.ask(json!({ "do": "picture" })).await?;
         STANDARD.decode(picture.as_str().unwrap_or_default()).map_err(PluginError::internal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use everytest_app_sdk::Point;
+
+    use super::*;
+
+    #[test]
+    fn knows_what_the_keys_cover() {
+        let root = |sides: [i32; 4]| json!({ "package": "app", "class": "EditText", "box": sides, "is": "vet" });
+        let screen = screen(&json!({ "changes": 1, "windows": [
+            { "keyboard": true, "box": [0, 750, 540, 1137], "root": root([0, 32, 540, 1200]), "lost": 0 },
+            { "active": true, "box": [0, 0, 540, 1200], "root": root([0, 40, 540, 95]), "lost": 2, "title": "Search" },
+            { "title": "Stuck", "box": [0, 0, 540, 1200], "lost": 0 },
+        ] }));
+        assert_eq!(screen.covering(0, Point { x: 100.0, y: 60.0 }), None);
+        assert_eq!(screen.covering(0, Point { x: 100.0, y: 800.0 }), screen.keyboard);
+        assert_eq!(screen.title, "app");
+        assert_eq!(screen.silent, ["2 elements of the window \"Search\" do not answer", "the window \"Stuck\" does not answer"]);
     }
 }

@@ -18,6 +18,8 @@ test('searches', async ({ android }) => {
   await expect(android.getByRole('textbox')).toHaveValue('dark theme');
   await android.getByRole('textbox').type(' x');
   await expect(android.getByRole('textbox')).toHaveValue('dark theme x');
+  // The keyboard is open, and only covers what is under its keys.
+  await android.getByRole('textbox').scrollIntoView();
 });
 
 test('switches', async ({ android }) => {

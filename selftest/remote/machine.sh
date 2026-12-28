@@ -57,6 +57,6 @@ Host *
 END
   ;;
 stop)
-  [ -f "$folder/pid" ] && kill "$(cat "$folder/pid")"
+  if [ -f "$folder/pid" ]; then kill "$(cat "$folder/pid")"; fi
   ;;
 esac

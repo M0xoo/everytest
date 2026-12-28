@@ -1,3 +1,5 @@
 import { defineConfig } from 'everytest';
 
-export default defineConfig({ workers: 1, use: { desktopOptions: { app: '../../../examples/desktop/linux/workbench.py' } } });
+const env = { RECORDS: process.env.RECORDS ?? '', ...(process.env.IGNORES && { IGNORES: '1' }) };
+
+export default defineConfig({ workers: 1, use: { desktopOptions: { app: '../../../selftest/linux-desktop/recorder.py', env } } });

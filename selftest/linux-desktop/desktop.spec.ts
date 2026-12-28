@@ -1,6 +1,6 @@
 // Tests apps of Linux with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 
@@ -8,7 +8,7 @@ const EXAMPLES = join(__dirname, '../../examples/desktop/linux');
 const SUITES = join(__dirname, 'suites');
 
 type Run = { exitCode: number; said: string };
-type Fixtures = { temporary: string; env: Record<string, string>; check: (folder: string, ...given: string[]) => Promise<Run> };
+type Fixtures = { temporary: string; records: () => string[][]; env: Record<string, string>; check: (folder: string, ...given: string[]) => Promise<Run> };
 
 const test = base.extend<Fixtures>({
   temporary: async ({}, use) => use(mkdtempSync('/tmp/et-')),
@@ -16,6 +16,11 @@ const test = base.extend<Fixtures>({
   env: async ({ temporary }, use) => {
     const nowhere = { DISPLAY: ':4711', WAYLAND_DISPLAY: 'nowhere', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/nowhere' };
     await use({ ...nowhere, NO_COLOR: '1', TMPDIR: temporary, XDG_CACHE_HOME: join(temporary, 'cache') });
+  },
+  records: async ({ temporary, env }, use) => {
+    env.RECORDS = join(temporary, 'records');
+    mkdirSync(env.RECORDS);
+    await use(() => readdirSync(env.RECORDS).map((name) => readFileSync(join(env.RECORDS, name), 'utf8').trim().split('\n')).sort());
   },
   check: async ({ terminal, env }, use, info) => {
     test.skip(process.platform !== 'linux', 'these apps are for Linux');
@@ -30,6 +35,16 @@ const test = base.extend<Fixtures>({
   },
 });
 
+/** What the app of each test in effects.spec.ts has to write down, no more and no less. */
+const EFFECTS = [
+  ['Emptied', 'Polished', 'Emptied'],
+  ['Chose Tool 2', 'Chose Tool 4', 'Opened Tool 4'],
+  ['Scrolled down', 'Chose Tool 150', 'Scrolled up', 'Chose Tool 1'],
+  ['Made of pine', 'Made of oak', 'Light on', 'Light off', 'Wood Ash', 'Wood Oak', 'Count 7', 'Count 9'],
+  ['Letter a', 'Letter aa', 'Letter aab', 'Letter aa', 'Letter a', 'Letter aé'],
+  ['Dropped Card', 'Emptied', 'Dropped Card'],
+].sort();
+
 /** What a run left behind: programs that still run, and folders of its displays. */
 const left = (temporary: string) => {
   const known = execFileSync('ps', ['-eo', 'pid=,args=', 'e', '-ww'], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n');
@@ -38,6 +53,20 @@ const left = (temporary: string) => {
 };
 
 for (const display of ['x11', 'wayland']) {
+  test(`every action on ${display} has its effect once, as the app itself wrote down`, async ({ records, check }) => {
+    const { said } = await check(SUITES, `--project=effects on ${display}`, 'effects.spec.ts');
+    expect(said).toContain('6 passed');
+    expect(records()).toEqual(EFFECTS);
+  });
+
+  test(`no action on ${display} passes when the app ignores it`, async ({ records, env, check }) => {
+    env.IGNORES = '1';
+    const { said } = await check(SUITES, `--project=effects on ${display}`, 'effects.spec.ts');
+    expect(said).toContain('6 failed');
+    expect(said).not.toContain('passed');
+    expect(records().flat().filter((line) => line && !line.startsWith('Scrolled'))).toEqual([]);
+  });
+
   test(`the tests of the example pass on ${display}, and leave nothing behind`, async ({ check, temporary }) => {
     const { exitCode, said } = await check(EXAMPLES, `--project=notes on ${display}`);
     expect(said).toMatch(/\d+ passed/);

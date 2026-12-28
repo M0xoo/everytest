@@ -1,6 +1,8 @@
 import { defineConfig } from 'everytest';
 
 const app = '../../../examples/desktop/linux/notes.py';
+const env = { RECORDS: process.env.RECORDS ?? '', ...(process.env.IGNORES && { IGNORES: '1' }) };
+const recorder = { app: '../recorder.py', env };
 
 export default defineConfig({
   testDir: '.',
@@ -9,6 +11,8 @@ export default defineConfig({
   projects: [
     { name: 'x11', use: { desktopOptions: { app, display: 'x11' } } },
     { name: 'wayland', use: { desktopOptions: { app, display: 'wayland' } } },
+    { name: 'effects on x11', use: { desktopOptions: { ...recorder, display: 'x11' } } },
+    { name: 'effects on wayland', use: { desktopOptions: { ...recorder, display: 'wayland' } } },
     { name: 'silent', use: { desktopOptions: { app, env: { GTK_A11Y: 'none' } } } },
     { name: 'missing', use: { desktopOptions: { app: './nowhere' } } },
   ],

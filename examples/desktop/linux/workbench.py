@@ -89,7 +89,8 @@ class Workbench(Gtk.Window):
         menu.show_all()
         menu.attach_to_widget(tools)
         tools.connect("button-press-event", lambda _, event: event.button == 3 and menu.popup_at_pointer(event) and False)
-        return scrolled(tools)
+        self.shelf = scrolled(tools)
+        return self.shelf
 
     def inputs(self):
         inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -105,8 +106,8 @@ class Workbench(Gtk.Window):
         wood.connect("changed", lambda _: self.say(f"Wood {wood.get_active_text()}"))
         on = marked(Gtk.Switch(halign=Gtk.Align.START), "Light")
         on.connect("notify::active", lambda *_: self.say("Light on" if on.get_active() else "Light off"))
-        letter = marked(Gtk.TextView(), "Letter", "letter")
-        for part in (oak, pine, count, secret, wood, on, scrolled(letter)):
+        self.letter = marked(Gtk.TextView(), "Letter", "letter")
+        for part in (oak, pine, count, secret, wood, on, scrolled(self.letter)):
             inside.add(part)
         return inside
 
@@ -140,5 +141,6 @@ class Workbench(Gtk.Window):
             self.say(f"{what} {model[row][0]}")
 
 
-Workbench()
-Gtk.main()
+if __name__ == "__main__":
+    Workbench()
+    Gtk.main()

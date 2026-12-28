@@ -12,7 +12,7 @@ if os.environ.get("FAST"):
 
 from dogtail import rawinput, tree  # noqa: E402
 
-APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../examples/desktop/linux/workbench.py")
+APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../selftest/linux-desktop/recorder.py")
 
 
 def until(holds):
@@ -37,10 +37,10 @@ class Workbench(unittest.TestCase):
     def stop(self):
         self.process.kill()
         self.process.wait()
-        until(lambda: not tree.root.is_child("workbench.py", "application", retry=False))
+        until(lambda: not tree.root.is_child("recorder.py", "application", retry=False))
 
     def find(self, name, role):
-        app = tree.root.child("workbench.py", "application", retry=False)
+        app = tree.root.child("recorder.py", "application", retry=False)
         return app.find_child(lambda node: node.name == name and node.role_name == role and node.showing, retry=False)
 
     def click(self, name, role):
@@ -56,6 +56,8 @@ class Workbench(unittest.TestCase):
         self.click("Tools", "page tab")
         self.click("Tool 2", "table cell")
         until(lambda: self.find("Chose Tool 2", "label"))
+        self.click("Tool 4", "table cell")
+        until(lambda: self.find("Chose Tool 4", "label"))
 
     def test_uses_inputs(self):
         self.click("Inputs", "page tab")
@@ -63,6 +65,8 @@ class Workbench(unittest.TestCase):
         until(lambda: self.find("Made of pine", "label"))
         self.click("Light", "toggle button")
         until(lambda: self.find("Light on", "label"))
+        self.click("Light", "toggle button")
+        until(lambda: self.find("Light off", "label"))
 
     def test_writes_a_letter(self):
         self.click("Inputs", "page tab")

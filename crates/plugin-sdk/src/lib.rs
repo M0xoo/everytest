@@ -4,6 +4,7 @@
 //! its own task, so a slow call never blocks another session.
 
 mod pattern;
+pub mod phases;
 
 use std::{
     collections::HashMap,
@@ -102,11 +103,12 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
         let server = Arc::clone(&server);
         calls.spawn(async move {
             let id = request.id;
-            let (result, error) = match server.handle(request).await {
+            let (outcome, phases) = phases::of(whole(request.method), server.handle(request)).await;
+            let (result, error) = match outcome {
                 Ok(result) => (Some(result), None),
                 Err(error) => (None, Some(error)),
             };
-            let _ = server.out.send(Message { id: Some(id), result, error, ..Message::default() });
+            let _ = server.out.send(Message { id: Some(id), result, error, phases, ..Message::default() });
         });
     }
 
@@ -115,6 +117,15 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
     drop(server);
     writer.abort();
     Ok(())
+}
+
+/// What the time of a request goes on if nothing more exact is known.
+fn whole(method: Method) -> &'static str {
+    match method {
+        Method::Hello | Method::Prepare | Method::Open => phases::START,
+        Method::Close | Method::Shutdown => phases::CLOSE,
+        Method::Call => phases::UNEXPLAINED,
+    }
 }
 
 impl<P: Plugin> Server<P> {

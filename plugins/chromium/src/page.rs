@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{Events, PluginError, Result, from_json};
+use everytest_plugin_sdk::{Events, PluginError, Result, from_json, phases};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
@@ -312,7 +312,8 @@ impl Page {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
             let deadline = Instant::now() + START_UP_TIMEOUT;
             // One that stays busy is taken as it is.
-            let _: Result<Option<()>> = self.inject_in(frame, "idle", RawValue::NULL, deadline).await;
+            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, deadline);
+            let _ = phases::spend(phases::NOTICE, idle).await;
         }
     }
 
@@ -365,7 +366,8 @@ impl Page {
     pub async fn settle(&self, frame: &str, deadline: Instant) -> Result<()> {
         let is_settled =
             |state: &State| !state.main().navigating && state.frames.get(frame).is_none_or(|frame| !frame.navigating);
-        self.wait(deadline, || "the navigation this started did not commit".into(), is_settled).await
+        let settled = self.wait(deadline, || "the navigation this started did not commit".into(), is_settled);
+        phases::spend(phases::LOAD, settled).await
     }
 
     pub async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {

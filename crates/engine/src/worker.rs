@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, PluginError, SessionId, View, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -89,6 +89,8 @@ pub enum ToWorker {
         result: Option<Json>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<PluginError>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        phases: Vec<Phase>,
     },
     Event {
         plugin: String,
@@ -353,6 +355,9 @@ pub struct TestResult {
     pub duration: f64,
     pub errors: Vec<Failure>,
     pub steps: Vec<Step>,
+    /// What the time between its steps went on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub page_errors: Vec<String>,
     /// The page the test used last, as it was when the test failed.
     #[serde(default)]
@@ -420,6 +425,9 @@ pub struct PageView {
 pub struct Step {
     pub title: String,
     pub kind: String,
+    /// The line of the test that did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     pub start: f64,
     pub duration: f64,
     pub error: Option<String>,
@@ -429,6 +437,9 @@ pub struct Step {
     /// Still going when the test was given up on.
     #[serde(default)]
     pub unfinished: bool,
+    /// What its time went on, as far as no step inside of it says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub steps: Vec<Step>,
 }
 

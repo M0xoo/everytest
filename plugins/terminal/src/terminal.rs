@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result, Setup, View, from_json};
+use everytest_plugin_sdk::{PluginError, Result, Setup, View, from_json, phases};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -205,7 +205,7 @@ impl Terminal {
         let bytes = bytes(&self.state().screen)?;
         let mut turn = program.turn.lock().await;
         if let Some(pressed) = turn.take() {
-            self.react(pressed).await;
+            phases::spend(phases::HANDLE, self.react(pressed)).await;
         }
         program.pty.write(&bytes).await.map_err(PluginError::internal)?;
         *turn = bytes.iter().any(u8::is_ascii_control).then(Instant::now);
@@ -253,6 +253,12 @@ impl Terminal {
         let deadline = Instant::now() + limit;
         let mut changes = self.shared.changed.subscribe();
         let mut drawing_since = None;
+        let mut waiting_since = None;
+        let waited = |since: Option<Instant>, kind: &str, detail: Option<&str>| {
+            if let Some(since) = since {
+                phases::note(kind, detail.map(ToOwned::to_owned), since, since.elapsed());
+            }
+        };
         loop {
             changes.borrow_and_update();
             let is_drawing = self.state().screen.modes.is_drawing;
@@ -265,11 +271,18 @@ impl Terminal {
             let is_over = Instant::now() >= deadline;
             if !is_drawing || Instant::now() >= patience {
                 match check(&self.state())? {
-                    Ok(value) => return Ok(value),
-                    Err(reason) if is_over => return Err(PluginError::timeout(reason)),
+                    Ok(value) => {
+                        waited(waiting_since, phases::CONDITION, None);
+                        return Ok(value);
+                    }
+                    Err(reason) if is_over => {
+                        waited(waiting_since, phases::LIMIT, Some(phases::CONDITION));
+                        return Err(PluginError::timeout(reason));
+                    }
                     Err(_) => {}
                 }
             }
+            waiting_since.get_or_insert_with(Instant::now);
             let next = if Instant::now() < patience { patience } else { deadline };
             let _ = timeout_at(next, changes.changed()).await;
         }

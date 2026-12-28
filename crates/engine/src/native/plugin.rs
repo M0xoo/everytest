@@ -37,7 +37,7 @@ impl Manifests {
             return Ok(Rc::clone(known));
         }
         let hello = json!(Hello { protocol: PROTOCOL_VERSION });
-        let answer = world.line.request(name, Method::Hello, None, None, &hello).await;
+        let answer = world.line.request(world, name, Method::Hello, None, None, &hello).await;
         let manifest = answer.and_then(|answer| parsed(answer.as_ref()));
         let manifest: Rc<Manifest> = Rc::new(manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?);
         if manifest.protocol != PROTOCOL_VERSION {
@@ -101,7 +101,7 @@ impl Connection {
         };
         extend(LONGEST_OPENING);
         let began = Instant::now();
-        let opened = world.line.request(name, Method::Open, None, None, &setup).await;
+        let opened = world.line.request(world, name, Method::Open, None, None, &setup).await;
         let session = opened.and_then(|session| parsed(session.as_ref()));
         let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error));
         let connection = session.map(|session| {
@@ -142,7 +142,7 @@ impl Connection {
 
     async fn close_session(&self, world: &World) -> Flow<()> {
         let kept = artifacts::before_close_fixture(world, self).await;
-        let closed = world.line.request(&self.name, Method::Close, Some(self.session), None, &json!({})).await;
+        let closed = world.line.request(world, &self.name, Method::Close, Some(self.session), None, &json!({})).await;
         kept.and(closed.map(drop).map_err(|error| failed(&format!("closing the \"{}\" fixture", self.name), &error)))
     }
 
@@ -159,7 +159,7 @@ impl Connection {
 
     async fn request(&self, world: &World, action: &str, args: Vec<serde_json::Value>) -> Result<Option<Json>, PluginError> {
         let usage = Usage { args, ..Usage::default() };
-        world.line.request(&self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
+        world.line.request(world, &self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
     }
 
     /// A PNG of it, in base64, if it can be seen.
@@ -258,7 +258,8 @@ impl Subject {
             if let Some(journal) = &*world.journal.borrow() {
                 journal.uses_plugins.set(true);
             }
-            let call = world.line.request(&connection.name, Method::Call, Some(connection.session), Some(&action.name), &usage);
+            let call =
+                world.line.request(world, &connection.name, Method::Call, Some(connection.session), Some(&action.name), &usage);
             let reply = perform(world, || key, action.kind != ActionKind::Act, None, call).await;
             let answer: Option<Json> = reply.unwrap_or_else(|_| Err(diverged())).map_err(|error| {
                 let name = if error.code == everytest_protocol::ErrorCode::Timeout { "TimeoutError" } else { "Error" };

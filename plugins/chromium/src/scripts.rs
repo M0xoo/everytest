@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, to_json};
+use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep, timeout_at};
@@ -116,6 +116,26 @@ enum Outcome {
     Fresh(Json),
     Timeout(String),
     Invalid(String),
+    /// It took a while: the kinds of phases, what was in the way, and how many milliseconds ago each began.
+    Waited(Vec<(String, Option<String>, f64)>, Box<Outcome>),
+}
+
+/// Each lasted until the next began, and the last until now.
+fn note_waits(waits: Vec<(String, Option<String>, f64)>, ran_out: bool) {
+    let now = Instant::now();
+    let since = |ago: f64| Duration::try_from_secs_f64(ago / 1000.0).unwrap_or_default();
+    let ends: Vec<_> = waits.iter().skip(1).map(|(_, _, ago)| *ago).chain([0.0]).collect();
+    let last = waits.len() - 1;
+    for (at, ((kind, detail, ago), end)) in waits.into_iter().zip(ends).enumerate() {
+        let began = now.checked_sub(since(ago)).unwrap_or(now);
+        let lasted = since(ago - end);
+        if ran_out && at == last {
+            let detail = detail.map_or(kind.clone(), |detail| format!("{kind} {detail}"));
+            phases::note(phases::LIMIT, Some(detail), began, lasted);
+        } else {
+            phases::note(&kind, detail, began, lasted);
+        }
+    }
 }
 
 impl Page {
@@ -163,7 +183,7 @@ impl Page {
                 Err(error) if Instant::now() >= deadline => {
                     return Err(PluginError::timeout(error.message.replace("no element matches", &missing)));
                 }
-                _ => sleep(PAUSE).await,
+                _ => phases::spend(phases::FIND, sleep(PAUSE)).await,
             }
         }
     }
@@ -180,7 +200,14 @@ impl Page {
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
         let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
-        match from_json(Some(&*result))? {
+        let outcome = match from_json(Some(&*result))? {
+            Outcome::Waited(waits, outcome) => {
+                note_waits(waits, matches!(*outcome, Outcome::Timeout(_)));
+                *outcome
+            }
+            outcome => outcome,
+        };
+        match outcome {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
             Outcome::Fresh(value) => {
                 self.held().is_fresh = true;
@@ -188,6 +215,7 @@ impl Page {
             }
             Outcome::Timeout(message) => Err(PluginError::timeout(message)),
             Outcome::Invalid(message) => Err(PluginError::invalid(message)),
+            Outcome::Waited(..) => Err(PluginError::internal("the page answered twice")),
         }
     }
 
@@ -315,7 +343,7 @@ impl Page {
             match self.locate(within).await? {
                 Place::Here { frame, .. } => return Ok(frame),
                 Place::Missing(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Place::Missing(_) => sleep(PAUSE).await,
+                Place::Missing(_) => phases::spend(phases::FIND, sleep(PAUSE)).await,
             }
         }
     }

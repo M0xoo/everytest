@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use everytest_plugin_sdk::{Json, PluginError, Result, to_json};
+use everytest_plugin_sdk::{Json, PluginError, Result, phases, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
@@ -170,7 +170,7 @@ impl Page {
             match self.outwards(&frame, point, aimed.force).await? {
                 Ok(point) => return Ok((point, frame)),
                 Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Err(_) => sleep(PAUSE).await,
+                Err(_) => phases::spend(phases::COVERED, sleep(PAUSE)).await,
             }
         }
     }
@@ -187,10 +187,14 @@ impl Page {
             sent.push(self.mouse("mouseReleased", Some(options.button), count));
         }
         sent.extend(self.hold_modifiers(before)?.1);
-        for reply in sent {
-            reply.await?;
-        }
-        Ok(())
+        // The browser answers once the page has reacted.
+        let reacted = async {
+            for reply in sent {
+                reply.await?;
+            }
+            Ok(())
+        };
+        phases::spend(phases::HANDLE, reacted).await
     }
 
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {

@@ -595,14 +595,23 @@
 
   const WAKE_EVENTS = ['input', 'change', 'focusin', 'focusout', 'transitionend', 'animationend', 'load', 'scroll', 'hashchange', 'popstate'];
 
+  const NOTHING_MATCHES = 'no element matches';
+  /** What the last attempt ran into: the kind of phase, and what was in the way. */
+  let hindrance = [];
+
   /** Resolves with the first value `attempt` returns as `{ value }`. Until then it returns why not. */
   function until(attempt, timeout, isWatched) {
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
+      /** What was waited for, and since when. */
+      const waits = [];
+      let looked = 0;
+      let woken = 0;
       const check = () => {
         queued = false;
         let result;
+        hindrance = ['condition'];
         try {
           result = attempt();
         } catch (error) {
@@ -612,13 +621,22 @@
         if (typeof result === 'object') {
           stop();
           const value = result.value ?? null;
-          return resolve(isWatched && (reason !== undefined || isTreeFresh) ? { fresh: value } : { ok: value });
+          const found = isWatched && (reason !== undefined || isTreeFresh) ? { fresh: value } : { ok: value };
+          // What no event announced came about at some time since we last looked.
+          if (waits.length) found.waits = [...waits, ['notice', null, woken || looked]];
+          return resolve(found);
         }
         reason = result;
+        woken = 0;
+        looked = performance.now();
+        const [kind, detail = null] = reason === NOTHING_MATCHES ? ['find'] : hindrance;
+        const last = waits.at(-1);
+        if (last?.[0] !== kind || last[1] !== detail) waits.push([kind, detail, looked]);
       };
       const wake = () => {
         if (queued) return;
         queued = true;
+        woken = performance.now();
         queueMicrotask(check);
       };
       const observer = new MutationObserver(wake);
@@ -627,7 +645,7 @@
       const timer = setTimeout(() => {
         check();
         stop();
-        resolve({ timeout: reason });
+        resolve({ timeout: reason, waits });
       }, timeout);
       const stop = () => {
         observer.disconnect();
@@ -712,6 +730,12 @@
     return point;
   }
 
+  /** An element without its texts and values, which a test may have typed. */
+  function nameless(element) {
+    const classes = [...element.classList].map((name) => `.${name}`).join('');
+    return `${element.localName}${element.id && `#${element.id}`}${classes}`.slice(0, 80);
+  }
+
   function aimAt({ target, position, force, enabled }) {
     const element = one(target);
     if (!element) return 'no element matches';
@@ -719,11 +743,15 @@
       if (!isVisible(element)) throw new Invalid(`${describe(element)} is not visible`);
       return { element, point: reachablePoint(element, position) };
     }
+    hindrance = ['visible'];
     if (!isVisible(element)) return `${describe(element)} is not visible`;
+    hindrance = ['enabled'];
     if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
+    hindrance = ['still'];
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
     const hit = hitTest(point);
+    hindrance = ['covered', hit && nameless(hit)];
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
     return { element, point };
   }
@@ -1396,8 +1424,10 @@
       const found = await until(attempt, timeout);
       // Many apps only listen to what they show once it is drawn.
       if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
+      const before = [...(found.waits ?? []), ['notice', null, performance.now()]];
       await new Promise(whenDrawn);
-      return until(attempt, Math.max(end - performance.now(), 0));
+      const again = await until(attempt, Math.max(end - performance.now(), 0));
+      return { ...again, waits: [...before, ...(again.waits ?? [])] };
     },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */
@@ -1686,7 +1716,10 @@
     query: (target) => (target ? query(target) : []),
     run: async (name, argument, timeout) => {
       try {
-        return await FUNCTIONS[name](argument, timeout);
+        const { waits, ...outcome } = await FUNCTIONS[name](argument, timeout);
+        if (!waits?.length) return outcome;
+        const now = performance.now();
+        return { waited: [waits.map(([kind, detail, since]) => [kind, detail, now - since]), outcome] };
       } catch (error) {
         if (error instanceof Invalid) return { invalid: error.message };
         throw error;

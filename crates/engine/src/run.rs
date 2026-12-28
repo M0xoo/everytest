@@ -829,6 +829,7 @@ impl Assignment {
             duration: 0.0,
             errors: vec![failure],
             steps: Vec::new(),
+            phases: Vec::new(),
             page_errors: Vec::new(),
             page: None,
             views: Vec::new(),

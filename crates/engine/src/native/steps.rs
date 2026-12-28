@@ -7,6 +7,7 @@ use std::{
 };
 
 use everytest_language::Name;
+use everytest_protocol::{Phase, phase};
 use tokio::{
     sync::Notify,
     task::JoinHandle,
@@ -19,18 +20,21 @@ use super::{
     browser::{Context, Page},
     plugin::Connection,
     tracing,
-    value::{Flow, Stop, Value},
+    value::{Flow, Place, Stop, Value},
 };
-use crate::worker::Step;
+use crate::worker::{Location, Step};
 
 tokio::task_local! {
     /// The steps that whatever runs right now adds to.
     static STEPS: Rc<Timeline>;
 }
 
-#[derive(Default)]
 pub struct Timeline {
+    /// When the test began.
+    began: Instant,
     entries: RefCell<Vec<Rc<Entry>>>,
+    /// What the time went on that no step inside of this one took.
+    phases: RefCell<Vec<Phase>>,
     /// The number of the step they are parts of, or 0.
     call: u64,
 }
@@ -38,6 +42,7 @@ pub struct Timeline {
 struct Entry {
     title: String,
     kind: &'static str,
+    place: Option<Place>,
     start: f64,
     /// Unknown for one that was given up on.
     duration: Cell<Option<f64>>,
@@ -47,20 +52,91 @@ struct Entry {
 }
 
 impl Timeline {
+    fn new(began: Instant, call: u64) -> Rc<Self> {
+        Rc::new(Self { began, entries: RefCell::default(), phases: RefCell::default(), call })
+    }
+
+    pub fn phases(&self) -> Vec<Phase> {
+        self.phases.borrow().clone()
+    }
+
+    fn note(&self, kind: &str, detail: Option<String>, began: Instant, time: Duration) {
+        let at = tenths(began.saturating_duration_since(self.began));
+        let phase = Phase { kind: kind.to_owned(), at, ms: tenths(time), detail };
+        if phase.ms > 0.0 {
+            self.phases.borrow_mut().push(phase);
+        }
+    }
+
     pub fn steps(&self) -> Vec<Step> {
         let entries = self.entries.borrow();
         let steps = entries.iter().map(|entry| Step {
             title: entry.title.clone(),
             kind: entry.kind.to_owned(),
+            location: entry.place.as_ref().map(location),
             start: entry.start,
             duration: entry.duration.get().unwrap_or_default(),
             unfinished: entry.duration.get().is_none(),
             error: entry.error.borrow().clone(),
             kept: entry.is_kept.get(),
+            phases: entry.steps.phases(),
             steps: entry.steps.steps(),
         });
         steps.collect()
     }
+}
+
+fn location(place: &Place) -> Location {
+    Location { file: place.file.to_path_buf(), line: place.position.line, column: place.position.column }
+}
+
+/// Where what happens right now is noted, if a test is running.
+fn here(world: &World) -> Option<Rc<Timeline>> {
+    STEPS.try_with(Rc::clone).ok().or_else(|| Some(Rc::clone(&world.test()?.timeline)))
+}
+
+/// Does `work`, whose time goes on `kind`, one of [`phase`]. What is noted inside of it is more exact and counts instead.
+pub async fn spend<T>(world: &World, kind: &str, detail: Option<&str>, work: impl Future<Output = T>) -> T {
+    struct OnEnd<'a> {
+        timeline: Option<Rc<Timeline>>,
+        kind: &'a str,
+        detail: Option<&'a str>,
+        began: Instant,
+    }
+    impl Drop for OnEnd<'_> {
+        fn drop(&mut self) {
+            if let Some(timeline) = &self.timeline {
+                timeline.note(self.kind, self.detail.map(ToOwned::to_owned), self.began, self.began.elapsed());
+            }
+        }
+    }
+    // Also noted when it is given up on.
+    let _noted = OnEnd { timeline: here(world), kind, detail, began: Instant::now() };
+    work.await
+}
+
+/// Notes what a time that is over went on.
+pub fn note(world: &World, kind: &str, began: Instant) {
+    if let Some(timeline) = here(world) {
+        timeline.note(kind, None, began, began.elapsed());
+    }
+}
+
+/// Notes what a plugin says that its answer took.
+pub fn note_answer(world: &World, began: Instant, phases: Vec<Phase>) {
+    let Some(timeline) = here(world) else { return };
+    let total = began.elapsed();
+    if phases.is_empty() {
+        return timeline.note(phase::UNEXPLAINED, None, began, total);
+    }
+    timeline.note(phase::ENGINE, None, began, total);
+    // It has a clock of its own. The way there takes about as long as the way back.
+    let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);
+    let start = tenths(began.saturating_duration_since(timeline.began));
+    let asked = start + ((tenths(total) - taken) / 2.0).max(0.0);
+    let round = |time: f64| (time * 10.0).round() / 10.0;
+    let moved = phases.into_iter().map(|phase| Phase { at: round(asked + phase.at), ..phase });
+    timeline.phases.borrow_mut().extend(moved);
 }
 
 /// The number of the step that is going on.
@@ -85,18 +161,19 @@ pub async fn record<T>(
 ) -> Flow<T> {
     let Some(test) = world.test() else { return work.await };
     let call = world.tracers.next_call();
+    let place = world.calling.borrow().clone();
     let entry = Rc::new(Entry {
         title: title(),
         kind,
+        place: place.clone(),
         start: tenths(test.started.elapsed()),
         duration: Cell::default(),
         error: RefCell::default(),
         is_kept: Cell::default(),
-        steps: Rc::new(Timeline { call, ..Timeline::default() }),
+        steps: Timeline::new(test.started, call),
     });
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
-    let place = world.calling.borrow().clone();
     world.tracers.begin(&tracing::Step { call, parent: above.call, title: &entry.title, kind, place });
     let was_replaying = world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let began = Instant::now();
@@ -108,7 +185,7 @@ pub async fn record<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
-    world.tracers.end(world, call, outcome.as_ref().err()).await;
+    spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err())).await;
     outcome
 }
 
@@ -148,10 +225,11 @@ pub struct RunningTest {
 
 impl RunningTest {
     pub fn new(info: Value, limit: Duration) -> Rc<Self> {
+        let started = Instant::now();
         Rc::new(Self {
             info,
-            timeline: Rc::default(),
-            started: Instant::now(),
+            timeline: Timeline::new(started, 0),
+            started,
             limit: Cell::new(limit),
             changed: Notify::new(),
             given_up: RefCell::default(),

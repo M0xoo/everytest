@@ -31,7 +31,7 @@ use std::{
 use browser::{Browser, Launch, Proxy};
 use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
 use everytest_plugin_sdk::{
-    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json,
+    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, phases, serve, to_json,
 };
 use film::Film;
 use input::{Button, ClickOptions, Point, one};
@@ -560,6 +560,10 @@ impl Plugin for Chromium {
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        phases::spend(whole(action), self.answer(session, action, params)).await
+    }
+
+    async fn answer(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
         #[derive(Deserialize)]
         struct New {
             cookie: serde_json::Value,
@@ -721,6 +725,22 @@ impl Plugin for Chromium {
                 browser.stop().await;
             }
         }
+    }
+}
+
+/// What the time of an action goes on if nothing more exact is known.
+fn whole(action: &str) -> &'static str {
+    match action {
+        "goto" | "reload" | "wait_for_load" | "traverse" => phases::LOAD,
+        "click" | "hover" | "drag" | "mouse_move" | "mouse_down" | "mouse_up" | "wheel" | "key_down" | "key_up" | "fill"
+        | "insert_text" | "press" | "focus" | "blur" | "select_text" | "scroll_into_view" | "select" | "dispatch_event"
+        | "set_files" | "tap" | "tap_at" => phases::INPUT,
+        "evaluate" => phases::HANDLE,
+        "wait_for_function" => phases::CONDITION,
+        "screenshot" | "pdf" | "trace" | "film" | "save_film" => phases::EVIDENCE,
+        "new_page" | "begin_page" => phases::START,
+        "close_page" => phases::CLOSE,
+        _ => phases::ENGINE,
     }
 }
 

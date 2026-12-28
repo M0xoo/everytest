@@ -6,6 +6,7 @@ use std::{
 };
 
 use everytest_language::Name;
+use everytest_protocol::phase;
 use serde_json::{Value as Json, json};
 use tokio::{sync::mpsc, time::timeout};
 
@@ -16,7 +17,7 @@ use super::{
     handles::JsHandle,
     interpret::call_and_wait,
     journal::perform,
-    steps::{RunningTest, record, spawn},
+    steps::{RunningTest, record, spawn, spend},
     value::{Flow, Host, Local, Stop, Value},
     workers::Worker,
 };
@@ -187,6 +188,11 @@ pub async fn wait_for<E: Emitter>(
     let title = format!("{}.{title}", emitter.kind());
     let next = async {
         let next = emitter.listeners().next(event, accepts, world.time_left(limit.or(emitter.patience())), what);
+        let kind = match event {
+            "request" | "requestfinished" | "requestfailed" | "response" => phase::REQUEST,
+            _ => phase::CONDITION,
+        };
+        let next = spend(world, kind, None, next);
         next.await.map_err(|stop| stop.reword(|message| format!("{title}: {message}")))
     };
     let next = async {

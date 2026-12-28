@@ -10,6 +10,7 @@ use std::{
 };
 
 use everytest_language::Name;
+use everytest_protocol::phase;
 use reqwest::{Client, Method, NoProxy, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,7 +22,7 @@ use super::{
     bridge::only_local,
     browser::Context,
     journal::perform,
-    steps::record,
+    steps::{record, spend},
     value::{Fields, Flow, Host, Local, Stop, Value},
     web::{self, Bytes, Query},
 };
@@ -585,7 +586,8 @@ impl Host for Requests {
             let limit = Some(self.option(&options, "timeout").as_number().unwrap_or(30_000.0));
             let send = async {
                 let limit = world.time_left(limit);
-                match timeout(Duration::from_millis(limit), self.send(&world, &address, verb.clone(), &options)).await {
+                let send = timeout(Duration::from_millis(limit), self.send(&world, &address, verb.clone(), &options));
+                match spend(&world, phase::REQUEST, None, send).await {
                     Ok(Err(stop)) => Err(stop.reword(|message| format!("{title}: {message}"))),
                     Ok(answer) => answer,
                     Err(_) => Err(Stop::named("TimeoutError", format!("{title}: no complete answer within {limit}ms"))),

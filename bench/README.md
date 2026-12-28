@@ -35,6 +35,12 @@ The bar is met when EveryTest is faster and its own time, without that of the ap
 | Later | Its session is ready | As they always start, unless they can keep something ready too |
 | After a repair | One test failed, was repaired, and runs again | The same test alone |
 
+## Long and short
+
+A long suite (`node bench/measure.mjs web-long …`) has about 200 tests: the files of the short one many times, as a project has many files. It says
+how fast tests run, and is the one to quote. The short ones have about ten tests, and say what a start and one small change take: there most
+of the time is that of starting Node.
+
 ## A suite
 
 `suites/<name>/suite.mjs` says which tests there are, by title, and how each tool runs them. Every tool has a folder with its own tests and

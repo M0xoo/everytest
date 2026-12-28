@@ -13,6 +13,7 @@ export default {
     'creates a todo', 'changes a todo', 'deletes a todo', 'lists only what is done',
     'says that a title is missing', 'lets nobody in without a token', 'does not find what is not there', 'answers in JSON',
   ],
+  copies: 25,
   repaired: REPAIRED,
   servers: ['server.mjs'],
   /** Every request that the server got, and its answer. */
@@ -40,6 +41,7 @@ export default {
     {
       name: 'EveryTest',
       folder: 'playwright',
+      repeat: { files: /\.spec\.ts$/ },
       edit: { file: 'todos.spec.ts', right: 'done: true }); // changed', wrong: 'done: false }); // changed' },
       run: ({ everytest, report, atOnce, warm, only }) => ({
         command: [everytest, 'check', ...(warm ? [] : ['--no-session']), '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['-g', REPAIRED] : [])],
@@ -51,6 +53,7 @@ export default {
       version: '1.66.1',
       how: 'its request, without a browser',
       folder: 'playwright',
+      repeat: { files: /\.spec\.ts$/ },
       edit: { file: 'todos.spec.ts', right: 'done: true }); // changed', wrong: 'done: false }); // changed' },
       run: ({ at, report, atOnce, only }) => ({
         command: [join(at, 'node_modules/.bin/playwright'), 'test', '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['-g', REPAIRED] : [])],
@@ -62,6 +65,7 @@ export default {
       version: HURL.version,
       how: 'one file per test',
       folder: 'hurl',
+      repeat: { files: /\.hurl$/ },
       edit: { file: 'changes-a-todo.hurl', right: 'jsonpath "$.done" == true', wrong: 'jsonpath "$.done" == false' },
       run: ({ report, atOnce, only }) => ({
         command: ['sh', '-c', `exec "$HURL" --test --jobs ${atOnce} --report-junit '${join(report, 'report.xml')}' ${only ? 'changes-a-todo.hurl' : '*.hurl'}`],
@@ -72,6 +76,14 @@ export default {
       version: '6.2.3',
       how: 'one request after another, as it always runs',
       folder: 'newman',
+      isSerial: true,
+      repeat: {
+        files: /^todos\.json$/,
+        items(text, copies) {
+          const collection = JSON.parse(text);
+          return JSON.stringify({ ...collection, item: Array.from({ length: copies }, () => collection.item).flat() }, null, 2);
+        },
+      },
       edit: { file: 'todos.json', right: 'pm.expect(pm.response.json().done).to.equal(true)', wrong: 'pm.expect(pm.response.json().done).to.equal(false)' },
       run: ({ at, report, only }) => ({
         command: [join(at, 'node_modules/.bin/newman'), 'run', 'todos.json', '--reporters', 'cli,junit', '--reporter-junit-export', join(report, 'report.xml'),

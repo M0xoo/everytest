@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const LIMIT = 180_000;
+const LIMIT = 900_000;
 
 const must = (command, args, cwd, env = process.env) => {
   const { status, error } = spawnSync(command, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'] });
@@ -14,7 +14,7 @@ const must = (command, args, cwd, env = process.env) => {
 
 const plain = (text) => text.toLowerCase().replaceAll(/&\w+;|[^a-z0-9]+/g, ' ').trim();
 /** What a tool said about every test, from its JUnit report, which all of them can write. */
-function verdictsOf(folder, tests) {
+function verdictsOf(folder, tests, copies) {
   const cases = [];
   for (const file of readdirSync(folder, { recursive: true }).filter((file) => file.endsWith('.xml'))) {
     let group = '';
@@ -27,13 +27,26 @@ function verdictsOf(folder, tests) {
   }
   return Object.fromEntries(tests.map((title) => {
     const own = cases.filter(({ called }) => called.includes(` ${plain(title)} `));
-    return [title, own.length ? own.every(({ passed }) => passed) : null];
+    return [title, own.length >= copies ? own.every(({ passed }) => passed) : null];
   }));
 }
 
-export async function prepare(name, choose) {
+/** The long suite has the files of the short one many times, as a project has many files. */
+function repeat(folder, { files, items }, copies) {
+  for (const file of readdirSync(folder, { recursive: true }).filter((file) => files.test(file) && !file.includes('node_modules'))) {
+    const text = readFileSync(join(folder, file), 'utf8');
+    if (items) writeFileSync(join(folder, file), items(text, copies));
+    else for (let copy = 2; copy <= copies; copy++) writeFileSync(join(folder, file.replace(/(\.[^/]*)$/, `-${copy}$1`)), text);
+  }
+}
+
+/** `<suite>-long` is the long form of a suite. */
+export async function prepare(called, choose) {
+  const isLong = called.endsWith('-long');
+  const name = called.replace(/-long$/, '');
   const source = join(import.meta.dirname, 'suites', name);
   const { default: suite } = await import(join(source, 'suite.mjs'));
+  const copies = isLong ? suite.copies : 1;
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'bench-')));
   const effects = join(work, 'effects'); // where the apps, not the tools, write down what happened to them
   mkdirSync(effects);
@@ -46,6 +59,7 @@ export async function prepare(name, choose) {
     tool.at = join(work, `${index}-${tool.name.replaceAll(/\W/g, '-').toLowerCase()}`);
     tool.cache = join(work, `cache-${index}`); // so that two builds never share a session
     cpSync(join(source, tool.folder), tool.at, { recursive: true });
+    if (isLong) repeat(tool.at, tool.repeat, copies);
     if (tool.binary) tool.version = spawnSync(tool.binary, ['--version'], { encoding: 'utf8' }).stdout.trim().split(' ').at(-1);
     else if (existsSync(join(tool.at, 'package.json'))) must('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'], tool.at);
   }
@@ -64,13 +78,14 @@ export async function prepare(name, choose) {
   let number = 0;
   return {
     suite,
+    copies,
     tools,
     /** Runs the suite once, after a pause: warm tools get ready for the next run after a run has ended. */
     async run(tool, { pause = 1000, isCounted = true, ...how }) {
       const isSeen = suite.effect && !(isCounted && suite.isSeenOnlyInFiles);
       const report = join(work, 'reports', String(number++));
       mkdirSync(report, { recursive: true });
-      const { command, env } = tool.run({ everytest: tool.binary, report, at: tool.at, ...how });
+      const { command, env } = tool.run({ everytest: tool.binary, report, at: tool.at, isLong, ...how });
       const log = join(report, 'log');
       const written = openSync(log, 'w');
       await sleep(pause);
@@ -85,15 +100,16 @@ export async function prepare(name, choose) {
       const seconds = (performance.now() - began) / 1000;
       clearTimeout(timer);
       closeSync(written);
-      return { seconds, code, said: () => readFileSync(log, 'utf8'), verdicts: verdictsOf(report, suite.tests), effect: isSeen ? effectOf() : null };
+      return { seconds, code, said: () => readFileSync(log, 'utf8'), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null };
     },
     /** Breaks a test of a tool on purpose; `repair` leaves only that test to run, and `restore` all of them. */
     breakTest(tool) {
       const file = join(tool.at, tool.edit.file);
       const right = readFileSync(file, 'utf8');
-      if (right.split(tool.edit.right).length !== 2) throw new Error(`${tool.edit.file} should have ${tool.edit.right} once`);
+      const times = isLong && tool.repeat.items ? copies : 1;
+      if (right.split(tool.edit.right).length !== times + 1) throw new Error(`${tool.edit.file} should have ${tool.edit.right} once in each copy`);
       // A tool that cannot be told which test to run has it marked in the file, as its users do.
-      const marked = tool.edit.only ? right.replace(...tool.edit.only) : right;
+      const marked = tool.edit.only && !isLong ? right.replace(...tool.edit.only) : right;
       writeFileSync(file, marked.replace(tool.edit.right, () => tool.edit.wrong));
       return { repair: () => writeFileSync(file, marked), restore: () => writeFileSync(file, right) };
     },

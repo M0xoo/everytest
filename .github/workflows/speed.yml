@@ -5,14 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: Which suites, separated by spaces
-        default: web terminal commands api database android
+        description: Which suites, separated by spaces; `web-long@cypress` is the long one against Cypress only
+        default: web web-long@playwright web-long@puppeteer,selenium web-long@cypress,webdriverio terminal terminal-long commands commands-long api api-long database database-long android
       rounds:
         description: How often each tool runs each suite
         default: "7"
-      tools:
-        description: Only these rivals, separated by commas; all if empty
-        default: ""
 permissions:
   contents: read
 concurrency:
@@ -30,7 +27,7 @@ jobs:
       - id: suites
         run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
         env:
-          SUITES: ${{ inputs.suites || 'web terminal commands api database android' }}
+          SUITES: ${{ inputs.suites || 'web web-long@playwright web-long@puppeteer,selenium web-long@cypress,webdriverio terminal terminal-long commands commands-long api api-long database database-long android' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
@@ -48,7 +45,7 @@ jobs:
         suite: ${{ fromJSON(needs.build.outputs.suites) }}
     name: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,11 +75,12 @@ jobs:
         env:
           IMAGE: system-images;android-34;default;x86_64
           ANDROID_AVD_HOME: /home/runner/.android/avd
-      - run: node bench/measure.mjs "$SUITE" target/release/everytest --rounds "$ROUNDS" ${TOOLS:+--tools "$TOOLS"} --out results
+      - run: |
+          tools=${SUITE#*@}; [ "$tools" = "$SUITE" ] && tools=
+          node bench/measure.mjs "${SUITE%%@*}" target/release/everytest --rounds "$ROUNDS" ${tools:+--tools "$tools"} --out results
         env:
           SUITE: ${{ matrix.suite }}
           ROUNDS: ${{ inputs.rounds || '7' }}
-          TOOLS: ${{ inputs.tools }}
           MACHINE: ${{ matrix.suite == 'android' && 'android-34' || 'linux' }}
       - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

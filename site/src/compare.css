@@ -31,6 +31,7 @@
 .duo span{margin-left:11px;white-space:nowrap;line-height:1.3}.duo b{font-weight:600;font-size:1.35rem;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .kinds th,.kinds td{padding:26px 28px 26px 0}.kinds thead th{padding-bottom:12px}
 .kinds tbody th{width:25%;font-weight:400}.kinds th b{display:block;font-size:1.35rem;font-weight:600;letter-spacing:-.02em}.kinds th small{margin-top:4px;max-width:26ch}.kinds td:nth-child(2){width:37%}
+.kinds .verdict{color:var(--soft);margin-top:12px}
 .compare .none{display:inline-block;margin:0;font-size:1rem;color:var(--soft);border:1.5px dashed var(--them);border-radius:8px;padding:2px 9px}
 .results,.empty{list-style:none;padding:0}
 .results li{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.5fr) minmax(0,1fr);gap:16px 48px;padding:28px 0;border-top:1px solid var(--line)}

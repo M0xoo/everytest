@@ -12,7 +12,7 @@
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
       "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [8, 8],
       "total": { "tool": { "rounds": 1, "median": 34.63 }, "everytest": { "rounds": 1, "median": 5.89 } },
-      "app": null,
+      "effect": null, "app": null,
       "parts": [
         ["Tap by CSS selector", 3.518, 0.656], ["Date input", 3.106, 0.511], ["Flutter", 2.591, 0.34], ["Iframe, other origin", 5.177, 0.845],
         ["Iframe, same origin", 7.64, 1.048], ["Screenshot", 2.286, 1.137], ["Page changes", 2.571, 0.409], ["Text area", 4.797, 0.845]
@@ -24,7 +24,7 @@
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
       "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [7, 7],
       "total": { "tool": { "rounds": 1, "median": 95.42 }, "everytest": { "rounds": 1, "median": 11.77 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "android", "place": "kinds", "kind": "Android, 2 flows", "mode": "first", "race": "Android, 2 flows",
@@ -32,7 +32,7 @@
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
       "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
       "total": { "tool": { "rounds": 1, "median": 48.37 }, "everytest": { "rounds": 1, "median": 21.02 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "android-each", "place": "table",
@@ -40,7 +40,7 @@
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
       "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
       "total": { "tool": { "rounds": 1, "median": 55.99 }, "everytest": { "rounds": 1, "median": 21.11 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "iphone", "place": "kinds", "kind": "iPhone, 2 flows", "mode": "first", "race": "iPhone, 2 flows",
@@ -48,7 +48,7 @@
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
       "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
       "total": { "tool": { "rounds": 1, "median": 262.14 }, "everytest": { "rounds": 1, "median": 80.65 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "iphone-each", "place": "table",
@@ -56,7 +56,7 @@
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
       "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
       "total": { "tool": { "rounds": 1, "median": 342.46 }, "everytest": { "rounds": 1, "median": 56.47 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "bulletproof-react", "place": "projects",
@@ -64,7 +64,7 @@
       "tool": "Playwright", "versions": { "tool": "1.59.1", "everytest": "0.0.1" }, "commit": "2c397ae",
       "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [3, 3], "planted": [2, 2],
       "total": { "tool": { "rounds": 3, "median": 27.45, "low": 26.21, "high": 27.77 }, "everytest": { "rounds": 3, "median": 19.35, "low": 18.52, "high": 19.5 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "quill", "place": "projects", "race": "quill, 29 tests",
@@ -72,7 +72,7 @@
       "tool": "Playwright", "versions": { "tool": "1.54.1", "everytest": "0.0.1" }, "commit": "2c397ae",
       "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [29, 29], "planted": [4, 4],
       "total": { "tool": { "rounds": 3, "median": 19.91, "low": 19.84, "high": 20.04 }, "everytest": { "rounds": 3, "median": 22.04, "low": 21.76, "high": 22.06 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "epic-stack", "place": "projects",
@@ -80,7 +80,7 @@
       "tool": "Playwright", "versions": { "tool": "1.58.1", "everytest": "0.0.1" }, "commit": "2c397ae",
       "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [26, 26], "planted": [5, 5],
       "total": { "tool": { "rounds": 3, "median": 23.86, "low": 23.56, "high": 27.05 }, "everytest": { "rounds": 3, "median": 64.39, "low": 63.48, "high": 65.35 } },
-      "app": null
+      "effect": null, "app": null
     },
     {
       "id": "never", "place": "close", "scope": "without starting and ending",
@@ -88,7 +88,7 @@
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
       "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [1, 1],
       "total": { "tool": { "rounds": 1, "median": 18.365 }, "everytest": { "rounds": 1, "median": 17.004 } },
-      "app": null
+      "effect": null, "app": null
     }
   ],
   "missing": [

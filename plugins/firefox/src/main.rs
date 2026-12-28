@@ -52,6 +52,8 @@ async fn prepare(bidi: &Arc<Bidi>, accepts_insecure: bool) -> Result<Prepared> {
     let asked = json!({ "acceptInsecureCerts": accepts_insecure });
     let Created { user_context: user } = bidi.request("browser.createUserContext", asked).await?;
     let page = Page::open(bidi, &user, true).await?;
+    // Unlike all else, they belong to the browser and not to the user context.
+    page.grant(&[]).await?;
     Ok(Prepared { user, page, accepts_insecure })
 }
 

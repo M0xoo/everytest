@@ -13,7 +13,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
 - Tests of iPhone and iPad apps, in simulators.
 - Tests of Mac apps, in the background.
-- Tests of SQLite and Postgres databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
+- Tests of SQLite, Postgres, MySQL and MariaDB databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
 - Maestro's flows run as they are, on Android.
 - Plugins, in any language, for everything else.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.

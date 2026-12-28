@@ -9,6 +9,7 @@ on:
       - crates/engine/**
       - crates/plugin-sdk/**
       - crates/protocol/**
+      - examples/mysql/**
       - examples/postgres/**
       - plugins/database/**
       - selftest/services/**
@@ -83,4 +84,38 @@ jobs:
         env:
           DATABASE_URL: ${{ matrix.image }}
       - if: always()
-        run: node selftest/run.mjs services
+        run: node selftest/run.mjs services -- postgres
+  mysql:
+    needs: [build, runner]
+    name: mysql (${{ matrix.image }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # both kinds, old and new
+        image: ['mysql:8.0', 'mysql:9', 'mariadb:10.11', 'mariadb:12']
+    env:
+      SELFTEST_MYSQL: mysql://root:not-to-be-seen@127.0.0.1:3399/
+      SELFTEST_MYSQL_IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: services-runner-${{ hashFiles('selftest/runner') }}
+          fail-on-cache-miss: true
+      - run: docker run -d --name running -e MYSQL_ROOT_PASSWORD=not-to-be-seen -p 3399:3306 "$SELFTEST_MYSQL_IMAGE"
+      - run: ../../target/release/everytest check --no-session
+        working-directory: examples/mysql
+        env:
+          DATABASE_URL: ${{ matrix.image }}
+      - if: always()
+        run: node selftest/run.mjs services -- mysql

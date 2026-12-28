@@ -1,6 +1,9 @@
 //! What is in a database: filling it, changing it, and waiting until an app has written to it.
 
+mod mysql;
+mod pool;
 mod postgres;
+mod served;
 mod server;
 mod sqlite;
 mod tls;
@@ -54,8 +57,8 @@ struct Options {
     file: Option<PathBuf>,
     /// The address of the one database that all tests use.
     url: Option<String>,
-    /// Where every test gets a database of its own: the address of a server, an image to start one from, or `postgres`
-    /// for the one that is installed.
+    /// Where every test gets a database of its own: the address of a server, an image to start one from, or `postgres`,
+    /// `mysql` or `mariadb` for the one that is installed.
     server: Option<String>,
     /// Files with statements that run when the test begins, such as a schema and what is in it.
     setup: Vec<PathBuf>,
@@ -65,7 +68,7 @@ struct Options {
 
 #[derive(Default)]
 struct Databases {
-    postgres: postgres::Servers,
+    servers: served::Servers,
 }
 
 struct Session {
@@ -75,7 +78,7 @@ struct Session {
 
 enum Store {
     Sqlite { file: Option<PathBuf>, database: Mutex<Database> },
-    Postgres(postgres::Database),
+    Server(served::Database),
 }
 
 impl Plugin for Databases {
@@ -99,8 +102,7 @@ impl Plugin for Databases {
     }
 
     async fn prepare(&self, forecast: Forecast) -> Result<()> {
-        self.postgres.expect(forecast.sessions, forecast.at_once);
-        self.postgres.get_ready().await;
+        self.servers.prepare(forecast.sessions, forecast.at_once).await;
         Ok(())
     }
 
@@ -114,18 +116,18 @@ impl Plugin for Databases {
                 let database = Mutex::new(Database::open(file.as_deref())?);
                 session(Store::Sqlite { file, database })
             }
-            (None, Some(url), None) => session(Store::Postgres(postgres::Database::open(&url).await?)),
+            (None, Some(url), None) => session(Store::Server(served::Database::open(&url).await?)),
             (None, None, Some(server)) => {
                 let read = |file: &PathBuf| read(&setup.directory.join(file));
                 let files = options.setup.iter().map(read).collect::<Result<Vec<_>>>()?;
-                return Ok(session(Store::Postgres(self.postgres.open(&server, &files).await?)));
+                return Ok(session(Store::Server(self.servers.make(&server, &files).await?)));
             }
             _ => return Err(PluginError::invalid("databaseOptions take one of file, url and server")),
         };
         if options.fresh {
             match &session.database {
                 Store::Sqlite { database, .. } => database.lock().unwrap().clear()?,
-                Store::Postgres(database) => database.clear().await?,
+                Store::Server(database) => database.clear().await?,
             }
         }
         for file in &options.setup {
@@ -139,7 +141,7 @@ impl Plugin for Databases {
         if action == VIEW {
             let lines = match &session.database {
                 Store::Sqlite { database, .. } => database.lock().unwrap().summary()?,
-                Store::Postgres(database) => database.summary().await?,
+                Store::Server(database) => database.summary().await?,
             };
             return to_json(&View { title: "The database".into(), lines });
         }
@@ -147,14 +149,14 @@ impl Plugin for Databases {
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
-        if let Store::Postgres(database) = &session.database {
+        if let Store::Server(database) = &session.database {
             database.close();
         }
         Ok(())
     }
 
     async fn shutdown(&self) {
-        self.postgres.shutdown().await;
+        self.servers.shutdown().await;
     }
 }
 
@@ -173,7 +175,7 @@ impl Session {
                 let told = |error: PluginError| PluginError::invalid(format!("{}: {}", path.display(), error.message));
                 database.lock().unwrap().run_all(&statements).map_err(told)
             }
-            Store::Postgres(database) => database.run_file(&path, &statements).await,
+            Store::Server(database) => database.run_file(&path, &statements).await,
         }
     }
 
@@ -188,7 +190,7 @@ impl Session {
                 let (sql, values) = (text(0)?, &usage.args[1..]);
                 return Ok(match &self.database {
                     Store::Sqlite { database, .. } => database.lock().unwrap().run(sql, values)?.into(),
-                    Store::Postgres(database) => database.run(sql, values, limit).await?.into(),
+                    Store::Server(database) => database.run(sql, values, limit).await?.into(),
                 });
             }
             "runFile" => self.run_file(&text(0)?.into()).await?,
@@ -200,7 +202,7 @@ impl Session {
                 };
                 match &self.database {
                     Store::Sqlite { database, .. } => database.lock().unwrap().insert(text(0)?, &rows)?,
-                    Store::Postgres(database) => database.insert(text(0)?, &rows, limit).await?,
+                    Store::Server(database) => database.insert(text(0)?, &rows, limit).await?,
                 }
             }
             "rows" => return Ok(self.rows(usage, limit).await?.into_iter().map(Value::Object).collect()),
@@ -213,7 +215,7 @@ impl Session {
                     Store::Sqlite { file: None, .. } => {
                         Err(PluginError::invalid("a database in memory has no address; give databaseOptions a file or a server"))
                     }
-                    Store::Postgres(database) => Ok(database.address().into()),
+                    Store::Server(database) => Ok(database.address().into()),
                 };
             }
             matcher => self.expect(matcher, usage).await?,
@@ -231,8 +233,8 @@ impl Session {
         match &self.database {
             Store::Sqlite { database, .. } if selected.name == "table" => database.lock().unwrap().table(first, columns),
             Store::Sqlite { database, .. } => database.lock().unwrap().query(first, &selected.args[1..]),
-            Store::Postgres(database) if selected.name == "table" => database.table(first, columns, limit).await,
-            Store::Postgres(database) => database.query(first, &selected.args[1..], limit).await,
+            Store::Server(database) if selected.name == "table" => database.table(first, columns, limit).await,
+            Store::Server(database) => database.query(first, &selected.args[1..], limit).await,
         }
     }
 
@@ -240,7 +242,7 @@ impl Session {
         let end = Instant::now() + Duration::from_millis(usage.timeout);
         let mut changes = match &self.database {
             Store::Sqlite { .. } => None,
-            Store::Postgres(database) => Some(database.changes()),
+            Store::Server(database) => Some(database.changes()),
         };
         loop {
             let rows = self.rows(usage, end.saturating_duration_since(Instant::now())).await?;
@@ -325,13 +327,16 @@ fn is_like(wanted: &Value, row: &Row) -> bool {
     columns.is_some_and(|columns| columns.iter().all(|(name, wanted)| row.get(name).is_some_and(|value| is_same(wanted, value))))
 }
 
-/// Databases have no truth values of their own, and tell whole numbers from others.
+/// Not every database has truth values and JSON of its own, and some tell whole numbers from others.
 fn is_same(wanted: &Value, value: &Value) -> bool {
     match (wanted, value) {
         (Value::Bool(wanted), Value::Number(_)) => value.as_i64() == Some(i64::from(*wanted)),
         (Value::Number(wanted), Value::Number(value)) => wanted == value || wanted.as_f64() == value.as_f64(),
         (Value::Object(pattern), Value::String(text)) if pattern.contains_key("regex") => {
             Pattern::parse(wanted, false).is_ok_and(|pattern| !pattern.find(text).is_empty())
+        }
+        (Value::Array(_) | Value::Object(_), Value::String(text)) => {
+            serde_json::from_str::<Value>(text).is_ok_and(|value| *wanted == value)
         }
         _ => wanted == value,
     }

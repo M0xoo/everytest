@@ -26,10 +26,10 @@ const LINES: usize = 12;
 /// How long a server may take to end.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
-/// The server becomes the first process of the container, which ends with it.
+/// The server becomes the first process of the container, which ends with it. Postgres ends at once on INT, MySQL only on TERM.
 const IN_CONTAINER: &str = r#"
 exec 3<&0
-(cat <&3 >/dev/null; while kill -INT 1; do sleep 0.1; done) &
+(cat <&3 >/dev/null; while kill -INT 1 && kill -TERM 1; do sleep 0.1; done) &
 exec docker-entrypoint.sh "$@" </dev/null
 "#;
 

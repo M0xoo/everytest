@@ -1,6 +1,7 @@
 // Postgres, wherever it comes from. `SELFTEST_POSTGRES` is the address of a server that runs already, as its owner.
 import { existsSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
+import { ALONE, HOLDS, config, containers, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_POSTGRES;
 const image = process.env.SELFTEST_POSTGRES_IMAGE ?? 'postgres:18-alpine';
@@ -8,19 +9,6 @@ const image = process.env.SELFTEST_POSTGRES_IMAGE ?? 'postgres:18-alpine';
 const SCHEMA = `CREATE TABLE things (id serial PRIMARY KEY, name text UNIQUE);
 CREATE TABLE parts (id serial PRIMARY KEY, thing integer REFERENCES things);
 INSERT INTO things (name) VALUES ('first');
-`;
-
-const config = (options: string) => `import { defineConfig } from 'everytest';
-export default defineConfig({ workers: 4, timeout: 60_000, use: { databaseOptions: { setup: ['schema.sql'], ${options} } } });
-`;
-
-const ALONE = `import { test, expect } from 'everytest';
-test.describe.configure({ mode: 'parallel' });
-for (let i = 0; i < 24; i++) test('test ' + i, async ({ database }) => {
-  await expect(database.table('things')).toHaveRows([{ id: 1, name: 'first' }]);
-  await database.insert('things', { name: 'mine' });
-  await expect(database.table('things')).toHaveRows([{ id: 1, name: 'first' }, { id: 2, name: 'mine' }]);
-});
 `;
 
 // A check that hears of a write goes on at once. One that only looks now and then needs half a second for each.
@@ -41,19 +29,6 @@ test('waits', async ({ database, terminal }) => {
 });
 `;
 
-const HOLDS = `import { test, expect } from 'everytest';
-import { writeFileSync } from 'node:fs';
-test('holds', async ({ database }) => {
-  await expect(database.table('things')).toHaveCount(1);
-  writeFileSync('open', '');
-  await expect(database.table('things')).toHaveCount(2, { timeout: 50_000 });
-});
-`;
-
-async function has(project, program: string) {
-  return (await project.run(['sh', '-c', `command -v ${program}`])).exitCode === 0;
-}
-
 async function ask(project, sql: string, at = address!) {
   const { stdout, stderr, exitCode } = await project.run(['psql', at, '-XAtc', sql]);
   expect(exitCode, stderr).toBe(0);
@@ -61,16 +36,6 @@ async function ask(project, sql: string, at = address!) {
 }
 
 const made = (project) => ask(project, "SELECT count(*) FROM pg_database WHERE datname LIKE 'everytest%'");
-
-/** Kills the plugin of a run in which a test is open. */
-async function killed(project) {
-  const run = project.check();
-  await expect.poll(() => project.has('open'), { timeout: 60_000 }).toBe(true);
-  await project.run(['sh', '-c', `for p in /proc/[0-9]*; do
-    tr '\\0' '\\n' <$p/environ 2>/dev/null | grep -qx "XDG_CACHE_HOME=${project.at('cache')}" && grep -qx everytest-datab $p/comm && kill -9 \${p#/proc/}
-  done; true`]);
-  return run;
-}
 
 for (const [name, server] of [['an installed program', 'postgres'], ['a container', image], ['a server that runs', address]] as const) {
   test.describe(name, () => {
@@ -113,14 +78,13 @@ test('says where', async ({ database }) => console.log('at ' + new URL(await dat
 
     test('goes away with a plugin that is killed', async ({ project }) => {
       test.skip(server === address, 'it stays');
-      const containers = async () => (await project.run(['docker', 'ps', '-aq', '--filter', 'label=everytest'])).stdout.trim();
       const data = () => readdirSync(project.directory).filter((file) => file.startsWith('everytest-postgres-'));
-      const before = server === image ? await containers() : '';
+      const before = server === image ? await containers(project) : '';
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project);
-      await expect.poll(async () => (server === image ? (await containers()) !== before : data().length > 0), { timeout: 60_000 }).toBe(true);
+      await expect.poll(async () => (server === image ? (await containers(project)) !== before : data().length > 0), { timeout: 60_000 }).toBe(true);
       expect((await run).said).toContain('the database plugin failed');
-      if (server === image) await expect.poll(containers, { timeout: 20_000 }).toBe(before);
+      if (server === image) await expect.poll(() => containers(project), { timeout: 20_000 }).toBe(before);
       else await expect.poll(data, { timeout: 20_000 }).toEqual([]);
     });
   });
@@ -165,11 +129,7 @@ test('cannot start', async ({ database, terminal }) => {
     expect(said).toContain('2 failed');
     expect(said).toContain(':***@');
     expect(said).not.toContain(password);
-    const { stdout } = await project.run(['sh', '-c', `find .everytest test-results -name '*.zip' -exec unzip -oqd unpacked {} \\; 2>/dev/null
-      ls unpacked | wc -l; grep -rl --exclude-dir=cache -F "$PASSWORD" . | wc -l`], { PASSWORD: password });
-    const [files, leaks] = stdout.trim().split('\n').map(Number);
-    expect(files).toBeGreaterThan(0);
-    expect(leaks).toBe(0);
+    expect(await leaks(project, password)).toBe(0);
   });
 
   test('says where it is not, without the password', async ({ project }) => {

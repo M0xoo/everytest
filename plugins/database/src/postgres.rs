@@ -1,13 +1,11 @@
 //! Postgres. Every test gets a copy of a database in which the setup already ran.
 
 use std::{
-    collections::{HashMap, VecDeque},
     error::Error as _,
     future::poll_fn,
-    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -17,8 +15,7 @@ use bytes::BytesMut;
 use everytest_plugin_sdk::{PluginError, Result};
 use serde_json::{Map, Value};
 use tokio::{
-    sync::{Mutex as AsyncMutex, OnceCell, watch},
-    task::JoinHandle,
+    sync::watch,
     time::{Instant, sleep, timeout},
 };
 use tokio_postgres::{
@@ -30,21 +27,10 @@ use url::Url;
 
 use crate::{
     Row,
+    pool::{ANSWERS_WITHIN, CONNECTS_WITHIN, COUNTED, Changes, Host, Hosts, STARTS, Setup},
     server::{self, Server},
     tls,
 };
-
-/// How long to wait before looking again at a database that cannot tell when it changes.
-const PAUSE: Duration = Duration::from_millis(15);
-/// The same for one that can. What a statement answers can also depend on the time of day.
-const SELDOM: Duration = Duration::from_millis(500);
-/// How long to wait before trying a server again that is starting.
-const STARTS: Duration = Duration::from_millis(20);
-const CONNECTS_WITHIN: Duration = Duration::from_secs(10);
-/// A statement gets at least this long, also when the time of a check is up.
-const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
-/// How many rows of a table are counted for the report of a failure.
-const COUNTED: usize = 1000;
 
 /// Has every table tell when something is written to it, those too that an app creates later.
 const TELL: &str = "
@@ -110,17 +96,8 @@ fi
 rm -rf "$data"
 "#;
 
-/// The servers that tests asked for, and what is ready on them.
-#[derive(Default)]
-pub struct Servers {
-    known: AsyncMutex<HashMap<String, Arc<Host>>>,
-    /// How many sessions are still to come, and how many of them at once.
-    to_come: AtomicUsize,
-    at_once: AtomicUsize,
-}
-
 /// A server on which databases are made.
-struct Host {
+pub struct Postgres {
     /// None if it ran before.
     server: Option<Server>,
     address: Url,
@@ -130,16 +107,12 @@ struct Host {
     /// Another one, as nobody waits for a database to be dropped.
     drops: Arc<Client>,
     count: AtomicUsize,
-    templates: Mutex<HashMap<u64, Arc<OnceCell<Template>>>>,
-    /// The template that was used last.
-    latest: Mutex<Option<Arc<OnceCell<Template>>>>,
 }
 
-/// A database in which the setup ran, and copies of it that wait for a test.
-struct Template {
+/// A database in which the setup ran.
+pub struct Template {
     name: String,
     tells: bool,
-    copies: AsyncMutex<VecDeque<JoinHandle<Result<String>>>>,
 }
 
 /// The database of a test.
@@ -148,20 +121,7 @@ pub struct Database {
     changes: Changes,
     address: Url,
     /// Where it was made, unless the test named it.
-    made: Option<(Arc<Host>, String)>,
-}
-
-#[derive(Clone)]
-pub struct Changes {
-    told: watch::Receiver<()>,
-    pause: Duration,
-}
-
-impl Changes {
-    /// Waits until something was written, or until it is time to look anyway.
-    pub async fn wait(&mut self, end: Instant) {
-        let _ = timeout(self.pause.min(end.saturating_duration_since(Instant::now())), self.told.changed()).await;
-    }
+    made: Option<(Arc<Postgres>, String)>,
 }
 
 fn told(error: &Error) -> PluginError {
@@ -185,7 +145,7 @@ fn table_name(name: &str) -> String {
 /// Never says the address, which can have a password.
 fn read_address(address: &str) -> Result<Url> {
     let url = Url::parse(address).ok().filter(|url| matches!(url.scheme(), "postgres" | "postgresql"));
-    url.ok_or_else(|| PluginError::invalid("the address of a database begins with postgres://"))
+    url.ok_or_else(|| PluginError::invalid("the address of a database begins with postgres:// or mysql://"))
 }
 
 async fn connect(address: &Url, name: &str) -> std::result::Result<(Client, watch::Receiver<()>), Error> {
@@ -226,73 +186,9 @@ async fn run_file(client: &Client, file: &Path, statements: &str) -> Result<()> 
     client.batch_execute(statements).await.map_err(failed)
 }
 
-impl Servers {
-    pub fn expect(&self, sessions: usize, at_once: usize) {
-        self.to_come.store(sessions, Ordering::Relaxed);
-        self.at_once.store(at_once, Ordering::Relaxed);
-    }
+impl Host for Postgres {
+    type Template = Template;
 
-    /// Makes copies of what was used last, for a run that may come.
-    pub async fn get_ready(&self) {
-        for host in self.known.lock().await.values() {
-            let latest = host.latest.lock().unwrap().clone();
-            if let Some(template) = latest.as_ref().and_then(|latest| latest.get()) {
-                self.fill(host, template).await;
-            }
-        }
-    }
-
-    async fn fill(&self, host: &Arc<Host>, template: &Template) {
-        let wanted = self.to_come.load(Ordering::Relaxed).min(self.at_once.load(Ordering::Relaxed));
-        let mut copies = template.copies.lock().await;
-        while copies.len() < wanted {
-            let (host, name) = (Arc::clone(host), template.name.clone());
-            copies.push_back(tokio::spawn(async move { host.make(Some(&name)).await }));
-        }
-    }
-
-    async fn host(&self, wanted: &str) -> Result<Arc<Host>> {
-        let mut known = self.known.lock().await;
-        if let Some(host) = known.get(wanted).filter(|host| !host.makes.is_closed() && !host.drops.is_closed()) {
-            return Ok(Arc::clone(host));
-        }
-        let host = Arc::new(Host::open(wanted).await?);
-        known.insert(wanted.to_owned(), Arc::clone(&host));
-        Ok(host)
-    }
-
-    /// Opens a new database on `server`, with what the files of `setup` put there.
-    pub async fn open(&self, server: &str, setup: &[(PathBuf, String)]) -> Result<Database> {
-        let host = self.host(server).await?;
-        let cell = host.template(setup);
-        let template = cell.get_or_try_init(|| host.set_up(setup)).await?;
-        let _ = self.to_come.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_sub(1));
-        let ready = template.copies.lock().await.pop_front();
-        let name = match ready {
-            Some(copy) => copy.await.map_err(PluginError::internal)??,
-            None => host.make(Some(&template.name)).await?,
-        };
-        self.fill(&host, template).await;
-        let address = host.address_of(&name);
-        let (client, told_of) = connect(&address, &host.name).await.map_err(|error| unreachable(&address, &error))?;
-        if template.tells {
-            client.batch_execute("LISTEN everytest").await.map_err(|error| told(&error))?;
-        }
-        let pause = if template.tells { SELDOM } else { PAUSE };
-        Ok(Database { client, changes: Changes { told: told_of, pause }, address, made: Some((host, name)) })
-    }
-
-    pub async fn shutdown(&self) {
-        for host in self.known.lock().await.values() {
-            match &host.server {
-                Some(server) => server.stop().await,
-                None => host.drop_all().await,
-            }
-        }
-    }
-}
-
-impl Host {
     async fn open(wanted: &str) -> Result<Self> {
         let password = server::random() + &server::random();
         let environment =
@@ -309,7 +205,7 @@ impl Host {
             let command: Vec<_> = ["postgres"].into_iter().chain(SETTINGS).collect();
             Some(Server::in_container(wanted, 5432, "/everytest", &environment, &command)?)
         } else {
-            let known = "an address, an image such as postgres:18, or \"postgres\" for the one that is installed";
+            let known = "an address, an image such as postgres:18 or mysql:9, or \"postgres\", \"mysql\" or \"mariadb\" for the one that is installed";
             return Err(PluginError::invalid(format!("the server {wanted:?} is not known; it can be {known}")));
         };
         let address = match &server {
@@ -331,16 +227,7 @@ impl Host {
             }
         };
         let (drops, _) = connect(&address, &name).await.map_err(|error| unreachable(&address, &error))?;
-        let host = Self {
-            server,
-            address,
-            name,
-            makes,
-            drops: Arc::new(drops),
-            count: AtomicUsize::new(0),
-            templates: Mutex::default(),
-            latest: Mutex::default(),
-        };
+        let host = Self { server, address, name, makes, drops: Arc::new(drops), count: AtomicUsize::new(0) };
         if host.server.is_none() {
             for row in host.makes.query(LEFT_BEHIND, &[]).await.map_err(|error| told(&error))? {
                 host.discard(row.get(0));
@@ -349,14 +236,41 @@ impl Host {
         Ok(host)
     }
 
+    async fn is_alive(&self) -> bool {
+        !self.makes.is_closed() && !self.drops.is_closed()
+    }
+
+    async fn set_up(&self, setup: &Setup) -> Result<Template> {
+        let name = self.create(None).await?;
+        match self.run_setup(&name, setup).await {
+            Ok(tells) => Ok(Template { name, tells }),
+            Err(error) => {
+                self.discard(&name);
+                Err(error)
+            }
+        }
+    }
+
+    async fn make(&self, template: &Template) -> Result<String> {
+        self.create(Some(&template.name)).await
+    }
+
+    async fn stop(&self) {
+        match &self.server {
+            Some(server) => server.stop().await,
+            None => self.drop_all().await,
+        }
+    }
+}
+
+impl Postgres {
     fn address_of(&self, database: &str) -> Url {
         let mut address = self.address.clone();
         address.set_path(database);
         address
     }
 
-    /// Makes a database, and answers its name.
-    async fn make(&self, template: Option<&str>) -> Result<String> {
+    async fn create(&self, template: Option<&str>) -> Result<String> {
         let name = format!("{}_{}", self.name, self.count.fetch_add(1, Ordering::Relaxed));
         let template = template.map(|template| format!(" TEMPLATE {template}")).unwrap_or_default();
         let made = self.makes.batch_execute(&format!("CREATE DATABASE {name}{template}")).await;
@@ -379,27 +293,8 @@ impl Host {
         }
     }
 
-    fn template(&self, setup: &[(PathBuf, String)]) -> Arc<OnceCell<Template>> {
-        let mut hasher = DefaultHasher::new();
-        setup.hash(&mut hasher);
-        let cell = Arc::clone(self.templates.lock().unwrap().entry(hasher.finish()).or_default());
-        *self.latest.lock().unwrap() = Some(Arc::clone(&cell));
-        cell
-    }
-
-    async fn set_up(&self, setup: &[(PathBuf, String)]) -> Result<Template> {
-        let name = self.make(None).await?;
-        match self.run_setup(&name, setup).await {
-            Ok(tells) => Ok(Template { name, tells, copies: AsyncMutex::default() }),
-            Err(error) => {
-                self.discard(&name);
-                Err(error)
-            }
-        }
-    }
-
     /// Answers whether the database tells when something is written.
-    async fn run_setup(&self, database: &str, setup: &[(PathBuf, String)]) -> Result<bool> {
+    async fn run_setup(&self, database: &str, setup: &Setup) -> Result<bool> {
         let address = self.address_of(database);
         let (client, _) = connect(&address, &self.name).await.map_err(|error| unreachable(&address, &error))?;
         // Not every user of a server that ran before may do that.
@@ -437,11 +332,23 @@ fn programs() -> Result<PathBuf> {
 }
 
 impl Database {
+    /// Opens a new database on the server `wanted`.
+    pub async fn make(hosts: &Hosts<Postgres>, wanted: &str, setup: &Setup) -> Result<Self> {
+        let (host, template, name) = hosts.take(wanted, setup).await?;
+        let address = host.address_of(&name);
+        let (client, changes) = connect(&address, &host.name).await.map_err(|error| unreachable(&address, &error))?;
+        if template.tells {
+            client.batch_execute("LISTEN everytest").await.map_err(|error| told(&error))?;
+        }
+        let changes = Changes::new(template.tells.then_some(changes), false);
+        Ok(Self { client, changes, address, made: Some((host, name)) })
+    }
+
     /// Opens the database that the test named.
     pub async fn open(address: &str) -> Result<Self> {
         let address = read_address(address)?;
-        let (client, told) = connect(&address, "everytest").await.map_err(|error| unreachable(&address, &error))?;
-        Ok(Self { client, changes: Changes { told, pause: PAUSE }, address, made: None })
+        let (client, _) = connect(&address, "everytest").await.map_err(|error| unreachable(&address, &error))?;
+        Ok(Self { client, changes: Changes::new(None, false), address, made: None })
     }
 
     pub fn close(&self) {

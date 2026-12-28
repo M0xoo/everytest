@@ -1,14 +1,44 @@
-import { createReadStream } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 
 const app = join(import.meta.dirname, '../../todomvc/app');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
-createServer((request, response) => {
-  const path = normalize(new URL(request.url, 'http://app').pathname);
+
+// The app says what it stores, before it goes on: this is how a run is seen from outside, whatever the tool says about it.
+const TELL = `<script>
+  const page = Math.random().toString(36).slice(2), store = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (name, value) {
+    store.call(this, name, value);
+    const request = new XMLHttpRequest();
+    request.open('POST', '/stored?page=' + page, false);
+    request.send(value);
+  };
+</script>`;
+const files = new Map();
+function read(name) {
+  if (!files.has(name)) {
+    const content = readFileSync(join(app, name));
+    files.set(name, name === '/index.html' ? content.toString().replace('</title>', () => `</title>${TELL}`) : content);
+  }
+  return files.get(name);
+}
+
+createServer(async (request, response) => {
+  const { pathname, searchParams } = new URL(request.url, 'http://app');
+  if (pathname === '/stored') {
+    let text = '';
+    for await (const part of request) text += part;
+    const todos = JSON.parse(text).map(({ title, completed }) => `${title}${completed ? ' (done)' : ''}`);
+    appendFileSync(join(process.env.EFFECTS, 'log'), `${searchParams.get('page')} [${todos.join(', ')}]\n`);
+    return response.writeHead(204).end();
+  }
+  const path = normalize(pathname);
   const file = path === '/' ? '/index.html' : path;
-  const stream = createReadStream(join(app, file));
-  stream.on('open', () => response.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }));
-  stream.on('error', () => response.writeHead(404).end());
-  stream.pipe(response);
+  try {
+    const content = read(file);
+    response.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }).end(content);
+  } catch {
+    response.writeHead(404).end();
+  }
 }).listen(4199, '127.0.0.1');

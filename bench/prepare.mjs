@@ -35,6 +35,8 @@ export async function prepare(name, choose) {
   const source = join(import.meta.dirname, 'suites', name);
   const { default: suite } = await import(join(source, 'suite.mjs'));
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'bench-')));
+  const effects = join(work, 'effects'); // where the apps, not the tools, write down what happened to them
+  mkdirSync(effects);
   const tools = choose(suite.tools);
   // Warm modes switch themselves off in CI, and colours are for people.
   const environment = { ...process.env, NO_COLOR: '1' };
@@ -48,39 +50,52 @@ export async function prepare(name, choose) {
     else if (existsSync(join(tool.at, 'package.json'))) must('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'], tool.at);
   }
   Object.assign(environment, await suite.prepare?.({ work, source, tools, must }));
-  const servers = (suite.servers ?? []).map((script) => spawn(process.execPath, [join(source, script)], { stdio: 'inherit' }));
+  const servers = (suite.servers ?? []).map((script) => spawn(process.execPath, [join(source, script)], { stdio: 'inherit', env: { ...process.env, EFFECTS: effects } }));
   if (servers.length) await suite.ready();
+
+  /** What a run did, as seen from outside the tool; null where nobody looks. */
+  function effectOf() {
+    if (!suite.effect) return null;
+    const files = readdirSync(effects).map((file) => join(effects, file));
+    const lines = (name) => (files.includes(join(effects, name)) ? readFileSync(join(effects, name), 'utf8').split('\n').filter(Boolean) : []);
+    return suite.effect(lines, files).sort();
+  }
 
   let number = 0;
   return {
     suite,
     tools,
     /** Runs the suite once, after a pause: warm tools get ready for the next run after a run has ended. */
-    async run(tool, { pause = 1000, ...how }) {
+    async run(tool, { pause = 1000, isCounted = true, ...how }) {
+      const isSeen = suite.effect && !(isCounted && suite.isSeenOnlyInFiles);
       const report = join(work, 'reports', String(number++));
       mkdirSync(report, { recursive: true });
       const { command, env } = tool.run({ everytest: tool.binary, report, at: tool.at, ...how });
       const log = join(report, 'log');
       const written = openSync(log, 'w');
       await sleep(pause);
+      rmSync(effects, { recursive: true });
+      mkdirSync(effects);
       const began = performance.now();
       const child = spawn(command[0], command.slice(1), {
-        cwd: tool.at, env: { ...environment, ...(tool.binary && { XDG_CACHE_HOME: tool.cache }), ...env }, stdio: ['ignore', written, written],
+        cwd: tool.at, env: { ...environment, ...(tool.binary && { XDG_CACHE_HOME: tool.cache }), ...(isSeen && { EFFECTS: effects }), ...env }, stdio: ['ignore', written, written],
       });
       const timer = setTimeout(() => child.kill('SIGKILL'), LIMIT);
       const code = await new Promise((done, failed) => child.on('exit', done).on('error', failed));
       const seconds = (performance.now() - began) / 1000;
       clearTimeout(timer);
       closeSync(written);
-      return { seconds, code, said: () => readFileSync(log, 'utf8'), verdicts: verdictsOf(report, suite.tests) };
+      return { seconds, code, said: () => readFileSync(log, 'utf8'), verdicts: verdictsOf(report, suite.tests), effect: isSeen ? effectOf() : null };
     },
-    /** Breaks a test of a tool on purpose, and answers what puts it right again. */
+    /** Breaks a test of a tool on purpose; `repair` leaves only that test to run, and `restore` all of them. */
     breakTest(tool) {
       const file = join(tool.at, tool.edit.file);
       const right = readFileSync(file, 'utf8');
       if (right.split(tool.edit.right).length !== 2) throw new Error(`${tool.edit.file} should have ${tool.edit.right} once`);
-      writeFileSync(file, right.replace(tool.edit.right, () => tool.edit.wrong));
-      return () => writeFileSync(file, right);
+      // A tool that cannot be told which test to run has it marked in the file, as its users do.
+      const marked = tool.edit.only ? right.replace(...tool.edit.only) : right;
+      writeFileSync(file, marked.replace(tool.edit.right, () => tool.edit.wrong));
+      return { repair: () => writeFileSync(file, marked), restore: () => writeFileSync(file, right) };
     },
     end() {
       for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop'], { env: { ...environment, XDG_CACHE_HOME: cache } });

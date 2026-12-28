@@ -27,6 +27,11 @@ export default {
     }
     throw new Error('the app does not answer');
   },
+  /** All that the app stored, page by page. */
+  effect(lines) {
+    const pages = Map.groupBy(lines('log'), (line) => line.split(' ', 1)[0]);
+    return [...pages.values()].map((all) => all.map((line) => line.slice(line.indexOf(' ') + 1)).join(' '));
+  },
   /** Every tool that lets us choose drives the headless shell that Playwright brings. */
   prepare({ tools, must, work }) {
     const env = {};
@@ -75,7 +80,7 @@ export default {
       // It cannot drive a headless shell. Its own browser starts faster than Chrome.
       how: 'its own Electron, no video, one file after another',
       folder: 'cypress',
-      edit: { file: 'cypress/e2e/clearing.cy.js', right: "'2 items left'", wrong: "'3 items left'" },
+      edit: { file: 'cypress/e2e/clearing.cy.js', right: "'2 items left'", wrong: "'3 items left'", only: ["it('deletes a todo'", "it.only('deletes a todo'"] },
       run: ({ at, report, only }) => ({
         command: [join(at, 'node_modules/.bin/cypress'), 'run', '--reporter', 'junit', '--reporter-options', `mochaFile=${join(report, '[hash].xml')}`,
           ...(only ? ['--spec', 'cypress/e2e/clearing.cy.js'] : [])],

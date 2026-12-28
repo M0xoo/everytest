@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 
 const REPAIRED = 'adds up what a customer spent';
@@ -10,6 +11,15 @@ export default {
     'deletes the orders with their customer', 'refuses a second customer with the same name', 'refuses an order for nobody', 'refuses an order for nothing',
   ],
   repaired: REPAIRED,
+  // The tests work in memory, where nobody else can look. In the round that does not count they use files.
+  isSeenOnlyInFiles: true,
+  /** What is in the database of each test when it ends. */
+  effect: (lines, files) => files.filter((file) => file.endsWith('.db')).map((file) => {
+    const database = new DatabaseSync(file, { readOnly: true });
+    const rows = ['customers', 'orders'].map((table) => database.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
+    database.close();
+    return JSON.stringify(rows);
+  }),
   tools: [
     {
       name: 'EveryTest',

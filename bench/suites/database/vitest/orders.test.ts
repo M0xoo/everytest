@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -6,7 +7,7 @@ const schema = readFileSync('schema.sql', 'utf8');
 let database: DatabaseSync;
 
 beforeEach(() => {
-  database = new DatabaseSync(':memory:');
+  database = new DatabaseSync(process.env.EFFECTS ? `${process.env.EFFECTS}/${randomUUID()}.db` : ':memory:');
   database.exec(schema);
 });
 afterEach(() => database.close());

@@ -15,6 +15,8 @@ export default {
   ],
   repaired: REPAIRED,
   servers: ['server.mjs'],
+  /** Every request that the server got, and its answer. */
+  effect: (lines) => lines('log'),
   async ready() {
     for (let i = 0; i < 100; i++) {
       if (await fetch('http://127.0.0.1:4311/health').then(({ ok }) => ok, () => false)) return;

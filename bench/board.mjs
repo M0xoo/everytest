@@ -23,17 +23,22 @@ export function range(seconds) {
 }
 
 /**
- * What a row says. It counts only when every result is the same. A difference is one when the median of neither tool is
- * among the rounds of the other. The bar: all rounds counted, five or more of them, faster, and our own time at most half.
+ * What a row says. It is no speed result unless every test ended the same and did the same to the app, seen from outside
+ * both tools. A difference is one when the median of neither tool is among the rounds of the other. The bar: faster, and
+ * our own time at most half. Being about as fast fails it.
  */
-export function judge({ same, app, total: { tool, everytest } }) {
-  if (same[0] !== same[1]) return { word: 'does not count', isMet: false };
+export function judge({ same, effect, app, total: { tool, everytest } }) {
+  if (same[0] !== same[1]) return { word: 'results differ, does not count', isSpeed: false, bar: 'none' };
+  if (effect === false) return { word: 'effects differ, does not count', isSpeed: false, bar: 'none' };
   const isAmong = (value, { low, high }) => value >= low && value <= high;
   const isEven = isAmong(tool.median, everytest) || isAmong(everytest.median, tool);
-  const word = isEven ? 'about the same' : everytest.median > tool.median ? 'LOSS' : 'faster';
-  const isEnough = Math.min(tool.rounds, everytest.rounds) >= 5;
-  const isMet = isEnough && word === 'faster' && everytest.median - (app ?? 0) <= (tool.median - (app ?? 0)) / 2;
-  return { word: isEnough ? word : `${word}, but too few rounds`, isMet };
+  const isFaster = !isEven && everytest.median < tool.median;
+  const word = isEven ? 'ABOUT THE SAME' : !isFaster ? 'LOSS' : effect ? 'faster' : 'no win yet';
+  const open = [...(effect ? [] : ['effect not checked']), ...(Math.min(tool.rounds, everytest.rounds) < 5 ? ['too few rounds'] : [])];
+  const isHalf = everytest.median - (app ?? 0) <= (tool.median - (app ?? 0)) / 2;
+  // Without the app's time our own may be half of theirs even if the total is not.
+  const bar = !isFaster || (!isHalf && app !== null) ? 'FAILED' : open.length ? 'open' : isHalf ? 'met' : 'open, app time not measured';
+  return { word: [word, ...open].join(', '), isSpeed: true, bar };
 }
 
 const seconds = (value) => `${value.toFixed(value < 10 ? 2 : 1)} s`;
@@ -43,15 +48,15 @@ export function table(rows, machines) {
   const lines = [];
   const known = rows.toSorted((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform));
   for (const [platform, all] of Map.groupBy(known, (row) => row.platform)) {
-    lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | App | Same | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(12)}`);
+    lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | App | Same results | Effect | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(13)}`);
     for (const row of all) {
-      const { word, isMet } = judge(row);
+      const { word, isSpeed, bar } = judge(row);
       const times = row.total.tool.median / row.total.everytest.median;
       const where = `${machines[row.machine] ?? row.machine}, ${row.commit}${row.run ? `, [${row.date}](https://github.com/M0xoo/everytest/actions/runs/${row.run})` : ''}`;
       lines.push(`| ${[
         `${row.suite}, ${row.count}`, MODES[row.mode], row.atOnce ?? 'not known', `${row.tool} ${row.versions.tool}${row.how ? `, ${row.how}` : ''}`,
-        total(row.total.tool), total(row.total.everytest), row.app === null ? 'not measured' : seconds(row.app), row.same.join(' of '),
-        row.planted ? row.planted.join(' of ') : 'not tried', `${word}, ${times.toFixed(times < 10 ? 2 : 0)}x`, isMet ? 'met' : 'no', where,
+        ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), row.app === null ? 'not measured' : seconds(row.app), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
+        row.planted ? row.planted.join(' of ') : 'not tried', isSpeed ? `${word}, ${times.toFixed(times < 10 ? 2 : 0)}x` : word, bar, where,
       ].join(' | ')} |`);
     }
   }

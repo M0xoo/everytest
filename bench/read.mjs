@@ -24,6 +24,8 @@ const readers = {
   *maestro() {
     const counted = found.runs.filter(({ round }) => round > 0);
     for (const [group, runs] of Map.groupBy(counted, ({ group }) => group)) {
+      // `media` passes in both, but does not do the same in both yet.
+      if (runs.some(({ flows }) => 'media' in flows)) continue;
       const of = (tool) => runs.filter((run) => run.tool === tool);
       const names = namesOf(runs, ({ flows }) => flows);
       const isMeantToFail = (name) => name.startsWith('fails-');
@@ -65,7 +67,7 @@ const readers = {
   },
 };
 
-const results = [...readers[kind]()].map((row) => ({ ...row, ...base, app: null }));
+const results = [...readers[kind]()].map((row) => ({ ...row, ...base, effect: null, app: null }));
 // Two ways to run the same flows are two rows.
 for (const row of results) row.id = rowId(row) + (row.how === 'a start for every flow' ? '-each' : '');
 console.log(JSON.stringify({ results }, null, 1));

@@ -1,4 +1,8 @@
-import { expect, test } from 'everytest';
+import { expect, test as base } from 'everytest';
+
+const test = !process.env.EFFECTS ? base : base.extend({
+  databaseOptions: async ({}, use, info) => use({ setup: ['schema.sql'], file: `${process.env.EFFECTS}/${info.testId}.db`, fresh: true }),
+});
 
 test('begins with what the schema puts there', async ({ database }) => {
   await expect(database.table('customers')).toHaveRows([{ name: 'Ada', vip: true }, { name: 'Bob', vip: false }]);

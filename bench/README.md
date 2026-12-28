@@ -16,8 +16,11 @@ for pull requests.
 ## When a comparison counts
 
 - Every test has the same result in both tools, in every round. If not, the row says "does not count".
+- Every test did the same to the app, seen from outside both tools: what its server got, what it stored, what is in its files. Two tools
+  can both say "passed" when one of them did only half of it. A row that nobody checked says "effect not checked" and is no win. If the
+  effects differ, the row has no times.
 - The tools take turns on one machine, at least five rounds. The table has the median, the fastest and the slowest.
-- It is "faster" or a "LOSS" only when neither median is among the rounds of the other tool. Otherwise it is "about the same".
+- It is "faster" or a "LOSS" only when neither median is among the rounds of the other tool. Otherwise it is "about the same", which fails the bar.
 - The other tool runs in the fastest way that its users would use, and `how` says which.
 - In every round one test is broken on purpose. Both tools have to notice.
 
@@ -35,6 +38,8 @@ The bar is met when EveryTest is faster and its own time, without that of the ap
 
 `suites/<name>/suite.mjs` says which tests there are, by title, and how each tool runs them. Every tool has a folder with its own tests and
 the exact versions in its `package.json`. All of them write a JUnit report, and `prepare.mjs` compares those.
+
+`effect` in `suite.mjs` reads what a run did, from the folder `$EFFECTS`. The app or its server writes there, never a tool or a test.
 
 ```sh
 cargo build --release

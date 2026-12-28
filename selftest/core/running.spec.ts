@@ -1,5 +1,5 @@
 // How tests share a browser and workers.
-import { expect, test } from '../project';
+import { everytest, expect, freePort, test } from '../project';
 
 /** The first test leaves what it can in its page. The second one looks for it, and both say which tab they had. */
 const LEAVES = `import { test, expect } from 'everytest';
@@ -106,4 +106,28 @@ test('a session runs what changed, and stays until it is stopped', async ({ proj
   expect((await project.checkAgain()).stdout).toContain('second\n');
   expect((await project.stop()).stdout).toBe('  stopped 1 sessions\n');
   expect((await project.stop()).stdout).toBe('  stopped 0 sessions\n');
+});
+
+test('interrupted, and run again at once', async ({ project }) => {
+  const port = await freePort();
+  project.write({
+    'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false } };`,
+    // It still has its port when the next run comes.
+    'server.mjs': `import { createServer } from 'node:http';
+process.on('SIGTERM', () => setTimeout(process.exit, 500));
+createServer((_, response) => response.end()).listen(${port});`,
+    'a.spec.ts': `import { test } from '@playwright/test';
+import { existsSync, writeFileSync } from 'node:fs';
+test('waits', async ({ page }) => {
+  if (existsSync('begun')) return;
+  writeFileSync('begun', '');
+  await page.waitForTimeout(50_000);
+});`,
+  });
+  // Shells keep Ctrl+C from what runs in the background; for the session both are the same.
+  const interrupted = `"$0" check & while ! test -e begun; do sleep 0.02; done; kill $!; exec "$0" check`;
+  const { said, exitCode } = await project.run(['sh', '-c', interrupted, everytest]);
+  expect(said).toContain('1 passed');
+  expect(said).not.toContain('Error');
+  expect(exitCode).toBe(0);
 });

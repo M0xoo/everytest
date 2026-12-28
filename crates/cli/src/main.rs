@@ -178,14 +178,13 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let mut options = options(args, &directory);
-    if use_session && !options.list {
-        // A run that starts there can also leave a failed test there to carry on with.
-        if let Err(error) = session::ensure(&directory).await {
-            eprintln!("  ! {error}");
+    if use_session {
+        // A run there can also leave a failed test there to carry on with.
+        match session::run(&directory, &options, |output| output.print()).await {
+            Ok(Some(outcome)) => return outcome,
+            Ok(None) => {}
+            Err(error) => eprintln!("  ! {error}"),
         }
-    }
-    if use_session && let Some(outcome) = session::run(&directory, &options, |output| output.print()).await {
-        return outcome;
     }
     options.keep_after = None;
     run_here(directory, options, |output| output.print()).await

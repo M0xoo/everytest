@@ -16,8 +16,11 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use everytest_protocol::{read_frame, write_frame};
@@ -50,13 +53,46 @@ enum Reply {
     Finished(std::result::Result<bool, String>),
     /// Another run is using this session.
     Busy {},
+    /// The session is about to end. The next one can run it.
+    Ending {},
 }
 
-/// Runs in the session of `directory` and hands what it prints to `show`; `None` when there is none to use.
-pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Result<bool>> {
-    let stream = UnixStream::connect(address(directory).ok()?).await.ok()?;
+/// How a session answered a run.
+enum Answer {
+    Done(Result<bool>),
+    Busy,
+    Ending,
+}
+
+/// Runs in the session of `directory` and hands what it prints to `show`; `None` when another run is using it.
+pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Result<Option<Result<bool>>> {
+    let began = Instant::now();
+    loop {
+        // A list is not worth starting one.
+        if options.list && UnixStream::connect(address(directory)?).await.is_err() {
+            return Ok(None);
+        }
+        ensure(directory).await?;
+        let patience = match ask(&address(directory)?, options, &show).await {
+            Answer::Done(outcome) => return Ok(Some(outcome)),
+            // It stops its servers first.
+            Answer::Ending => Duration::from_secs(10),
+            // It may not know yet that the run it is busy with was interrupted.
+            Answer::Busy => Duration::from_millis(200),
+        };
+        if began.elapsed() > patience {
+            return Ok(None);
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn ask(address: &Path, options: &Options, show: impl Fn(Output)) -> Answer {
+    let Ok(stream) = UnixStream::connect(address).await else { return Answer::Ending };
     let (reader, mut writer) = stream.into_split();
-    write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.ok()?;
+    if write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.is_err() {
+        return Answer::Ending;
+    }
     let mut reader = BufReader::new(reader);
     let mut buffer = String::new();
     let mut has_begun = false;
@@ -64,16 +100,19 @@ pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> 
         match read_frame::<Reply, _>(&mut reader, &mut buffer).await {
             Ok(Some(Reply::Started {})) => has_begun = true,
             Ok(Some(Reply::Output(output))) => show(output),
-            Ok(Some(Reply::Finished(outcome))) => return Some(outcome.map_err(Error::Setup)),
-            Ok(Some(Reply::Busy {})) => return None,
-            Ok(None) | Err(_) if !has_begun => return None,
-            Ok(None) | Err(_) => return Some(Err(Error::Setup("the session stopped during the run; run it again".into()))),
+            Ok(Some(Reply::Finished(outcome))) => return Answer::Done(outcome.map_err(Error::Setup)),
+            Ok(Some(Reply::Busy {})) => return Answer::Busy,
+            Ok(Some(Reply::Ending {})) => return Answer::Ending,
+            Ok(None) | Err(_) if !has_begun => return Answer::Ending,
+            Ok(None) | Err(_) => {
+                return Answer::Done(Err(Error::Setup("the session stopped during the run; run it again".into())));
+            }
         }
     }
 }
 
 /// Makes sure `directory` has a session.
-pub async fn ensure(directory: &Path) -> Result<()> {
+async fn ensure(directory: &Path) -> Result<()> {
     const PATIENCE: Duration = Duration::from_secs(3);
     let failed = |reason: &str| Error::Setup(format!("no session could start, so nothing is kept for the next run: {reason}"));
     let address = address(directory).map_err(|error| failed(&error.to_string()))?;
@@ -145,7 +184,7 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
     // SAFETY: both are open files of ours.
     unsafe { libc::dup2(nothing.as_raw_fd(), libc::STDERR_FILENO) };
     let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
-    let turn = Arc::new(Mutex::new(false));
+    let turn = Arc::new(Turn::default());
     loop {
         let accepted = tokio::select! {
             () = stop.notified() => break,
@@ -177,22 +216,36 @@ async fn let_go(engine: &Mutex<Engine>) {
     }
 }
 
-/// Handles one connection and answers whether the session can go on. A run has the `turn` until its caller
-/// knows how it ended; the engine is busy for a moment longer, getting ready for the next one. The `turn` says
-/// whether the session is ending, and takes no more runs.
-async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Mutex<bool>) -> bool {
+/// Whose run it is.
+#[derive(Default)]
+struct Turn {
+    /// A run has it until its caller knows how it ended; the engine is busy for a moment longer, getting ready for
+    /// the next one.
+    taken: Mutex<()>,
+    /// The session takes no more runs.
+    is_ending: AtomicBool,
+}
+
+/// Handles one connection and answers whether the session can go on.
+async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Turn) -> bool {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let options = match read_frame(&mut reader, &mut String::new()).await {
         Ok(Some(Request::Run(options))) => options,
         Ok(Some(Request::Stop {})) => {
-            let _turn = turn.try_lock();
+            turn.is_ending.store(true, Ordering::Relaxed);
+            let _taken = turn.taken.try_lock();
             let_go(engine).await;
             return false;
         }
         Ok(None) | Err(_) => return true,
     };
-    let Some(mut is_ending) = turn.try_lock().ok().filter(|is_ending| !**is_ending) else {
+    let taken = turn.taken.try_lock();
+    if turn.is_ending.load(Ordering::Relaxed) {
+        let _ = write_frame(&mut writer, &Reply::Ending {}).await;
+        return true;
+    }
+    let Ok(taken) = taken else {
         let _ = write_frame(&mut writer, &Reply::Busy {}).await;
         return true;
     };
@@ -206,14 +259,14 @@ async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Mutex<bool>) 
         outcome = engine.run(*options, sender) => outcome,
         // The caller was interrupted. Starting over is the safest way to end whatever was running.
         _ = reader.read(&mut unread) => {
-            *is_ending = true;
+            turn.is_ending.store(true, Ordering::Relaxed);
             // The next run may need the ports of its servers.
             engine.abandon().await;
             return false;
         }
     };
     let Ok(mut writer) = relay.await else { return false };
-    drop(is_ending);
+    drop(taken);
     let finished = Reply::Finished(outcome.map_err(|error| error.to_string()));
     let _ = write_frame(&mut writer, &finished).await;
     engine.prepare_again().is_ok()
@@ -272,7 +325,7 @@ mod tests {
     #[tokio::test]
     async fn a_run_waits_for_an_engine_that_gets_ready_but_not_for_another_run() {
         let engine = Mutex::new(Engine::new(env::temp_dir()).unwrap());
-        let turn = Mutex::new(false);
+        let turn = Turn::default();
         let _getting_ready = engine.lock().await;
         let reply = async || {
             let (mut caller, session) = UnixStream::pair().unwrap();
@@ -285,10 +338,11 @@ mod tests {
             read_frame::<Reply, _>(&mut reader, &mut buffer).await.unwrap()
         };
         assert!(reply().await.is_none());
-        let mut running = turn.lock().await;
+        let running = turn.taken.lock().await;
         assert!(matches!(reply().await, Some(Reply::Busy {})));
-        *running = true;
+        turn.is_ending.store(true, Ordering::Relaxed);
+        assert!(matches!(reply().await, Some(Reply::Ending {})));
         drop(running);
-        assert!(matches!(reply().await, Some(Reply::Busy {})), "it is about to end");
+        assert!(matches!(reply().await, Some(Reply::Ending {})));
     }
 }

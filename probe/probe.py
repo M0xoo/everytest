@@ -205,22 +205,64 @@ def erasing(load, times):
                 print(f"erase {way} load {load}: {value!r}", flush=True)
 
 
+def diary():
+    folder = simctl("get_app_container", udid, bundle, "data").strip()
+    try:
+        with open(f"{folder}/Documents/diary") as file:
+            return [(float(line.split(" ", 1)[0]), line.strip().split(" ", 1)[1]) for line in file if " " in line]
+    except OSError:
+        return []
+
+
+def starts(load, times):
+    """Every start in turn with each way to wait, and what the app itself says about the finger."""
+    uptime = lambda: time.clock_gettime(time.CLOCK_UPTIME_RAW)
+
+    def same_twice():
+        before = None
+        while True:
+            now = look()
+            if now == before:
+                return
+            before = now
+
+    ways = {"60 ms at once": (60, lambda: None), "150 ms at once": (150, lambda: None), "60 ms once two looks are the same": (60, same_twice)}
+    for number in range(times):
+        for way, (held, wait) in ways.items():
+            _, elements, seen = start(anew=False)
+            was = is_on(elements)
+            began = uptime()
+            wait()
+            asked = uptime()
+            tap(switch(elements), held)
+            done = until(2, lambda elements: is_on(elements) != was) is not None
+            time.sleep(0.1)
+            notes = diary()
+            first = lambda what: next((at for at, said in notes if said.startswith(what)), None)
+            since = lambda at: None if at is None else round((asked - at) * 1000)
+            rows.append({"way": way, "load": load, "number": number, "arrived": done, "waited": round((asked - began) * 1000),
+                         "since active": since(first("active")), "since frame 1": since(first("frame 1")), "since frame 10": since(first("frame 10")),
+                         "touches": [[round((at - asked) * 1000), said] for at, said in notes if said.startswith(("touch", "switched"))]})
+            results.setdefault(f"{way}, load {load}", []).append(done)
+            if not done:
+                print("lost", json.dumps(rows[-1]), flush=True)
+
+
+rows = []
+
 results = {}
 print("helper:", process.stdout.readline().strip(), "after", round(time.time() - began, 1), flush=True)
-if sys.argv[4] == "warm":
-    warm()
-for number in range(1, 4):
-    first_field(f"field {number}")
-if sys.argv[4] != "warm":
-    for load, times in ((0, 6), (8, 6)):
-        busy = [subprocess.Popen(["yes"], stdout=subprocess.DEVNULL) for _ in range(load)]
-        for part in (taps, lambda load: fresh_taps(load, 12), lambda load: question(load, times), lambda load: erasing(load, 12)):
-            try:
-                part(load)
-            except Exception as error:
-                print("stopped:", repr(error), flush=True)
+start()
+time.sleep(5)
+for load in (0, 8):
+    busy = [subprocess.Popen(["yes"], stdout=subprocess.DEVNULL) for _ in range(load)]
+    try:
+        starts(load, 100)
+    finally:
         for process_ in busy:
             process_.kill()
+        with open("probe/pictures/starts.json", "w") as file:
+            json.dump(rows, file)
 print("\n| case | worked |\n| --- | --- |")
 for name, worked in results.items():
     print(f"| {name} | {sum(worked)} of {len(worked)} |")

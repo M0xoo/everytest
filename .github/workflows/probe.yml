@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: plugins/ios/device/build.sh && examples/ios/app/build.sh
@@ -20,7 +20,7 @@ jobs:
           print(chosen["identifier"], next(d["identifier"] for d in chosen["supportedDeviceTypes"] if d["productFamily"] == "iPhone"))')
           echo "$runtime $model, $(sysctl -n hw.ncpu) processors"
           mkdir -p probe/pictures
-          for how in warm cold; do
+          for how in starts; do
             phone=$(xcrun simctl create "$how" "$model" "$runtime")
             time xcrun simctl bootstatus "$phone" -b > /dev/null
             echo "== $how"

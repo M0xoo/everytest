@@ -9,7 +9,7 @@ use std::{
 };
 
 use everytest_app_sdk::{Driver, Finger, Lock, Point, Screen};
-use everytest_plugin_sdk::{PluginError, Result};
+use everytest_plugin_sdk::{ErrorCode, PluginError, Result};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -40,6 +40,7 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
+const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 const STARTS_WITHIN: Duration = Duration::from_secs(20);
 
 pub struct Device {
@@ -168,8 +169,16 @@ fn newest(path: &Path) -> std::io::Result<SystemTime> {
 impl Device {
     /// Starts it if it does not run yet, and answers once it is ready. One with a lock is only there for tests.
     pub async fn start(udid: String, model: String, lock: Option<Lock>, ends: bool) -> Result<Self> {
-        simctl::run(&["bootstatus", &udid, "-b"]).await?;
         let is_ours = lock.is_some();
+        let boot = ["bootstatus", &udid, "-b"];
+        match simctl::run_within(BOOTS_WITHIN, &boot).await {
+            // One that hangs gets a second try. Nobody's own is shut down for that.
+            Err(PluginError { code: ErrorCode::Timeout, .. }) if is_ours => {
+                let _ = simctl::run(&["shutdown", &udid]).await;
+                simctl::run_within(BOOTS_WITHIN, &boot).await?;
+            }
+            booted => drop(booted?),
+        }
         let device = Self {
             udid,
             model,

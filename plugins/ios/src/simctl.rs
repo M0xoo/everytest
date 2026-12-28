@@ -1,14 +1,18 @@
 //! Apple's command line tool for simulators.
 
 use std::{
-    env,
+    env, io,
     path::{Path, PathBuf},
     process::{Output, Stdio},
+    time::Duration,
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
-use tokio::{io::AsyncWriteExt, process::Command, sync::OnceCell};
+use tokio::{io::AsyncWriteExt, process::Command, sync::OnceCell, time::timeout};
+
+/// It hangs at times, and says nothing then.
+const LONGEST: Duration = Duration::from_secs(150);
 
 const USUAL: &str = "/Applications/Xcode.app/Contents/Developer";
 
@@ -33,8 +37,21 @@ pub async fn command(arguments: &[&str]) -> Result<Command> {
 }
 
 pub async fn run(arguments: &[&str]) -> Result<Vec<u8>> {
-    let output = command(arguments).await?.output().await.map_err(PluginError::internal)?;
-    said(arguments, output)
+    run_within(LONGEST, arguments).await
+}
+
+/// Stops the command when it takes longer.
+pub async fn run_within(limit: Duration, arguments: &[&str]) -> Result<Vec<u8>> {
+    let output = command(arguments).await?.output();
+    said(arguments, within(limit, arguments, output).await?)
+}
+
+async fn within<T>(limit: Duration, arguments: &[&str], work: impl Future<Output = io::Result<T>>) -> Result<T> {
+    let Ok(done) = timeout(limit, work).await else {
+        let command = arguments.join(" ");
+        return Err(PluginError::timeout(format!("`simctl {command}` did not end within {} s", limit.as_secs_f64())));
+    };
+    done.map_err(PluginError::internal)
 }
 
 pub async fn run_with(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
@@ -42,7 +59,7 @@ pub async fn run_with(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     if let Some(mut stdin) = process.stdin.take() {
         stdin.write_all(input).await.map_err(PluginError::internal)?;
     }
-    said(arguments, process.wait_with_output().await.map_err(PluginError::internal)?)
+    said(arguments, within(LONGEST, arguments, process.wait_with_output()).await?)
 }
 
 fn said(arguments: &[&str], output: Output) -> Result<Vec<u8>> {
@@ -104,4 +121,20 @@ pub async fn runtimes() -> Result<Vec<Runtime>> {
 
 fn parsed<T: serde::de::DeserializeOwned>(json: &[u8]) -> Result<T> {
     serde_json::from_slice(json).map_err(PluginError::internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use everytest_plugin_sdk::ErrorCode;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn names_the_command_that_hangs() {
+        let limit = Duration::from_millis(10);
+        let error = within(limit, &["bootstatus", "phone"], std::future::pending::<io::Result<()>>()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Timeout);
+        assert_eq!(error.message, "`simctl bootstatus phone` did not end within 0.01 s");
+        assert_eq!(within(limit, &[], async { Ok(1) }).await.unwrap(), 1);
+    }
 }

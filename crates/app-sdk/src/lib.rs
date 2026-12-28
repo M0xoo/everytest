@@ -218,7 +218,13 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
         };
         let largest = || (0..screen.elements.len()).filter(is_scroller).max_by(|a, b| size(a).total_cmp(&size(b)));
         let Some(scroller) = around.or_else(largest) else {
-            return Err(PluginError::timeout(format!("{}, and nothing there scrolls", nothing())));
+            // An app that just opened a screen may not have drawn it yet.
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(PluginError::timeout(format!("{}, and nothing there scrolls", nothing())));
+            }
+            driver.wait(screen.changes, left.min(LONGEST_WAIT)).await?;
+            continue;
         };
         let area = screen.above_keyboard(screen.elements[scroller].area);
         let towards = found.first().map(|element| Direction::towards(&area, &screen.elements[*element].area));
@@ -397,10 +403,17 @@ mod tests {
         is_focused: Mutex<bool>,
         steals: Mutex<usize>,
         typed: Mutex<String>,
+        /// How many looks find an empty screen first.
+        blank: Mutex<usize>,
     }
 
     impl Driver for App {
         async fn look(&self) -> Result<Screen> {
+            let mut blank = self.blank.lock().unwrap();
+            if *blank > 0 {
+                *blank -= 1;
+                return Ok(Screen::default());
+            }
             let area = Area { left: 0.0, top: 0.0, right: 100.0, bottom: 20.0 };
             let field = Element {
                 role: "textbox".into(),
@@ -477,5 +490,18 @@ mod tests {
         let (answer, typed) = types(usize::MAX, 50).await;
         assert_eq!(answer.unwrap_err().code, ErrorCode::Timeout);
         assert_eq!(typed, "");
+    }
+
+    async fn scrolls(blank: usize, timeout: u64) -> Result<Value> {
+        let app = App { blank: Mutex::new(blank), ..App::default() };
+        let target = vec![Selected { name: "getByRole".into(), args: vec![json!("textbox")] }];
+        let usage = Usage { target, args: Vec::new(), not: false, timeout };
+        answer(&app, "scrollIntoView", &usage, std::path::Path::new(".")).await
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_screen_that_is_not_drawn_yet() {
+        scrolls(3, 5000).await.unwrap();
+        assert_eq!(scrolls(usize::MAX, 50).await.unwrap_err().code, ErrorCode::Timeout);
     }
 }

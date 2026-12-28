@@ -42,6 +42,14 @@ everytest check --list                # what there is, without running it
 - A run names each file that needed Node, with the line and the reason. Those tests still count.
 - A session stays in the background to make the next run faster. `everytest stop` ends it.
 
+## Try steps
+
+`everytest mcp` is an MCP server with `run_tests`, `list_tests`, `try_steps` and `read_docs`. If you have its tools, use them instead of the command line. `try_steps` does steps in a page, terminal or app that stays open from one call to the next, and shows what is there after each. If you do not have them, offer to add the server; in Claude Code:
+
+```sh
+claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+```
+
 ## Fix a failure
 
 1. Read the whole failure before you run anything again. It has the step, the closest matches, errors in the page, and the page as text.

@@ -119,6 +119,7 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
     engine.prepare(1)?;
     let listener = UnixListener::bind(&address).map_err(failed())?;
     let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
+    let turn = Arc::new(Mutex::new(()));
     loop {
         let accepted = tokio::select! {
             () = stop.notified() => break,
@@ -126,9 +127,9 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
         };
         match accepted {
             Ok(Ok((stream, _))) => {
-                let (engine, stop) = (Arc::clone(&engine), Arc::clone(&stop));
+                let (engine, stop, turn) = (Arc::clone(&engine), Arc::clone(&stop), Arc::clone(&turn));
                 tokio::spawn(async move {
-                    if !answer(stream, &engine).await {
+                    if !answer(stream, &engine, &turn).await {
                         stop.notify_one();
                     }
                 });
@@ -150,22 +151,26 @@ async fn let_go(engine: &Mutex<Engine>) {
     }
 }
 
-/// Handles one connection and answers whether the session can go on.
-async fn answer(stream: UnixStream, engine: &Mutex<Engine>) -> bool {
+/// Handles one connection and answers whether the session can go on. A run has the `turn` until its caller
+/// knows how it ended; the engine is busy for a moment longer, getting ready for the next one.
+async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Mutex<()>) -> bool {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let options = match read_frame(&mut reader, &mut String::new()).await {
         Ok(Some(Request::Run(options))) => options,
         Ok(Some(Request::Stop {})) => {
+            let _turn = turn.try_lock();
             let_go(engine).await;
             return false;
         }
         Ok(None) | Err(_) => return true,
     };
-    let Ok(mut engine) = engine.try_lock() else {
+    let Ok(turn) = turn.try_lock() else {
         let _ = write_frame(&mut writer, &Reply::Busy {}).await;
         return true;
     };
+    // Running elsewhere instead would find the server of a kept test in its way.
+    let mut engine = engine.lock().await;
     let (sender, output) = mpsc::unbounded_channel();
     let relay = tokio::spawn(relay(output, writer));
     let mut unread = [0];
@@ -175,6 +180,7 @@ async fn answer(stream: UnixStream, engine: &Mutex<Engine>) -> bool {
         _ = reader.read(&mut unread) => return false,
     };
     let Ok(mut writer) = relay.await else { return false };
+    drop(turn);
     let finished = Reply::Finished(outcome.map_err(|error| error.to_string()));
     let _ = write_frame(&mut writer, &finished).await;
     engine.prepare_again().is_ok()
@@ -204,4 +210,29 @@ fn address(directory: &Path) -> Option<PathBuf> {
 
 fn folder() -> Option<PathBuf> {
     Some(runtime::cache()?.join("sessions"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_run_waits_for_an_engine_that_gets_ready_but_not_for_another_run() {
+        let engine = Mutex::new(Engine::new(env::temp_dir()).unwrap());
+        let turn = Mutex::new(());
+        let _getting_ready = engine.lock().await;
+        let reply = async || {
+            let (mut caller, session) = UnixStream::pair().unwrap();
+            write_frame(&mut caller, &Request::Run(Box::default())).await.unwrap();
+            let (mut reader, mut buffer) = (BufReader::new(caller), String::new());
+            tokio::select! {
+                _ = answer(session, &engine, &turn) => {}
+                () = sleep(Duration::from_millis(200)) => return None,
+            }
+            read_frame::<Reply, _>(&mut reader, &mut buffer).await.unwrap()
+        };
+        assert!(reply().await.is_none());
+        let _running = turn.lock().await;
+        assert!(matches!(reply().await, Some(Reply::Busy {})));
+    }
 }

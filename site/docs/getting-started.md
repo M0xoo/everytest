@@ -72,6 +72,7 @@ $ everytest check
 | Name | What it is |
 |---|---|
 | `page` | [A web page](/docs/web/) in a browser |
+| `request` | [An API](/docs/api/), without a browser |
 | `terminal` | [A program](/docs/terminal/) in a terminal |
 | `android` | [An app](/docs/android/) on an Android emulator |
 | `ios` | [An app](/docs/ios/) in an iPhone or iPad simulator |

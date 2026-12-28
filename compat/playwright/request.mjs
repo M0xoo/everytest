@@ -24,7 +24,7 @@ function inDomain(host, domain) {
   return domain.startsWith('.') ? host === domain.slice(1) || host.endsWith(domain) : host === domain;
 }
 
-function isSentTo(cookie, url) {
+export function isSentTo(cookie, url) {
   const under = cookie.path.endsWith('/') ? cookie.path : `${cookie.path}/`;
   return inDomain(url.hostname, cookie.domain) && `${url.pathname}/`.startsWith(under) &&
     (!cookie.secure || url.protocol === 'https:' || isLocal(url.hostname));
@@ -229,6 +229,17 @@ export async function describeResponse(response) {
   return `${response.status()} ${response.statusText()} from ${response.url()}${text ? `\n\n${text.slice(0, 1000)}` : ''}`;
 }
 
+export async function readState(state) {
+  return typeof state === 'string' ? JSON.parse(await readFile(state, 'utf8')) : state;
+}
+export async function saveState(state, path) {
+  if (path) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(state, null, 2));
+  }
+  return state;
+}
+
 export class APIRequestContext {
   #options;
   #jar;
@@ -252,7 +263,7 @@ export class APIRequestContext {
 
   static async open(options) {
     const { storageState } = options;
-    const state = typeof storageState === 'string' ? JSON.parse(await readFile(storageState, 'utf8')) : storageState;
+    const state = await readState(storageState);
     return new APIRequestContext(options, new CookieJar(state?.cookies));
   }
 
@@ -335,13 +346,8 @@ export class APIRequestContext {
   }
 
   async storageState({ path } = {}) {
-    if (!(this.#jar instanceof CookieJar)) throw new Error('page.request.storageState() is not supported by EveryTest yet');
-    const state = { cookies: await this.#jar.read(), origins: [] };
-    if (path) {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, JSON.stringify(state, null, 2));
-    }
-    return state;
+    if (this.#jar.storageState) return this.#jar.storageState({ path });
+    return saveState({ cookies: await this.#jar.read(), origins: [] }, path);
   }
 
   async dispose() {

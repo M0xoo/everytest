@@ -82,7 +82,7 @@
   // --- accessibility: roles and names ---
 
   const INPUT_ROLES = {
-    button: 'button', checkbox: 'checkbox', image: 'button', number: 'spinbutton', radio: 'radio', range: 'slider',
+    button: 'button', checkbox: 'checkbox', file: 'button', image: 'button', number: 'spinbutton', radio: 'radio', range: 'slider',
     reset: 'button', search: 'searchbox', submit: 'button', email: 'textbox', tel: 'textbox', text: 'textbox', url: 'textbox',
   };
   const landmark = (role) => (element) => (element.closest('article,aside,main,nav,section') ? null : role);
@@ -169,6 +169,7 @@
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }
     if (element.labels?.length) return normalize([...element.labels].map((item) => nameOf(item, true, element)).join(' '));
+    if (tag === 'INPUT' && element.type === 'file') return 'Choose File';
     if (tag === 'IMG' || tag === 'AREA' || (tag === 'INPUT' && element.type === 'image')) return normalize(element.alt || element.title);
     const caption = { FIELDSET: 'legend', TABLE: 'caption', FIGURE: 'figcaption', SVG: 'title' }[tag];
     if (caption) {
@@ -724,12 +725,12 @@
     drag_started: async () => ({ ok: (await dragging?.()) ?? false }),
 
     /** Leaves what `target` finds in `__everytest.found` and answers how many that are. */
-    find: ({ target, all }, timeout) => {
+    find: ({ target, all, control }, timeout) => {
       if (all) return { ok: (__everytest.found = query(target)).length };
       return until(() => {
         const element = one(target);
         if (!element) return 'no element matches';
-        __everytest.found = [element];
+        __everytest.found = [control ? controlOf(element) : element];
         return { value: 1 };
       }, timeout);
     },

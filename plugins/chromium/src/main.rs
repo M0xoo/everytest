@@ -18,7 +18,7 @@ use cdp::Cdp;
 use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
-use page::{LoadState, Page};
+use page::{Elements, LoadState, Page};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
@@ -228,7 +228,10 @@ const ACTIONS: &[(&str, &str)] = &[
     ("expect", "Wait until `matcher` holds for `target`, or for the page"),
     ("read", "Read a `property` of `target`"),
     ("look", "The page as an outline, and what is similar when nothing matches `target`"),
-    ("watch", "Send events of the `topic` network, console or dialog"),
+    ("set_files", "Choose the files at `paths` in the file input `target`"),
+    ("forget_history", "Make the current document the only one in the history"),
+    ("set_headers", "Send `headers` with every request of the page"),
+    ("watch", "Send events of the `topic` network, console, dialog or filechooser"),
     ("hold_requests", "Send a `route` event for requests matching `patterns`, and hold them until decided"),
     ("decide_request", "Continue, fulfill or abort the held request `id`"),
     ("response_body", "The body of the answer to the request `id`"),
@@ -485,17 +488,16 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 function: String,
                 #[serde(borrow)]
                 argument: Option<&'a RawValue>,
-                #[serde(borrow)]
-                target: Option<&'a RawValue>,
-                #[serde(default)]
-                all: bool,
             }
-            let Evaluate { function, argument, target, all } = from_borrowed(params)?;
+            let Evaluate { function, argument } = from_borrowed(params)?;
+            let elements: Elements = from_borrowed(params)?;
             let argument = argument.unwrap_or(RawValue::NULL);
-            match target {
-                _ if action == "wait_for_function" => page.wait_for_function(&function, argument, deadline).await,
-                Some(target) => page.evaluate_on(target, all, &function, argument, deadline).await,
-                None => page.evaluate(&function, argument, deadline).await,
+            if action == "wait_for_function" {
+                page.wait_for_function(&function, argument, deadline).await
+            } else if elements.target.is_some() || elements.node.is_some() {
+                page.evaluate_on(&elements, &function, argument, deadline).await
+            } else {
+                page.evaluate(&function, argument, deadline).await
             }
         }
         "add_init_script" => {
@@ -504,6 +506,22 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 source: String,
             }
             to_json(&page.add_init_script(&from_json::<Script>(params)?.source).await?)
+        }
+        "set_files" => {
+            #[derive(Deserialize)]
+            struct Files {
+                paths: Vec<String>,
+            }
+            let Files { paths } = from_json(params)?;
+            to_json(&page.set_files(&from_borrowed(params)?, &paths, deadline).await?)
+        }
+        "forget_history" => page.send("Page.resetNavigationHistory", serde_json::json!({})).await,
+        "set_headers" => {
+            #[derive(Deserialize)]
+            struct Headers {
+                headers: serde_json::Value,
+            }
+            to_json(&page.set_headers(&from_json::<Headers>(params)?.headers).await?)
         }
         "watch" => {
             #[derive(Deserialize)]

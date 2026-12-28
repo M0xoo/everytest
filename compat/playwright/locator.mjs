@@ -199,6 +199,9 @@ export class Locator extends Finders(Object) {
     const list = [values].flat().filter((value) => value !== null);
     return this.#act('selectOption', 'select', { options: list }, options, show(values));
   }
+  setInputFiles(files, { timeout = this._page._defaults.action } = {}) {
+    return apiCall(`${this.title}.setInputFiles()`, () => this._page._setFiles({ target: this.parts, control: true }, files, timeout));
+  }
   waitFor({ state = 'visible', timeout } = {}) {
     return this.#act('waitFor', 'wait_for', { state }, { timeout }, state);
   }

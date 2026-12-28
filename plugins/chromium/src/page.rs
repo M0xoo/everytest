@@ -22,6 +22,7 @@ use crate::{
 
 const INJECTED: &str = include_str!("injected.js");
 const WORLD: &str = "everytest";
+const GROUP: &str = "elements";
 /// How long the page may overrun its own deadline before we stop listening to it.
 const GRACE: Duration = Duration::from_millis(500);
 
@@ -99,6 +100,27 @@ pub struct Page {
     init_scripts: Mutex<Vec<String>>,
     /// What the test wants to hear about.
     pub topics: Arc<Mutex<BTreeSet<Topic>>>,
+}
+
+/// Elements to run something on.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Elements<'a> {
+    #[serde(borrow)]
+    pub target: Option<&'a RawValue>,
+    /// Everything that matches, instead of the one that must.
+    #[serde(default)]
+    all: bool,
+    /// The field, when `target` is its label.
+    #[serde(default)]
+    control: bool,
+    /// An element an event told about, instead of `target`.
+    pub node: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Object {
+    object_id: String,
 }
 
 /// What the injected script answers.
@@ -345,17 +367,45 @@ impl Page {
         self.run(World::Page, function, json!([{ "value": argument }]), deadline).await?.ok_or_else(navigated_away)
     }
 
-    /// Like [`Self::evaluate`], and passes what `target` finds after the argument: one element, or `all`.
+    /// Like [`Self::evaluate`], and passes the elements of `scope` after the argument.
     pub async fn evaluate_on(
         &self,
-        target: &RawValue,
-        all: bool,
+        scope: &Elements<'_>,
         function: &str,
         argument: &RawValue,
         deadline: Instant,
     ) -> Result<Json> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        struct Resolved {
+            object: Object,
+        }
+        let nodes = self.nodes(scope, deadline).await?;
+        let Some(world) = ({ self.state.borrow().main }) else { return Err(navigated_away()) };
+        let resolved: Vec<_> = nodes
+            .iter()
+            .map(|node| {
+                let node = json!({ "backendNodeId": node, "executionContextId": world, "objectGroup": GROUP });
+                self.send("DOM.resolveNode", node)
+            })
+            .collect();
+        let mut arguments = vec![json!({ "value": argument })];
+        for reply in resolved {
+            let Resolved { object } = from_json(Some(&*reply.await?))?;
+            arguments.push(json!({ "objectId": object.object_id }));
+        }
+        let outcome = self.run(World::Page, function, json!(arguments), deadline).await;
+        drop(self.send("Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })));
+        outcome?.ok_or_else(navigated_away)
+    }
+
+    /// The browser's own numbers for elements. Our script finds them in its own world; other worlds have other
+    /// objects for the same elements, but these numbers mean the same everywhere.
+    async fn nodes(&self, scope: &Elements<'_>, deadline: Instant) -> Result<Vec<i64>> {
+        #[derive(Deserialize)]
+        struct Found {
+            result: Object,
+        }
+        #[derive(Deserialize)]
         struct Described {
             node: Node,
         }
@@ -364,54 +414,43 @@ impl Page {
         struct Node {
             backend_node_id: i64,
         }
-        #[derive(Deserialize)]
-        struct Held {
-            #[serde(alias = "result")]
-            object: Object,
+        if let Some(node) = scope.node {
+            return Ok(vec![node]);
         }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Object {
-            object_id: String,
-        }
-        let count: u32 = self.inject("find", &json!({ "target": target, "all": all }), deadline).await?;
-        let (Some(ours), Some(theirs)) = ({ self.state.borrow().injected }, { self.state.borrow().main }) else {
-            return Err(navigated_away());
-        };
-        // Our script found them in its own world; the page's world has its own objects for the same elements.
-        let group = "elements";
+        let count: u32 = self.inject("find", scope, deadline).await?;
+        let Some(world) = ({ self.state.borrow().injected }) else { return Err(navigated_away()) };
         let found: Vec<_> = (0..count)
             .map(|index| {
                 self.send(
                     "Runtime.callFunctionOn",
                     json!({
                         "functionDeclaration": "(index) => __everytest.found[index]",
-                        "executionContextId": ours,
+                        "executionContextId": world,
                         "arguments": [{ "value": index }],
-                        "objectGroup": group,
+                        "objectGroup": GROUP,
                     }),
                 )
             })
             .collect();
         let mut described = Vec::new();
         for reply in found {
-            let Held { object } = from_json(Some(&*reply.await?))?;
-            described.push(self.send("DOM.describeNode", json!({ "objectId": object.object_id })));
+            let Found { result } = from_json(Some(&*reply.await?))?;
+            described.push(self.send("DOM.describeNode", json!({ "objectId": result.object_id })));
         }
-        let mut resolved = Vec::new();
+        let mut nodes = Vec::new();
         for reply in described {
             let Described { node } = from_json(Some(&*reply.await?))?;
-            let node = json!({ "backendNodeId": node.backend_node_id, "executionContextId": theirs, "objectGroup": group });
-            resolved.push(self.send("DOM.resolveNode", node));
+            nodes.push(node.backend_node_id);
         }
-        let mut arguments = vec![json!({ "value": argument })];
-        for reply in resolved {
-            let Held { object } = from_json(Some(&*reply.await?))?;
-            arguments.push(json!({ "objectId": object.object_id }));
+        Ok(nodes)
+    }
+
+    /// Chooses the files at `paths` in a file input.
+    pub async fn set_files(&self, scope: &Elements<'_>, paths: &[String], deadline: Instant) -> Result<()> {
+        for node in self.nodes(scope, deadline).await? {
+            self.send("DOM.setFileInputFiles", json!({ "files": paths, "backendNodeId": node })).await?;
         }
-        let outcome = self.run(World::Page, function, json!(arguments), deadline).await;
-        drop(self.send("Runtime.releaseObjectGroup", json!({ "objectGroup": group })));
-        outcome?.ok_or_else(navigated_away)
+        Ok(())
     }
 
     /// Calls `function` with the milliseconds left as its second argument, until it answers something. It waits

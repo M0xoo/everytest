@@ -15,6 +15,7 @@ pub enum Topic {
     Network,
     Console,
     Dialog,
+    FileChooser,
 }
 
 /// How a held request goes on.
@@ -120,6 +121,8 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
             Some(("route", json!({ "id": paused.request_id, "request": request, "kind": paused.resource_type.to_lowercase() })))
         }
         "Page.javascriptDialogOpening" if topics.contains(&Topic::Dialog) => Some(("dialog", event.parse().ok()?)),
+        // Only sent once intercepted.
+        "Page.fileChooserOpened" => Some(("file_chooser", event.parse().ok()?)),
         "Runtime.consoleAPICalled" if topics.contains(&Topic::Console) => Some(("console", event.parse().ok()?)),
         "Runtime.exceptionThrown" if topics.contains(&Topic::Console) => Some(("exception", event.parse().ok()?)),
         _ if !method.starts_with("Network.") || !topics.contains(&Topic::Network) => None,
@@ -154,11 +157,21 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
 
 impl Page {
     pub async fn watch(&self, topic: Topic) -> Result<()> {
-        if !self.topics.lock().unwrap().insert(topic) || topic != Topic::Network {
+        if !self.topics.lock().unwrap().insert(topic) {
             return Ok(());
         }
-        // Bodies up to this size come along with the request.
-        self.send("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
+        match topic {
+            // Bodies up to this size come along with the request.
+            Topic::Network => self.send("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop),
+            Topic::FileChooser => self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop),
+            Topic::Console | Topic::Dialog => Ok(()),
+        }
+    }
+
+    pub async fn set_headers(&self, headers: &Value) -> Result<()> {
+        // They only last while the network is watched.
+        self.watch(Topic::Network).await?;
+        self.send("Network.setExtraHTTPHeaders", json!({ "headers": headers })).await.map(drop)
     }
 
     /// Holds requests that match any of `patterns`, which may contain `*` and `?`, until [`Self::decide`].
@@ -217,6 +230,9 @@ impl Page {
         self.hold_requests(&[]).await?;
         if topics.contains(&Topic::Network) {
             self.send("Network.disable", json!({})).await?;
+        }
+        if topics.contains(&Topic::FileChooser) {
+            self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false })).await?;
         }
         Ok(())
     }

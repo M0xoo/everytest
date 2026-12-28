@@ -1,12 +1,12 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
-import { APIRequestContext } from './request.mjs';
+import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
 import { inPage, pack, unpack, untilInPage } from './values.mjs';
 
 const PLUGIN = 'chromium';
@@ -33,6 +33,8 @@ export function urlPattern(expected, baseURL) {
   });
   return new RegExp(`^${source}$`);
 }
+
+const originOf = (url) => (URL.canParse(url) ? new URL(url).origin : null);
 
 function resolveUrl(url, baseURL) {
   try {
@@ -112,7 +114,7 @@ class Mouse {
 /** What has to be watched for an event to be told. */
 const TOPICS = {
   request: 'network', response: 'network', requestfinished: 'network', requestfailed: 'network', console: 'console', pageerror: 'console',
-  dialog: 'dialog', close: null,
+  dialog: 'dialog', filechooser: 'filechooser', close: null,
 };
 function topicOf(name, event) {
   if (!(event in TOPICS)) throw new Error(`the event "${event}" of a ${name} is not supported by EveryTest yet`);
@@ -172,6 +174,25 @@ class Dialog {
   }
 }
 
+class FileChooser {
+  #raw;
+  #page;
+  constructor(page, raw) {
+    this.#page = page;
+    this.#raw = raw;
+    return strictApi(this, 'fileChooser');
+  }
+  page() {
+    return this.#page._api;
+  }
+  isMultiple() {
+    return this.#raw.mode === 'selectMultiple';
+  }
+  setFiles(files, { timeout } = {}) {
+    return apiCall('fileChooser.setFiles()', () => this.#page._setFiles({ node: this.#raw.backendNodeId }, files, timeout));
+  }
+}
+
 function thrownError({ exceptionDetails: { exception, text } }) {
   const description = exception?.description ?? (exception && 'value' in exception ? String(exception.value) : text);
   const [, name, message] = /^(\w*Error): ([^]*?)(?=\n\s+at |$)/.exec(description) ?? [null, 'Error', description];
@@ -185,7 +206,8 @@ export class Page extends Emitter(Finders(Object)) {
   #preparing;
   #traffic;
   #routes = new Routes();
-  #api;
+  #headers = {};
+  #viewport;
   #context;
   #id;
   #closed = false;
@@ -199,8 +221,9 @@ export class Page extends Emitter(Finders(Object)) {
     this.keyboard = strictApi(new Keyboard(this), 'keyboard');
     this.mouse = strictApi(new Mouse(this), 'mouse');
     this.#traffic = new Traffic(this, (event, value) => this._tell(event, value));
-    this.#api = strictApi(this, 'page');
-    return this.#api;
+    this.#viewport = context.options.viewport ?? null;
+    this._api = strictApi(this, 'page');
+    return this._api;
   }
 
   /** Straight to the plugin: these belong to no step of the test. */
@@ -228,11 +251,44 @@ export class Page extends Emitter(Finders(Object)) {
       const decide = (id, decision) => this.#ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
-    if (event === 'console') return this._tell('console', new ConsoleMessage(this.#api, data));
+    if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
+    if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
     if (event !== 'dialog') return this.#traffic.hear(event, data);
-    const dialog = new Dialog(this.#api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
+    const dialog = new Dialog(this._api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
     return this._tell('dialog', dialog) || dialog.dismiss();
+  }
+
+  async _setFiles(where, files, timeout) {
+    const list = [files].flat();
+    const given = list.filter((file) => typeof file !== 'string');
+    if (given.length && given.length < list.length) throw new Error('File paths cannot be mixed with buffers');
+    if (list.length > 1) await this._call('evaluate', { ...where, function: inPage(expectMultiple, 'elements[0]'), argument: null }, timeout);
+    if (list.length && !given.length) {
+      const paths = list.map((path) => resolve(path));
+      for (const path of paths) await access(path);
+      return this._call('set_files', { ...where, paths }, timeout);
+    }
+    const payload = given.map(({ name, mimeType, buffer }) => ({ name, type: mimeType, content: Buffer.from(buffer).toString('base64') }));
+    return this._call('evaluate', { ...where, function: inPage(chooseFiles, 'elements[0], argument'), argument: pack(payload) }, timeout);
+  }
+
+  setExtraHTTPHeaders(headers) {
+    this.#headers = headers;
+    return apiCall('page.setExtraHTTPHeaders()', () => this._sendHeaders());
+  }
+  _sendHeaders() {
+    return this._call('set_headers', { headers: { ...this.#context._headers, ...this.#headers } });
+  }
+  /** Answers every request with an empty document, to reach what an origin stores without the site itself. */
+  async _useOrigin(origin, fn, argument) {
+    await this.#ask('hold_requests', { patterns: ['*'] });
+    this.#routes.add('', () => true, (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+    await this._call('goto', { url: origin });
+    const result = await this._call('evaluate', { function: inPage(fn), argument: pack(argument) });
+    this.#routes.clear();
+    await this.#ask('hold_requests', { patterns: [] });
+    return unpack(result);
   }
 
   _holdRequests() {
@@ -282,7 +338,7 @@ export class Page extends Emitter(Finders(Object)) {
   }
 
   context() {
-    return this.#context;
+    return this.#context._api;
   }
   /** Shares its cookies with the pages of the context. */
   get request() {
@@ -375,7 +431,11 @@ export class Page extends Emitter(Finders(Object)) {
     const asked = { function: inPage(insertTag), argument: pack({ kind, url, text, type }) };
     await apiCall(`page.${name}()`, () => this._call('evaluate', asked));
   }
+  viewportSize() {
+    return this.#viewport;
+  }
   setViewportSize(size) {
+    this.#viewport = { ...size };
     return apiCall('page.setViewportSize()', () => this._call('set_viewport', size));
   }
   async screenshot({ path, fullPage = false } = {}) {
@@ -391,14 +451,14 @@ export class Page extends Emitter(Finders(Object)) {
     if (this.#closed) return;
     await this._call('close_page', {});
     this.#closed = true;
-    this._tell('close', this.#api);
+    this._tell('close', this._api);
   }
 }
 
 // The older style, where the page takes the selector itself.
 const DELEGATED = [
   'blur', 'check', 'click', 'dblclick', 'dispatchEvent', 'fill', 'focus', 'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked',
-  'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'textContent', 'type', 'uncheck',
+  'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'setInputFiles', 'textContent', 'type', 'uncheck',
 ];
 for (const name of DELEGATED) {
   Page.prototype[name] = function (selector, ...args) {
@@ -426,6 +486,21 @@ const insertTag = ({ kind, url, text, type }) =>
     document.head.append(tag);
     if (!url) resolve();
   });
+const expectMultiple = (input) => {
+  if (!input.multiple && !input.webkitdirectory) throw new Error('Non-multiple file input can only accept single file');
+};
+const chooseFiles = (input, files) => {
+  if (input.nodeName !== 'INPUT' || input.type !== 'file') throw new Error('Node is not an HTMLInputElement of type file');
+  const transfer = new DataTransfer();
+  for (const { name, type, content } of files) transfer.items.add(new File([Uint8Array.from(atob(content), (c) => c.charCodeAt(0))], name, { type }));
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+};
+const readLocal = () => Object.entries({ ...localStorage }).map(([name, value]) => ({ name, value }));
+const writeLocal = (items) => {
+  for (const { name, value } of items) localStorage.setItem(name, value);
+};
 const readStorage = () => [{ ...localStorage }, { ...sessionStorage }];
 const writeStorage = (stored) => {
   for (const [index, storage] of [localStorage, sessionStorage].entries()) {
@@ -437,8 +512,8 @@ const writeStorage = (stored) => {
 const CONTEXT_OPTIONS = ['isolate', 'viewport', 'deviceScaleFactor', 'isMobile', 'userAgent'];
 /** Options that change what a page sees. Ignoring one would test something else. */
 const UNSUPPORTED = [
-  'acceptDownloads', 'bypassCSP', 'clientCertificates', 'colorScheme', 'extraHTTPHeaders', 'geolocation', 'httpCredentials',
-  'ignoreHTTPSErrors', 'locale', 'offline', 'permissions', 'proxy', 'storageState', 'timezoneId',
+  'acceptDownloads', 'bypassCSP', 'clientCertificates', 'colorScheme', 'geolocation', 'httpCredentials',
+  'ignoreHTTPSErrors', 'locale', 'offline', 'permissions', 'proxy', 'timezoneId',
 ];
 
 export class BrowserContext extends Emitter(Object) {
@@ -452,6 +527,8 @@ export class BrowserContext extends Emitter(Object) {
   #initScripts = [];
   /** Kept by session: a test that is replayed makes this object again, but not the session. */
   static #urls = new Map();
+  /** By session too: the origins its pages have shown. */
+  static #origins = new Map();
   errors = [];
 
   static async open(options) {
@@ -460,7 +537,9 @@ export class BrowserContext extends Emitter(Object) {
     const config = Object.fromEntries(CONTEXT_OPTIONS.filter((name) => options[name] != null).map((name) => [name, options[name]]));
     const open = () => current.connection.request(PLUGIN, 'open', { params: config });
     const session = await perform(JSON.stringify(['open', config]), {}, open);
-    return new BrowserContext(session, options);
+    const context = new BrowserContext(session, options);
+    if (options.storageState) await context._restore(await readState(options.storageState));
+    return context._api;
   }
 
   constructor(session, options) {
@@ -468,16 +547,22 @@ export class BrowserContext extends Emitter(Object) {
     this.#session = session;
     this.options = options;
     this._defaults = { action: options.actionTimeout };
-    if (!BrowserContext.#urls.has(session)) BrowserContext.#urls.set(session, new Map());
+    this._headers = options.extraHTTPHeaders ?? {};
+    if (!BrowserContext.#urls.has(session)) {
+      BrowserContext.#urls.set(session, new Map());
+      BrowserContext.#origins.set(session, new Set());
+    }
     this._urls = BrowserContext.#urls.get(session);
     current.connection.listen(PLUGIN, session, (event, data) => {
       if (event === 'page_error') this.errors.push(data);
       else if (event === 'url') {
         this._urls.set(data.page, data.url);
+        if (/^https?:/.test(data.url)) BrowserContext.#origins.get(session)?.add(new URL(data.url).origin);
         current.journal?.loaded();
       } else this.#pages.find((page) => page._id === data.page)?._hear(event, data.data);
     });
-    return strictApi(this, 'context');
+    this._api = strictApi(this, 'context');
+    return this._api;
   }
 
   _request(method, action, params) {
@@ -530,6 +615,7 @@ export class BrowserContext extends Emitter(Object) {
       read: () => this._request('call', 'cookies', {}),
       // A browser drops a cookie it does not accept without a word.
       write: (cookie) => this._request('call', 'add_cookie', { cookie }).catch(() => {}),
+      storageState: (options) => this.storageState(options),
     });
     return this.#request;
   }
@@ -538,6 +624,78 @@ export class BrowserContext extends Emitter(Object) {
     this.#initScripts.push(source);
     await apiCall('context.addInitScript()', () => Promise.all(this.pages().map((page) => page._call('add_init_script', { source }))));
   }
+
+  async cookies(urls = []) {
+    const wanted = [urls].flat().map((url) => new URL(url));
+    const all = await apiCall('context.cookies()', () => this._request('call', 'cookies', {}));
+    return all.filter((cookie) => !wanted.length || wanted.some((url) => isSentTo(cookie, url))).map(({ name, value, domain, path, expires, httpOnly, secure, sameSite = 'Lax' }) => (
+      { name, value, domain, path, expires, httpOnly, secure, sameSite }));
+  }
+  addCookies(cookies) {
+    return apiCall('context.addCookies()', () => this.#addCookies(cookies));
+  }
+  async #addCookies(cookies) {
+    for (const { url, ...cookie } of cookies) {
+      if (!url && !(cookie.domain && cookie.path)) throw new Error('Cookie should have a url or a domain/path pair');
+      const { hostname, pathname, protocol } = url ? new URL(url) : {};
+      const placed = url ? { domain: hostname, path: pathname.slice(0, pathname.lastIndexOf('/') + 1), secure: protocol === 'https:' } : {};
+      await this._request('call', 'add_cookie', { cookie: { ...placed, ...cookie } });
+    }
+  }
+  clearCookies(only = {}) {
+    const same = (wanted, value) => wanted === undefined || (wanted instanceof RegExp ? wanted.test(value) : wanted === value);
+    return apiCall('context.clearCookies()', async () => {
+      for (const { name, domain, path } of await this._request('call', 'cookies', {})) {
+        if (!same(only.name, name) || !same(only.domain, domain) || !same(only.path, path)) continue;
+        // One that expired long ago replaces it, and is gone.
+        await this._request('call', 'add_cookie', { cookie: { name, value: '', domain, path, expires: 1 } });
+      }
+    });
+  }
+  async setExtraHTTPHeaders(headers) {
+    this._headers = headers;
+    await apiCall('context.setExtraHTTPHeaders()', () => Promise.all(this.pages().map((page) => page._sendHeaders())));
+  }
+
+  async storageState({ path } = {}) {
+    const origins = [];
+    const cookies = await this.cookies();
+    await apiCall('context.storageState()', async () => {
+      const pages = new Map(this.pages().map((page) => [originOf(page.url()), page]));
+      let extra;
+      for (const origin of BrowserContext.#origins.get(this.#session)) {
+        const page = pages.get(origin);
+        if (!page) extra ??= await this.#open(await this._request('call', 'new_page', {}));
+        const localStorage = page ? unpack(await page._call('evaluate', { function: inPage(readLocal), argument: null })) : await extra._useOrigin(origin, readLocal);
+        if (localStorage.length) origins.push({ origin, localStorage });
+      }
+      if (extra) await this.#discard(extra);
+    });
+    return saveState({ cookies, origins }, path);
+  }
+  /** Starts from what an earlier context had stored. */
+  async _restore({ cookies = [], origins = [] }) {
+    await this.#addCookies(cookies);
+    const filled = origins.filter(({ localStorage }) => localStorage?.length);
+    if (!filled.length) return;
+    // In the first tab, before the test gets it.
+    const page = this.#open(0);
+    for (const { origin, localStorage } of filled) await page._useOrigin(origin, writeLocal, localStorage);
+    await page._call('goto', { url: 'about:blank' });
+    await page._call('forget_history', {});
+    this.#pages = [];
+  }
+  #open(id) {
+    const page = new Page(this, id);
+    this.#pages.push(page);
+    return page;
+  }
+  async #discard(page) {
+    await page._call('close_page', {});
+    this.#pages = this.#pages.filter((other) => other !== page);
+    this._urls.delete(page._id);
+  }
+
   pages() {
     return this.#pages.filter((page) => !page.isClosed());
   }
@@ -549,12 +707,14 @@ export class BrowserContext extends Emitter(Object) {
     for (const source of this.#initScripts) await page._call('add_init_script', { source });
     this.#pages.push(page);
     for (const event of this.#topicEvents) page._expect(event);
+    if (Object.keys(this._headers).length) await page._sendHeaders();
     if (this._routes.patterns.length) await page._holdRequests();
     return page;
   }
   async close() {
     current.connection.unlisten(PLUGIN, this.#session);
     BrowserContext.#urls.delete(this.#session);
+    BrowserContext.#origins.delete(this.#session);
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
   }

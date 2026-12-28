@@ -49,6 +49,32 @@ jobs:
       - run: node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box
       - run: selftest/remote/machine.sh stop "$RUNNER_TEMP/machine"
         if: always()
+  # from x86 to a machine with another processor, which gets the programs built for it
+  another-processor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+      - run: |
+          find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-aarch64 {} +
+          docker run -d --init --name far --platform linux/arm64 ubuntu:24.04 sleep infinity
+          docker exec far sh -c 'uname -m; apt-get update -q; apt-get install -qy git vim-tiny > /dev/null'
+          way='docker exec -i far sh -c'
+          echo "far: { machines: { linux: far }, connection: { command: \"$way\" } }" > /tmp/machines.yml
+          jq -n --arg way "$way" --arg sum "$(printf %s "$way" | sha256sum | cut -d' ' -f1)" '{ programs: { ($way): { sha256: $sum } } }' > /tmp/everytest.lock
+      - run: node selftest/remote/compare.mjs "$PWD/target/x86_64-unknown-linux-gnu/release/everytest" far examples/terminal examples/database
   windows:
     runs-on: windows-2025
     timeout-minutes: 45

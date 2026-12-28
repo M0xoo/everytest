@@ -26,7 +26,10 @@ async function answer(request, response) {
     const test = query.get('for');
     witness(request, url, await read(request));
     if (pathname === '/seen') return send(204, 'text/plain');
-    if (pathname === '/effect/sign-in') return send(200, 'text/plain', 'signed in', { 'set-cookie': `user=${query.get('name')}; Path=/` });
+    if (pathname === '/effect/sign-in') {
+      const cookies = { 'set-cookie': [`user=${query.get('name')}; Path=/`, 'proof=1; Path=/; HttpOnly; SameSite=Lax'] };
+      return query.has('to') ? send(303, 'text/plain', '', { location: query.get('to'), ...cookies }) : send(200, 'text/plain', 'signed in', cookies);
+    }
     if (pathname === '/effect/asked' || pathname === '/effect/later') return send(200, 'text/plain', 'from the server');
     if (pathname === '/effect/script.js') return send(200, 'text/javascript', `new Image().src = '/effect/asked?for=${test}&from=file'`);
     if (pathname === '/effect/moved') return send(302, 'text/plain', '', { location: query.get('to') });

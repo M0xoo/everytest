@@ -52,11 +52,14 @@ parent('clearLocalStorage', function (keys) {
   this.keeps = page.window.localStorage ?? localStorage;
 });
 for (const [kind, store] of [['Local', localStorage], ['Session', sessionStorage]]) {
-  parent(`getAll${kind}Storage`, function () {
-    this.keeps = store.length ? { [location.origin]: { ...store } } : {};
+  const name = kind.toLowerCase();
+  parent(`getAll${kind}Storage`, async function () {
+    const others = Object.entries(await elsewhereStored()).filter(([, stored]) => Object.keys(stored[name]).length);
+    this.keeps = { ...(store.length && { [location.origin]: { ...store } }), ...Object.fromEntries(others.map(([origin, stored]) => [origin, stored[name]])) };
   });
-  parent(`clearAll${kind}Storage`, function () {
+  parent(`clearAll${kind}Storage`, async function () {
     store.clear();
+    await elsewhereStored({ clear: name });
     this.keeps = null;
   });
 }
@@ -69,9 +72,10 @@ const emptied = async () => {
   page.renew();
   localStorage.clear();
   sessionStorage.clear();
+  await elsewhereStored({ clear: true });
   await call('clearCookies', {});
 };
-const kept = async () => ({ cookies: await call('cookies', {}), local: { ...localStorage }, session: { ...sessionStorage } });
+const kept = async () => ({ cookies: await call('cookies', {}), local: { ...localStorage }, session: { ...sessionStorage }, others: await elsewhereStored() });
 
 action('session', async function (_, id, setup, options = {}) {
   this.limit = Infinity;
@@ -118,9 +122,10 @@ action('session', async function (_, id, setup, options = {}) {
   };
   if (sessions.has(key)) {
     await emptied();
-    const { cookies, local, session } = sessions.get(key);
+    const { cookies, local, session, others } = sessions.get(key);
     Object.assign(localStorage, local);
     Object.assign(sessionStorage, session);
+    if (others) await elsewhereStored({ write: others });
     await call('setCookies', { cookies });
     if (await check()) await make();
   } else await make();

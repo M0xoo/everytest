@@ -65,3 +65,5 @@ window.__everytest_run = async (chosen) => {
   void all;
   say('over');
 };
+
+if (isBridge) enterBridge();

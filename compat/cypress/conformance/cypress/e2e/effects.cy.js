@@ -94,3 +94,31 @@ effect('task', (test) => cy.task('leave', { test, value: 1 }), (test) => cy.task
 effect('exec', (test) => cy.exec(`node leave.js ${test} 1`), (test) => cy.exec(`node leave.js ${test} "$GIVEN"`, { env: { GIVEN: 'two words' } }), { until: 15 });
 effect('writeFile', (test) => cy.writeFile(`cypress/written/${test}.json`, { a: 1 }), (test) => cy.writeFile(`cypress/written/${test}.json`, '\nmore', { flag: 'a+' }));
 effect('screenshot', (test) => cy.get('#shape').screenshot(test), (test) => cy.get('#shape').screenshot(test, { padding: 10 }), onPage);
+
+// The application asks its own shop and says what it was told, how often it asked, and whether its real function ran.
+const SHOP = `<button id="sell">Sell</button><button id="ask">Ask</button><script>
+  var sales = 0;
+  var shop = { price: (count) => { reach('real price', count); return count * 2; } };
+  sell.onclick = () => { sales++; reach('sold for', shop.price(sales)); };
+  ask.onclick = () => reach('allowed', confirm('Sell it?'));
+</script>`;
+const inShop = {
+  before: (test) => cy.visit(at('page', test, `&body=${encodeURIComponent(SHOP)}`)),
+  after: () => cy.get('@double').then((double) => cy.window().then((win) => {
+    expect(double.callCount, 'calls the application counted').to.equal(win.sales);
+    win.reach('counted', double.callCount, double.args.map(([first]) => first));
+  })),
+};
+const sell = () => cy.get('#sell').click();
+effect(
+  'stub',
+  () => (cy.window().then((win) => { cy.stub(win.shop, 'price').returns(5).as('double'); }), sell(), sell()),
+  () => (cy.window().then((win) => { cy.stub(win, 'confirm').returns(false).as('question'); }), cy.get('#ask').click(), cy.get('@question').should('have.been.calledOnceWith', 'Sell it?')),
+  inShop,
+);
+effect(
+  'spy',
+  () => (cy.window().then((win) => { cy.spy(win.shop, 'price').as('double'); }), sell(), sell()),
+  () => (cy.window().then((win) => { cy.spy(win, 'confirm').as('question'); }), cy.get('#ask').click(), cy.get('@question').then((question) => cy.window().then((win) => { win.reach('asked', question.callCount); }))),
+  inShop,
+);

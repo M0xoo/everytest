@@ -66,7 +66,7 @@ export const loadProject = async (given, directory, overrides = {}) => {
   const module = await import(pathToFileURL(path).href);
   const written = module.default?.default ?? module.default ?? module;
   const { e2e, component: _, ...common } = written;
-  if (!e2e) throw new Error(`${path} says nothing about \`e2e\`, and EveryTest cannot run tests of components yet`);
+  if (!e2e) throw new Error(`${path} says nothing about \`e2e\`, and component tests are not supported yet, so nothing was run`);
   const { setupNodeEvents, ...own } = e2e;
   const version = versionIn(root);
   const major = Number.parseInt(version, 10);

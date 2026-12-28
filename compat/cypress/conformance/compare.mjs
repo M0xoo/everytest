@@ -80,6 +80,15 @@ const isIdle = (name) => {
 };
 `;
   writeFileSync(core, planted + source.replace(runs, 'let result = isIdle(name) ? undefined : definition.run.apply('));
+  // A double that is idle exists, but takes nothing's place.
+  const doubles = core.replace(/core\.js$/, 'doubles.js');
+  let text = readFileSync(doubles, 'utf8');
+  for (const kind of ['stub', 'spy']) {
+    const makes = `box.${kind}(...given)`;
+    if (text.split(makes).length !== 2) throw new Error(`the place where a ${kind} is made is not known any more`);
+    text = text.replace(makes, `box.${kind}(...(isIdle('${kind}') ? [] : given))`);
+  }
+  writeFileSync(doubles, text);
 }
 
 const theirs = cypress();
@@ -141,10 +150,12 @@ for (const name of theirs.tests.keys()) {
   proven.set(command, (proven.get(command) ?? true) && isProven);
 }
 
-// What a page's own security rules let through, as the application saw it.
-const guarded = [...theirs.tests.keys()].filter((name) => name.startsWith('security.cy.js › '));
-for (const name of guarded) {
-  const [cypress, everytest] = [theirs, mine].map(({ effects }) => JSON.stringify(effects[name.split(' › ').at(-1).replaceAll(' ', '-')]));
+// What pages with rules of their own and pages of other origins did, as the application saw it.
+const WATCHED = { 'security.cy.js': 'security rules', 'origin.cy.js': 'other origins' };
+const watched = Object.fromEntries(Object.keys(WATCHED).map((file) => [file, [...theirs.tests.keys()].filter((name) => name.startsWith(`${file} › `))]));
+for (const name of Object.values(watched).flat()) {
+  const key = name.split(' › ').at(-1).replaceAll(' ', '-').replaceAll(':', '');
+  const [cypress, everytest] = [theirs, mine].map(({ effects }) => JSON.stringify(effects[key]));
   if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
 }
 
@@ -161,9 +172,9 @@ const same = [...theirs.tests.keys()].filter((name) => !differs.has(name)).lengt
 const judged = [...theirs.tests].filter(([name, { state }]) => mine.tests.get(name)?.state === state).length;
 console.log(`Cypress ${theirs.version}: ${total} tests, ${judged} end the same, ${same} also say and see the same (${wordings} fail with other words)`);
 const byEffect = [...proven.values()].filter(Boolean).length;
-const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !guarded.includes(name) && !proven.get(name.slice(EFFECTS.length).split(' › ')[0]) && mine.tests.get(name)?.state === state).length;
+const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !Object.values(watched).flat().includes(name) && !proven.get(name.slice(EFFECTS.length).split(' › ')[0]) && mine.tests.get(name)?.state === state).length;
 console.log(`proven by effect: ${byEffect} of ${proven.size} commands that change something`);
-console.log(`security rules: ${guarded.filter((name) => !differs.has(name)).length} of ${guarded.length} tests end the same with the same effect`);
+for (const [file, names] of Object.entries(watched)) console.log(`${WATCHED[file]}: ${names.filter((name) => !differs.has(name)).length} of ${names.length} tests end the same with the same effect`);
 console.log(`same verdict only: ${verdictOnly} tests`);
 console.log(`not proven: ${[...proven].filter(([, isProven]) => !isProven).map(([command]) => command).join(', ') || 'none'}`);
 writeFileSync(join(output, 'differences.json'), JSON.stringify(Object.fromEntries(differs), null, 1));

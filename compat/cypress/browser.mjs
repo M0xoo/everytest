@@ -13,10 +13,31 @@ const scope = {};
 runInNewContext(matching(), { window: scope, URL, atob });
 const { matchesRequest } = scope;
 
-const BEGIN = 'if (window !== window.top) { try { window.frameElement?.__everytest_begin?.(window); } catch {} }';
+// The application tells who may look into it that it begins: the page around it, or a frame of its own origin next to it.
+const BEGIN = `if (window !== window.top) {
+  try { window.frameElement?.__everytest_begin?.(window); } catch {}
+  if (window.parent === window.top) for (let index = 0; index < window.top.length; index++) { try { window.top[index].__everytest_begin_here?.(window); } catch {} }
+}`;
+/** Reads and changes what an origin has stored, for the tests of another one. */
+const STORAGE = `<!doctype html><script>
+  const stores = { local: localStorage, session: sessionStorage };
+  addEventListener('message', ({ data: { everytest }, source }) => {
+    if (source !== parent || !everytest) return;
+    const { id, clear, write } = everytest;
+    for (const [name, store] of Object.entries(stores)) {
+      if (clear === true || clear === name) store.clear();
+      for (const [key, value] of Object.entries(write?.[name] ?? {})) store.setItem(key, value);
+    }
+    parent.postMessage({ everytest: { kind: 'done', id, local: { ...localStorage }, session: { ...sessionStorage } } }, '*');
+  });
+  parent.postMessage({ everytest: { kind: 'ready' } }, '*');
+</script>`;
 const lowered = (headers) => Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
 const listed = (headers) => Object.entries(headers).flatMap(([name, value]) => [value].flat().map((one) => ({ name, value: String(one) })));
 const isText = (type = '') => !type || /text|json|xml|javascript|urlencoded|svg|graphql/.test(type);
+
+/** Frames of other origins stay in the process of the page around them, where the protocol sees what they do. */
+const ONE_PROCESS = ['--disable-site-isolation-trials', '--disable-features=IsolateOrigins,site-per-process'];
 
 export class Tab {
   #connection;
@@ -30,6 +51,8 @@ export class Tab {
   #visit = null;
   #pending = Promise.resolve();
   files = null;
+  /** Where the application was, by origin. */
+  #origins = new Set();
 
   /** `heard` is told what the page says. */
   static async open(connection, config, heard) {
@@ -38,7 +61,9 @@ export class Tab {
     tab.#heard = heard;
     tab.config = config;
     const settings = { viewport: { width: config.viewportWidth, height: config.viewportHeight } };
-    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings } });
+    // Without it a page may read frames and answers of other origins.
+    const args = [...ONE_PROCESS, ...(config.chromeWebSecurity === false ? ['--disable-web-security'] : [])];
+    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args } } });
     connection.listen(PLUGIN, tab.#session, (event, data) => {
       if (event === 'cdp') tab.#event(data.data ?? data);
     });
@@ -84,6 +109,8 @@ export class Tab {
     this.#assets = new Map([...scripts, ['given.js', `window.__everytest_given = ${JSON.stringify(given)};`]]);
     const page = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}iframe{position:absolute;left:0;top:0;border:0;background:#fff}</style><body>${['given.js', ...scripts.keys()].map((name) => `<script src="${OWN}${name}"></script>`).join('')}`;
     this.#assets.set('run', page);
+    this.#assets.set('bridge', `<!doctype html><meta charset="utf-8"><body><script src="${OWN}given.js"></script><script src="${OWN}runtime.js"></script>`);
+    this.#assets.set('storage', STORAGE);
     const loaded = this.#loaded;
     const { errorText } = await this.send('Page.navigate', { url: `${origin}${OWN}run` });
     if (errorText) throw new Error(`cannot open a page at ${origin}: ${errorText}`);
@@ -101,14 +128,19 @@ export class Tab {
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     return result.value;
   }
-  /** Tells the page something, in the order in which it is told. */
-  tell(message) {
+  /** Tells the page something, in the order in which it is told: the frame in this context, or else the page itself. */
+  tell(message, contextId) {
     const expression = `__everytest_receive(${JSON.stringify(JSON.stringify(message))})`;
-    return this.send('Runtime.evaluate', { expression }).catch(() => {});
+    return this.send('Runtime.evaluate', { expression, ...(contextId && { contextId }) }).catch(() => {});
   }
 
   #event({ method, params }) {
-    if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload));
+    if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
+    else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {
+      const { origin } = new URL(params.frame.url);
+      this.#origins.add(origin);
+      this.tell({ news: { kind: 'moved', origin } });
+    }
     else if (method === 'Page.loadEventFired') {
       this.#arrive();
       this.#loaded = new Promise((resolve) => (this.#arrive = resolve));
@@ -132,29 +164,34 @@ export class Tab {
     const { requestId, request, resourceType, responseStatusCode, responseErrorReason, responseHeaders } = params;
     const url = new URL(request.url);
     if (responseStatusCode !== undefined || responseErrorReason) {
-      const id = this.#watched.get(requestId);
-      if (id) return this.#answered(id, params);
+      if (this.#watched.has(requestId)) return this.#answered(this.#watched.get(requestId), params);
       if (responseErrorReason) return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
       return this.send('Fetch.continueResponse', { requestId, responseCode: responseStatusCode, responseHeaders: responseHeaders.filter(({ name }) => !/^(x-frame-options|content-security-policy(-report-only)?)$/i.test(name)) });
     }
     if (url.pathname.startsWith(OWN)) {
       const name = url.pathname.slice(OWN.length);
       const text = this.#assets.get(name);
-      const type = name === 'run' ? 'text/html' : 'text/javascript';
+      const type = ['run', 'bridge', 'storage'].includes(name) ? 'text/html' : 'text/javascript';
       return this.send('Fetch.fulfillRequest', { requestId, responseCode: text === undefined ? 404 : 200, responseHeaders: listed({ 'content-type': `${type}; charset=utf-8` }), body: Buffer.from(text ?? '').toString('base64') });
     }
     const headers = lowered(request.headers);
     const about = { url: request.url.split('#')[0], method: request.method, headers, resourceType: resourceType.toLowerCase() };
     const asks = headers['access-control-request-method'];
-    if (request.method === 'OPTIONS' && asks && [...this.#routes.values()].some((route) => matchesRequest(route, { ...about, method: asks }))) {
+    if (request.method === 'OPTIONS' && asks && [...this.#routes.values()].some(({ matcher }) => matchesRequest(matcher, { ...about, method: asks }))) {
       // What is answered by a test has to be allowed as well.
       return this.send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: listed({ 'access-control-allow-origin': headers.origin ?? '*', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': asks, 'access-control-allow-headers': headers['access-control-request-headers'] ?? '*' }) });
     }
-    const routes = [...this.#routes].filter(([, route]) => matchesRequest(route, about)).map(([id]) => id);
+    const matching = [...this.#routes].filter(([, { matcher }]) => matchesRequest(matcher, about));
+    const routes = matching.map(([id]) => id);
     if (routes.length) {
+      const [[, { contextId }]] = matching;
+      if (matching.some(([, route]) => route.contextId !== contextId)) {
+        this.tell({ news: { kind: 'clash', url: request.url } });
+        return this.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+      }
       const bytes = Buffer.concat((request.postDataEntries ?? []).map((entry) => Buffer.from(entry.bytes ?? '', 'base64')));
       const body = isText(headers['content-type']) ? { text: bytes.toString() } : { bytes: bytes.toString('base64') };
-      return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } });
+      return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } }, contextId);
     }
     return this.#pass(requestId, request, resourceType);
   }
@@ -175,10 +212,10 @@ export class Tab {
     return this.send('Fetch.continueRequest', { requestId, ...more, ...(url && { url }), ...(method && { method }), ...(body !== undefined && { postData: body }), ...(headers && { headers: listed({ ...(request ? lowered(request.headers) : {}), ...headers }) }) });
   }
 
-  async #answered(id, { requestId, responseStatusCode, responseErrorReason, responseHeaders = [] }) {
+  async #answered(contextId, { requestId, responseStatusCode, responseErrorReason, responseHeaders = [] }) {
     if (responseErrorReason) {
       this.#watched.delete(requestId);
-      this.tell({ news: { kind: 'failed', id, message: `net::ERR_${responseErrorReason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}` } });
+      this.tell({ news: { kind: 'failed', id: requestId, message: `net::ERR_${responseErrorReason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}` } }, contextId);
       return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
     }
     const headers = {};
@@ -190,23 +227,24 @@ export class Tab {
     const read = isRedirect || responseStatusCode === 204 ? null : await this.send('Fetch.getResponseBody', { requestId }).catch(() => null);
     const buffer = Buffer.from(read?.body ?? '', read?.base64Encoded ? 'base64' : 'utf8');
     const body = isText(headers['content-type']) ? { text: buffer.toString() } : { bytes: buffer.toString('base64') };
-    return this.tell({ news: { kind: 'response', id, response: { status: responseStatusCode, headers, ...body } } });
+    return this.tell({ news: { kind: 'response', id: requestId, response: { status: responseStatusCode, headers, ...body } } }, contextId);
   }
 
   /** What the page can ask for. */
   asked = {
-    routes: async ({ id, matcher, clear }) => {
+    origins: () => [...this.#origins],
+    routes: async ({ id, matcher, clear }, contextId) => {
       const before = this.#routes.size;
       if (clear) this.#routes.clear();
-      else this.#routes.set(id, matcher);
+      else this.#routes.set(id, { matcher, contextId });
       if (!before !== !this.#routes.size) await this.#listen();
     },
-    goOn: async ({ id, changes, wantsResponse }) => {
+    goOn: async ({ id, changes, wantsResponse }, contextId) => {
       if (this.#watched.has(id)) {
         this.#watched.delete(id);
         return this.send('Fetch.continueRequest', { requestId: id });
       }
-      if (wantsResponse) this.#watched.set(id, id);
+      if (wantsResponse) this.#watched.set(id, contextId);
       return this.#pass(id, null, null, changes, wantsResponse ? { interceptResponse: true } : {});
     },
     answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
@@ -227,7 +265,9 @@ export class Tab {
     whyNot: ({ url }) => whyNot(url),
     resize: ({ width, height }) => this.resize(width, height),
     begin: async ({ keeps }) => {
-      if (!keeps) await this.send('Network.clearBrowserCookies');
+      if (keeps) return;
+      this.#origins.clear();
+      await this.send('Network.clearBrowserCookies');
     },
     hover: ({ x, y }) => this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
     press: async ({ key }) => {

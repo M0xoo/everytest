@@ -193,7 +193,8 @@ const hearOf = ({ kind, ...given }) => {
   if (kind === 'request') return requests.arrived(given);
   if (kind === 'response') return requests.answered(given);
   if (kind === 'failed') return requests.failed(given);
-  if (kind === 'moved') page.elsewhere = given.origin;
+  if (kind === 'moved') page.elsewhere = given.origin === location.origin ? null : given.origin;
+  if (kind === 'clash') state.interrupt?.(new CypressError(`EveryTest cannot do a request yet that is intercepted both in the test and in \`cy.origin()\`: ${given.url}`));
 };
 
 const requestOf = (raw) => {
@@ -302,7 +303,7 @@ parent('intercept', async function (...given) {
   else stop('An invalid RouteMatcher was supplied to `cy.intercept()`. The RouteMatcher does not contain any keys. You must pass something to match on.');
   const unknown = Object.keys(matcher).find((key) => !['auth', 'headers', 'hostname', 'https', 'method', 'middleware', 'path', 'pathname', 'port', 'query', 'resourceType', 'times', 'url', 'matchUrlAgainstPath'].includes(key));
   if (unknown) stop(`An invalid RouteMatcher was supplied to \`cy.intercept()\`. Unknown \`RouteMatcher\` properties: \`${unknown}\``);
-  const route = { id: `${++requests.count}-route`, matcher, calls: [], alias: null };
+  const route = { id: `${isBridge ? `${location.origin} ` : ''}${++requests.count}-route`, matcher, calls: [], alias: null };
   if (typeof handler === 'function') route.handler = handler;
   else if (handler !== undefined) route.answer = toStatic(handler);
   requests.routes.set(route.id, route);

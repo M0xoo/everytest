@@ -1,5 +1,8 @@
 // The application, in a frame next to the tests, and what it tells about itself.
 
+/** Whether this runs next to a page of another origin, for `cy.origin`. */
+const isBridge = window !== window.top;
+
 /** What a stopped clock must not touch. */
 const pristine = {
   setTimeout: window.setTimeout.bind(window),
@@ -49,6 +52,7 @@ const sizePage = (given) => {
   const [width, height] = given ?? [setting('viewportWidth'), setting('viewportHeight')];
   if (size?.[0] === width && size?.[1] === height) return;
   size = [width, height];
+  if (isBridge) return mail(window.parent, { kind: 'size', size });
   // The tab around it has to be large enough.
   if (width > innerWidth || height > innerHeight) call('resize', { width, height });
   Object.assign(page.frame.style, { width: `${width}px`, height: `${height}px` });
@@ -82,6 +86,8 @@ const page = {
     this.coming = null;
     this.visiting = null;
     this.hasVisited = false;
+    this.elsewhere = null;
+    bridges.remove();
     const frame = document.createElement('iframe');
     frame.name = 'everytest-page';
     frame.allow = '*';
@@ -153,11 +159,13 @@ const page = {
     } catch {
       win = null;
     }
+    if (isBridge) this.hasVisited = win !== null;
     if (win) {
       this.moved(win);
       tell('window:load', win);
     }
     coming?.arrive();
+    if (!isBridge) bridges.loaded();
   },
 
   /** Waits for a page that is on its way. */
@@ -249,6 +257,7 @@ const isolate = async (test) => {
   page.renew();
   localStorage.clear();
   sessionStorage.clear();
+  await elsewhereStored({ clear: true });
   await call('begin', { keeps: false });
 };
 
@@ -294,12 +303,11 @@ parent('visit', async function (url, options = {}) {
     if (page.hasVisited && !isVersion(12)) {
       stop(`\`cy.visit()\` failed because you are attempting to visit a URL from a different origin.\n\nYou likely need to use \`cy.origin()\`.\n\nThe new URL is considered a different origin because the following parts of the URL are different:\n\n  > ${differing(target)}\n\nYou may only \`cy.visit()\` same-origin URLs within a single test.\n\nThe previous URL you visited was:\n\n  > '${location.origin}'\n\nYou're attempting to visit this URL:\n\n  > '${target.origin}'`);
     }
-    if (page.hasVisited) {
+    if (page.hasVisited || isBridge) {
       // The commands behind it stay here, and those about the page have to say so.
       page.come();
       page.frame.src = target.href;
       await page.stable();
-      page.elsewhere = target.origin;
       this.keeps = null;
       return null;
     }
@@ -307,9 +315,9 @@ parent('visit', async function (url, options = {}) {
     await call('move', { origin: target.origin, test: state.test.index, attempt: state.test.attempt ?? 0, passed: resumed.list() });
     return new Promise(() => {});
   }
-  const win = page.window;
+  const win = isAppHere() ? page.window : null;
   const timeout = options.timeout ?? setting('pageLoadTimeout');
-  const now = win.location.href;
+  const now = win?.location.href ?? 'about:blank';
   page.visiting = { onBeforeLoad: options.onBeforeLoad, timeout };
   try {
     if (target.hash && now !== 'about:blank' && now.split('#')[0] === target.href.split('#')[0] && page.hasVisited) {
@@ -319,7 +327,7 @@ parent('visit', async function (url, options = {}) {
       if (options.auth || method !== 'GET' || headers || body) await call('visitWith', { url: target.href, method, headers, body, auth: options.auth });
       page.come();
       if (now === target.href) win.location.reload();
-      else if (page.hasVisited) win.location.href = target.href;
+      else if (win && page.hasVisited) win.location.href = target.href;
       else page.frame.src = target.href;
       await page.stable();
       await checkLoaded(target.href, failOnStatusCode);
@@ -425,8 +433,14 @@ query('title', () => () => page.document.title);
 query('url', (options = {}) => () => (options.decode ? decodeURIComponent(page.window.location.href) : page.window.location.href));
 query('hash', () => () => page.window.location.hash);
 query('location', (name) => () => {
-  const { hash, host, hostname, href, origin, pathname, port, protocol, search } = page.window.location;
-  const parts = { auth: '', authObj: undefined, hash, host, hostname, href, origin, pathname, port, protocol, search, originPolicy: origin, superDomain: hostname.split('.').slice(-2).join('.'), superDomainOrigin: origin, toString: () => href };
+  const { location: at } = page.window;
+  const { hash, host, hostname, href, origin, pathname, port, protocol, search } = at;
+  const parts = { hash, host, hostname, href, origin, pathname, port, protocol, search };
+  if (isVersion(15)) parts.searchParams = new URL(href).searchParams;
+  else {
+    const superDomain = siteOf(hostname);
+    Object.assign(parts, { auth: '', authObj: undefined, superDomain, superDomainOrigin: `${protocol}//${superDomain}${port && `:${port}`}`, toString: () => href });
+  }
   if (name === undefined || typeof name === 'object') return parts;
   if (!(name in parts)) stop(`Location object does not have key: \`${name}\``);
   return parts[name];

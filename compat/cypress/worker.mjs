@@ -1,8 +1,9 @@
 // Runs the test files of a Cypress project. They run in the browser, next to the page; this is their way to Node.
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, extname, join, matchesGlob, relative } from 'node:path';
+import { basename, dirname, extname, join, matchesGlob, relative, resolve } from 'node:path';
 // The next two are those of `compat/playwright`, which lie here when it runs.
 import { Connection } from '../connection.mjs';
 import '../loader.mjs';
@@ -54,6 +55,15 @@ const keep = (file, text, modules) => {
 const scriptsFor = (files) => new Map([['runtime.js', runtimeText()], ...files.map((file) => [bundled.get(file).name, bundled.get(file).text])]);
 let runtimeKept;
 const runtimeText = () => (runtimeKept ??= runtime());
+
+const ENDINGS = ['', ...['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.json'].flatMap((ending) => [ending, `/index${ending}`])];
+/** The file that a test file means with this name. */
+const whereIs = (name, from) => {
+  if (!/^[./]/.test(name)) return createRequire(from).resolve(name);
+  const found = ENDINGS.map((ending) => resolve(dirname(from), `${name}${ending}`)).find((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
+  if (!found) throw new Error(`Cannot find module '${name}', which ${relative(project.root, from)} wants to have in \`cy.origin()\``);
+  return found;
+};
 
 // --- what a page is told ---
 
@@ -197,6 +207,18 @@ const runFile = async ({ file, tests }) => {
     move: ({ origin, ...resumed }) => {
       load(origin, resumed).catch(finish.reject);
     },
+    /** Files that a callback of `cy.origin` wants to have there. */
+    requireFor: async ({ names }) => {
+      const paths = names.map((name) => whereIs(name, file));
+      await bundle(paths);
+      return Object.fromEntries(
+        names.map((name, index) => {
+          const { name: script, text } = bundled.get(paths[index]);
+          tab.add(script, text);
+          return [name, script];
+        }),
+      );
+    },
     task: (given) => runTask(project, given),
     exec: (given) => runProgram(project, given),
     readFile: (given) => readForTest(project, given),
@@ -214,14 +236,14 @@ const runFile = async ({ file, tests }) => {
       else return sharedSessions.get(key) ?? null;
     },
   };
-  const heard = async ({ id, name, given }) => {
+  const heard = async ({ id, name, given }, contextId) => {
     if (id === undefined) return says[name]?.(given);
     try {
       const answer = asked[name] ?? tab.asked[name];
       if (!answer) throw new Error(`the worker does not know "${name}"`);
-      tab.tell({ id, value: (await answer(given)) ?? null });
+      tab.tell({ id, value: (await answer(given, contextId)) ?? null }, contextId);
     } catch (error) {
-      tab?.tell({ id, error: { message: error.message } });
+      tab?.tell({ id, error: { message: error.message } }, contextId);
     }
   };
 

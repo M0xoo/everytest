@@ -356,9 +356,10 @@ Object.assign(cy, {
 });
 
 // Known by name, and not yet done: they say so instead of passing.
-for (const name of ['origin', 'mount', 'prompt', 'getByRole', 'getByLabelText', 'getByText', 'getByPlaceholderText', 'getByTestId', 'getByAltText', 'getByTitle', 'getByDisplayValue']) {
+for (const name of ['mount', 'getByRole', 'getByLabelText', 'getByText', 'getByPlaceholderText', 'getByTestId', 'getByAltText', 'getByTitle', 'getByDisplayValue']) {
   define(name, { subject: 'optional', isMissing: true, run: () => missing(`\`cy.${name}()\``) });
 }
+define('prompt', { subject: 'optional', isMissing: true, run: () => stop('EveryTest does not support `cy.prompt()`: it needs a paid service of Cypress. Write the steps as commands.', { isMissing: true }) });
 parent('env', async function (names) {
   if (!Array.isArray(names) || names.some((name) => typeof name !== 'string')) stop('`cy.env()` must be passed an array of strings.');
   this.keeps = await call('env', { names });

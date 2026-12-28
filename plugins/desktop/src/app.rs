@@ -64,7 +64,7 @@ impl Seen {
         // An open menu is in front of what comes after it, and so is a window.
         let front = |element: &usize| std::cmp::Reverse(screen.around(*element).last().unwrap_or(*element));
         let found = || (0..screen.elements.len()).filter(is_there);
-        let inner = found().filter(is_in_menu).next_back().or_else(|| found().max_by_key(front));
+        let inner = found().rfind(is_in_menu).or_else(|| found().max_by_key(front));
         let Some(inner) = inner.or(on) else { return Vec::new() };
         std::iter::once(inner).chain(screen.around(inner)).filter_map(|element| nodes.get(element).cloned()).collect()
     }
@@ -196,7 +196,8 @@ impl App {
             ));
         }
         let window = nodes.iter().find_map(Node::window_number).unwrap_or_default();
-        Ok(Mouse { pid: self.pid, window })
+        let corner = nodes.last().and_then(Node::know).map(|window| Point { x: window.area.left, y: window.area.top });
+        Ok(Mouse { pid: self.pid, window, corner: corner.unwrap_or_default() })
     }
 
     /// Copies, cuts and pastes text. Answers false where that is up to the app.
@@ -489,6 +490,14 @@ impl Driver for App {
         let mouse = self.mouse(&nodes);
         let point = *from;
         let touch = move || {
+            let is = |node: &Node, role| node.know().is_some_and(|known| known.role == role);
+            // The names in the columns of a file panel are fields, but a click chooses the file.
+            if nodes.iter().any(|node| is(node, "AXBrowser"))
+                && let Some(steps) = nodes.windows(2).find(|steps| is(&steps[1], "AXList"))
+                && steps[1].choose(&steps[0])
+            {
+                return Ok(None);
+            }
             for node in &nodes {
                 let Some(known) = node.know() else { continue };
                 let takes_text = matches!(&*known.role, "AXTextField" | "AXTextArea" | "AXComboBox");
@@ -523,7 +532,15 @@ impl Driver for App {
         self.look().await?;
         let mouse = self.mouse(&self.last_seen().at(*from, finger.on))?;
         let path = finger.path.clone();
-        spawn_blocking(move || mouse.drag(&path)).await.map_err(PluginError::internal)
+        let root = self.root.clone();
+        let drag = move || {
+            mouse.drag(&path);
+            root.windows().is_some()
+        };
+        // An app that hands something to other apps waits for the pointer, which is not ours to move.
+        spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(()).ok_or_else(|| {
+            PluginError::invalid("the app began to drag something that other apps can take, which only the real pointer can drop")
+        })
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {

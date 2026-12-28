@@ -45,8 +45,8 @@ const LEFT_DOWN: u32 = 1;
 const LEFT_UP: u32 = 2;
 const LEFT_DRAGGED: u32 = 6;
 const CLICKS: u32 = 1;
-/// The window below the pointer, and the one there that takes events.
-const WINDOWS_BELOW: [u32; 2] = [91, 92];
+/// The window an event is for, the one below the pointer, and the one there that takes events.
+const WINDOWS: [u32; 3] = [51, 91, 92];
 const ALL_WINDOWS: u32 = 0;
 
 /// The keys that write something.
@@ -81,10 +81,16 @@ unsafe extern "C" {
     fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, place: Pair, button: u32) -> Event;
     fn CGEventKeyboardSetUnicodeString(event: Event, length: usize, text: *const u16);
     fn CGEventSetFlags(event: Event, flags: u64);
+    fn CGEventSetTimestamp(event: Event, nanoseconds: u64);
+    fn CGEventSetWindowLocation(event: Event, place: Pair);
     fn CGEventSetIntegerValueField(event: Event, field: u32, value: i64);
     fn CGEventPostToPid(pid: i32, event: Event);
     fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> CFArrayRef;
     fn CFRelease(value: CFTypeRef);
+}
+
+unsafe extern "C" {
+    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -426,6 +432,11 @@ impl Node {
         self.set("AXSelectedTextRange", &range)
     }
 
+    /// Chooses one of what it lists.
+    pub fn choose(&self, child: &Self) -> bool {
+        self.set("AXSelectedChildren", &CFArray::from_CFTypes(std::slice::from_ref(&child.0)).as_CFType())
+    }
+
     pub fn set_number(&self, number: f64) -> bool {
         self.set("AXValue", &CFNumber::from(number).as_CFType())
     }
@@ -459,6 +470,8 @@ pub fn press_key(pid: i32, code: u16, flags: u64, text: &str) {
 pub struct Mouse {
     pub pid: i32,
     pub window: u32,
+    /// Where the window is.
+    pub corner: Point,
 }
 
 impl Mouse {
@@ -466,14 +479,24 @@ impl Mouse {
         // SAFETY: the event is ours to release.
         unsafe {
             let event = CGEventCreateMouseEvent(ptr::null(), kind, Pair(point.x, point.y), 0);
+            CGEventSetTimestamp(event, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
+            CGEventSetWindowLocation(event, Pair(point.x - self.corner.x, point.y - self.corner.y));
             CGEventSetIntegerValueField(event, CLICKS, clicks);
-            WINDOWS_BELOW.iter().for_each(|field| CGEventSetIntegerValueField(event, *field, self.window.into()));
+            WINDOWS.iter().for_each(|field| CGEventSetIntegerValueField(event, *field, self.window.into()));
             CGEventPostToPid(self.pid, event);
             CFRelease(event);
         }
     }
 
+    /// The first click on a window in the background only wakes it, so that one goes beside everything in it.
+    fn wake(&self) {
+        let beside = Point { x: self.corner.x - 1.0, y: self.corner.y - 1.0 };
+        self.send(LEFT_DOWN, beside, 1);
+        self.send(LEFT_UP, beside, 1);
+    }
+
     pub fn click(&self, point: Point, times: i64) {
+        self.wake();
         for clicks in 1..=times {
             self.send(LEFT_DOWN, point, clicks);
             self.send(LEFT_UP, point, clicks);
@@ -483,6 +506,7 @@ impl Mouse {
     /// Along points, each a while after the first.
     pub fn drag(&self, path: &[(Point, Duration)]) {
         let ([(from, _), ..], [.., (to, _)]) = (path, path) else { return };
+        self.wake();
         self.send(LEFT_DOWN, *from, 1);
         for steps in path.windows(2) {
             thread::sleep(steps[1].1.saturating_sub(steps[0].1));

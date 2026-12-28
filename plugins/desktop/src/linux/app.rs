@@ -295,8 +295,8 @@ impl Driver for App {
         node::show(&self.home.bus, &seen.told.nodes[seen.meant[element].node].object).await
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
-        let [(from, _), rest @ ..] = &*finger.path else { return Ok(()) };
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), rest @ ..] = &*finger.path else { return Ok(true) };
         let from = *from;
         if let Some((to, _)) = rest.last() {
             #[expect(clippy::cast_possible_truncation, reason = "a wheel has few steps")]
@@ -307,7 +307,8 @@ impl Driver for App {
                     display.point_at(from)?;
                     display.wheel(across, down)
                 })
-                .await;
+                .await
+                .map(|()| true);
         }
         let used = finger.on.and_then(|on| {
             let seen = self.last_seen();
@@ -318,11 +319,11 @@ impl Driver for App {
         if let Some(used) = used {
             node::take_focus(&self.home.bus, &used.object).await?;
             *self.used.lock().unwrap() = Some(used);
-            return Ok(());
+            return Ok(true);
         }
         *self.used.lock().unwrap() = None;
         if finger.held.is_zero() {
-            return self.click(finger.on, from, Button::Left, 1).await;
+            return self.click(finger.on, from, Button::Left, 1).await.map(|()| true);
         }
         let held = finger.held;
         self.on_display(move |display| {
@@ -332,14 +333,15 @@ impl Driver for App {
             display.button(Button::Left, false)
         })
         .await
+        .map(|()| true)
     }
 
-    async fn double_touch(&self, finger: &Finger) -> Result<()> {
-        let [(point, _), ..] = &*finger.path else { return Ok(()) };
-        self.click(finger.on, *point, Button::Left, 2).await
+    async fn double_touch(&self, finger: &Finger) -> Result<bool> {
+        let [(point, _), ..] = &*finger.path else { return Ok(true) };
+        self.click(finger.on, *point, Button::Left, 2).await.map(|()| true)
     }
 
-    async fn drag(&self, finger: &Finger) -> Result<()> {
+    async fn drag(&self, finger: &Finger) -> Result<bool> {
         let path = finger.path.clone();
         self.on_display(move |display| {
             let since = std::time::Instant::now();
@@ -353,6 +355,7 @@ impl Driver for App {
             display.button(Button::Left, false)
         })
         .await
+        .map(|()| true)
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {

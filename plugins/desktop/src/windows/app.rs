@@ -645,10 +645,10 @@ impl Driver for App {
         Ok(self.act(show).await?.unwrap_or(true))
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
-        let [(from, _), rest @ ..] = &*finger.path else { return Ok(()) };
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), rest @ ..] = &*finger.path else { return Ok(true) };
         if let Some((to, _)) = rest.last() {
-            return self.scroll(*from, *to).await;
+            return self.scroll(*from, *to).await.map(|()| true);
         }
         if !finger.held.is_zero() {
             return Err(PluginError::invalid("a mouse does not press long; openMenu() opens the menu of something"));
@@ -690,24 +690,24 @@ impl Driver for App {
         if let Some(used) = self.act(touch).await? {
             *self.used.lock().unwrap() = used?;
         }
-        Ok(())
+        Ok(true)
     }
 
-    async fn double_touch(&self, finger: &Finger) -> Result<()> {
-        let [(point, _), ..] = &*finger.path else { return Ok(()) };
+    async fn double_touch(&self, finger: &Finger) -> Result<bool> {
+        let [(point, _), ..] = &*finger.path else { return Ok(true) };
         let nodes = self.last_seen().at(*point, finger.on);
         let point = *point;
         let window = window_around(&nodes).ok_or_else(|| PluginError::invalid("nothing there can be clicked"))?;
-        self.act(move || window.click(point, 2)).await?.unwrap_or(Ok(()))
+        self.act(move || window.click(point, 2)).await?.unwrap_or(Ok(())).map(|()| true)
     }
 
-    async fn drag(&self, finger: &Finger) -> Result<()> {
-        let [(from, _), ..] = &*finger.path else { return Ok(()) };
+    async fn drag(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), ..] = &*finger.path else { return Ok(true) };
         self.look().await?;
         let nodes = self.last_seen().at(*from, finger.on);
         let window = window_around(&nodes).ok_or_else(|| PluginError::invalid("nothing there can be dragged"))?;
         let path = finger.path.clone();
-        blocking(move || window.drag(&path)).await??.then_some(()).ok_or_else(|| {
+        blocking(move || window.drag(&path)).await??.then_some(true).ok_or_else(|| {
             PluginError::invalid("the app began to drag something that other apps can take, which only the real pointer can drop")
         })
     }

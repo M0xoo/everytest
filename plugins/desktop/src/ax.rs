@@ -548,5 +548,8 @@ pub fn window_numbers(pid: i32) -> Vec<i64> {
     let is_ours = |window: &CFDictionary<CFString, CFType>| {
         number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(0)
     };
-    list.iter().filter(|window| is_ours(window)).filter_map(|window| number(&window, "kCGWindowNumber")).collect()
+    let mut windows: Vec<_> = list.iter().filter(|window| is_ours(window)).collect();
+    // An app also has windows that are never shown.
+    windows.sort_by_key(|window| !window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen")));
+    windows.iter().filter_map(|window| number(window, "kCGWindowNumber")).collect()
 }

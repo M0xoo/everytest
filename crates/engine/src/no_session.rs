@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Error, Options, Result, output::Output};
+use crate::{Error, Options, Output, Result};
 
 pub async fn run(_: &Path, _: &Options, _: impl Fn(Output)) -> Option<Result<bool>> {
     None

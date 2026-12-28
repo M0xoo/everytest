@@ -46,7 +46,7 @@ for (const display of ['x11', 'wayland']) {
     await expect.poll(() => left(temporary)).toEqual([]);
   });
 
-  test(`a test that does not hold fails on ${display}, with what was on the screen`, async ({ check }) => {
+  test(`a test that does not hold fails on ${display}, with what was on the screen`, async ({ check }, info) => {
     const { exitCode, said } = await check(SUITES, `--project=${display}`, 'misses.spec.ts');
     expect(exitCode).toBe(1);
     expect(said).toContain('3 failed');
@@ -57,6 +57,8 @@ for (const display of ['x11', 'wayland']) {
     // The screen of the first has the note, that of the second the buttons that are there instead.
     expect(said).toContain('Buy milk');
     expect(said).toMatch(/button.*"Add"/);
+    const files = readdirSync(info.outputPath('run'), { recursive: true }).map(String);
+    expect(files.filter((name) => name.endsWith('.png'))).toHaveLength(3);
   });
 
   test(`an app that crashes on ${display} is told as such, and the next test gets another`, async ({ check }) => {

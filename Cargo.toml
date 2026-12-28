@@ -18,6 +18,7 @@ everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 base64 = "0.22"
 brotli = "9"
+bytes = "1"
 core-foundation = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
@@ -29,6 +30,8 @@ libc = "0.2"
 num-bigint = "0.5"
 png = "0.18"
 regress = "0.12"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 rusqlite = { version = "0.41", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rmcp = { version = "3", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
@@ -36,6 +39,8 @@ serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["aws-lc-rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "time", "fs"] }
 unicode-width = "0.2"
 url = "2"

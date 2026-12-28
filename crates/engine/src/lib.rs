@@ -8,6 +8,7 @@ mod report;
 mod run;
 mod runtime;
 mod schedule;
+mod secrets;
 mod selection;
 pub mod session;
 mod web_server;

@@ -20,7 +20,7 @@ use super::{
     tracing,
     value::{Flow, Stop, Value},
 };
-use crate::worker::Step;
+use crate::{secrets::without_passwords, worker::Step};
 
 tokio::task_local! {
     /// The steps that whatever runs right now adds to.
@@ -85,7 +85,7 @@ pub async fn record<T>(
     let Some(test) = world.test() else { return work.await };
     let call = world.tracers.next_call();
     let entry = Rc::new(Entry {
-        title: title(),
+        title: without_passwords(&title()).into_owned(),
         kind,
         start: tenths(test.started.elapsed()),
         duration: Cell::default(),

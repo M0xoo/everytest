@@ -1,11 +1,20 @@
 //! What is in a database: filling it, changing it, and waiting until an app has written to it.
 
+mod postgres;
+mod server;
 mod sqlite;
+mod tls;
 
-use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
+    Action, ActionKind, Events, Forecast, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve,
+    to_json,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -16,15 +25,16 @@ use crate::sqlite::Database;
 type Row = Map<String, Value>;
 
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
-    (ActionKind::Act, "run", "Run one statement, with a value for each `?` in it; answers how many rows it changed"),
+    (ActionKind::Act, "run", "Run one statement, with a value for each `?` or `$1` in it; answers how many rows it changed"),
     (ActionKind::Act, "runFile", "Run all statements of a file"),
     (ActionKind::Act, "insert", "Add a row, or a list of them, to a table"),
-    (ActionKind::Select, "query", "The rows that a statement answers, with a value for each `?` in it"),
+    (ActionKind::Select, "query", "The rows that a statement answers, with a value for each `?` or `$1` in it"),
     (ActionKind::Select, "table", "The rows of a table, or those with { column: value }"),
     (ActionKind::Read, "rows", "The rows, as objects"),
     (ActionKind::Read, "row", "The only row, as an object"),
     (ActionKind::Read, "value", "The only value"),
     (ActionKind::Read, "count", "How many rows there are"),
+    (ActionKind::Read, "address", "Where the database is, for the app to connect to"),
     (ActionKind::Read, VIEW, "The tables, and how many rows they have"),
     (ActionKind::Expect, "toHaveCount", "There are so many rows"),
     (ActionKind::Expect, "toBeEmpty", "There is no row"),
@@ -40,19 +50,32 @@ const PAUSE: Duration = Duration::from_millis(15);
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
-    /// The file it is in. Without one, every test has a database of its own in memory.
+    /// The SQLite file it is in. Without a file, a url or a server, every test has an SQLite database of its own in memory.
     file: Option<PathBuf>,
+    /// The address of the one database that all tests use.
+    url: Option<String>,
+    /// Where every test gets a database of its own: the address of a server, an image to start one from, or `postgres`
+    /// for the one that is installed.
+    server: Option<String>,
     /// Files with statements that run when the test begins, such as a schema and what is in it.
     setup: Vec<PathBuf>,
-    /// Whether all that is in the file from before is deleted first.
+    /// Whether all that is in the file or at the url from before is deleted first.
     fresh: bool,
 }
 
-struct Databases;
+#[derive(Default)]
+struct Databases {
+    postgres: postgres::Servers,
+}
 
 struct Session {
     directory: PathBuf,
-    database: Mutex<Database>,
+    database: Store,
+}
+
+enum Store {
+    Sqlite { file: Option<PathBuf>, database: Mutex<Database> },
+    Postgres(postgres::Database),
 }
 
 impl Plugin for Databases {
@@ -75,17 +98,38 @@ impl Plugin for Databases {
         ACTIONS.iter().map(action).collect()
     }
 
+    async fn prepare(&self, forecast: Forecast) -> Result<()> {
+        self.postgres.expect(forecast.sessions, forecast.at_once);
+        self.postgres.get_ready().await;
+        Ok(())
+    }
+
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Session> {
         let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
         let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
-        let file = options.file.map(|file| setup.directory.join(file));
-        let database = Database::open(file.as_deref())?;
+        let session = |database| Session { directory: setup.directory.clone(), database };
+        let session = match (options.file, options.url, options.server) {
+            (file, None, None) => {
+                let file = file.map(|file| setup.directory.join(file));
+                let database = Mutex::new(Database::open(file.as_deref())?);
+                session(Store::Sqlite { file, database })
+            }
+            (None, Some(url), None) => session(Store::Postgres(postgres::Database::open(&url).await?)),
+            (None, None, Some(server)) => {
+                let read = |file: &PathBuf| read(&setup.directory.join(file));
+                let files = options.setup.iter().map(read).collect::<Result<Vec<_>>>()?;
+                return Ok(session(Store::Postgres(self.postgres.open(&server, &files).await?)));
+            }
+            _ => return Err(PluginError::invalid("databaseOptions take one of file, url and server")),
+        };
         if options.fresh {
-            database.clear()?;
+            match &session.database {
+                Store::Sqlite { database, .. } => database.lock().unwrap().clear()?,
+                Store::Postgres(database) => database.clear().await?,
+            }
         }
-        let session = Session { directory: setup.directory, database: Mutex::new(database) };
         for file in &options.setup {
-            session.run_file(file)?;
+            session.run_file(file).await?;
         }
         Ok(session)
     }
@@ -93,23 +137,44 @@ impl Plugin for Databases {
     async fn call(&self, session: &Session, action: &str, params: Option<&serde_json::value::RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
         if action == VIEW {
-            let lines = session.database.lock().unwrap().summary()?;
+            let lines = match &session.database {
+                Store::Sqlite { database, .. } => database.lock().unwrap().summary()?,
+                Store::Postgres(database) => database.summary().await?,
+            };
             return to_json(&View { title: "The database".into(), lines });
         }
         to_json(&session.answer(action, &usage).await?)
     }
 
-    async fn close(&self, _: &Session) -> Result<()> {
+    async fn close(&self, session: &Session) -> Result<()> {
+        if let Store::Postgres(database) = &session.database {
+            database.close();
+        }
         Ok(())
+    }
+
+    async fn shutdown(&self) {
+        self.postgres.shutdown().await;
     }
 }
 
+/// A file with statements, and what is in it.
+fn read(path: &Path) -> Result<(PathBuf, String)> {
+    let statements = fs::read_to_string(path);
+    let statements = statements.map_err(|error| PluginError::invalid(format!("{}: {error}", path.display())))?;
+    Ok((path.to_owned(), statements))
+}
+
 impl Session {
-    fn run_file(&self, file: &PathBuf) -> Result<()> {
-        let path = self.directory.join(file);
-        let told = |error: &dyn std::fmt::Display| PluginError::invalid(format!("{}: {error}", path.display()));
-        let statements = fs::read_to_string(&path).map_err(|error| told(&error))?;
-        self.database.lock().unwrap().run_all(&statements).map_err(|error| told(&error.message))
+    async fn run_file(&self, file: &PathBuf) -> Result<()> {
+        let (path, statements) = read(&self.directory.join(file))?;
+        match &self.database {
+            Store::Sqlite { database, .. } => {
+                let told = |error: PluginError| PluginError::invalid(format!("{}: {}", path.display(), error.message));
+                database.lock().unwrap().run_all(&statements).map_err(told)
+            }
+            Store::Postgres(database) => database.run_file(&path, &statements).await,
+        }
     }
 
     async fn answer(&self, action: &str, usage: &Usage) -> Result<Value> {
@@ -117,43 +182,68 @@ impl Session {
             let text = usage.args.get(at).and_then(Value::as_str);
             text.ok_or_else(|| PluginError::invalid(format!("{action}() needs a text")))
         };
+        let limit = Duration::from_millis(usage.timeout);
         match action {
-            "run" => return Ok(self.database.lock().unwrap().run(text(0)?, &usage.args[1..])?.into()),
-            "runFile" => self.run_file(&text(0)?.into())?,
+            "run" => {
+                let (sql, values) = (text(0)?, &usage.args[1..]);
+                return Ok(match &self.database {
+                    Store::Sqlite { database, .. } => database.lock().unwrap().run(sql, values)?.into(),
+                    Store::Postgres(database) => database.run(sql, values, limit).await?.into(),
+                });
+            }
+            "runFile" => self.run_file(&text(0)?.into()).await?,
             "insert" => {
                 let rows = match usage.args.get(1) {
                     Some(Value::Array(rows)) => rows.iter().collect(),
                     Some(row) => vec![row],
                     None => return Err(PluginError::invalid("insert() needs a table and a row")),
                 };
-                self.database.lock().unwrap().insert(text(0)?, &rows)?;
+                match &self.database {
+                    Store::Sqlite { database, .. } => database.lock().unwrap().insert(text(0)?, &rows)?,
+                    Store::Postgres(database) => database.insert(text(0)?, &rows, limit).await?,
+                }
             }
-            "rows" => return Ok(self.rows(usage)?.into_iter().map(Value::Object).collect()),
-            "row" => return Ok(Value::Object(only_row(self.rows(usage)?).map_err(PluginError::invalid)?)),
-            "value" => return only_value(self.rows(usage)?).map_err(PluginError::invalid),
-            "count" => return Ok(self.rows(usage)?.len().into()),
+            "rows" => return Ok(self.rows(usage, limit).await?.into_iter().map(Value::Object).collect()),
+            "row" => return Ok(Value::Object(only_row(self.rows(usage, limit).await?).map_err(PluginError::invalid)?)),
+            "value" => return only_value(self.rows(usage, limit).await?).map_err(PluginError::invalid),
+            "count" => return Ok(self.rows(usage, limit).await?.len().into()),
+            "address" => {
+                return match &self.database {
+                    Store::Sqlite { file: Some(file), .. } => Ok(file.display().to_string().into()),
+                    Store::Sqlite { file: None, .. } => {
+                        Err(PluginError::invalid("a database in memory has no address; give databaseOptions a file or a server"))
+                    }
+                    Store::Postgres(database) => Ok(database.address().into()),
+                };
+            }
             matcher => self.expect(matcher, usage).await?,
         }
         Ok(Value::Null)
     }
 
-    fn rows(&self, usage: &Usage) -> Result<Vec<Row>> {
+    async fn rows(&self, usage: &Usage, limit: Duration) -> Result<Vec<Row>> {
         let [selected] = &*usage.target else {
             return Err(PluginError::invalid("choose rows with query() or table() first"));
         };
         let first = selected.args.first().and_then(Value::as_str);
         let first = first.ok_or_else(|| PluginError::invalid(format!("{}() needs a text", selected.name)))?;
-        let database = self.database.lock().unwrap();
-        if selected.name == "table" {
-            return database.table(first, selected.args.get(1).and_then(Value::as_object));
+        let columns = selected.args.get(1).and_then(Value::as_object);
+        match &self.database {
+            Store::Sqlite { database, .. } if selected.name == "table" => database.lock().unwrap().table(first, columns),
+            Store::Sqlite { database, .. } => database.lock().unwrap().query(first, &selected.args[1..]),
+            Store::Postgres(database) if selected.name == "table" => database.table(first, columns, limit).await,
+            Store::Postgres(database) => database.query(first, &selected.args[1..], limit).await,
         }
-        database.query(first, &selected.args[1..])
     }
 
     async fn expect(&self, matcher: &str, usage: &Usage) -> Result<()> {
         let end = Instant::now() + Duration::from_millis(usage.timeout);
+        let mut changes = match &self.database {
+            Store::Sqlite { .. } => None,
+            Store::Postgres(database) => Some(database.changes()),
+        };
         loop {
-            let rows = self.rows(usage)?;
+            let rows = self.rows(usage, end.saturating_duration_since(Instant::now())).await?;
             let Seen { pass, expected, received } = check(matcher, usage, &rows)?;
             if pass != usage.not {
                 return Ok(());
@@ -161,6 +251,10 @@ impl Session {
             if Instant::now() >= end {
                 let not = if usage.not { "not " } else { "" };
                 return Err(PluginError::timeout(format!("Expected: {not}{expected}\nReceived: {received}")));
+            }
+            if let Some(changes) = &mut changes {
+                changes.wait(end).await;
+                continue;
             }
             sleep(PAUSE).await;
         }
@@ -257,5 +351,5 @@ fn shown(rows: &[Row]) -> String {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    serve(Databases).await
+    serve(Databases::default()).await
 }

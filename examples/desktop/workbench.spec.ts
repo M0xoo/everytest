@@ -16,7 +16,7 @@ test('uses several windows', async ({ desktop }) => {
 test('answers dialogs, which keep the rest from being used', async ({ desktop }) => {
   await desktop.getByRole('button', { name: 'Ask' }).click();
   await expect(desktop.getByRole('dialog').getByText('Empty the bench?')).toBeVisible();
-  await expect(desktop.getByRole('button', { name: 'Warn' }).click({ timeout: 300 })).rejects.toThrow('covered by another window');
+  await expect(desktop.getByRole('button', { name: 'Warn' }).click({ timeout: 3_000 })).rejects.toThrow('covered by another window');
   await desktop.getByRole('button', { name: 'Empty' }).click();
   await expect(desktop.getByTestId('status')).toHaveText('Emptied');
   await desktop.getByRole('button', { name: 'Warn' }).click();

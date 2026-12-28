@@ -135,9 +135,25 @@ impl App {
     }
 
     /// Chooses something in the menu bar.
-    pub async fn choose(&self, path: Vec<String>) -> Result<()> {
+    pub async fn choose(&self, path: Vec<String>, end: Instant) -> Result<()> {
+        // An app that is still starting has only the menu of the system.
+        while !self.has_menus().await? && Instant::now() < end && self.farewell().is_none() {
+            sleep(PAUSE).await;
+        }
+        let item = self.menu_item(path).await?;
+        let is_taken = act(move || item.perform("AXPress")).await?.unwrap_or(true);
+        is_taken.then_some(()).ok_or_else(|| PluginError::internal("the app did not take it"))
+    }
+
+    async fn has_menus(&self) -> Result<bool> {
         let root = self.root.clone();
-        let choose = move || {
+        let count = move || root.child("AXMenuBar").and_then(|bar| bar.know()).map_or(0, |bar| bar.children.len());
+        Ok(spawn_blocking(count).await.map_err(PluginError::internal)? > 1)
+    }
+
+    async fn menu_item(&self, path: Vec<String>) -> Result<Node> {
+        let root = self.root.clone();
+        let find = move || {
             let mut at = root.child("AXMenuBar").ok_or_else(|| PluginError::invalid("the app has no menu bar"))?;
             for name in path {
                 let mut children = at.know().map(|known| known.children).unwrap_or_default();
@@ -161,9 +177,7 @@ impl App {
             }
             Ok(at)
         };
-        let item = spawn_blocking(choose).await.map_err(PluginError::internal)??;
-        let is_taken = act(move || item.perform("AXPress")).await?.unwrap_or(true);
-        is_taken.then_some(()).ok_or_else(|| PluginError::internal("the app did not take it"))
+        spawn_blocking(find).await.map_err(PluginError::internal)?
     }
 
     fn last_seen(&self) -> Seen {

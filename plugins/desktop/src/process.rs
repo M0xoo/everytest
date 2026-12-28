@@ -92,6 +92,12 @@ impl Process {
 
     /// Another instance of an app, never in front: one that somebody uses stays as it is.
     async fn open(start: &Start<'_>) -> Result<Self> {
+        if !start.shown && start.app.join("Contents/Frameworks/Electron Framework.framework").exists() {
+            return Err(PluginError::invalid(
+                "an Electron app shows its windows by itself; desktopOptions: { shown: true } lets it onto the screen, \
+                 where it may take the focus",
+            ));
+        }
         // The system answers with the real path of a file.
         let told = |error: io::Error| PluginError::invalid(format!("cannot start {}: {error}", start.app.display()));
         File::create(start.log).map_err(told)?;

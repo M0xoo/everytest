@@ -5,6 +5,7 @@ use std::{
     env,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use everytest_app_sdk::{Driver, actions, answer, find, view};
@@ -12,7 +13,7 @@ use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, to_json,
 };
 use serde::Deserialize;
-use tokio::sync::RwLock;
+use tokio::{sync::RwLock, time::Instant};
 
 use crate::{app::App, ax, process::Start};
 
@@ -110,7 +111,8 @@ impl Plugin for Desktop {
             "menu" => {
                 let path: Option<Vec<_>> = usage.args.iter().map(|name| name.as_str().map(ToOwned::to_owned)).collect();
                 let path = path.filter(|path| !path.is_empty());
-                to_json(&app.choose(path.ok_or_else(|| PluginError::invalid("menu() needs the names on the way"))?).await?)
+                let path = path.ok_or_else(|| PluginError::invalid("menu() needs the names on the way"))?;
+                to_json(&app.choose(path, Instant::now() + Duration::from_millis(usage.timeout)).await?)
             }
             "openMenu" => {
                 // Waits until it is there.

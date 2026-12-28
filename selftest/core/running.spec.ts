@@ -1,0 +1,107 @@
+// How tests share a browser and workers.
+import { expect, test } from '../project';
+
+/** The first test leaves what it can in its page. The second one looks for it, and both say which tab they had. */
+const LEAVES = `import { test, expect } from 'everytest';
+import { createServer } from 'node:http';
+
+let url = '';
+test.beforeAll(async () => {
+  const server = createServer((_, response) => response.setHeader('content-type', 'text/html').end('<title>Shop</title>'));
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  url = \`http://localhost:\${(server.address() as any).port}/\`;
+});
+test.afterEach(async ({ browser }) => {
+  const { targetInfos } = await (await browser.newBrowserCDPSession()).send('Target.getTargets');
+  console.log(\`tab \${targetInfos.find((target) => target.url === url).targetId}\`);
+});
+
+test('leaves things behind', async ({ page, context }) => {
+  await page.goto(url);
+  await page.evaluate(() => {
+    localStorage.left = sessionStorage.left = 'yes';
+    document.cookie = 'left=yes';
+  });
+  if (process.env.LEAVES_MORE) {
+    await page.setViewportSize({ width: 300, height: 300 });
+    await context.addInitScript(() => { (window as any).left = 'yes'; });
+    await page.route('**/*', (route) => route.abort());
+    await context.newPage();
+  }
+});
+
+test('finds none of them', async ({ page, context }) => {
+  expect(page.url()).toBe('about:blank');
+  await page.goto(url);
+  const found = await page.evaluate(() => [localStorage.left, sessionStorage.left, document.cookie, (window as any).left, innerWidth]);
+  expect(found).toEqual([undefined, undefined, '', undefined, 1280]);
+  expect(context.pages()).toHaveLength(1);
+});
+`;
+
+const tabs = (stdout: string) => new Set(stdout.match(/tab \w+/g)).size;
+
+for (const [given, count] of [
+  ['', 2],
+  ['--isolate true', 2],
+  ['--isolate false', 1],
+] as const) {
+  test(`nothing is left between tests: ${given || 'by default'}`, async ({ project }) => {
+    project.write({ 'a.spec.ts': LEAVES });
+    const { stdout, exitCode } = await project.check('-j1', ...given.split(' ').filter(Boolean));
+    expect(stdout).toContain('2 passed');
+    expect(tabs(stdout)).toBe(count);
+    expect(exitCode).toBe(0);
+  });
+}
+
+test('nothing is left, whatever a test does with a shared context', async ({ project }) => {
+  project.write({ 'a.spec.ts': LEAVES });
+  project.env.LEAVES_MORE = '1';
+  expect((await project.check('-j1', '--isolate', 'false')).stdout).toContain('2 passed');
+});
+
+test('isolate can be set in the config, and the command line wins', async ({ project }) => {
+  project.write({ 'a.spec.ts': LEAVES, 'everytest.config.ts': 'export default { use: { isolate: false } };' });
+  expect(tabs((await project.check('-j1')).stdout)).toBe(1);
+  expect(tabs((await project.check('-j1', '--isolate', 'true')).stdout)).toBe(2);
+});
+
+/** Each of these waits until the other has begun, which only works side by side. */
+const MEET = `import { test, expect } from 'everytest';
+import { existsSync, writeFileSync } from 'node:fs';
+for (const [me, other] of [['a', 'b'], ['b', 'a']]) {
+  test(me, async ({}, info) => {
+    writeFileSync(me, '');
+    await expect.poll(() => existsSync(other), { timeout: Number(process.env.PATIENCE) }).toBe(true);
+    console.log(\`worker \${info.parallelIndex} of \${info.config.workers}\`);
+  });
+}
+`;
+
+test.describe('two tests that wait for each other', () => {
+  test.beforeEach(({ project }) => project.write({ 'meet.spec.ts': MEET }));
+
+  test('run side by side', async ({ project }) => {
+    project.env.PATIENCE = '20000';
+    const { stdout, exitCode } = await project.check('--fully-parallel', '--workers=2');
+    expect(stdout.match(/worker . of ./g)!.sort()).toEqual(['worker 0 of 2', 'worker 1 of 2']);
+    expect(exitCode).toBe(0);
+  });
+
+  for (const given of [['--fully-parallel', '--workers=1'], ['--workers=2']]) {
+    test(`run one after the other: ${given.join(' ')}`, async ({ project }) => {
+      project.env.PATIENCE = '300';
+      expect((await project.check(...given)).stdout).toContain('1 failed, 1 passed');
+    });
+  }
+});
+
+test('a session runs what changed, and stays until it is stopped', async ({ project }) => {
+  project.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('one', async ({ page }) => { console.log('first'); });\n" });
+  expect((await project.checkAgain()).stdout).toContain('first\n');
+  project.edit('a.spec.ts', 'first', 'second');
+  expect((await project.checkAgain()).stdout).toContain('second\n');
+  expect((await project.stop()).stdout).toBe('  stopped 1 sessions\n');
+  expect((await project.stop()).stdout).toBe('  stopped 0 sessions\n');
+});

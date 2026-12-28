@@ -1,6 +1,7 @@
 // MySQL and MariaDB, wherever they come from. `SELFTEST_MYSQL` is the address of a server that runs already, as root.
 import { existsSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
+import { ONCE, STEPS, TWICE, checkWithout, provesSteps } from './outside';
 import { ALONE, HOLDS, config, containers, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_MYSQL;
@@ -149,6 +150,24 @@ test('cannot start', async ({ database, terminal }) => {
     expect(said).toContain('25 passed');
   });
 
+  test('does what each step asks for, as mysql sees it', async ({ project }) => {
+    const named = new URL(address!);
+    named.pathname = '/selftest_steps';
+    project.env.SERVER = named.href;
+    project.write({ ...STEPS, 'everytest.config.ts': config('url: process.env.SERVER') });
+    await provesSteps(project, 'everytest-database', ['insert', 'run', 'runFile', 'setup'], {
+      count: 4,
+      once: ONCE,
+      twice: TWICE,
+      begin: async () => {
+        await ask(project, 'DROP DATABASE IF EXISTS selftest_steps; CREATE DATABASE selftest_steps');
+        await ask(project, 'CREATE TABLE things (id int AUTO_INCREMENT PRIMARY KEY, name varchar(20), n int); CREATE TABLE log (said varchar(20))', named.href);
+      },
+      state: () => ask(project, "SELECT concat((SELECT group_concat(concat(name, ' ', ifnull(n, '-')) ORDER BY id) FROM things), ' / ', (SELECT count(*) FROM log))", named.href),
+    });
+    await ask(project, 'DROP DATABASE selftest_steps');
+  });
+
   test('uses the one that is named, and empties it only when told to', async ({ project }) => {
     await ask(project, 'CREATE DATABASE selftest_named CHARACTER SET latin1');
     const named = new URL(address!);
@@ -167,8 +186,13 @@ test('adds one', async ({ database }) => {
     expect((await project.check()).said).toContain("schema.sql: Table 'things' already exists");
     expect(await ask(project, 'SELECT count(*) FROM things', named.href)).toBe('2');
     project.write({ 'everytest.config.ts': config('url: process.env.SERVER, fresh: true') });
-    expect((await project.check()).said).toContain('1 passed');
+    for (let time = 0; time < 2; time++) {
+      await ask(project, "INSERT INTO things (name) VALUES ('from before')", named.href);
+      expect((await project.check()).said).toContain('1 passed');
+      expect(await ask(project, 'SELECT group_concat(name ORDER BY id) FROM things', named.href)).toBe('first,app');
+    }
     expect(await ask(project, 'SELECT @@character_set_database', named.href)).toBe('latin1');
+    expect((await checkWithout(project, 'everytest-database', 'fresh')).said).toContain('already exists');
     await ask(project, 'DROP DATABASE selftest_named');
   });
 

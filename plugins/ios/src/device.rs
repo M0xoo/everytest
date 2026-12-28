@@ -42,7 +42,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
-const STARTS_WITHIN: Duration = Duration::from_secs(20);
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
 
 pub struct Device {
     pub udid: String,
@@ -124,6 +124,12 @@ fn directory() -> Result<PathBuf> {
     let directory = env::temp_dir().join(format!("everytest-ios-{}", std::process::id()));
     fs::create_dir_all(&directory).map_err(PluginError::internal)?;
     Ok(directory)
+}
+
+/// What runs in a simulator is a process of this computer.
+pub async fn is_running(pid: u64) -> bool {
+    let said = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await;
+    said.map_or(true, |said| said.status.success())
 }
 
 /// The path without the points on the way from one to the next. The system adds those itself, and loses some that come
@@ -320,20 +326,18 @@ impl Device {
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
         let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
         let end = Instant::now() + STARTS_WITHIN;
-        let mut in_front = None;
         while Instant::now() < end {
             let seen = self.see().await?;
             // It may begin by asking for a permission.
             if seen["pid"].as_u64() == Some(pid) || !screen::buttons_of_alert(&seen["root"]).is_empty() {
                 return Ok(pid);
             }
-            in_front = seen["pid"].as_u64();
+            if !is_running(pid).await {
+                return Err(PluginError::closed(format!("{bundle} ended right after it started; it may have crashed")));
+            }
             sleep(Duration::from_millis(20)).await;
         }
-        let instead = in_front.map_or("nothing that answers".to_owned(), |other| format!("process {other}"));
-        Err(PluginError::timeout(format!(
-            "{bundle} (process {pid}) did not come to the front; it may have crashed. In front is {instead}"
-        )))
+        Err(PluginError::timeout(format!("{bundle} did not come to the front within {} s", STARTS_WITHIN.as_secs())))
     }
 }
 

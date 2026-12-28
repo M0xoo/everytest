@@ -20,13 +20,12 @@ use everytest_plugin_sdk::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    process::Command,
     sync::Mutex,
     time::{Instant, sleep},
 };
 
 use crate::{
-    device::{Answer, Device},
+    device::{Answer, Device, is_running},
     pool::{Pool, Wanted},
 };
 
@@ -247,9 +246,7 @@ impl Phone {
     /// Why the app is gone, if it crashed.
     async fn crash(&self) -> Vec<String> {
         let Some(pid) = *self.running.lock().await else { return Vec::new() };
-        // What runs in a simulator is a process of this computer.
-        let is_running = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await.map(|said| said.status.success());
-        if is_running.unwrap_or(true) {
+        if is_running(pid).await {
             return Vec::new();
         }
         let end = Instant::now() + REPORTED_WITHIN;

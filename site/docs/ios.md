@@ -1,0 +1,32 @@
+---
+title: iPhone and iPad apps
+description: Test an app in simulators, on a Mac with Xcode.
+short: iPhone and iPad
+---
+
+## A test
+
+```ts tests/shops.spec.ts
+import { test, expect } from 'everytest';
+
+test.use({ iosOptions: { app: 'build/Shop.app', askPermissions: true } });
+
+test('asks before it looks where you are', async ({ ios }) => {
+  await ios.getByRole('button', { name: 'Shops nearby' }).tap();
+  await ios.getByRole('button', { name: 'Allow Once' }).tap();
+});
+```
+
+You need no Xcode project and no test bundle, only an app built for the simulator.
+
+## Its own simulators
+
+EveryTest makes simulators of its own, named `EveryTest 1` and so on. Yours are left alone unless `udid` names one.
+
+## Choose a model
+
+```ts
+use: { iosOptions: { app: 'build/Shop.app', device: 'iPad mini' } }
+```
+
+> Everything an iPhone test can do is on the [plugin page](/plugins/ios/).

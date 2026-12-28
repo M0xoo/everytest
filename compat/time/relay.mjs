@@ -105,8 +105,8 @@ function relay(program, args) {
     const start = message.subarray(0, 40).toString('latin1');
     if (start.startsWith('{"method":"Tracing.')) {
       const { method, params } = JSON.parse(message);
-      if (method === 'Tracing.dataCollected') for (const event of params.value) if (process.env.TIME_ALL || NAMES.has(event.name)) write(trace, event);
-      else over();
+      if (method === 'Tracing.tracingComplete') over();
+      for (const event of params.value ?? []) if (process.env.TIME_ALL || NAMES.has(event.name)) write(trace, event);
       return;
     }
     if (Number(start.match(/^\{"id":(\d+)/)?.[1]) >= OWN) return;

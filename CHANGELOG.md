@@ -24,6 +24,10 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there.
 - A background session that makes the next run start faster, and `isolate: false` for tests that share a browser context.
+- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
+  and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json` and `junit`.
 - An MCP server and a skill for coding agents.
+- Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
+  what happens in a run.
 - An installer for macOS and Linux, and a package for npm with types for editors.

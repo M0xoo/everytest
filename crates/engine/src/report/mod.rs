@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::{
     Error, Result,
+    event::{Event, Problem},
     output::{Console, Output},
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
@@ -78,6 +79,22 @@ impl Run {
             Status::Passed => "passed",
             Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
+        }
+    }
+
+    pub fn event(&self, test: &Test) -> Event {
+        let problem = |error: &Failure| Problem {
+            message: error.message.clone(),
+            file: error.location.as_ref().map(|at| at.file.clone()),
+            line: error.location.as_ref().map(|at| at.line),
+        };
+        Event::Ended {
+            test: test.id.clone(),
+            status: self.status().to_owned(),
+            duration: self.result.duration,
+            kept: self.result.kept,
+            errors: self.errors().iter().map(problem).collect(),
+            page_errors: self.result.page_errors.clone(),
         }
     }
 
@@ -274,13 +291,14 @@ impl<'a> Report<'a> {
         for document in &self.reporters.documents {
             let text = match document.format {
                 Format::Json => {
-                    let report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
+                    let mut report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
+                    self.console.mask().clean_json(&mut report);
                     serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?
                 }
                 Format::Junit => junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()),
             };
             let Some(file) = &document.file else {
-                self.console.line(text);
+                self.console.send_document(Output::Out(text + "\n"));
                 continue;
             };
             let folder = file.parent().unwrap_or(&self.config.root);
@@ -353,6 +371,17 @@ impl<'a> Report<'a> {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
     }
 
+    fn cleaned(&self, mut said: String) -> String {
+        self.console.mask().clean(&mut said);
+        said
+    }
+
+    /// Its identity, or its number if that says what nobody should read.
+    fn identity(&self, test: &Test) -> String {
+        let identity = identity(test, &self.config.projects, &self.config.root);
+        if self.cleaned(identity.clone()) == identity { identity } else { test.id.clone() }
+    }
+
     fn title(&self, test: &Test) -> String {
         let file = test.file.strip_prefix(&self.config.root).unwrap_or(&test.file);
         self.title_at(test, &format!("{}:{}", file.display(), test.line))
@@ -397,8 +426,8 @@ impl<'a> Report<'a> {
             .entries
             .iter()
             .map(|entry| Line {
-                title: self.title(entry.test),
-                id: identity(entry.test, &self.config.projects, &self.config.root),
+                title: self.cleaned(self.title(entry.test)),
+                id: self.identity(entry.test),
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),

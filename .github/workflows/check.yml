@@ -63,6 +63,13 @@ jobs:
           # frames of other sites in processes of their own, as in a full Chrome
           - name: verdicts with site isolation
             run: EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
+          # what programs that show a run get to know; no password in anything that is written
+          - name: watch
+            run: |
+              node watch.mjs "$EVERYTEST"
+              EVERYTEST_RUNTIME=node node watch.mjs "$EVERYTEST"
+              node mask.mjs "$EVERYTEST"
+              EVERYTEST_RUNTIME=node node mask.mjs "$EVERYTEST"
           # one spec per feature, which Rust runs without any help from Node
           - name: features, examples
             run: |

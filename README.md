@@ -122,6 +122,14 @@ that are compared with Maestro itself.
   [Set it up](site/docs/mcp.md)
 - **A [skill](skills/everytest/SKILL.md)** tells an agent how to use all of this.
 
+## Studio
+
+`studio/` is a desktop app for the same tests: the screen as it changes, the steps in plain words or in the code, and a time
+line to go back in. A failed step shows what it may have meant, or you pick it on the screen; Studio changes the test and
+carries on. [Open a project in it](site/docs/studio.md)
+
+It reads what `everytest check --watch` prints: everything that happens, as lines of JSON. Your own programs can do the same.
+
 ## Plugins
 
 A plugin is a program named `everytest-<name>`, in any language. It reads requests as lines of JSON, answers in the same way, and

@@ -56,6 +56,7 @@ const PAGES: &[(&str, &str)] = pages![
     "command-line",
     "failures",
     "carry-on",
+    "studio",
     "reports",
     "speed",
     "server",
@@ -143,6 +144,7 @@ struct ReadDocs {
     /// - command-line
     /// - failures
     /// - carry-on
+    /// - studio
     /// - reports
     /// - speed
     /// - server
@@ -192,6 +194,7 @@ impl Server {
             overrides,
             keep_after: Some(1000),
             env: text_environment(),
+            record: env::var_os("CI").is_none(),
             ..Options::default()
         };
         answer(context, async |show| {

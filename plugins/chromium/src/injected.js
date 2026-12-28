@@ -1290,6 +1290,13 @@
     return `${role}${name ? ` ${JSON.stringify(name.slice(0, 120))}` : ''}${notes.map((note) => ` [${note}]`).join('')}`;
   }
 
+  /** Where an element is, unless it takes no room. Text right in a shadow root has none around it. */
+  function areaOf(element) {
+    if (!element) return null;
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return width && height ? [x, y, width, height] : null;
+  }
+
   /** The visible page as indented lines. Stops early on pages too large to describe quickly. */
   function outline() {
     const lines = [];
@@ -1547,13 +1554,20 @@
           if (element.value !== text) throw new Invalid(`"${text}" is not a valid ${element.type}`);
           element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
           element.dispatchEvent(new Event('change', { bubbles: true }));
-          return { value: false };
+          return { value: [false, false] };
         }
         if (element.select) element.select();
         else if (element.isContentEditable) getSelection().selectAllChildren(element);
         else throw new Invalid(`${describe(element)} is not an input, textarea or editable element`);
-        return { value: true };
+        return { value: [true, element.type === 'password'] };
       }, timeout),
+
+    /** Whether typing goes where a password goes; `null` if that is up to a frame. */
+    types_secret: () => {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      return { ok: ['IFRAME', 'FRAME'].includes(element?.nodeName) ? null : element?.type === 'password' };
+    },
 
     /** Answers whether the page has yet to hear where the caret is, in a text it takes care of itself. */
     focus: (target, timeout) =>
@@ -1664,7 +1678,7 @@
       const focus = centre ? lines.findIndex(({ element }) => element && (element === centre || centre.contains(element) || element.contains(centre) && !element.children.length)) : -1;
       const missing = Boolean(target && !query(target).length);
       return {
-        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus },
+        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus, areas: lines.map(({ element }) => areaOf(element)), similar_areas: similar.map(({ element }) => areaOf(element)), size: [innerWidth, innerHeight] },
       };
     },
     title: () => ({ ok: document.title }),

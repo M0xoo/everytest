@@ -325,7 +325,9 @@ impl Worker {
                 let count = tests.len();
                 for (at, (test, plugins)) in tests.into_iter().enumerate() {
                     let (titles, tags) = (test.titles(), test.untold_tags());
-                    let full = format!("{} {local} {} {}", project.name, titles.join(" "), tags.join(" "));
+                    let place = [project.name.as_ref(), &*local];
+                    let full =
+                        place.into_iter().chain(titles.iter().chain(&tags).map(AsRef::as_ref)).collect::<Vec<_>>().join(" ");
                     let is_left_out = |only: &Patterns, never: &Patterns| {
                         (!only.is_empty() && !only.match_any(&full)) || never.match_any(&full)
                     };

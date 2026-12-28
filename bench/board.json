@@ -748,6 +748,201 @@
         }
       },
       "app": null
+    },
+    {
+      "id": "todo-24",
+      "platform": "web",
+      "suite": "TodoMVC, the public benchmark",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "",
+      "count": 24,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "5c87275",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52401469733,
+      "same": [
+        24,
+        24
+      ],
+      "effect": null,
+      "total": {
+        "tool": {
+          "rounds": 9,
+          "median": 6.17,
+          "low": 6.08,
+          "high": 6.27
+        },
+        "everytest": {
+          "rounds": 9,
+          "median": 3.48,
+          "low": 3.41,
+          "high": 3.54
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "todo-24-next",
+      "platform": "web",
+      "suite": "TodoMVC, the public benchmark",
+      "tool": "Playwright",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "",
+      "count": 24,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "5c87275",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52401469733,
+      "same": [
+        24,
+        24
+      ],
+      "effect": null,
+      "total": {
+        "tool": {
+          "rounds": 9,
+          "median": 6.17,
+          "low": 6.08,
+          "high": 6.27
+        },
+        "everytest": {
+          "rounds": 9,
+          "median": 3.08,
+          "low": 3,
+          "high": 3.16
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "todo-one",
+      "platform": "web",
+      "suite": "TodoMVC, the public benchmark",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "",
+      "count": 1,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "5c87275",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52401469733,
+      "same": [
+        1,
+        1
+      ],
+      "effect": null,
+      "total": {
+        "tool": {
+          "rounds": 9,
+          "median": 1.36,
+          "low": 1.33,
+          "high": 1.43
+        },
+        "everytest": {
+          "rounds": 9,
+          "median": 0.27,
+          "low": 0.25,
+          "high": 0.33
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "todo-one-next",
+      "platform": "web",
+      "suite": "TodoMVC, the public benchmark",
+      "tool": "Playwright",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "",
+      "count": 1,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "5c87275",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52401469733,
+      "same": [
+        1,
+        1
+      ],
+      "effect": null,
+      "total": {
+        "tool": {
+          "rounds": 9,
+          "median": 1.36,
+          "low": 1.33,
+          "high": 1.43
+        },
+        "everytest": {
+          "rounds": 9,
+          "median": 0.09,
+          "low": 0.09,
+          "high": 0.1
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "tiptap",
+      "platform": "web",
+      "suite": "tiptap",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": null,
+      "how": "as the project sets it",
+      "count": 722,
+      "isProject": true,
+      "versions": {
+        "tool": "1.62.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "2c397ae",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52397562321,
+      "same": [
+        719,
+        722
+      ],
+      "effect": null,
+      "planted": [
+        17,
+        17
+      ],
+      "total": {
+        "tool": {
+          "rounds": 3,
+          "median": 397.17,
+          "low": 396.62,
+          "high": 402.08
+        },
+        "everytest": {
+          "rounds": 3,
+          "median": 377.4,
+          "low": 374.17,
+          "high": 377.44
+        }
+      },
+      "app": null
     }
   ],
   "noRival": [

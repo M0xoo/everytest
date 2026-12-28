@@ -12,6 +12,7 @@ mod selection;
 pub mod session;
 mod web_server;
 mod worker;
+mod zip;
 
 pub use output::Output;
 pub use run::{Engine, Filter, Options};

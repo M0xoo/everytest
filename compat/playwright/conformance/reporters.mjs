@@ -43,6 +43,8 @@ const FORMATS = {
       .replace(/<(failure|error)([^>]*)>\n<!\[CDATA\[[^]*?\]\]>/g, '<$1$2>')
       .replace(/<stackTrace>[^]*?<\/stackTrace>/g, '')
       .replace(/\n\[\[ATTACHMENT\|[^\]]*error-context.md\]\]\n/g, '')
+      .replace(/\n?Warning: attachment \S*error-context.md is missing/g, '')
+      .replace(/<system-err>\s*<!\[CDATA\[\]\]>\s*<\/system-err>\n/g, '')
       .replace(/<system-out>\s*<!\[CDATA\[\]\]>\s*<\/system-out>\n/g, '');
     const [head, ...suites] = plain.split('<testsuite ');
     return [head, ...suites.map((suite) => suite.replace('\n</testsuites>', '').trim()).sort()].join('\n').split('\n');

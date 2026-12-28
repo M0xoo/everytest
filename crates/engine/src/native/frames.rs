@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    pin::pin,
     rc::{Rc, Weak},
 };
 
@@ -14,7 +15,9 @@ use serde_json::{Value as Json, json};
 use super::{
     World,
     browser::{DELEGATED, Locator, Page, Params, argument, failed, options, params, plain},
+    events::{Accepts, Emitter},
     handles::{self, JsHandle, PageCall},
+    journal::perform,
     network, scripts,
     selector::{self, Part},
     steps::record,
@@ -109,6 +112,13 @@ impl Frame {
         asked
     }
 
+    /// Runs a function in it, which is no step of its own.
+    pub async fn run(&self, world: &World, function: &Value, given: Value) -> Flow<()> {
+        let asked = PageCall::new(function, "argument", given).params(world)?;
+        let ran = self.page.ask(world, "evaluate", self.within(asked), None).await;
+        ran.map(drop).map_err(|error| Stop::error(error.message))
+    }
+
     fn locator(&self, parts: Vec<Part>, title: String) -> Flow<Locator> {
         Ok(Locator { page: Rc::clone(&self.page), parts: selector::join(&self.prefix(), parts)?, title })
     }
@@ -151,7 +161,8 @@ impl Frame {
             }
             "waitForURL" => {
                 if first.is_function() {
-                    return Err(Stop::gap("waitForURL() with a function"));
+                    self.arrive(world, &title, &first, until, limit, false).await?;
+                    return Ok(Some(Value::Undefined));
                 }
                 let expected = page.context.url_pattern(&first)?.to_json().unwrap_or_default();
                 let work = async {
@@ -165,6 +176,15 @@ impl Frame {
                 };
                 record(world, about, "call", async { work.await.map_err(|error| failed(&about(), &error)) }).await?;
                 Value::Undefined
+            }
+            "waitForNavigation" => {
+                let given = options(arguments.first());
+                let limit = given.get("timeout").and_then(Value::as_number).or(page.navigation_timeout.get());
+                let until = given.get("waitUntil").and_then(Value::to_json);
+                let wanted = page.context.url_pattern(&given.get("url").cloned().unwrap_or_default())?;
+                page.watch_document(world, self.id.as_ref())?;
+                self.arrive(world, &title, &wanted, until, limit, true).await?;
+                page.traffic.document(self.id.as_ref()).await?
             }
             "waitForSelector" => handles::wait_for(world, self.first_of(&shown)?, rest()).await?,
             "url" => self.url().into(),
@@ -206,6 +226,61 @@ impl Frame {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// Waits until the frame shows an address that is `wanted`, one that is new to it if `is_new`.
+    async fn arrive(
+        &self,
+        world: &Rc<World>,
+        title: &impl Fn() -> String,
+        wanted: &Value,
+        until: Option<Json>,
+        limit: Option<f64>,
+        is_new: bool,
+    ) -> Flow<()> {
+        let is_there = |url: String| {
+            let (world, wanted) = (Rc::clone(world), wanted.clone());
+            async move { Ok(wanted.is_nothing() || network::is_meant(&world, &wanted, &url).await?) }
+        };
+        let id = self.id.clone();
+        let accepts: Accepts = Rc::new({
+            let wanted = wanted.clone();
+            move |world, frame| {
+                let (id, wanted) = (id.clone(), wanted.clone());
+                Box::pin(async move {
+                    let frame = frame.as_host::<Self>().filter(|frame| frame.id == id);
+                    let Some(url) = frame.map(|frame| frame.url()) else { return Ok(false) };
+                    Ok(wanted.is_nothing() || network::is_meant(&world, &wanted, &url).await?)
+                })
+            }
+        });
+        let time = world.time_left(limit);
+        let arrival = async {
+            let moved = self.page.listeners().next("framenavigated", accepts, time, "navigation");
+            let mut moved = pin!(moved);
+            if !is_new {
+                // It listens before it looks, so that nothing is missed in between.
+                tokio::select! {
+                    biased;
+                    arrived = &mut moved => return arrived.map(drop),
+                    is_there = is_there(self.url()) => if is_there? { return Ok(()) },
+                }
+            }
+            moved.await.map(drop)
+        };
+        let work = async {
+            let arrival = perform(world, title, false, None, arrival).await;
+            arrival
+                .unwrap_or_else(|_| Err(Stop::error("the test changed before the step it stopped at")))
+                .map_err(|stop| stop.reword(|message| format!("{}: {message}", title())))?;
+            let until = until.unwrap_or_else(|| "load".into());
+            if until != "commit" {
+                let asked = self.within(params([("until", until)]));
+                self.page.ask(world, "wait_for_load", asked, limit).await.map_err(|error| failed(&title(), &error))?;
+            }
+            Ok(())
+        };
+        record(world, title, "call", work).await
     }
 }
 

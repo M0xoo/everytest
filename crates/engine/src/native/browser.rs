@@ -17,16 +17,25 @@ use url::Url;
 
 use super::{
     World,
+    artifacts::{self, Filming, Video},
     cdp::CdpSession,
+    clock::Clock,
+    coverage::{Coverage, Recording},
     events,
-    events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners},
+    events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners, WebError},
+    exposed::{self, Exposed, Source},
     frames::{self, Frame, FrameLocator, Frames},
     handles::{self, JsHandle, PageCall},
+    har::{self, Plan, Recorder},
     journal::{is_read, perform},
+    launched::Browser,
     network::{self, Routes, Traffic},
+    overlays::Overlays,
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
+    sockets::{self, Sockets},
     steps::{LastCall, record},
+    tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
     windows::{self, Download, Opened},
@@ -35,7 +44,7 @@ use crate::worker::PageView;
 
 const PLUGIN: &str = "chromium";
 
-type Reply = Result<Option<Json>, PluginError>;
+pub type Reply = Result<Option<Json>, PluginError>;
 
 /// Turns a refused request into the error a test sees.
 pub fn failed(title: &str, error: &PluginError) -> Stop {
@@ -50,6 +59,8 @@ pub fn parsed<T: serde::de::DeserializeOwned>(json: Option<&Json>) -> Result<T, 
 /// A browser context: one session of the plugin.
 pub struct Context {
     this: Weak<Self>,
+    browser: Rc<Browser>,
+    is_closed: Cell<bool>,
     session: SessionId,
     options: Fields,
     urls: RefCell<IndexMap<u64, String>>,
@@ -63,14 +74,22 @@ pub struct Context {
     headers: RefCell<Fields>,
     listeners: Listeners,
     routes: Routes,
+    pub exposed: Exposed,
+    pub sockets: Sockets,
+    /// Who writes down what its pages ask for.
+    recorders: RefCell<Vec<Rc<Recorder>>>,
     /// Events its pages have to tell, also those that are opened later.
     expected: RefCell<Vec<Name>>,
-    init_scripts: RefCell<Vec<String>>,
+    pub init_scripts: RefCell<Vec<String>>,
     /// What the test changed about the settings it was opened with.
     changes: RefCell<Vec<serde_json::Value>>,
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
     downloads: RefCell<Vec<Rc<Download>>>,
+    filming: Option<Filming>,
+    /// Of its pages, also of those that are closed.
+    pub videos: RefCell<Vec<Rc<Video>>>,
+    pub tracing: Rc<Tracing>,
 }
 
 fn accepts_downloads(options: &Fields) -> bool {
@@ -78,7 +97,7 @@ fn accepts_downloads(options: &Fields) -> bool {
 }
 
 impl Context {
-    pub async fn open(world: &Rc<World>, options: Fields) -> Flow<Rc<Self>> {
+    pub async fn open(browser: &Rc<Browser>, world: &Rc<World>, options: Fields) -> Flow<Rc<Self>> {
         for name in settings::MISSING {
             if options.get(*name).is_some_and(|value| !value.is_nothing()) {
                 return Err(Stop::gap(format_args!("the option \"{name}\"")));
@@ -88,7 +107,7 @@ impl Context {
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
         let settings = settings::from_options(&options);
         let mut config = json!({ "isolate": is_isolated, "settings": settings, "downloads": downloads, "holds_windows": true });
-        if let Some(launch) = settings::launch(|name| world.option(name))? {
+        if let Some(launch) = settings::launch(|name| browser.option(world, name))? {
             config["launch"] = launch;
         }
         let about = config.clone();
@@ -100,8 +119,13 @@ impl Context {
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
         let headers = RefCell::new(self::options(options.get("extraHTTPHeaders")));
+        let film = options.get("recordVideo").filter(|film| !film.is_nothing());
+        let viewport = options.get("viewport").cloned().unwrap_or_default();
+        let filming = film.map(|film| Filming::from_option(world, film, &viewport)).transpose()?;
         let context = Rc::new_cyclic(|this| Self {
             this: Weak::clone(this),
+            browser: Rc::clone(browser),
+            is_closed: Cell::new(false),
             session,
             options,
             urls: RefCell::default(),
@@ -112,13 +136,20 @@ impl Context {
             headers,
             listeners: Listeners::default(),
             routes: Routes::default(),
+            exposed: Exposed::default(),
+            sockets: Sockets::default(),
+            recorders: RefCell::default(),
             expected: RefCell::default(),
             init_scripts: RefCell::default(),
             changes: RefCell::default(),
             granted: RefCell::default(),
             downloads: RefCell::default(),
+            filming,
+            videos: RefCell::default(),
+            tracing: Tracing::of_context(this),
         });
         world.line.contexts.borrow_mut().insert(session, Rc::downgrade(&context));
+        browser.note(&context);
         if let Some(test) = world.test() {
             test.contexts.borrow_mut().push(Rc::clone(&context));
         }
@@ -128,7 +159,20 @@ impl Context {
             context.add_cookies(world, cookies_of(&stored)?).await?;
             context.fill_storage(world, &stored.field("origins")).await?;
         }
+        let archive = context.options.get("recordHar").cloned().unwrap_or_default();
+        if !archive.is_nothing() {
+            context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
+        }
+        artifacts::trace_context(world, &context).await?;
         Ok(context)
+    }
+
+    /// Lets a recorder hear of what goes on, until the context is closed.
+    fn record(self: &Rc<Self>, world: &Rc<World>, recorder: Rc<Recorder>) -> Flow<()> {
+        world.cannot_repeat();
+        self.recorders.borrow_mut().push(recorder);
+        self.expect(world, "request")?;
+        self.expect(world, "load")
     }
 
     pub fn hear(&self, world: &Rc<World>, event: &str, data: Option<&Json>) {
@@ -151,6 +195,9 @@ impl Context {
                         self.origins.borrow_mut().insert(origin.ascii_serialization());
                     }
                     self.urls.borrow_mut().insert(page, url);
+                    if let Some(page) = self.page(page) {
+                        page.emit(world, "framenavigated", Value::Host(Frame::of(&page, None)));
+                    }
                 }
             }
             "window" => {
@@ -189,6 +236,9 @@ impl Context {
             _ => {
                 let Ok(Told { page, data }) = parsed(data) else { return };
                 if let Some(page) = self.page(page) {
+                    if matches!(event, "input" | "picture" | "snapshot") {
+                        return self.tracing.take(&page, event, &data);
+                    }
                     page.hear(world, event, data);
                 }
             }
@@ -205,8 +255,8 @@ impl Context {
         let place = PagePlace { context: Rc::clone(self), id: page };
         let key = || {
             let mut asked = params.clone();
-            // It depends on how much time was left.
-            asked.as_object_mut().map(|asked| asked.remove("timeout"));
+            // It depends on how much time was left, and on how much happened before.
+            asked.as_object_mut().map(|asked| ["timeout", "traced"].map(|name| asked.remove(name)));
             json!([self.session, action, asked]).to_string()
         };
         let work = self.ask(world, action, &params);
@@ -214,7 +264,7 @@ impl Context {
     }
 
     /// Straight to the plugin, as no part of what the test does.
-    async fn ask(&self, world: &World, action: &str, params: &serde_json::Value) -> Reply {
+    pub async fn ask(&self, world: &World, action: &str, params: &serde_json::Value) -> Reply {
         world.line.request(PLUGIN, Method::Call, Some(self.session), Some(action), params).await
     }
 
@@ -354,10 +404,15 @@ impl Context {
             traffic: Traffic::default(),
             sessions: RefCell::default(),
             routes: Routes::default(),
+            exposed: Exposed::default(),
+            sockets: Sockets::default(),
+            overlays: Overlays::default(),
+            recording: Recording::default(),
             frames: Frames::default(),
             media: RefCell::default(),
         });
         self.pages.borrow_mut().push(Rc::clone(&page));
+        self.videos.borrow_mut().extend(self.filming.as_ref().map(|filming| filming.video(&self.this, id)));
         page
     }
 
@@ -370,10 +425,21 @@ impl Context {
 
     pub async fn new_page(self: &Rc<Self>, world: &Rc<World>) -> Flow<Rc<Page>> {
         let page = if self.has_first_page.replace(false) { self.add_page(0) } else { self.open_page(world).await? };
+        if let Some(filming) = &self.filming {
+            page.tell_plugin(world, "film", filming.request()).await?;
+        }
+        if self.tracing.is_on() {
+            self.tracing.meet(&page);
+            page.tell_plugin(world, "trace", self.tracing.request()).await?;
+        }
         let scripts = self.init_scripts.borrow().clone();
         for source in scripts {
             let added = page.ask(world, "add_init_script", params([("source", source.into())]), None).await;
             added.map_err(|error| failed("context.addInitScript()", &error))?;
+        }
+        for source in self.exposed.scripts() {
+            let exposed = page.ask(world, "expose", params([("source", source.into())]), None).await;
+            exposed.map_err(|error| failed("context.exposeFunction()", &error))?;
         }
         let changes = self.changes.borrow().clone();
         for settings in changes {
@@ -402,11 +468,54 @@ impl Context {
         self.listeners.emit(world, event, value);
     }
 
-    fn open_pages(&self) -> Vec<Rc<Page>> {
+    pub fn open_pages(&self) -> Vec<Rc<Page>> {
         self.pages.borrow().iter().filter(|page| !page.is_closed.get()).cloned().collect()
     }
 
-    pub async fn close(&self, world: &World) -> Flow<()> {
+    pub fn is_closed(&self) -> bool {
+        self.is_closed.get()
+    }
+
+    pub fn option(&self, name: &str) -> Value {
+        self.options.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn session(&self) -> SessionId {
+        self.session
+    }
+
+    /// Whether the videos of its pages are what the `video` option of the test asks for.
+    pub fn is_filmed_for_test(&self) -> bool {
+        self.filming.as_ref().is_some_and(Filming::is_of_test)
+    }
+
+    /// Closes it for the test, which hears of it.
+    pub async fn end(self: &Rc<Self>, world: &Rc<World>) -> Flow<()> {
+        if self.is_closed.get() {
+            return Ok(());
+        }
+        let pages = self.open_pages();
+        artifacts::before_close(world, self).await;
+        self.close(world).await?;
+        pages.iter().for_each(|page| page.end(world));
+        self.tell(world, "close", &Value::Host(Rc::clone(self) as _));
+        // Listeners hear of it before the test goes on.
+        tokio::task::yield_now().await;
+        Ok(())
+    }
+
+    pub async fn close(&self, world: &Rc<World>) -> Flow<()> {
+        let recorders = self.recorders.take();
+        for recorder in recorders {
+            recorder.finish(world, self).await?;
+        }
+        let videos = self.videos.borrow().clone();
+        for video in videos {
+            // A page that never showed anything has none.
+            let _ = video.save(world).await;
+            video.end();
+        }
+        self.is_closed.set(true);
         world.line.contexts.borrow_mut().remove(&self.session);
         // Its pages know it and it knows them.
         self.pages.borrow_mut().clear();
@@ -539,10 +648,13 @@ impl Host for Context {
     }
 
     fn get(&self, name: &str) -> Option<Value> {
-        if name != "request" {
-            return None;
+        let this = self.this.upgrade()?;
+        match name {
+            "request" => Requests::with(self.options.clone(), Jar::Browser(this)).ok(),
+            "clock" => Some(Value::Host(Rc::new(Clock(this)))),
+            "tracing" => Some(Value::Host(Rc::clone(&self.tracing) as _)),
+            _ => None,
         }
-        Requests::with(self.options.clone(), Jar::Browser(self.this.upgrade()?)).ok()
     }
 
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
@@ -550,9 +662,10 @@ impl Host for Context {
             Ok(match &*method {
                 "newPage" => Value::Host(self.new_page(&world).await?),
                 "newCDPSession" => match argument(&arguments, 0).as_host::<Page>() {
-                    Some(page) => CdpSession::open(&page, &world).await?,
+                    Some(page) => Value::Host(CdpSession::open(&page, &world, false).await?),
                     None => return Err(Stop::gap("newCDPSession() for a frame")),
                 },
+                "browser" => Value::Host(Rc::clone(&self.browser) as _),
                 "pages" => Value::list(self.open_pages().into_iter().map(|page| Value::Host(page))),
                 "setExtraHTTPHeaders" => {
                     *self.headers.borrow_mut() = options(arguments.first());
@@ -570,12 +683,31 @@ impl Host for Context {
                     }
                     Value::Undefined
                 }
+                "routeFromHAR" => {
+                    play_back(&self, &self.routes, &self, None, &world, &arguments).await?;
+                    Value::Undefined
+                }
                 "route" | "unroute" | "unrouteAll" => {
                     change_routes(&self, &self.routes, &world, &method, &arguments, &self).await?;
                     Value::Undefined
                 }
+                "routeWebSocket" => {
+                    let asked = route_sockets(&self.sockets, &self.exposed, &self, &world, &arguments)?;
+                    for page in self.open_pages() {
+                        page.step(&world, || "context.routeWebSocket()".into(), "expose", asked.clone(), None).await?;
+                    }
+                    Value::Undefined
+                }
+                "exposeBinding" | "exposeFunction" => {
+                    let script = expose(&self.exposed, &world, &method, &arguments, &self.open_pages())?;
+                    let title = || format!("context.{method}('{}')", argument(&arguments, 0).to_text());
+                    for page in self.open_pages() {
+                        page.step(&world, title, "expose", params([("source", script.as_str().into())]), None).await?;
+                    }
+                    Value::Undefined
+                }
                 "close" => {
-                    self.close(&world).await?;
+                    self.end(&world).await?;
                     Value::Undefined
                 }
                 "grantPermissions" => {
@@ -645,6 +777,56 @@ impl Emitter for Context {
     }
 }
 
+/// Notes a function that `pages` are to call, and answers with the script that lets them.
+fn expose(exposed: &Exposed, world: &World, method: &str, arguments: &[Value], pages: &[Rc<Page>]) -> Flow<String> {
+    let name = argument(arguments, 0).to_text();
+    // Whatever it remembers would be missing when the test goes on without its first steps.
+    world.cannot_repeat();
+    if argument(arguments, 2).field("handle").is_true() {
+        return Err(Stop::gap("exposeBinding() with a handle"));
+    }
+    if pages.iter().any(|page| page.exposed.has(&name) || page.context.exposed.has(&name)) {
+        return Err(Stop::error(format!("{method}: Function \"{name}\" has been already registered")));
+    }
+    let source = if method == "exposeBinding" { Source::Described } else { Source::Nothing };
+    exposed.add(&name, argument(arguments, 1), source);
+    Ok(exposed::script(&name))
+}
+
+/// `routeFromHAR` of a page or a context.
+async fn play_back(
+    owner: &Rc<impl Host>,
+    routes: &Routes,
+    context: &Rc<Context>,
+    page: Option<u64>,
+    world: &Rc<World>,
+    arguments: &[Value],
+) -> Flow<()> {
+    match har::plan(world, context, page, arguments)? {
+        Plan::Record(recorder) => context.record(world, recorder),
+        Plan::Play { url, handler } => {
+            let url = if url.is_nothing() { "**/*".into() } else { url };
+            change_routes(owner, routes, world, "route", &[url, handler], context).await
+        }
+    }
+}
+
+/// Notes a rule about web sockets, and answers with what lets a page follow it.
+fn route_sockets(
+    sockets: &Sockets,
+    exposed: &Exposed,
+    context: &Rc<Context>,
+    world: &World,
+    arguments: &[Value],
+) -> Flow<Params> {
+    world.cannot_repeat();
+    sockets.add(world, sockets::pattern(context, &argument(arguments, 0))?, argument(arguments, 1));
+    if !exposed.has(sockets::LINE) {
+        exposed.add(sockets::LINE, Value::native("socket", sockets::hear), Source::Caller);
+    }
+    Ok(params([("source", exposed::script(sockets::LINE).into())]))
+}
+
 /// `route`, `unroute` and `unrouteAll` of a page or a context.
 async fn change_routes(
     owner: &Rc<impl Host>,
@@ -674,42 +856,6 @@ async fn change_routes(
     .await
 }
 
-/// `browser`: contexts beside the one every test has.
-pub struct Browser;
-
-impl Host for Browser {
-    fn kind(&self) -> &'static str {
-        "browser"
-    }
-
-    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
-        Box::pin(async move {
-            let open = async || {
-                let own = super::fixtures::OPTIONS.iter().map(|name| (Name::from(*name), world.option(name)));
-                let mut all: Fields = own.collect();
-                all.extend(options(arguments.first()));
-                if let Some(name) = super::fixtures::UNSUPPORTED_OPTIONS
-                    .iter()
-                    .find(|name| all.get(**name).is_some_and(|value| !value.is_nothing()))
-                {
-                    return Err(Stop::gap(format_args!("the option \"{name}\" of browser.{method}()")));
-                }
-                Context::open(&world, all).await
-            };
-            Ok(match &*method {
-                "newContext" => Value::Host(open().await?),
-                "newPage" => Value::Host(open().await?.new_page(&world).await?),
-                "contexts" => {
-                    let test = world.test();
-                    let contexts = test.map(|test| test.contexts.borrow().clone()).unwrap_or_default();
-                    Value::list(contexts.into_iter().map(|context| Value::Host(context)))
-                }
-                _ => return Err(Stop::gap(format_args!("browser.{method}()"))),
-            })
-        })
-    }
-}
-
 pub struct Page {
     id: u64,
     pub context: Rc<Context>,
@@ -727,9 +873,13 @@ pub struct Page {
     /// How much there still is to do before the next step of the test.
     preparing: Cell<usize>,
     prepared: Notify,
-    traffic: Traffic,
+    pub traffic: Traffic,
     pub sessions: RefCell<Vec<Weak<CdpSession>>>,
     routes: Routes,
+    pub exposed: Exposed,
+    pub sockets: Sockets,
+    overlays: Overlays,
+    pub recording: Recording,
     pub frames: Frames,
     /// What `emulateMedia` was asked for.
     media: RefCell<Fields>,
@@ -837,6 +987,10 @@ pub fn argument(arguments: &[Value], at: usize) -> Value {
 }
 
 impl Page {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Straight to the plugin, as no step of the test.
     pub async fn tell_plugin(&self, world: &World, action: &str, mut asked: serde_json::Value) -> Flow<Option<Json>> {
         asked["page"] = self.id.into();
@@ -898,7 +1052,13 @@ impl Page {
                 sessions.iter().filter_map(Weak::upgrade).for_each(|session| session.hear(world, &data));
             }
             "console" => drop(self.emit(world, event, Value::Host(Rc::new(ConsoleMessage { page, sent: data })))),
-            "exception" => drop(self.emit(world, "pageerror", events::thrown(&data))),
+            "call" => drop(tokio::task::spawn_local(exposed::answer(Rc::clone(world), Rc::clone(self), data))),
+            "domcontentloaded" | "load" => drop(self.emit(world, event, Value::Host(Rc::clone(self) as _))),
+            "exception" => {
+                let error = events::thrown(&data);
+                self.context.tell(world, "weberror", &Value::Host(Rc::new(WebError { page, error: error.clone() })));
+                self.emit(world, "pageerror", error);
+            }
             "file_chooser" => drop(self.emit(world, "filechooser", Value::Host(Rc::new(FileChooser { page, sent: data })))),
             "dialog" => {
                 let dialog = Rc::new(Dialog { page, sent: data });
@@ -935,8 +1095,17 @@ impl Page {
     /// The page is gone, whoever closed it.
     fn end(self: &Rc<Self>, world: &Rc<World>) {
         if !self.is_closed.replace(true) {
+            self.video().iter().for_each(|video| video.end());
             self.emit(world, "close", Value::Host(Rc::clone(self) as _));
         }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.is_closed.get()
+    }
+
+    fn video(&self) -> Option<Rc<Video>> {
+        self.context.videos.borrow().iter().find(|video| video.is_of(self.id)).cloned()
     }
 
     /// Tells whoever listens to the page itself.
@@ -946,9 +1115,14 @@ impl Page {
 
     /// The calls that make a page of `context` what it is to be, for one that the plugin holds until then.
     pub fn what_to_prepare(&self, context: &Context) -> Vec<(&'static str, serde_json::Value)> {
-        let mut calls: Vec<_> = Vec::new();
+        let mut calls: Vec<_> = context.filming.iter().map(|filming| ("film", filming.request())).collect();
         calls.extend(context.init_scripts.borrow().iter().map(|source| ("add_init_script", json!({ "source": source }))));
+        calls.extend(context.exposed.scripts().into_iter().map(|source| ("expose", json!({ "source": source }))));
         calls.extend(context.changes.borrow().iter().map(|settings| ("emulate", json!({ "settings": settings }))));
+        if context.tracing.is_on() {
+            context.tracing.meet(self);
+            calls.push(("trace", context.tracing.request()));
+        }
         for event in &*context.expected.borrow() {
             if let Ok(Some(topic)) = events::topic_of(event)
                 && self.topics.borrow_mut().insert(topic)
@@ -975,9 +1149,12 @@ impl Page {
     }
 
     /// Tells whoever listens to the page or its context; answers whether anyone did.
-    fn emit(&self, world: &Rc<World>, event: &str, value: Value) -> bool {
+    fn emit(self: &Rc<Self>, world: &Rc<World>, event: &str, value: Value) -> bool {
+        self.context.recorders.borrow().iter().for_each(|recorder| recorder.hear(world, self, event, &value));
+        self.context.tracing.hear(world, self, event, &value);
+        const SHARED: &[&str] = &["console", "dialog", "request", "requestfailed", "requestfinished", "response"];
         let is_heard = self.listeners.emit(world, event, &value);
-        self.context.listeners.emit(world, event, &value) || is_heard
+        (SHARED.contains(&event) && self.context.listeners.emit(world, event, &value)) || is_heard
     }
 
     /// Runs `function` where `origin` stores things, answering all requests with an empty document instead of the site.
@@ -1011,9 +1188,15 @@ impl Page {
     pub async fn ask(self: &Rc<Self>, world: &World, action: &str, mut params: Params, timeout: Option<f64>) -> Reply {
         self.is_prepared().await;
         let target = params.get("target").cloned();
+        if self.context.tracing.is_on()
+            && let Some(call) = self.context.tracing.claim(world, self, target.clone()).await
+        {
+            params.insert("traced".to_owned(), call.into());
+        }
         params.insert("page".to_owned(), self.id.into());
         params.insert("timeout".to_owned(), world.time_left(timeout).into());
-        let reply = self.context.request(world, action, params.into()).await;
+        let reply = self.context.request(world, action, params.into());
+        let reply = if self.overlays.matter_to(action) { self.overlays.during(self, reply).await } else { reply.await };
         if let Some(test) = world.test() {
             let target = target.filter(|_| reply.is_err());
             *test.last_call.borrow_mut() = Some(LastCall { page: Rc::clone(self), target });
@@ -1046,12 +1229,18 @@ impl Page {
     ) -> Flow<Value> {
         let is_wanted = world.is_answer_used();
         if is_wanted {
-            world.cannot_repeat();
-            self.expect(world, "response")?;
-            self.traffic.forget_document(frame);
+            self.watch_document(world, frame)?;
         }
         self.step(world, title, action, params, timeout).await?;
         if is_wanted { self.traffic.document(frame).await } else { Ok(Value::Null) }
+    }
+
+    /// Notes the answer that brings the next document into `frame`.
+    pub fn watch_document(self: &Rc<Self>, world: &Rc<World>, frame: Option<&String>) -> Flow<()> {
+        world.cannot_repeat();
+        self.expect(world, "response")?;
+        self.traffic.forget_document(frame);
+        Ok(())
     }
 
     async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
@@ -1097,7 +1286,8 @@ impl Host for Page {
         // The page has to outlive what is taken from it, so it is looked up again.
         let this = self.context.pages.borrow().iter().find(|page| page.id == self.id).cloned();
         match name {
-            "request" => self.context.get("request"),
+            "request" | "clock" => self.context.get(name),
+            "coverage" => Some(Value::Host(Rc::new(Coverage(this?)))),
             "keyboard" => Some(Value::Host(Rc::new(Keyboard(this?)))),
             "mouse" => Some(Value::Host(Rc::new(Mouse(this?)))),
             "touchscreen" => Some(Value::Host(Rc::new(Touchscreen(this?)))),
@@ -1170,6 +1360,7 @@ impl Host for Page {
                 "frames" => Value::list(frames::all(&self).into_iter().map(|frame| Value::Host(frame as _))),
                 "frame" => frames::named(&self, &world, &first).await?,
                 "isClosed" => self.is_closed.get().into(),
+                "video" => self.video().map_or(Value::Null, |video| Value::Host(video)),
                 "opener" => {
                     let opener = self.opener.borrow().as_ref().and_then(Weak::upgrade).filter(|opener| !opener.is_closed.get());
                     opener.map_or(Value::Null, |opener| Value::Host(opener))
@@ -1192,8 +1383,34 @@ impl Host for Page {
                     record(&world, || "page.setExtraHTTPHeaders()".into(), "call", self.send_headers(&world)).await?;
                     Value::Undefined
                 }
+                "routeFromHAR" => {
+                    play_back(&self, &self.routes, &self.context, Some(self.id), &world, &arguments).await?;
+                    Value::Undefined
+                }
                 "route" | "unroute" | "unrouteAll" => {
                     change_routes(&self, &self.routes, &world, &method, &arguments, &self.context).await?;
+                    Value::Undefined
+                }
+                "routeWebSocket" => {
+                    let asked = route_sockets(&self.sockets, &self.exposed, &self.context, &world, &arguments)?;
+                    self.step(&world, || format!("page.routeWebSocket('{shown}')"), "expose", asked, None).await?;
+                    Value::Undefined
+                }
+                "exposeBinding" | "exposeFunction" => {
+                    let script = expose(&self.exposed, &world, &method, &arguments, &[Rc::clone(&self)])?;
+                    let title = || format!("page.{method}('{shown}')");
+                    self.step(&world, title, "expose", params([("source", script.into())]), None).await?;
+                    Value::Undefined
+                }
+                "addLocatorHandler" | "removeLocatorHandler" => {
+                    let locator = first.as_host::<Locator>().ok_or_else(|| Stop::type_error("expected a locator"))?;
+                    // What the handler does comes at any time, so no later attempt can count on it.
+                    world.cannot_repeat();
+                    if &*method == "addLocatorHandler" {
+                        self.overlays.add(&world, locator, argument(&arguments, 1), &argument(&arguments, 2));
+                    } else {
+                        self.overlays.remove(&locator);
+                    }
                     Value::Undefined
                 }
                 "waitForRequest" | "waitForResponse" => {
@@ -1427,25 +1644,22 @@ pub const METHODS: &[&str] = &[
     "send",
     "opener",
     "bringToFront",
+    "args",
+    "exposeBinding",
+    "exposeFunction",
+    "waitForNavigation",
+    "routeFromHAR",
+    "timing",
+    "sizes",
+    "securityDetails",
+    "serverAddr",
+    "httpVersion",
+    "existingResponse",
+    "serviceWorker",
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
-pub const MISSING_METHODS: &[&str] = &[
-    "addLocatorHandler",
-    "exposeBinding",
-    "exposeFunction",
-    "highlight",
-    "launch",
-    "launchPersistentContext",
-    "pdf",
-    "routeFromHAR",
-    "routeWebSocket",
-    "toHaveScreenshot",
-    "toMatchSnapshot",
-    "video",
-    "waitForNavigation",
-    "workers",
-];
+pub const MISSING_METHODS: &[&str] = &["highlight", "launchPersistentContext", "toHaveScreenshot", "toMatchSnapshot", "workers"];
 
 /// How to find elements on a page.
 #[derive(Clone)]

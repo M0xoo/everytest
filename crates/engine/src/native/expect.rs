@@ -1,6 +1,6 @@
 //! `expect` and everything it can check.
 
-use std::{any::Any, rc::Rc, sync::Arc, time::Duration};
+use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use everytest_language::Name;
 use tokio::time::{Instant, sleep};
@@ -10,7 +10,7 @@ use super::{
     bridge::only_local,
     browser::{Check, Locator, Page, check},
     builtins,
-    interpret::{call_and_wait, wait},
+    interpret::{call, call_and_wait, wait},
     plugin::Subject,
     request::ApiResponse,
     snapshots,
@@ -23,8 +23,10 @@ pub const METHODS: &[&str] = &[
     "any",
     "anything",
     "arrayContaining",
+    "arrayOf",
     "closeTo",
     "configure",
+    "extend",
     "objectContaining",
     "poll",
     "soft",
@@ -125,6 +127,10 @@ impl Fits {
                 }
                 _ => false,
             },
+            "arrayOf" => match value {
+                Value::List(items) => items.borrow().iter().all(|item| equals(item, &wanted, false)),
+                _ => false,
+            },
             "objectContaining" => match (value, &wanted) {
                 (Value::Object(object), Value::Object(wanted)) => {
                     let fields = object.fields.borrow();
@@ -161,8 +167,8 @@ impl Host for Fits {
     }
 }
 
-const FITS: [&str; 7] =
-    ["any", "anything", "arrayContaining", "closeTo", "objectContaining", "stringContaining", "stringMatching"];
+const FITS: [&str; 8] =
+    ["any", "anything", "arrayContaining", "arrayOf", "closeTo", "objectContaining", "stringContaining", "stringMatching"];
 
 fn fits(name: &str, not: bool, arguments: Vec<Value>) -> Option<Value> {
     let name = FITS.into_iter().find(|known| *known == name)?;
@@ -356,11 +362,55 @@ impl Settings {
 }
 
 /// The function `expect`, possibly configured.
-#[derive(Default)]
 pub struct Expect {
     settings: Settings,
+    matchers: Matchers,
     /// `expect.not`, which only makes values that stand for others.
     not: bool,
+}
+
+/// The checks of the project itself, by name.
+pub type Matchers = Rc<RefCell<Fields>>;
+
+thread_local! {
+    /// The checks added to the plain `expect`, which all files of a worker share.
+    static BASE: Matchers = Matchers::default();
+}
+
+impl Expect {
+    pub fn base() -> Value {
+        Self::with(BASE.with(Rc::clone))
+    }
+
+    fn with(matchers: Matchers) -> Value {
+        Value::Host(Rc::new(Self { settings: Settings::default(), matchers, not: false }))
+    }
+
+    /// `expect.extend({ … })`. What is new is there for every `expect` that this one came from, too.
+    fn extend(&self, given: &Value) -> Flow<Value> {
+        let Value::Object(given) = given else { return Err(Stop::type_error("expect.extend() needs an object")) };
+        let given = given.fields.borrow();
+        if let Some((name, value)) = given.iter().find(|(_, matcher)| !matcher.is_function()) {
+            let kind = value.type_name();
+            let message = format!("expect.extend: `{name}` is not a valid matcher. Must be a function, is \"{kind}\"");
+            return Err(Stop::type_error(message));
+        }
+        let new = given.iter().filter(|(name, _)| !METHODS.contains(&&***name));
+        self.matchers.borrow_mut().extend(new.map(|(name, matcher)| (Arc::clone(name), matcher.clone())));
+        let mut matchers = self.matchers.borrow().clone();
+        matchers.extend(given.iter().map(|(name, matcher)| (Arc::clone(name), matcher.clone())));
+        Ok(Value::Host(Rc::new(Self { settings: self.settings.clone(), matchers: Rc::new(RefCell::new(matchers)), not: false })))
+    }
+}
+
+/// `mergeExpects(…)`
+pub fn merge(expects: &[Value]) -> Flow<Value> {
+    let mut matchers = Fields::new();
+    for expect in expects {
+        let Some(expect) = expect.as_host::<Expect>() else { return Err(Stop::type_error("mergeExpects() needs expects")) };
+        matchers.extend(expect.matchers.borrow().iter().map(|(name, matcher)| (Arc::clone(name), matcher.clone())));
+    }
+    Ok(Expect::with(Rc::new(RefCell::new(matchers))))
 }
 
 impl Host for Expect {
@@ -369,13 +419,15 @@ impl Host for Expect {
     }
 
     fn get(&self, name: &str) -> Option<Value> {
-        (name == "not").then(|| Value::Host(Rc::new(Self { settings: self.settings.clone(), not: true })))
+        let not = || Self { settings: self.settings.clone(), matchers: Rc::clone(&self.matchers), not: true };
+        (name == "not").then(|| Value::Host(Rc::new(not())))
     }
 
     fn call(self: Rc<Self>, _: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         let first = argument(&arguments, 0);
         let expectation = |mode, settings| {
-            let expectation = Expectation { received: first.clone(), not: false, mode, settings };
+            let expectation =
+                Expectation { received: first.clone(), not: false, mode, settings, matchers: Rc::clone(&self.matchers) };
             Ok(Value::Host(Rc::new(expectation)))
         };
         let settings = self.settings.with(arguments.get(1));
@@ -386,7 +438,11 @@ impl Host for Expect {
                 let intervals = argument(&arguments, 1).field("intervals");
                 expectation(Mode::Poll { intervals }, settings)
             }
-            "configure" => Ok(Value::Host(Rc::new(Self { settings: self.settings.with(arguments.first()), not: false }))),
+            "configure" => {
+                let settings = self.settings.with(arguments.first());
+                Ok(Value::Host(Rc::new(Self { settings, matchers: Rc::clone(&self.matchers), not: false })))
+            }
+            "extend" => self.extend(&first),
             name => fits(name, self.not, arguments).ok_or_else(|| Stop::gap(format_args!("expect.{name}()"))),
         };
         Box::pin(std::future::ready(outcome))
@@ -410,6 +466,7 @@ struct Expectation {
     not: bool,
     mode: Mode,
     settings: Settings,
+    matchers: Matchers,
 }
 
 impl Host for Expectation {
@@ -493,6 +550,10 @@ impl Expectation {
             }
             (_, received) => received.clone(),
         };
+        let matcher = self.matchers.borrow().get(method).cloned();
+        if let Some(matcher) = matcher {
+            return self.check_own(world, &matcher, received, method, arguments).await;
+        }
         if &**method == "toPass" {
             return self.pass(world, arguments).await;
         }
@@ -508,7 +569,8 @@ impl Expectation {
                 }
             };
             let pass = thrown.as_ref().is_some_and(|error| is_error_like(error, &expected));
-            return self.judge(pass, method, arguments, &thrown.map_or_else(|| "no error".to_owned(), |error| error.to_text()));
+            let shown = thrown.as_ref().map_or_else(|| "no error".into(), Value::to_text);
+            return self.judge(pass, method, arguments, &thrown.unwrap_or_default(), &shown);
         }
         if &**method == "toBeOK" {
             let Some(response) = received.as_host::<ApiResponse>() else { return Err(Stop::gap("toBeOK() of this")) };
@@ -542,7 +604,7 @@ impl Expectation {
             let work = async {
                 let Err(mismatch) = check(world, &received, asked, timeout).await? else { return Ok(()) };
                 let mut lines = vec![format!("{} failed", mismatch.title), String::new()];
-                if let Some(expected) = mismatch.expected {
+                if let Some(expected) = &mismatch.expected {
                     lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, expected.show()));
                 }
                 lines.push(format!("Received: {}", mismatch.received.show()));
@@ -550,7 +612,15 @@ impl Expectation {
                 #[expect(clippy::cast_precision_loss, reason = "milliseconds of a test")]
                 let is_cut = (world.time_left(Some(limit)) as f64) < limit;
                 lines.push(format!("Timeout:  {}", if is_cut { "end of test".to_owned() } else { format!("{limit}ms") }));
-                Err(Stop::error(lines.join("\n")))
+                let told = [
+                    ("name", (&**method).into()),
+                    ("pass", self.not.into()),
+                    ("expected", mismatch.expected.unwrap_or_default()),
+                    ("actual", mismatch.received),
+                    ("timeout", limit.into()),
+                    ("log", Value::list([])),
+                ];
+                Err(with_result(&lines.join("\n"), named(told)))
             };
             return record(world, title, "call", work).await;
         }
@@ -560,9 +630,44 @@ impl Expectation {
             }
         }
         match passes(method, &received, arguments)? {
-            Some(pass) => self.judge(pass, method, arguments, &received.show()),
+            Some(pass) => self.judge(pass, method, arguments, &received, &received.show()),
             None => Err(Stop::gap(format_args!("expect().{method}() of {}", received.show()))),
         }
+    }
+
+    /// Asks one of the project's own checks.
+    async fn check_own(&self, world: &Rc<World>, matcher: &Value, received: Value, name: &Name, given: &[Value]) -> Flow<()> {
+        let title = || format!("expect({}){}.{name}()", received.show(), if self.not { ".not" } else { "" });
+        let promise = match self.mode {
+            Mode::Resolves => "resolves",
+            Mode::Rejects => "rejects",
+            _ => "",
+        };
+        let timeout = self.settings.timeout.or_else(|| world.expect_timeout());
+        let this = Value::object(named([
+            ("isNot", self.not.into()),
+            ("promise", promise.into()),
+            ("timeout", timeout.unwrap_or(0.0).into()),
+            ("equals", Value::pure("equals", |values| Ok(equals(&argument(values, 0), &argument(values, 1), false).into()))),
+            ("utils", utilities()),
+        ]));
+        let arguments = [received.clone()].into_iter().chain(given.iter().cloned()).collect();
+        let work = async {
+            let result = wait(call(world, matcher, Some(this), arguments).await?).await?;
+            let Value::Bool(pass) = result.field("pass") else {
+                let message = format!("Unexpected return from a matcher function: {name}() has to answer {{ message, pass }}");
+                return Err(Stop::error(message));
+            };
+            if pass != self.not {
+                return Ok(());
+            }
+            let message = result.field("message");
+            let message = if message.is_function() { call_and_wait(world, &message, Vec::new()).await? } else { message };
+            let mut told = if let Value::Object(object) = &result { object.fields.borrow().clone() } else { Fields::new() };
+            told.insert("name".into(), Value::Text(Arc::clone(name)));
+            Err(with_result(&message.to_text(), told))
+        };
+        record(world, title, "call", work).await
     }
 
     async fn check_property(&self, world: &Rc<World>, locator: &Locator, arguments: &[Value]) -> Flow<()> {
@@ -599,11 +704,13 @@ impl Expectation {
         record(world, || title.clone(), "call", work).await
     }
 
-    fn judge(&self, pass: bool, method: &str, arguments: &[Value], received: &str) -> Flow<()> {
+    fn judge(&self, pass: bool, method: &str, arguments: &[Value], received: &Value, shown: &str) -> Flow<()> {
         if pass != self.not {
             return Ok(());
         }
         let not = if self.not { ".not" } else { "" };
+        let told =
+            [("name", method.into()), ("pass", pass.into()), ("expected", argument(arguments, 0)), ("actual", received.clone())];
         let mut lines = vec![
             format!("expect(received){not}.{method}({})", if arguments.is_empty() { "" } else { "expected" }),
             String::new(),
@@ -612,8 +719,8 @@ impl Expectation {
             let expected = arguments.iter().map(Value::show).collect::<Vec<_>>().join(", ");
             lines.push(format!("Expected: {}{expected}", if self.not { "not " } else { "" }));
         }
-        lines.push(format!("Received: {received}"));
-        Err(Stop::error(lines.join("\n")))
+        lines.push(format!("Received: {shown}"));
+        Err(with_result(&lines.join("\n"), named(told)))
     }
 
     /// Runs the received function until it throws nothing.
@@ -628,6 +735,78 @@ impl Expectation {
         })
         .await
     }
+}
+
+fn named<const N: usize>(fields: [(&str, Value); N]) -> Fields {
+    fields.into_iter().map(|(name, value)| (Name::from(name), value)).collect()
+}
+
+/// An error that says what was compared, for checks of the project that ask others.
+fn with_result(message: &str, mut result: Fields) -> Stop {
+    let error = builtins::error("Error", message);
+    result.insert("message".into(), message.into());
+    if let Value::Error(error) = &error {
+        error.members.borrow_mut().insert("matcherResult".into(), Value::object(result));
+    }
+    Stop::Thrown(error)
+}
+
+/// The members of [`utilities`].
+pub const UTILITIES: &[&str] = &[
+    "BOLD_WEIGHT",
+    "DIM_COLOR",
+    "EXPECTED_COLOR",
+    "INVERTED_COLOR",
+    "RECEIVED_COLOR",
+    "diff",
+    "equals",
+    "matcherHint",
+    "printDiffOrStringify",
+    "printExpected",
+    "printReceived",
+    "stringify",
+];
+
+/// `this.utils` of the project's own checks: how others word what they found.
+fn utilities() -> Value {
+    let show = |name| Value::pure(name, |values: &[Value]| Ok(argument(values, 0).show().as_str().into()));
+    let plain = |name| Value::pure(name, |values: &[Value]| Ok(argument(values, 0).to_text().into()));
+    let compare = |name| {
+        Value::pure(name, |values: &[Value]| {
+            let label = |at, usual: &str| argument(values, at).as_text().map_or_else(|| usual.to_owned(), ToString::to_string);
+            let (expected, received) = (argument(values, 0).show(), argument(values, 1).show());
+            Ok(format!("{}: {expected}\n{}: {received}", label(2, "Expected"), label(3, "Received")).as_str().into())
+        })
+    };
+    let hint = |values: &[Value]| {
+        let options = argument(values, 3);
+        let text = |value: Value, usual: &str| if value.is_nothing() { usual.to_owned() } else { value.to_text().to_string() };
+        let (received, expected) = (text(argument(values, 1), "received"), text(argument(values, 2), "expected"));
+        let mut hint = if received.is_empty() { "expect".to_owned() } else { format!("expect({received})") };
+        for part in
+            [text(options.field("promise"), ""), if options.field("isNot").is_true() { "not".into() } else { String::new() }]
+        {
+            hint += &if part.is_empty() { part } else { format!(".{part}") };
+        }
+        let second = text(options.field("secondArgument"), "");
+        let second = if second.is_empty() { second } else { format!(", {second}") };
+        hint += &format!(".{}({expected}{second})", argument(values, 0).to_text());
+        let comment = text(options.field("comment"), "");
+        Ok(if comment.is_empty() { hint } else { format!("{hint} // {comment}") }.as_str().into())
+    };
+    Value::object(named([
+        ("BOLD_WEIGHT", plain("BOLD_WEIGHT")),
+        ("DIM_COLOR", plain("DIM_COLOR")),
+        ("EXPECTED_COLOR", plain("EXPECTED_COLOR")),
+        ("INVERTED_COLOR", plain("INVERTED_COLOR")),
+        ("RECEIVED_COLOR", plain("RECEIVED_COLOR")),
+        ("diff", compare("diff")),
+        ("matcherHint", Value::pure("matcherHint", hint)),
+        ("printDiffOrStringify", compare("printDiffOrStringify")),
+        ("printExpected", show("printExpected")),
+        ("printReceived", show("printReceived")),
+        ("stringify", show("stringify")),
+    ]))
 }
 
 fn pauses(given: &Value, usual: &[f64]) -> Vec<Duration> {

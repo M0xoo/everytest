@@ -6,7 +6,7 @@ use std::{
 };
 
 use everytest_language::Name;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use super::{
     World,
@@ -37,15 +37,18 @@ impl Emitter for CdpSession {
 }
 
 impl CdpSession {
-    pub async fn open(page: &Rc<Page>, world: &Rc<World>) -> Flow<Value> {
+    /// A connection to a page, or to the browser that shows it.
+    pub async fn open(page: &Rc<Page>, world: &Rc<World>, is_browser: bool) -> Flow<Rc<Self>> {
         // What it changes in the browser is not part of the steps a later attempt remembers.
         world.cannot_repeat();
-        let opened = page.step(world, || "context.newCDPSession()".into(), "cdp_attach", params([]), None).await?;
+        let title = if is_browser { "browser.newBrowserCDPSession()" } else { "context.newCDPSession()" };
+        let asked = params([("browser", is_browser.into())]);
+        let opened = page.step(world, || title.into(), "cdp_attach", asked, None).await?;
         let id = parsed::<String>(opened.as_ref()).map_err(|error| Stop::error(error.to_string()))?;
         let session =
             Rc::new(Self { page: Rc::downgrade(page), id, is_detached: Cell::default(), listeners: Listeners::default() });
         page.sessions.borrow_mut().push(Rc::downgrade(&session));
-        Ok(Value::Host(session))
+        Ok(session)
     }
 
     /// Takes in an event of any connection.
@@ -55,6 +58,25 @@ impl CdpSession {
         {
             self.listeners.emit(world, event, &Value::from_json(&data["params"]));
         }
+    }
+
+    /// Tells `function` about an event.
+    pub fn tell(&self, world: &World, event: &str, function: Value) {
+        self.listeners.tell(world, event, function);
+    }
+
+    /// Sends a command that is no step of the test.
+    pub async fn ask_quietly(&self, world: &World, command: &str, given: Json) -> Flow<Json> {
+        let page = self.page.upgrade().ok_or_else(|| Stop::error(format!("{command}: the page is closed")))?;
+        let asked = json!({ "session": self.id, "method": command, "params": given });
+        let answer = page.tell_plugin(world, "cdp_send", asked).await?;
+        parsed(answer.as_ref()).map_err(|error| Stop::error(error.to_string()))
+    }
+
+    pub async fn end(&self, world: &World) -> Flow<()> {
+        self.is_detached.set(true);
+        let Some(page) = self.page.upgrade() else { return Ok(()) };
+        page.tell_plugin(world, "cdp_detach", json!({ "session": self.id })).await.map(drop)
     }
 
     async fn ask(&self, world: &Rc<World>, title: &str, action: &str, command: &str, given: Option<Json>) -> Flow<Value> {

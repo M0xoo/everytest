@@ -14,12 +14,14 @@ use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_playwright::{Obstacle, Translation, translate};
 
 use super::{
-    World, bridge, browser, builtins,
+    World, artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
     expect::{self, Expect},
     interpret::{hoist, statement},
     journal::Chance,
+    launched::{self, BrowserType},
     request::{self, RequestFactory},
+    sockets, tracing,
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows,
 };
@@ -213,14 +215,14 @@ const OF_NODE: &[&str] = &[
     "queueMicrotask",
     "require",
     "setImmediate",
-    "structuredClone",
     "unescape",
 ];
 
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
 /// What tests import that were written for EveryTest. It has everything Playwright has.
 const OURS: &str = "everytest";
-const PLAYWRIGHT_EXPORTS: [&str; 7] = ["default", "defineConfig", "devices", "expect", "mergeTests", "request", "test"];
+const PLAYWRIGHT_EXPORTS: [&str; 9] =
+    ["chromium", "default", "defineConfig", "devices", "expect", "mergeExpects", "mergeTests", "request", "test"];
 
 /// The file an import means, trying the endings that may be left out.
 pub fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
@@ -278,13 +280,19 @@ impl Modules {
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
             let known = [
+                artifacts::METHODS,
                 builtins::METHODS,
                 windows::METHODS,
                 browser::METHODS,
+                launched::METHODS,
+                clock::METHODS,
+                sockets::METHODS,
+                tracing::METHODS,
                 request::METHODS,
                 expect::METHODS,
                 declare::METHODS,
-                &["env", "defineConfig", "mergeTests"],
+                expect::UTILITIES,
+                &["env", "defineConfig", "mergeExpects", "mergeTests"],
             ];
             known.iter().any(|methods| methods.contains(&&**name))
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
@@ -521,11 +529,13 @@ fn playwright(world: &World) -> Fields {
     [
         ("default", world.test_function.clone()),
         ("test", world.test_function.clone()),
-        ("expect", Value::Host(Rc::new(Expect::default()))),
+        ("expect", Expect::base()),
         ("devices", super::config::devices()),
         ("defineConfig", config),
         ("mergeTests", merge),
+        ("mergeExpects", Value::pure("mergeExpects", expect::merge)),
         ("request", Value::Host(Rc::new(RequestFactory))),
+        ("chromium", Value::Host(Rc::new(BrowserType))),
     ]
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))

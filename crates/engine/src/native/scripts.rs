@@ -1,6 +1,6 @@
 //! What tests put into a page: scripts, styles, content and files.
 
-use std::{borrow::Cow, fs, rc::Rc};
+use std::{borrow::Cow, fs, path::Path, rc::Rc};
 
 use everytest_protocol::Json;
 use serde::Deserialize;
@@ -19,7 +19,7 @@ use super::{
 };
 
 /// What a page does as a whole.
-pub const METHODS: &[&str] = &["addInitScript", "screenshot"];
+pub const METHODS: &[&str] = &["addInitScript", "pdf", "screenshot"];
 /// What each of its frames can do.
 pub const IN_FRAMES: &[&str] = &["addScriptTag", "addStyleTag", "setContent", "waitForFunction"];
 
@@ -81,6 +81,13 @@ pub async fn call(page: &Rc<Page>, world: &Rc<World>, method: &str, arguments: &
             let source = init_script(world, &first, &second)?;
             page.step(world, title, "add_init_script", params([("source", source.into())]), None).await?;
         }
+        "pdf" => {
+            let path = first.field("path").as_text().map(|path| world.directory.join(&**path));
+            let printed = page.step(world, title, "pdf", paper(&first)?, first.field("timeout").as_number()).await?;
+            let printed = picture_in(printed.as_ref());
+            save(path.as_deref(), &printed).map_err(|error| Stop::error(format!("page.pdf(): {error}")))?;
+            return Ok(Bytes::value(printed));
+        }
         _ => {
             return screenshot(page, world, title, None, &first).await;
         }
@@ -97,6 +104,75 @@ pub fn picture_in(reply: Option<&Json>) -> Vec<u8> {
     }
     let taken = reply.and_then(|reply| serde_json::from_str::<Taken>(reply.get()).ok());
     web::from_base64(&taken.map_or_else(Cow::default, |taken| taken.data))
+}
+
+fn save(path: Option<&Path>, content: &[u8]) -> Result<(), String> {
+    let Some(path) = path else { return Ok(()) };
+    let saved = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(path, content));
+    saved.map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+/// Inches of a length such as `2cm`, or of pixels.
+fn inches(length: &Value) -> Flow<Option<f64>> {
+    const UNITS: &[(&str, f64)] = &[("px", 1.0), ("in", 96.0), ("cm", 37.8), ("mm", 3.78)];
+    let pixels = match length {
+        Value::Undefined | Value::Null => return Ok(None),
+        Value::Number(pixels) => *pixels,
+        other => {
+            let text = other.to_text().to_lowercase();
+            let unit = UNITS.iter().find_map(|(unit, size)| Some((text.strip_suffix(unit)?, *size)));
+            let (number, size) = unit.unwrap_or((&text, 1.0));
+            let number: Result<f64, _> = number.trim().parse();
+            number.map_err(|_| Stop::error(format!("Failed to parse parameter value: {text}")))? * size
+        }
+    };
+    Ok(Some(pixels / 96.0))
+}
+
+/// What the browser needs to know to print what `page.pdf()` asks for.
+fn paper(given: &Value) -> Flow<Params> {
+    const FORMATS: &[(&str, f64, f64)] = &[
+        ("letter", 8.5, 11.0),
+        ("legal", 8.5, 14.0),
+        ("tabloid", 11.0, 17.0),
+        ("ledger", 17.0, 11.0),
+        ("a0", 33.1, 46.8),
+        ("a1", 23.4, 33.1),
+        ("a2", 16.54, 23.4),
+        ("a3", 11.7, 16.54),
+        ("a4", 8.27, 11.7),
+        ("a5", 5.83, 8.27),
+        ("a6", 4.13, 5.83),
+    ];
+    let format = given.field("format");
+    let (mut width, mut height) = (8.5, 11.0);
+    if let Some(name) = format.as_text() {
+        let known = FORMATS.iter().find(|(known, ..)| name.eq_ignore_ascii_case(known));
+        (_, width, height) = *known.ok_or_else(|| Stop::error(format!("page.pdf(): Unknown paper format: {name}")))?;
+    } else {
+        width = inches(&given.field("width"))?.unwrap_or(width);
+        height = inches(&given.field("height"))?.unwrap_or(height);
+    }
+    let margin = given.field("margin");
+    let mut asked = params([("paperWidth", width.into()), ("paperHeight", height.into())]);
+    for (side, name) in [("top", "marginTop"), ("bottom", "marginBottom"), ("left", "marginLeft"), ("right", "marginRight")] {
+        asked.insert(name.to_owned(), inches(&margin.field(side))?.unwrap_or(0.0).into());
+    }
+    for (option, name) in [
+        ("landscape", "landscape"),
+        ("displayHeaderFooter", "displayHeaderFooter"),
+        ("headerTemplate", "headerTemplate"),
+        ("footerTemplate", "footerTemplate"),
+        ("printBackground", "printBackground"),
+        ("scale", "scale"),
+        ("pageRanges", "pageRanges"),
+        ("preferCSSPageSize", "preferCSSPageSize"),
+        ("tagged", "generateTaggedPDF"),
+        ("outline", "generateDocumentOutline"),
+    ] {
+        asked.extend(given.field(option).to_json().map(|value| (name.to_owned(), value)));
+    }
+    Ok(params([("paper", asked.into())]))
 }
 
 /// Takes a picture of the page, or of what `target` finds.
@@ -121,10 +197,7 @@ pub async fn screenshot(
     let timeout = options.get("timeout").and_then(Value::as_number);
     let image = page.step(world, title, "screenshot", asked, timeout).await?;
     let image = picture_in(image.as_ref());
-    if let Some(path) = path {
-        let saved = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&path, &image));
-        saved.map_err(|error| Stop::error(format!("page.screenshot(): cannot write {}: {error}", path.display())))?;
-    }
+    save(path.as_deref(), &image).map_err(|error| Stop::error(format!("page.screenshot(): {error}")))?;
     Ok(Bytes::value(image))
 }
 

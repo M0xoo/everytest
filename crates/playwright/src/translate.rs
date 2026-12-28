@@ -1,8 +1,8 @@
 use std::{collections::HashSet, fmt::Display, sync::Arc};
 
 use everytest_language::{
-    Binary, Block, Catch, Class, Entry, Export, Expr, ExprKind, Field, Function, Import, Imported, Item, Logical, Method, Module,
-    Name, Parameter, Pattern, Position, Stmt, StmtKind, Unary,
+    Binary, Block, Catch, Class, Entry, Export, Expr, ExprKind, Field, Function, Import, Imported, Item, Logical, Method,
+    MethodKind, Module, Name, Parameter, Pattern, Position, SYMBOL, Stmt, StmtKind, Unary,
 };
 use oxc_ast::ast;
 use oxc_span::{GetSpan, Span};
@@ -152,10 +152,34 @@ impl Translator<'_> {
 
     fn inner_block(&mut self, body: &[ast::Statement]) -> Block {
         let mut block = Block::new();
-        for statement in body {
+        for (index, statement) in body.iter().enumerate() {
             self.statement(statement, &mut block);
+            if let ast::Statement::VariableDeclaration(declaration) = statement
+                && declaration.kind.is_using()
+            {
+                let rest = self.inner_block(&body[index + 1..]);
+                block.push(self.using(declaration, rest));
+                break;
+            }
         }
         block
+    }
+
+    /// What follows `using x = …`, after which `x` is disposed of.
+    fn using(&mut self, declaration: &ast::VariableDeclaration, rest: Block) -> Stmt {
+        let at = self.at(declaration.span);
+        let method = if declaration.kind.is_await_using() { "asyncDispose" } else { "dispose" };
+        let dispose = declaration.declarations.iter().rev().filter_map(|variable| {
+            let Pattern::Name(name) = self.pattern(&variable.id) else { return None };
+            let expr = |kind| Expr { at, kind };
+            let known = expr(ExprKind::Name(Arc::clone(&name)));
+            let called = expr(call(member(at, expr(ExprKind::Name(name)), &format!("{SYMBOL}Symbol.{method}")), Vec::new()));
+            let called = expr(ExprKind::Wait(Box::new(called)));
+            let is_there = expr(ExprKind::Binary(Binary::LooselyNotEqual, Box::new(known), Box::new(expr(ExprKind::Null))));
+            let then = vec![Stmt { at, kind: StmtKind::Expr(called) }];
+            Some(Stmt { at, kind: StmtKind::If { condition: is_there, then, otherwise: Block::new() } })
+        });
+        Stmt { at, kind: StmtKind::Try { body: rest, catch: None, finally: dispose.collect() } }
     }
 
     /// The body of a loop or a branch, which may be a single statement.
@@ -279,8 +303,13 @@ impl Translator<'_> {
         let kind = match statement {
             ast::Statement::ExpressionStatement(statement) => StmtKind::Expr(self.expression(&statement.expression)),
             ast::Statement::BlockStatement(block) => StmtKind::Block(self.inner_block(&block.body)),
-            ast::Statement::BreakStatement(statement) if statement.label.is_none() => StmtKind::Break,
-            ast::Statement::ContinueStatement(statement) if statement.label.is_none() => StmtKind::Continue,
+            ast::Statement::BreakStatement(statement) => {
+                StmtKind::Break(statement.label.as_ref().map(|label| label.name.as_str().into()))
+            }
+            ast::Statement::ContinueStatement(statement) => match &statement.label {
+                Some(label) => StmtKind::Break(Some(next_turn(&label.name))),
+                None => StmtKind::Continue,
+            },
             ast::Statement::EmptyStatement(_) | ast::Statement::DebuggerStatement(_) => return,
             ast::Statement::IfStatement(statement) => StmtKind::If {
                 condition: self.expression(&statement.test),
@@ -340,8 +369,16 @@ impl Translator<'_> {
                     counts: false,
                 }
             }
-            ast::Statement::LabeledStatement(_) | ast::Statement::BreakStatement(_) | ast::Statement::ContinueStatement(_) => {
-                return drop(self.obstacle(statement.span(), "a label"));
+            ast::Statement::LabeledStatement(labeled) => {
+                let mut body = self.body(&labeled.body);
+                // Going on with the next turn of a loop is leaving this one.
+                if let Some(StmtKind::Loop { body, .. } | StmtKind::ForEach { body, .. }) =
+                    body.last_mut().map(|statement| &mut statement.kind)
+                {
+                    let label = next_turn(&labeled.label.name);
+                    *body = vec![Stmt { at, kind: StmtKind::Labeled { label, body: std::mem::take(body) } }];
+                }
+                StmtKind::Labeled { label: labeled.label.name.as_str().into(), body }
             }
             other => match other.as_declaration() {
                 Some(declaration) => return self.declaration(declaration, out),
@@ -457,9 +494,6 @@ impl Translator<'_> {
         // Only its types.
         let body = function.body.as_ref()?;
         let before = self.begin_function();
-        if function.generator {
-            self.obstacle(function.span, "a generator function");
-        }
         let name = function.id.as_ref().map(|id| self.declare(&id.name));
         let (parameters, rest, mut start) = self.parameters(&function.params);
         start.extend(self.inner_block(&body.statements));
@@ -470,7 +504,9 @@ impl Translator<'_> {
             rest,
             body: start,
             has_this: true,
-            is_async: function.r#async,
+            // Whoever goes through it waits for every value.
+            is_async: function.r#async && !function.generator,
+            is_generator: function.generator,
             span: bytes(function.span),
         })
     }
@@ -489,7 +525,16 @@ impl Translator<'_> {
                 .unwrap_or_default(),
         };
         self.end_function(&before, &mut body);
-        Function { name: None, parameters, rest, body, has_this: false, is_async: function.r#async, span: bytes(function.span) }
+        Function {
+            name: None,
+            parameters,
+            rest,
+            body,
+            has_this: false,
+            is_async: function.r#async,
+            is_generator: false,
+            span: bytes(function.span),
+        }
     }
 
     /// Also answers the assignments that `constructor(private page: Page)` stands for.
@@ -540,11 +585,14 @@ impl Translator<'_> {
                     let function = Arc::new(Function { name: Some(Arc::clone(&name)), ..function });
                     match method.kind {
                         ast::MethodDefinitionKind::Constructor => translated.constructor = Some(function),
-                        ast::MethodDefinitionKind::Set => drop(self.obstacle(method.span, "a setter")),
                         kind => {
-                            let is_getter = kind == ast::MethodDefinitionKind::Get;
+                            let kind = match kind {
+                                ast::MethodDefinitionKind::Get => MethodKind::Getter,
+                                ast::MethodDefinitionKind::Set => MethodKind::Setter,
+                                _ => MethodKind::Plain,
+                            };
                             let is_static = method.r#static;
-                            translated.methods.push(Method { name, decorators, function, is_getter, is_static });
+                            translated.methods.push(Method { name, decorators, function, kind, is_static });
                         }
                     }
                 }
@@ -694,6 +742,11 @@ impl Translator<'_> {
                     LogicalOperator::Coalesce => Logical::Default,
                 };
                 ExprKind::Logical(operator, Box::new(self.expression(&logical.left)), Box::new(self.expression(&logical.right)))
+            }
+            ast::Expression::BigIntLiteral(number) => ExprKind::BigInt(number.value.as_str().into()),
+            ast::Expression::YieldExpression(given) => {
+                let value = given.argument.as_ref().map_or(Expr { at, kind: NOTHING }, |value| self.expression(value));
+                if given.delegate { ExprKind::YieldAll(Box::new(value)) } else { ExprKind::Yield(Box::new(value)) }
             }
             ast::Expression::ConditionalExpression(choice) => ExprKind::Conditional(Box::new([
                 self.expression(&choice.test),
@@ -944,6 +997,7 @@ impl Translator<'_> {
 
     fn object(&mut self, object: &ast::ObjectExpression) -> ExprKind {
         let mut entries = Vec::new();
+        let mut accessors = Vec::new();
         for property in &object.properties {
             entries.push(match property {
                 ast::ObjectPropertyKind::SpreadProperty(spread) => Entry::Spread(self.expression(&spread.argument)),
@@ -963,19 +1017,48 @@ impl Translator<'_> {
                     Entry::Field { key, value: self.expression(&property.value) }
                 }
                 ast::ObjectPropertyKind::MethodProperty(method) => {
-                    let (Some(name), true) = (self.static_key(&method.key), method.kind == ast::ObjectMethodKind::Method) else {
-                        self.obstacle(method.span, "a getter, a setter, or a function with a computed name");
-                        continue;
-                    };
                     let at = self.at(method.key.span());
-                    self.out.declared.insert(Arc::clone(&name));
+                    let name = self.static_key(&method.key);
+                    if let Some(name) = &name {
+                        self.out.declared.insert(Arc::clone(name));
+                    }
+                    let kind = match method.kind {
+                        ast::ObjectMethodKind::Get => MethodKind::Getter,
+                        ast::ObjectMethodKind::Set => MethodKind::Setter,
+                        ast::ObjectMethodKind::Method => MethodKind::Plain,
+                    };
+                    if kind != MethodKind::Plain {
+                        let Some(name) = name else {
+                            self.obstacle(method.span, "a getter or a setter with a computed name");
+                            continue;
+                        };
+                        let Some(function) = self.function(&method.value) else { continue };
+                        let function = Arc::new(Function { name: Some(Arc::clone(&name)), ..function });
+                        accessors.push(Method { name, decorators: Vec::new(), function, kind, is_static: false });
+                        continue;
+                    }
+                    let key = match (name, method.key.as_expression()) {
+                        (Some(name), _) => Expr { at, kind: ExprKind::Text(name) },
+                        (None, Some(key)) => self.expression(key),
+                        (None, None) => continue,
+                    };
                     let Some(function) = self.function(&method.value) else { continue };
-                    let value = Expr { at, kind: ExprKind::Function(Arc::new(function)) };
-                    Entry::Field { key: Expr { at, kind: ExprKind::Text(name) }, value }
+                    Entry::Field { key, value: Expr { at, kind: ExprKind::Function(Arc::new(function)) } }
                 }
             });
         }
-        ExprKind::Object(entries)
+        if accessors.is_empty() {
+            return ExprKind::Object(entries);
+        }
+        let accessors = Class {
+            name: "Object".into(),
+            decorators: Vec::new(),
+            extends: None,
+            constructor: None,
+            fields: Vec::new(),
+            methods: accessors,
+        };
+        ExprKind::ObjectWithAccessors { accessors: Arc::new(accessors), entries }
     }
 
     // --- elements ---
@@ -1093,8 +1176,8 @@ impl Translator<'_> {
         }
         let at = self.at(template.span);
         let callee = Box::new(self.expression(&tagged.tag));
-        let texts = texts_of(template).into_iter().map(|text| Item::One(Expr { at, kind: ExprKind::Text(text) }));
-        let texts = Item::One(Expr { at, kind: ExprKind::List(texts.collect()) });
+        let raw = template.quasis.iter().map(|part| part.value.raw.as_str().into()).collect();
+        let texts = Item::One(Expr { at, kind: ExprKind::Texts { texts: texts_of(template), raw } });
         let values = template.expressions.iter().map(|value| Item::One(self.expression(value)));
         ExprKind::Call { callee, arguments: [texts].into_iter().chain(values).collect(), optional: false }
     }
@@ -1107,6 +1190,10 @@ impl Translator<'_> {
     fn static_key(&mut self, key: &ast::PropertyKey) -> Option<Name> {
         match key {
             ast::PropertyKey::PrivateIdentifier(name) => Some(format!("#{}", name.name).into()),
+            // `[Symbol.iterator]` and the like.
+            ast::PropertyKey::StaticMemberExpression(member) if member.object.is_specific_id("Symbol") => {
+                Some(format!("{SYMBOL}Symbol.{}", member.property.name).into())
+            }
             other => other.static_name().map(|name| name.as_js_str().display().to_string().into()),
         }
     }
@@ -1114,6 +1201,11 @@ impl Translator<'_> {
     fn text(&mut self, literal: &ast::StringLiteral) -> Name {
         literal.value.display().to_string().into()
     }
+}
+
+/// The label of a single turn of a loop that has a label.
+fn next_turn(label: &str) -> Name {
+    format!("next turn of {label}").into()
 }
 
 fn member(at: Position, object: Expr, name: &str) -> Expr {

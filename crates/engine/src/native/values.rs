@@ -6,11 +6,13 @@ use everytest_protocol::Json;
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::{
+    bigint::Big,
     builtins, date,
     handles::JsHandle,
     value::{Fields, Flow, Stop, Value},
     web::{self, Address, Bytes},
 };
+use everytest_language::SYMBOL;
 
 pub fn pack(value: &Value) -> JsonValue {
     pack_with(value, &mut Vec::new())
@@ -39,12 +41,24 @@ pub fn pack_with(value: &Value, handles: &mut Vec<Rc<JsHandle>>) -> JsonValue {
             json!({ "$": "array", "id": 0, "items": items.borrow().iter().map(|item| pack_with(item, handles)).collect::<Vec<_>>() })
         }
         Value::Object(object) => {
-            let entries: Vec<_> =
-                object.fields.borrow().iter().map(|(name, value)| json!([&**name, pack_with(value, handles)])).collect();
+            let fields = object.fields.borrow();
+            let named = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL));
+            let entries: Vec<_> = named.map(|(name, value)| json!([&**name, pack_with(value, handles)])).collect();
             json!({ "$": "object", "id": 0, "entries": entries })
         }
         Value::Host(_) if let Some(time) = date::time_of(value) => json!({ "$": "date", "value": time }),
         Value::Host(_) if value.as_host::<Address>().is_some() => json!({ "$": "url", "value": value.to_text() }),
+        Value::Host(_) if value.as_host::<Big>().is_some() => json!({ "$": "bigint", "value": value.to_text() }),
+        Value::Host(_) if let Some(bytes) = value.as_host::<Bytes>() => {
+            json!({ "$": "typed", "kind": "Uint8Array", "items": bytes.0.to_vec() })
+        }
+        // The page gets an empty object for these from Playwright, too.
+        Value::Host(host) if matches!(host.kind(), "Map" | "Set") => json!({ "$": "object", "id": 0, "entries": [] }),
+        Value::Host(host) => {
+            // Node may know what to make of it, so the file goes there.
+            let _ = Stop::gap(format_args!("giving the page a {}", host.kind()));
+            json!({ "$": "undefined" })
+        }
         _ => json!({ "$": "undefined" }),
     }
 }
@@ -75,7 +89,7 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
     Ok(match text("$") {
         "number" => number(text("value")),
         "ref" | "shared" => foreign(fields)?,
-        "bigint" => return Err(Stop::gap("a whole number without limits")),
+        "bigint" => Big::read(text("value"))?,
         "seen" => {
             let id = fields.get("id").and_then(JsonValue::as_u64).and_then(|id| usize::try_from(id).ok());
             id.and_then(|id| seen.get(id).cloned()).unwrap_or_default()

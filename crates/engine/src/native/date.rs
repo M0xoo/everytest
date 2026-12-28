@@ -283,7 +283,7 @@ impl Host for Date {
         Box::pin(std::future::ready(known.ok_or_else(|| Stop::missing(&method))))
     }
 
-    fn takes_time(&self) -> bool {
+    fn takes_time(&self, _: &str) -> bool {
         false
     }
 

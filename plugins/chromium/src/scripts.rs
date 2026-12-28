@@ -307,11 +307,6 @@ impl Page {
     /// Where a point of `frame` is in the window. Answers why not when something covers it there.
     pub async fn outwards(&self, frame: &str, point: Point, force: bool) -> Result<std::result::Result<Point, String>> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Owner {
-            backend_node_id: i64,
-        }
-        #[derive(Deserialize)]
         struct Returned {
             result: Aimed,
         }
@@ -333,18 +328,11 @@ impl Page {
                 return Ok(if is_root { Ok(point) } else { Err("the frame was detached".to_owned()) });
             };
             let owner = async {
-                let owner = self.tab.send_to(&parent, "DOM.getFrameOwner", json!({ "frameId": frame })).await?;
-                let Owner { backend_node_id: node } = from_json(Some(&*owner))?;
                 let context = context.ok_or_else(navigated_away)?;
-                let owner = self.resolve(&parent, node, context).await?;
-                let call = json!({
-                    "functionDeclaration": "function (...given) { return __everytest.outwards(this, ...given); }",
-                    "objectId": owner.object_id,
-                    "arguments": [{ "value": point }, { "value": force }, { "value": is_foreign }],
-                    "awaitPromise": true,
-                    "returnByValue": true,
-                });
-                let returned: Returned = from_json(Some(&*self.tab.send_to(&parent, "Runtime.callFunctionOn", call).await?))?;
+                let function = "function (...given) { return __everytest.outwards(this, ...given); }";
+                let arguments = json!([{ "value": point }, { "value": force }, { "value": is_foreign }]);
+                let returned = self.tell_owner(&parent, context, &frame, function, arguments).await?;
+                let returned: Returned = from_json(Some(&*returned))?;
                 Ok::<_, PluginError>(returned.result.value)
             };
             match owner.await {
@@ -355,6 +343,41 @@ impl Page {
                 Err(error) => return Err(error),
             }
             frame = parent;
+        }
+    }
+
+    /// Calls `function` on the element of `parent` that shows `frame`, in the script context `world`.
+    pub async fn tell_owner(
+        &self,
+        parent: &str,
+        world: i64,
+        frame: &str,
+        function: &str,
+        arguments: serde_json::Value,
+    ) -> Result<Json> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Owner {
+            backend_node_id: i64,
+        }
+        let owner = self.tab.send_to(parent, "DOM.getFrameOwner", json!({ "frameId": frame })).await?;
+        let Owner { backend_node_id: node } = from_json(Some(&*owner))?;
+        let owner = self.resolve(parent, node, world).await?;
+        let call = json!({
+            "functionDeclaration": function,
+            "objectId": owner.object_id,
+            "arguments": arguments,
+            "awaitPromise": true,
+            "returnByValue": true,
+        });
+        self.tab.send_to(parent, "Runtime.callFunctionOn", call).await
+    }
+
+    /// Where `target` leads right now, if anywhere: a frame, and what is left of the target there.
+    pub async fn locate_now(&self, target: &RawValue) -> Option<(String, Box<RawValue>)> {
+        match self.locate(target).await {
+            Ok(Place::Here { frame, target }) => Some((frame, target)),
+            _ => None,
         }
     }
 
@@ -399,6 +422,19 @@ impl Page {
                 Some(answer) => return Ok(answer),
                 None => {}
             }
+        }
+    }
+
+    /// Runs `function` where a page called the test from. A place that is gone needs no answer.
+    pub async fn answer_call(&self, context: &str, function: &str, argument: &RawValue) -> Result<()> {
+        let Some((session, context)) = context.split_once(' ') else { return Err(PluginError::invalid("no such context")) };
+        let call = json!({
+            "functionDeclaration": function, "arguments": [{ "value": argument }],
+            "executionContextId": context.parse::<i64>().unwrap_or_default(),
+        });
+        match self.tab.cdp.send(Some(session), "Runtime.callFunctionOn", call).await {
+            Err(error) if document_gone(&error.message) => Ok(()),
+            outcome => outcome.map(drop),
         }
     }
 
@@ -482,7 +518,7 @@ impl Page {
     }
 
     /// `None` when the document went away before the function answered.
-    async fn run(
+    pub async fn run(
         &self,
         world: World,
         frame: &str,

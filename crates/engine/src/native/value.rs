@@ -5,17 +5,23 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     fmt::Write,
+    ops::Deref,
     path::Path,
     pin::Pin,
     rc::Rc,
     sync::Arc,
 };
 
-use everytest_language::{Class, Function, Imported, Name, Position};
+use everytest_language::{Class, Function, Imported, Name, Position, SYMBOL};
 use indexmap::IndexMap;
 use tokio::sync::Notify;
 
-use super::{World, bridge::Remote, modules::Exports};
+use super::{
+    World,
+    bridge::Remote,
+    iterators::{self, Symbol},
+    modules::Exports,
+};
 
 pub type Local<T> = Pin<Box<dyn Future<Output = T>>>;
 pub type Fields = IndexMap<Name, Value>;
@@ -32,7 +38,7 @@ pub enum Value {
     Regex(Rc<Regex>),
     /// A function for the page to run, as JavaScript.
     InPage(Name),
-    List(Rc<RefCell<Vec<Value>>>),
+    List(Rc<List>),
     Object(Rc<Object>),
     Function(Rc<Closure>),
     Class(Rc<ClassValue>),
@@ -61,7 +67,8 @@ pub fn has_missed_nothing() -> bool {
 pub enum Stop {
     Thrown(Value),
     Return(Value),
-    Break,
+    /// Of the loop around it, or of whatever has this label.
+    Break(Option<Name>),
     Continue,
     /// An optional chain ended early.
     Nothing,
@@ -93,6 +100,22 @@ impl Regex {
 
     pub fn compiled(&self) -> &regress::Regex {
         &self.compiled
+    }
+}
+
+/// The items of a list, which is what most of its uses are about.
+#[derive(Default)]
+pub struct List {
+    items: RefCell<Vec<Value>>,
+    /// Whatever it has by name, such as the `groups` of a match.
+    pub members: RefCell<Fields>,
+}
+
+impl Deref for List {
+    type Target = RefCell<Vec<Value>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
     }
 }
 
@@ -141,6 +164,8 @@ pub struct Thrown {
     pub at: Option<Place>,
     /// Something that works elsewhere but not here.
     pub is_gap: bool,
+    /// Whatever else it says, such as `matcherResult`.
+    pub members: RefCell<Fields>,
 }
 
 #[derive(Clone)]
@@ -174,14 +199,28 @@ pub trait Host: Any {
         self.kind().to_owned()
     }
 
-    /// Whether what its methods answer can take a while, so that a test has to wait for it.
-    fn takes_time(&self) -> bool {
+    /// Whether what a method answers can take a while, so that a test has to wait for it.
+    fn takes_time(&self, _: &str) -> bool {
         true
     }
 
     /// What `JSON.stringify` makes of it, if anything.
     fn to_json(&self) -> Option<serde_json::Value> {
         None
+    }
+
+    /// What `typeof` says.
+    fn type_name(&self) -> &'static str {
+        "object"
+    }
+
+    fn is_true(&self) -> bool {
+        true
+    }
+
+    /// How a report shows it.
+    fn show(&self) -> String {
+        self.describe()
     }
 
     /// Whether `other` has the same content, for things that are compared by it.
@@ -296,7 +335,7 @@ impl From<String> for Value {
 
 impl Value {
     pub fn list(items: impl IntoIterator<Item = Value>) -> Self {
-        Self::List(Rc::new(RefCell::new(items.into_iter().collect())))
+        Self::List(Rc::new(List { items: RefCell::new(items.into_iter().collect()), members: RefCell::default() }))
     }
 
     pub fn object(fields: Fields) -> Self {
@@ -345,7 +384,8 @@ impl Value {
             }
             Self::Object(object) => {
                 let fields = object.fields.borrow();
-                let fields = fields.iter().filter_map(|(name, value)| Some((name.to_string(), value.to_json()?)));
+                let fields = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL));
+                let fields = fields.filter_map(|(name, value)| Some((name.to_string(), value.to_json()?)));
                 serde_json::Value::Object(fields.collect())
             }
             Self::Error(_) => serde_json::json!({}),
@@ -392,6 +432,7 @@ impl Value {
             Self::Bool(value) => *value,
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
             Self::Text(value) => !value.is_empty(),
+            Self::Host(host) => host.is_true(),
             _ => true,
         }
     }
@@ -430,6 +471,15 @@ impl Value {
         }
     }
 
+    /// The name of a member that this stands for.
+    pub fn to_key(&self) -> Name {
+        match self {
+            Self::Text(text) => Arc::clone(text),
+            Self::Host(_) if let Some(symbol) = self.as_host::<Symbol>() => Arc::clone(symbol.key()),
+            _ => self.to_text().into(),
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Undefined => "undefined",
@@ -438,6 +488,7 @@ impl Value {
             Self::Text(_) => "string",
             Self::Function(_) | Self::Native(_) | Self::Class(_) | Self::InPage(_) => "function",
             Self::Host(_) if self.as_host::<Remote>().is_some_and(|remote| remote.is_callable) => "function",
+            Self::Host(host) => host.type_name(),
             _ => "object",
         }
     }
@@ -465,7 +516,9 @@ impl Value {
             (Self::Native(a), Self::Native(b)) => Rc::ptr_eq(a, b),
             (Self::Error(a), Self::Error(b)) => Rc::ptr_eq(a, b),
             (Self::Promise(a), Self::Promise(b)) => Rc::ptr_eq(a, b),
-            (Self::Host(a), Self::Host(b)) => std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
+            (Self::Host(a), Self::Host(b)) => {
+                std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)) || a.type_name() == "bigint" && a.is_equal(other)
+            }
             _ => false,
         }
     }
@@ -526,7 +579,9 @@ impl Value {
                         if index > 0 {
                             out.push_str(", ");
                         }
-                        if is_plain_name(name) {
+                        if let Some(symbol) = iterators::shown(name) {
+                            out.push_str(&symbol);
+                        } else if is_plain_name(name) {
                             out.push_str(name)
                         } else {
                             write_quoted(out, name)
@@ -542,6 +597,7 @@ impl Value {
                 let _ = write!(out, "[class {}]", class.class.name);
             }
             Self::Promise(_) => out.push_str("Promise"),
+            Self::Host(host) => out.push_str(&host.show()),
             _ => out.push_str(&self.to_text()),
         }
     }
@@ -599,7 +655,13 @@ impl Stop {
     }
 
     pub fn named(name: &str, message: impl Into<String>) -> Self {
-        Self::Thrown(Value::Error(Rc::new(Thrown { name: name.into(), message: message.into(), at: None, is_gap: false })))
+        Self::Thrown(Value::Error(Rc::new(Thrown {
+            name: name.into(),
+            message: message.into(),
+            at: None,
+            is_gap: false,
+            members: RefCell::default(),
+        })))
     }
 
     pub fn type_error(message: impl Into<String>) -> Self {
@@ -610,7 +672,13 @@ impl Stop {
     pub fn gap(what: impl std::fmt::Display) -> Self {
         let message = format!("{what} is not supported by EveryTest yet");
         MISSED.with_borrow_mut(|missed| missed.push(message.clone()));
-        Self::Thrown(Value::Error(Rc::new(Thrown { name: "Error".into(), message, at: None, is_gap: true })))
+        Self::Thrown(Value::Error(Rc::new(Thrown {
+            name: "Error".into(),
+            message,
+            at: None,
+            is_gap: true,
+            members: RefCell::default(),
+        })))
     }
 
     pub fn is_gap(&self) -> bool {

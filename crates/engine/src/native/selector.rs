@@ -79,8 +79,85 @@ fn engine(name: &str, value: &str) -> Flow<Vec<Part>> {
         "id" | "data-testid" => json!({ "kind": "attribute", "name": name, "value": value, "exact": true }),
         "nth" => json!({ "kind": "nth", "index": value.parse::<i64>().unwrap_or(0) }),
         "visible" => json!({ "kind": "filter", "visible": value == "true" }),
+        "data-test" | "data-test-id" => json!({ "kind": "attribute", "name": name, "value": value, "exact": true }),
+        "role" => role(value)?,
         _ => return Err(Stop::gap(format_args!("the selector engine \"{name}\""))),
     }])
+}
+
+/// Reads `button[name="Save"i][pressed]`.
+fn role(value: &str) -> Flow<Part> {
+    let (role, mut rest) = value.split_at(value.find('[').unwrap_or(value.len()));
+    let mut part = json!({ "kind": "role", "role": role.trim() });
+    let invalid = || Stop::error(format!("Error while parsing selector `role={value}`"));
+    while !rest.trim().is_empty() {
+        let inside = rest.trim_start().strip_prefix('[').ok_or_else(invalid)?;
+        let end = end_of_attribute(inside).ok_or_else(invalid)?;
+        let (attribute, after) = (inside[..end].trim(), &inside[end + 1..]);
+        rest = after;
+        let Some((name, wanted)) = attribute.split_once('=') else {
+            part[state(attribute)?] = true.into();
+            continue;
+        };
+        let wanted = wanted.trim();
+        let kind = name.chars().last().filter(|kind| "*^$|~".contains(*kind));
+        let name = name.trim_end_matches(|character| "*^$|~".contains(character)).trim();
+        if name != "name" {
+            part[state(name)?] = wanted
+                .parse::<i64>()
+                .map(Part::from)
+                .or_else(|_| wanted.parse::<bool>().map(Part::from))
+                .unwrap_or_else(|_| wanted.into());
+            continue;
+        }
+        let ignores_case = wanted.ends_with(['i', 's']) && unquoted(wanted).is_none() && !wanted.starts_with('/');
+        let text = if ignores_case { wanted[..wanted.len() - 1].trim_end() } else { wanted };
+        let flags = if ignores_case && wanted.ends_with('i') { "i" } else { "" };
+        part[name] = if let Some((regex, flags)) = wanted.strip_prefix('/').and_then(|regex| regex.rsplit_once('/')) {
+            json!({ "regex": regex, "flags": flags })
+        } else {
+            let text = unquoted(text).unwrap_or(text).replace("\\\"", "\"").replace("\\'", "'");
+            let escaped = regress::escape(&text);
+            match kind {
+                None if flags.is_empty() => {
+                    part["exact"] = true.into();
+                    text.into()
+                }
+                None => json!({ "regex": format!("^{escaped}$"), "flags": flags }),
+                Some('^') => json!({ "regex": format!("^{escaped}"), "flags": flags }),
+                Some('$') => json!({ "regex": format!("{escaped}$"), "flags": flags }),
+                Some('|') => json!({ "regex": format!("^{escaped}(?:-|$)"), "flags": flags }),
+                Some('~') => json!({ "regex": format!("(?:^|\\s){escaped}(?:\\s|$)"), "flags": flags }),
+                Some(_) => json!({ "regex": escaped, "flags": flags }),
+            }
+        };
+    }
+    Ok(part)
+}
+
+/// What `getByRole` calls a state.
+fn state(name: &str) -> Flow<&str> {
+    match name {
+        "include-hidden" => Ok("includeHidden"),
+        "checked" | "disabled" | "expanded" | "level" | "pressed" | "selected" => Ok(name),
+        _ => Err(Stop::error(format!("Unknown attribute \"{name}\" of a role selector"))),
+    }
+}
+
+/// Where the `]` is that no quotes or slashes enclose.
+fn end_of_attribute(text: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut characters = text.char_indices();
+    while let Some((at, character)) = characters.next() {
+        match character {
+            '\\' => drop(characters.next()),
+            '"' | '\'' | '/' if quote == Some(character) => quote = None,
+            '"' | '\'' | '/' if quote.is_none() => quote = Some(character),
+            ']' if quote.is_none() => return Some(at),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The pieces between the `>>` that no quotes enclose.
@@ -242,6 +319,12 @@ mod tests {
             parts("a:text-is('b >> c') > i >> nth=1"),
             r#"[{"kind":"css","value":"a:text-is('b >> c') > i"},{"kind":"nth","index":1}]"#
         );
+        assert_eq!(
+            parts(r#"role=button[name="a [b]"][pressed=true] >> role=heading[level=2][name="x."i][checked]"#),
+            r#"[{"kind":"role","role":"button","exact":true,"name":"a [b]","pressed":true},{"kind":"role","role":"heading","level":2,"name":{"regex":"^x\\.$","flags":"i"},"checked":true}]"#
+        );
+        assert_eq!(parts("role=link[name=/a/i]"), r#"[{"kind":"role","role":"link","name":{"regex":"a","flags":"i"}}]"#);
+        assert_eq!(parts("role=link[name^='a.']"), r#"[{"kind":"role","role":"link","name":{"regex":"^a\\.","flags":""}}]"#);
         assert_eq!(parts("text=it's >> b"), r#"[{"kind":"text","value":"it's"},{"kind":"css","value":"b"}]"#);
     }
 

@@ -70,17 +70,23 @@ fn wrap(code: &str, handles: usize, keep: bool) -> String {
 fn repeat(code: &str, pause: Option<f64>, keep: bool) -> String {
     let values = include_str!("values.js");
     let pause = match pause {
-        Some(pause) => format!("setTimeout(resolve, {pause})"),
-        None => "{ requestAnimationFrame(resolve); setTimeout(resolve, 100); }".to_owned(),
+        Some(pause) => format!("$real.setTimeout(resolve, {pause})"),
+        None => "{ $real.requestAnimationFrame(resolve); $real.setTimeout(resolve, 100); }".to_owned(),
     };
     format!(
         "async (packed, left, ...handles) => {{ {values}
             const argument = unpack(packed, handles);
-            const end = performance.now() + left;
+            const $page = {{
+                setTimeout: (...given) => setTimeout(...given),
+                requestAnimationFrame: (then) => requestAnimationFrame(then),
+                now: () => performance.now(),
+            }};
+            const $real = globalThis.__everytestClock?.real ?? $page;
+            const end = $real.now() + left;
             for (;;) {{
                 const value = await {code};
                 if (value) return {keep} ? value : true;
-                if (performance.now() >= end) return null;
+                if ($real.now() >= end) return null;
                 await new Promise((resolve) => {pause});
             }}
         }}"
@@ -144,6 +150,26 @@ impl JsHandle {
                 shown,
             }));
         };
+        Self::keep(page, kept)
+    }
+
+    /// One that the browser itself told about.
+    pub fn told(world: &World, page: &Rc<Page>, sent: &serde_json::Value) -> Flow<Rc<Self>> {
+        world.cannot_repeat();
+        let text = |name: &str| sent[name].as_str().map(str::to_owned);
+        let kept = Kept {
+            object: text("objectId"),
+            value: sent.get("value").cloned(),
+            unserializable: text("unserializableValue"),
+            is_undefined: sent["type"] == "undefined",
+            is_element: sent["subtype"] == "node",
+            shown: text("description"),
+            frame: None,
+        };
+        Self::keep(page, kept)
+    }
+
+    fn keep(page: &Rc<Page>, kept: Kept) -> Flow<Rc<Self>> {
         let value = match (&kept.unserializable, &kept.value) {
             (Some(text), _) if !text.ends_with('n') => number(text),
             (Some(_), _) => return Err(Stop::gap("a whole number without limits")),

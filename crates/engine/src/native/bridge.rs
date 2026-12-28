@@ -23,7 +23,9 @@ use tokio::{
 };
 
 use super::{
-    World, builtins, date,
+    World,
+    bigint::Big,
+    builtins, date,
     interpret::{call_and_wait, start},
     journal::perform,
     steps::record,
@@ -45,13 +47,22 @@ pub const GLOBALS: &[&str] = &[
     "Response",
     "TextDecoder",
     "TextEncoder",
+    "BigInt64Array",
+    "BigUint64Array",
+    "Float32Array",
+    "Float64Array",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Uint16Array",
+    "Uint32Array",
     "Uint8Array",
+    "Uint8ClampedArray",
     "atob",
     "btoa",
     "crypto",
     "fetch",
     "performance",
-    "structuredClone",
 ];
 
 /// Starts the helper when it is first needed.
@@ -319,6 +330,8 @@ impl Helper {
                     json!({ "$": kind, "items": all(&items)? })
                 } else if let Some(bytes) = value.as_host::<Bytes>() {
                     json!({ "$": "bytes", "value": web::to_base64(&bytes.0) })
+                } else if value.as_host::<Big>().is_some() {
+                    json!({ "$": "bigint", "value": value.to_text() })
                 } else if value.as_host::<Address>().is_some() {
                     json!({ "$": "url", "value": value.to_text() })
                 } else {
@@ -406,6 +419,7 @@ fn thrown(error: &Json) -> Stop {
         message: format!("{}{place}", text("message")),
         at: None,
         is_gap: false,
+        members: RefCell::default(),
     })))
 }
 

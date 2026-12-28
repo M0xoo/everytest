@@ -27,7 +27,7 @@ use super::{
 };
 
 /// Headers by lowercase name.
-type Headers = Vec<(String, String)>;
+pub type Headers = Vec<(String, String)>;
 
 fn headers_of(sent: &Json) -> Headers {
     let headers = sent.as_object().into_iter().flatten();
@@ -42,7 +42,7 @@ fn given_headers(given: &Value) -> Headers {
     given.map(|(name, value)| (name.to_ascii_lowercase(), value.to_text())).collect()
 }
 
-fn header<'h>(headers: &'h Headers, name: &str) -> Option<&'h str> {
+pub fn header<'h>(headers: &'h Headers, name: &str) -> Option<&'h str> {
     headers.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
 }
 
@@ -57,15 +57,20 @@ fn listed(headers: &Headers) -> Vec<Json> {
     split.map(|(name, value)| json!({ "name": name, "value": value })).collect()
 }
 
+/// `own` with those that became known later.
+fn merged(mut own: Headers, late: Option<&Headers>) -> Headers {
+    for (name, value) in late.into_iter().flatten() {
+        set_header(&mut own, name, value.as_str());
+    }
+    own
+}
+
 /// What requests and responses have in common: their headers, and those the browser only knows once the message is sent.
 fn read_headers(method: &str, own: Headers, late: Option<&Headers>, arguments: &[Value]) -> Value {
     if method == "headers" {
         return web::fields(own);
     }
-    let mut all = own;
-    for (name, value) in late.into_iter().flatten() {
-        set_header(&mut all, name, value.as_str());
-    }
+    let all = merged(own, late);
     match method {
         "allHeaders" => web::fields(all),
         "headersArray" => Value::from_json(&listed(&all).into()),
@@ -95,6 +100,11 @@ struct Sent {
     navigation: Option<bool>,
     /// Nothing for the main one.
     frame: Option<String>,
+    /// When it began, by the browser's own clock and by everyone's, in seconds.
+    #[serde(default)]
+    at: f64,
+    #[serde(default)]
+    wall: f64,
 }
 
 #[derive(Deserialize)]
@@ -118,8 +128,55 @@ pub struct Request {
     ended: Promise,
     late: RefCell<Option<Headers>>,
     /// Headers of the answer that came before it.
-    early: RefCell<Option<Headers>>,
+    early: RefCell<Option<(Headers, Option<usize>)>>,
     changes: RefCell<Changes>,
+    /// When it was over, and how much had arrived by then.
+    end: Cell<Option<(f64, f64)>>,
+}
+
+/// When each part of a request was over, in milliseconds after it began, or -1.
+pub struct Timing {
+    pub start: f64,
+    dns: (f64, f64),
+    connect: (f64, f64),
+    secure: f64,
+    sent: f64,
+    received: f64,
+    end: f64,
+}
+
+impl Timing {
+    /// As `request.timing()` tells it.
+    fn show(&self) -> Json {
+        json!({
+            "startTime": self.start, "domainLookupStart": self.dns.0, "domainLookupEnd": self.dns.1,
+            "connectStart": self.connect.0, "secureConnectionStart": self.secure, "connectEnd": self.connect.1,
+            "requestStart": self.sent, "responseStart": self.received, "responseEnd": self.end,
+        })
+    }
+
+    /// As archives tell it: how long each part took.
+    pub fn describe(&self) -> Json {
+        let took = |from: f64, to: f64| if from >= 0.0 && to >= from { to - from } else { -1.0 };
+        json!({
+            "dns": took(self.dns.0, self.dns.1), "connect": took(self.connect.0, self.connect.1),
+            "ssl": took(self.secure, self.connect.1), "send": 0, "wait": took(self.sent, self.received),
+            "receive": took(self.received, self.end),
+        })
+    }
+
+    pub fn total(&self) -> f64 {
+        self.end.max(self.received)
+    }
+}
+
+/// How many bytes went each way.
+#[derive(Default)]
+pub struct Sizes {
+    pub headers: usize,
+    pub body: usize,
+    pub answer_headers: usize,
+    pub answer_body: usize,
 }
 
 impl Request {
@@ -135,22 +192,89 @@ impl Request {
             late: RefCell::default(),
             early: RefCell::default(),
             changes: RefCell::default(),
+            end: Cell::default(),
         })
     }
 
-    fn url(&self) -> String {
+    pub fn is_navigation(&self) -> bool {
+        self.sent.navigation.unwrap_or(self.sent.kind == "document")
+    }
+
+    pub fn is_in_frame(&self) -> bool {
+        self.sent.frame.is_some()
+    }
+
+    /// Milliseconds since 1970.
+    pub fn began(&self) -> f64 {
+        self.sent.wall * 1000.0
+    }
+
+    pub fn failed(&self) -> Option<String> {
+        self.failure.borrow().clone()
+    }
+
+    /// Its headers with those the browser added on the way.
+    pub fn sent_headers(&self) -> Headers {
+        merged(self.headers(), self.late.borrow().as_ref())
+    }
+
+    /// The answer, once there is one.
+    pub fn answered(&self) -> Option<Rc<Response>> {
+        self.response.borrow().clone()
+    }
+
+    pub fn timing(&self) -> Timing {
+        let received = self.answered().map(|answer| answer.received.timing.clone()).unwrap_or_default();
+        let at = |name: &str| received[name].as_f64().filter(|at| *at >= 0.0).unwrap_or(-1.0);
+        // The browser counts from when it turned to the request.
+        let base = received["requestTime"].as_f64().filter(|base| *base > 0.0).unwrap_or(self.sent.at);
+        Timing {
+            start: (base - self.sent.at + self.sent.wall) * 1000.0,
+            dns: (at("dnsStart"), at("dnsEnd")),
+            connect: (at("connectStart"), at("connectEnd")),
+            secure: at("sslStart"),
+            sent: at("sendStart"),
+            received: at("receiveHeadersEnd"),
+            end: self.end.get().map_or(-1.0, |(end, _)| ((end - base) * 1000.0).max(0.0)),
+        }
+    }
+
+    pub fn sizes(&self) -> Sizes {
+        let lines = |headers: &Headers| headers.iter().map(|(name, value)| name.len() + value.len() + 4).sum::<usize>() + 2;
+        let path = Url::parse(&self.url()).map_or(0, |url| url[url::Position::BeforePath..].len());
+        let mut sizes = Sizes {
+            headers: self.method().len() + path + " HTTP/1.1\r\n".len() + 1 + lines(&self.sent_headers()),
+            body: self.body().map_or(0, |body| body.len()),
+            ..Sizes::default()
+        };
+        if let Some(answer) = self.answered() {
+            let own = "HTTP/1.1 200 \r\n".len() + answer.received.status_text.len() + lines(&answer.received_headers());
+            sizes.answer_headers = answer.size.get().unwrap_or(own);
+            let all = self.end.get().map_or(0.0, |(_, length)| length.max(0.0)) as usize;
+            sizes.answer_body = all.saturating_sub(sizes.answer_headers);
+        }
+        sizes
+    }
+
+    /// The answer, once it has arrived as a whole.
+    pub async fn answer(&self) -> Option<Rc<Response>> {
+        self.ended.wait().await.ok()?;
+        self.answered()
+    }
+
+    pub fn url(&self) -> String {
         self.changes.borrow().url.clone().unwrap_or_else(|| self.sent.request.url.clone())
     }
 
-    fn method(&self) -> String {
+    pub fn method(&self) -> String {
         self.changes.borrow().method.clone().unwrap_or_else(|| self.sent.request.method.clone())
     }
 
-    fn headers(&self) -> Headers {
+    pub fn headers(&self) -> Headers {
         self.changes.borrow().headers.clone().unwrap_or_else(|| headers_of(&self.sent.request.headers))
     }
 
-    fn body(&self) -> Option<Vec<u8>> {
+    pub fn body(&self) -> Option<Vec<u8>> {
         if let Some(body) = &self.changes.borrow().body {
             return Some(body.clone());
         }
@@ -196,7 +320,18 @@ impl Host for Request {
                 "url" => self.url().into(),
                 "method" => self.method().into(),
                 "resourceType" => self.resource_type().into(),
-                "isNavigationRequest" => self.sent.navigation.unwrap_or(self.sent.kind == "document").into(),
+                "isNavigationRequest" => self.is_navigation().into(),
+                "timing" => Value::from_json(&self.timing().show()),
+                "serviceWorker" => Value::Null,
+                "existingResponse" => host_or_null(self.response.borrow().as_ref()),
+                "sizes" => {
+                    self.ended.wait().await?;
+                    let Sizes { headers, body, answer_headers, answer_body } = self.sizes();
+                    Value::from_json(&json!({
+                        "requestBodySize": body, "requestHeadersSize": headers,
+                        "responseBodySize": answer_body, "responseHeadersSize": answer_headers,
+                    }))
+                }
                 "postData" => self.body().map_or(Value::Null, |body| String::from_utf8_lossy(&body).into_owned().into()),
                 "postDataBuffer" => self.body().map_or(Value::Null, Bytes::value),
                 "postDataJSON" => self.data()?,
@@ -236,16 +371,61 @@ struct Received {
     headers: Json,
     #[serde(default)]
     from_service_worker: bool,
+    #[serde(default)]
+    timing: Json,
+    #[serde(rename = "remoteIPAddress")]
+    address: Option<String>,
+    #[serde(rename = "remotePort")]
+    port: Option<u32>,
+    protocol: Option<String>,
+    #[serde(default)]
+    security_details: Json,
 }
 
 pub struct Response {
     request: Rc<Request>,
     received: Received,
     late: RefCell<Option<Headers>>,
+    /// How long its headers were on the way.
+    size: Cell<Option<usize>>,
 }
 
 impl Response {
-    async fn body(&self, world: &World) -> Flow<Vec<u8>> {
+    pub fn received_headers(&self) -> Headers {
+        merged(headers_of(&self.received.headers), self.late.borrow().as_ref())
+    }
+
+    pub fn status(&self) -> u16 {
+        self.received.status
+    }
+
+    pub fn status_text(&self) -> &str {
+        &self.received.status_text
+    }
+
+    pub fn version(&self) -> String {
+        match self.received.protocol.as_deref() {
+            Some("h2") => "HTTP/2.0".to_owned(),
+            Some("h3") => "HTTP/3.0".to_owned(),
+            Some(known) => known.to_uppercase(),
+            None => "HTTP/1.1".to_owned(),
+        }
+    }
+
+    /// The address and the port that it came from.
+    pub fn server(&self) -> (Option<&str>, Option<u32>) {
+        (self.received.address.as_deref(), self.received.port)
+    }
+
+    /// Who the server says it is.
+    fn security(&self) -> Value {
+        let known = &self.received.security_details;
+        let fields = ["issuer", "protocol", "subjectName", "validFrom", "validTo"];
+        let fields = fields.into_iter().filter_map(|name| Some((name.into(), Value::from_json(known.get(name)?))));
+        Value::object(fields.collect())
+    }
+
+    pub async fn body(&self, world: &World) -> Flow<Vec<u8>> {
         #[derive(Deserialize)]
         struct Body {
             body: String,
@@ -278,6 +458,17 @@ impl Host for Response {
                 "status" => f64::from(self.received.status).into(),
                 "statusText" => self.received.status_text.as_str().into(),
                 "ok" => (200..300).contains(&self.received.status).into(),
+                "httpVersion" => self.version().into(),
+                "serverAddr" => {
+                    self.request.ended.wait().await?;
+                    let (address, port) = self.server();
+                    let place = address.map(|address| json!({ "ipAddress": address, "port": port }));
+                    place.map_or(Value::Null, |place| Value::from_json(&place))
+                }
+                "securityDetails" => {
+                    self.request.ended.wait().await?;
+                    self.security()
+                }
                 "fromServiceWorker" => self.received.from_service_worker.into(),
                 "finished" => {
                     self.request.ended.wait().await?;
@@ -365,14 +556,22 @@ impl Traffic {
             "response" => respond(&request, &data["response"], &mut told),
             "headers" => {
                 let headers = Some(headers_of(&data["headers"]));
+                let size = data["size"].as_u64().and_then(|size| usize::try_from(size).ok());
                 let response = request.response.borrow().clone();
                 match (data["of"].as_str(), response) {
                     (Some("request"), _) => *request.late.borrow_mut() = headers,
-                    (_, Some(response)) => *response.late.borrow_mut() = headers,
-                    (_, None) => *request.early.borrow_mut() = headers,
+                    (_, Some(response)) => {
+                        *response.late.borrow_mut() = headers;
+                        response.size.set(size);
+                    }
+                    (_, None) => *request.early.borrow_mut() = headers.map(|headers| (headers, size)),
                 }
             }
-            "request_ended" => end(&request, data["error"].as_str(), &mut told),
+            "request_ended" => {
+                let number = |name: &str| data[name].as_f64().unwrap_or_default();
+                request.end.set(Some((number("at"), number("length"))));
+                end(&request, data["error"].as_str(), &mut told);
+            }
             _ => {}
         }
         told
@@ -381,8 +580,9 @@ impl Traffic {
 
 fn respond(request: &Rc<Request>, received: &Json, told: &mut Vec<(&'static str, Value)>) {
     let Ok(received) = Received::deserialize(received) else { return };
-    let late = RefCell::new(request.early.take());
-    let response = Rc::new(Response { request: Rc::clone(request), received, late });
+    let (late, size) = request.early.take().unzip();
+    let (late, size) = (RefCell::new(late), Cell::new(size.flatten()));
+    let response = Rc::new(Response { request: Rc::clone(request), received, late, size });
     *request.response.borrow_mut() = Some(Rc::clone(&response));
     told.push(("response", Value::Host(response)));
 }

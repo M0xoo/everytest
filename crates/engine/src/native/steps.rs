@@ -14,8 +14,10 @@ use tokio::{
 
 use super::{
     World,
+    artifacts::Artifacts,
     browser::{Context, Page},
     plugin::Connection,
+    tracing,
     value::{Flow, Stop, Value},
 };
 use crate::worker::Step;
@@ -26,7 +28,11 @@ tokio::task_local! {
 }
 
 #[derive(Default)]
-pub struct Timeline(RefCell<Vec<Rc<Entry>>>);
+pub struct Timeline {
+    entries: RefCell<Vec<Rc<Entry>>>,
+    /// The number of the step they are parts of, or 0.
+    call: u64,
+}
 
 struct Entry {
     title: String,
@@ -41,7 +47,7 @@ struct Entry {
 
 impl Timeline {
     pub fn steps(&self) -> Vec<Step> {
-        let entries = self.0.borrow();
+        let entries = self.entries.borrow();
         let steps = entries.iter().map(|entry| Step {
             title: entry.title.clone(),
             kind: entry.kind.to_owned(),
@@ -54,6 +60,11 @@ impl Timeline {
         });
         steps.collect()
     }
+}
+
+/// The number of the step that is going on.
+pub fn current() -> Option<u64> {
+    STEPS.try_with(|steps| steps.call).ok().filter(|call| *call != 0)
 }
 
 /// Runs `work` alongside the test, as a part of the step it was begun in.
@@ -72,6 +83,7 @@ pub async fn record<T>(
     work: impl Future<Output = Flow<T>>,
 ) -> Flow<T> {
     let Some(test) = world.test() else { return work.await };
+    let call = world.tracers.next_call();
     let entry = Rc::new(Entry {
         title: title(),
         kind,
@@ -79,10 +91,12 @@ pub async fn record<T>(
         duration: Cell::default(),
         error: RefCell::default(),
         is_kept: Cell::default(),
-        steps: Rc::default(),
+        steps: Rc::new(Timeline { call, ..Timeline::default() }),
     });
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
-    above.0.borrow_mut().push(Rc::clone(&entry));
+    above.entries.borrow_mut().push(Rc::clone(&entry));
+    let place = world.calling.borrow().clone();
+    world.tracers.begin(&tracing::Step { call, parent: above.call, title: &entry.title, kind, place });
     let is_replaying = || world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let was_replaying = is_replaying();
     let began = Instant::now();
@@ -92,6 +106,7 @@ pub async fn record<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
+    world.tracers.end(world, call, outcome.as_ref().err()).await;
     outcome
 }
 
@@ -124,6 +139,7 @@ pub struct RunningTest {
     /// The fixtures of plugins it has used.
     pub connections: RefCell<Vec<Rc<Connection>>>,
     pub last_call: RefCell<Option<LastCall>>,
+    pub artifacts: Artifacts,
 }
 
 impl RunningTest {
@@ -142,6 +158,7 @@ impl RunningTest {
             contexts: RefCell::default(),
             connections: RefCell::default(),
             last_call: RefCell::default(),
+            artifacts: Artifacts::default(),
         })
     }
 

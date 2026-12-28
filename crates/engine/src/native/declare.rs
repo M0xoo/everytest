@@ -22,6 +22,7 @@ pub const METHODS: &[&str] = &[
     "afterAll",
     "afterEach",
     "attach",
+    "outputPath",
     "before",
     "beforeAll",
     "beforeEach",
@@ -279,7 +280,7 @@ impl Host for TestFunction {
 
     fn get(&self, name: &str) -> Option<Value> {
         if name == "expect" {
-            return Some(Value::Host(Rc::new(super::expect::Expect::default())));
+            return Some(super::expect::Expect::base());
         }
         let path = if self.path.is_empty() { name.to_owned() } else { format!("{}.{name}", self.path) };
         Some(Value::Host(Rc::new(Self { layers: Rc::clone(&self.layers), path })))

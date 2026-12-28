@@ -12,11 +12,13 @@ use std::{
 use everytest_plugin_sdk::{Events, Json, Result, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::{sync::watch, time::sleep};
 
 use crate::{
-    cdp::{Cdp, Event, Pending},
+    cdp::{Cdp, Event, Line, Pending},
+    film::Film,
     network::{Gate, Topic, translate},
+    trace::{self, Trace},
 };
 
 const INJECTED: &str = include_str!("injected.js");
@@ -26,7 +28,11 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
     let all: Value = serde_json::from_str(include_str!("fonts.json")).unwrap_or_default();
     all[std::env::consts::OS].clone()
 });
+/// Asks for the next picture.
+pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 const LET_GO: &str = "Runtime.runIfWaitingForDebugger";
+/// What pages call to reach the test.
+pub const BINDING: &str = "__everytest_call";
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
 const FRAME_GONE: &str = "everytest.frameGone";
 
@@ -167,6 +173,12 @@ pub struct Tab {
     pub reporter: Mutex<Option<Reporter>>,
     /// What the test wants to hear about.
     pub topics: Mutex<BTreeSet<Topic>>,
+    /// Where pictures of the tab go.
+    pub film: Mutex<Option<Arc<Film>>>,
+    /// What the snapshots of a trace have in common, one at a time.
+    pub trace: tokio::sync::Mutex<Option<Trace>>,
+    /// Whether a trace gets pictures of it.
+    is_pictured: AtomicBool,
     pub gate: Mutex<Gate>,
     shared: Mutex<Shared>,
     /// Requests that a process other than the tab's own knows the answer to.
@@ -206,6 +218,9 @@ impl Tab {
             root: target.to_owned(),
             reporter: Mutex::default(),
             topics: Mutex::default(),
+            film: Mutex::default(),
+            trace: tokio::sync::Mutex::default(),
+            is_pictured: AtomicBool::default(),
             gate: Mutex::default(),
             shared: Mutex::default(),
             answered: Mutex::default(),
@@ -274,6 +289,10 @@ impl Tab {
     }
 
     /// Tells the test about `data` of this tab.
+    pub fn set_pictured(&self, is_pictured: bool) {
+        self.is_pictured.store(is_pictured, Ordering::Relaxed);
+    }
+
     pub fn report(&self, event: &str, data: &impl Serialize) {
         #[derive(Serialize)]
         struct Told<'a, T> {
@@ -303,7 +322,7 @@ impl Tab {
     }
 
     /// Keeps the tab's [`State`] current from its event stream.
-    async fn track(self: Arc<Self>, mut events: mpsc::UnboundedReceiver<Event>) {
+    async fn track(self: Arc<Self>, mut events: Line) {
         while let Some(event) = events.recv().await {
             self.notice(&event);
         }
@@ -318,7 +337,11 @@ impl Tab {
         {
             reporter.emit("page_error", &problem);
         }
-        let answer = self.gate.lock().unwrap().answer(event);
+        let answer = if event.method == "Page.screencastFrame" {
+            self.take_picture(event, reporter.as_ref())
+        } else {
+            self.gate.lock().unwrap().answer(event)
+        };
         if let Some((method, params)) = answer {
             drop(self.cdp.send(Some(&event.session), method, params));
             return;
@@ -327,7 +350,10 @@ impl Tab {
         if is_dialog {
             self.state.send_modify(|state| state.dialog = Some(event.session.clone()));
         }
-        let told = translate(event, &self.topics.lock().unwrap());
+        let told = match event.method.as_str() {
+            "Runtime.bindingCalled" => self.called(event).map(|data| ("call", data)),
+            _ => translate(event, &self.topics.lock().unwrap()),
+        };
         if let Some((name, mut data)) = told
             && let Some(reporter) = &*reporter
         {
@@ -359,6 +385,43 @@ impl Tab {
             }
             changed
         });
+    }
+
+    /// Hands a picture on, and answers the command that asks for the next one, unless that waits.
+    fn take_picture(&self, event: &Event, reporter: Option<&Reporter>) -> Option<(&'static str, Value)> {
+        let film = self.film.lock().unwrap().clone();
+        let mut next = film.as_ref().and_then(|film| film.take(event));
+        if self.is_pictured.load(Ordering::Relaxed)
+            && let Some(reporter) = reporter
+            && let Some((data, received)) = trace::picture(event)
+        {
+            reporter.emit("picture", &json!({ "page": reporter.page, "data": data }));
+            if film.is_none() {
+                let (cdp, session) = (Arc::clone(&self.cdp), event.session.clone());
+                tokio::spawn(async move {
+                    sleep(trace::REST).await;
+                    drop(cdp.send(Some(&session), ACKNOWLEDGE, received));
+                });
+                next = None;
+            }
+        }
+        next
+    }
+
+    /// A call that a page made to the test through [`BINDING`].
+    fn called(&self, event: &Event) -> Option<Value> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Called {
+            name: String,
+            payload: String,
+            execution_context_id: i64,
+        }
+        let Called { name, payload, execution_context_id: context } = event.parse().ok()?;
+        let state = self.state.borrow();
+        let is_there = |frame: &Frame| frame.session == event.session && frame.main == Some(context);
+        let (frame, _) = state.frames.iter().find(|(_, frame)| is_there(frame)).filter(|_| name == BINDING)?;
+        Some(json!({ "context": format!("{} {context}", event.session), "frame": frame, "payload": payload }))
     }
 
     /// Notes who to talk to about a request of another process.
@@ -565,6 +628,11 @@ impl Tab {
             | "Page.lifecycleEvent") => {
                 let details: InFrame = event.parse().ok()?;
                 let frame = state.frames.get_mut(&details.frame_id).filter(|frame| frame.session == event.session)?;
+                let mut milestone = |name| {
+                    if details.frame_id == self.root && self.topics.lock().unwrap().contains(&Topic::Lifecycle) {
+                        news.push((name, json!({ "data": null })));
+                    }
+                };
                 match method {
                     "Page.navigatedWithinDocument" => {
                         frame.navigating = false;
@@ -582,8 +650,14 @@ impl Tab {
                             frame.loader = details.loader_id;
                             (frame.dom_ready, frame.loaded, frame.idle) = (false, false, false);
                         }
-                        "DOMContentLoaded" => frame.dom_ready = true,
-                        "load" => frame.loaded = true,
+                        "DOMContentLoaded" => {
+                            frame.dom_ready = true;
+                            milestone("domcontentloaded");
+                        }
+                        "load" => {
+                            frame.loaded = true;
+                            milestone("load");
+                        }
                         "networkIdle" => frame.idle = true,
                         _ => return None,
                     },

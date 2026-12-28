@@ -92,6 +92,12 @@ impl Bytes {
     }
 }
 
+impl Bytes {
+    pub fn numbers(&self) -> Vec<Value> {
+        self.0.iter().map(|byte| f64::from(*byte).into()).collect()
+    }
+}
+
 fn decode(text: &str, encoding: &str) -> Flow<Vec<u8>> {
     Ok(match encoding {
         "utf8" | "utf-8" => text.as_bytes().to_vec(),
@@ -128,7 +134,36 @@ impl Host for Bytes {
         Some(self.0.get(at).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
     }
 
-    fn call(self: Rc<Self>, _: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        /// Methods of a list that leave it as it is.
+        const READING: &[&str] = &[
+            "at",
+            "entries",
+            "every",
+            "filter",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "forEach",
+            "indexOf",
+            "join",
+            "keys",
+            "lastIndexOf",
+            "map",
+            "reduce",
+            "reduceRight",
+            "some",
+            "values",
+        ];
+        if READING.contains(&&*method) {
+            return Box::pin(async move {
+                let numbers = Value::list(self.numbers());
+                let found = builtins::call_method(&world, &numbers, &method, arguments).await?;
+                let is_buffer = matches!(&*method, "filter" | "map");
+                if is_buffer { Self::from(&found, &Value::Undefined).map(Self::value) } else { Ok(found) }
+            });
+        }
         let first = argument(&arguments, 0);
         let outcome = match &*method {
             "toString" => encode(&self.0, first.as_text().map_or("utf8", |encoding| encoding)).map(Value::from),

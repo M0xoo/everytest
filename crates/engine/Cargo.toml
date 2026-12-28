@@ -16,6 +16,7 @@ hyper.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
 libc.workspace = true
+num-bigint.workspace = true
 png.workspace = true
 regress.workspace = true
 reqwest.workspace = true

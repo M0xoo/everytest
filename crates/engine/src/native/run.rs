@@ -19,7 +19,7 @@ use tokio::{
 };
 
 use super::{
-    World,
+    World, artifacts,
     config::{self, Config, Patterns, Project},
     declare::{Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
@@ -555,6 +555,9 @@ impl Worker {
         let folder = output.clone();
         let output_path = Value::pure("outputPath", move |parts| {
             let path = parts.iter().fold(folder.clone(), |path, part| path.join(part.to_text()));
+            // The test is about to write there.
+            fs::create_dir_all(path.parent().filter(|_| !parts.is_empty()).unwrap_or(&folder))
+                .map_err(|error| Stop::error(format!("testInfo.outputPath(): {error}")))?;
             Ok(path.display().to_string().into())
         });
         let mut fields = self.common_info(project);
@@ -794,6 +797,7 @@ impl Attempt<'_> {
 
     async fn set_up(&self, project: &Project, open: &mut [Open]) -> Flow<()> {
         self.annotate()?;
+        artifacts::begin_trace(self.world(), &self.running).await?;
         let info = &self.running.info;
         for suite in &self.test.suites {
             let conditions = suite.conditions.borrow().clone();
@@ -972,6 +976,7 @@ impl Attempt<'_> {
         let limit = self.running.limit();
         let running = RunningTest::new(self.worker.info(&test, &self.project, self.attempt, self.round, limit), limit);
         running.contexts.swap(&self.running.contexts);
+        running.artifacts.take_over(&self.running.artifacts);
         self.running = Rc::clone(&running);
         self.test = test;
         self.errors.clear();
@@ -1050,32 +1055,35 @@ impl Attempt<'_> {
         }
     }
 
+    /// Says in `test.info()` how it went so far.
+    fn tell_outcome(&self) {
+        let status = if self.is_skipped {
+            "skipped"
+        } else if self.has_failed() {
+            "failed"
+        } else {
+            "passed"
+        };
+        self.running.tell("duration", self.running.elapsed().into());
+        self.running.tell("status", status.into());
+        if let Some(Stop::Thrown(error)) = self.errors.first() {
+            self.running.tell("error", error.clone());
+        }
+        let soft = self.running.soft_errors.borrow();
+        let errors = self.errors.iter().chain(&*soft).filter_map(|stop| match stop {
+            Stop::Thrown(error) => Some(error.clone()),
+            _ => None,
+        });
+        self.running.tell("errors", Value::list(errors.collect::<Vec<_>>()));
+    }
+
     /// Runs what follows the test.
     async fn finish(&mut self, project: &Project) {
         *self.world().test.borrow_mut() = Some(Rc::clone(&self.running));
-        if let Value::Object(info) = &self.running.info {
-            info.fields.borrow_mut().insert("duration".into(), self.running.elapsed().into());
-            let status = if self.is_skipped {
-                "skipped"
-            } else if self.has_failed() {
-                "failed"
-            } else {
-                "passed"
-            };
-            let mut info = info.fields.borrow_mut();
-            info.insert("status".into(), status.into());
-            if let Some(Stop::Thrown(error)) = self.errors.first() {
-                info.insert("error".into(), error.clone());
-            }
-            let soft = self.running.soft_errors.borrow();
-            let errors = self.errors.iter().chain(&*soft).filter_map(|stop| match stop {
-                Stop::Thrown(error) => Some(error.clone()),
-                _ => None,
-            });
-            info.insert("errors".into(), Value::list(errors.collect::<Vec<_>>()));
-        }
+        self.tell_outcome();
         // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
         self.running.allow_clean_up(project.timeout);
+        artifacts::take_pictures(self.world(), &self.running).await;
         if !self.is_skipped || self.is_ready {
             let suites = self.test.suites.iter().rev();
             let hooks: Vec<_> = suites.flat_map(|suite| suite.hooks.after_each.borrow().clone()).collect();
@@ -1085,8 +1093,13 @@ impl Attempt<'_> {
             }
         }
         self.take_page_errors();
+        self.tell_outcome();
         let torn_down = self.pool.tear_down(self.world()).await;
         self.errors.extend(torn_down);
+        self.tell_outcome();
+        artifacts::take_pictures(self.world(), &self.running).await;
+        artifacts::settle_pictures(self.world(), &self.running);
+        artifacts::settle_trace(self.world(), &self.running).await;
         self.errors.extend(self.running.soft_errors.take());
 
         let has_failed = !self.errors.is_empty();

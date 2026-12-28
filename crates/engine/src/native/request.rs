@@ -637,6 +637,11 @@ impl ApiResponse {
 }
 
 /// The JSON in a body.
+/// The names and values of a `cookie` header.
+pub fn cookie_pairs(header: &str) -> impl Iterator<Item = (&str, &str)> {
+    header.split(';').filter_map(|pair| pair.trim().split_once('='))
+}
+
 pub fn parse_body(body: &[u8]) -> Flow<Value> {
     let parsed = serde_json::from_slice(body).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
     Ok(Value::from_json(&parsed))

@@ -1429,6 +1429,7 @@
   globalThis.__everytest = {
     introduce,
     outwards,
+    query: (target) => (target ? query(target) : []),
     run: async (name, argument, timeout) => {
       try {
         return await FUNCTIONS[name](argument, timeout);

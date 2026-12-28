@@ -2,6 +2,7 @@
 
 mod browser;
 mod cdp;
+mod film;
 mod input;
 mod keys;
 mod network;
@@ -10,6 +11,8 @@ mod picture;
 mod scripts;
 mod settings;
 mod tab;
+mod trace;
+mod webm;
 mod windows;
 
 use std::{
@@ -27,6 +30,7 @@ use std::{
 use browser::{Browser, Launch};
 use cdp::Cdp;
 use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
+use film::Film;
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
 use page::Page;
@@ -37,6 +41,7 @@ use serde_json::{json, value::RawValue};
 use settings::Settings;
 use tab::LoadState;
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
+use trace::Wanted;
 use windows::{Watch, keep_downloads};
 
 /// A page that takes longer to leave is replaced instead.
@@ -261,6 +266,8 @@ struct Session {
 struct Pages {
     next: PageId,
     open: HashMap<PageId, Arc<Page>>,
+    /// Of its pages, also of those that are closed.
+    films: HashMap<PageId, Arc<Film>>,
     /// The files on their way here.
     downloads: HashSet<String>,
 }
@@ -373,7 +380,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("set_files", "Choose the files at `paths` in the file input `target`"),
     ("forget_history", "Make the current document the only one in the history"),
     ("set_headers", "Send `headers` with every request of the page"),
-    ("watch", "Send events of the `topic` network, console, dialog or filechooser"),
+    ("watch", "Send events of the `topic` network, console, dialog, filechooser or lifecycle"),
     ("hold_requests", "Send a `route` event for requests matching `patterns`, and hold them until decided"),
     ("decide_request", "Continue, fulfill or abort the held request `id`"),
     ("response_body", "The body of the answer to the request `id`"),
@@ -386,16 +393,23 @@ const ACTIONS: &[(&str, &str)] = &[
     ),
     ("release", "Forget an `object` that `evaluate` kept"),
     ("content_frame", "The id of the frame that the kept `object` shows"),
-    ("cdp_attach", "Open a connection that speaks the browser's own protocol; answers its id"),
+    ("cdp_attach", "Open a connection that speaks the browser's own protocol, to the page or the `browser`; answers its id"),
     ("cdp_send", "Send the command `method` with `params` over the connection `session`"),
     ("cdp_detach", "Close the connection `session`"),
     ("wait_for_function", "Call a JavaScript `function` until it answers something other than null"),
     ("add_init_script", "Run `source` in every new document"),
+    ("expose", "Run `source` in every document, where `__everytest_call(text)` sends a `call` event"),
+    ("answer_call", "Run a JavaScript `function` with `argument` in the `context` a `call` event came from"),
     ("emulate", "Change the `settings` a session can be opened with"),
     ("tap", "Touch `target`"),
     ("tap_at", "Touch the page at `x`, `y`"),
     ("set_viewport", "Resize the page to `width` by `height`"),
     ("bring_to_front", "Make the tab the one in front"),
+    ("pdf", "The page printed on `paper`, base64 encoded"),
+    ("film", "Make a video of the page, `width` by `height`"),
+    ("trace", "Begin the trace `recording` of the page, with `snapshots` and `pictures`; without a `recording`, end it"),
+    ("snapshot", "Tell what the page looks like in the `phase` before or after `call`"),
+    ("save_film", "Write the video of a page to `path`, also when the page is closed"),
     ("screenshot", "A picture of the page or of `target`, base64 encoded"),
 ];
 
@@ -460,6 +474,23 @@ impl Plugin for Chromium {
             let unwanted = json!({ "guid": id, "browserContextId": session.context });
             return to_json(&session.cdp.send(None, "Browser.cancelDownload", unwanted).await.map(drop)?);
         }
+        if action == "save_film" {
+            #[derive(Deserialize)]
+            struct Save {
+                page: PageId,
+                path: PathBuf,
+            }
+            let Save { page, path } = from_json(params)?;
+            let (film, page) = {
+                let mut pages = session.pages.lock().unwrap();
+                (pages.films.remove(&page), pages.open.get(&page).cloned())
+            };
+            let film = film.ok_or_else(|| PluginError::invalid("this page is not filmed"))?;
+            if let Some(page) = page {
+                page.complete(&film).await;
+            }
+            return to_json(&film.save(&session.cdp, &path).await?);
+        }
         if action == "cookies" {
             let scope = json!({ "browserContextId": session.context });
             let stored: Stored = from_borrowed(Some(&session.cdp.send(None, "Storage.getCookies", scope).await?))?;
@@ -482,6 +513,23 @@ impl Plugin for Chromium {
             let Changed { settings } = from_json(params)?;
             return to_json(&settings.apply(&page, &session.context).await?);
         }
+        if action == "trace" {
+            session.is_altered.store(true, Ordering::Relaxed);
+            return to_json(&page.trace(&from_json(params)?).await?);
+        }
+        if action == "film" {
+            #[derive(Deserialize)]
+            struct Size {
+                width: u64,
+                height: u64,
+                fps: Option<f64>,
+            }
+            session.is_altered.store(true, Ordering::Relaxed);
+            let Size { width, height, fps } = from_json(params)?;
+            let film = Film::new(width, height, fps.unwrap_or(film::SPEED));
+            session.pages.lock().unwrap().films.insert(scope.page, Arc::clone(&film));
+            return to_json(&page.film(&film).await?);
+        }
         if action == "begin_page" {
             #[derive(Deserialize)]
             struct Begin<'a> {
@@ -494,16 +542,27 @@ impl Plugin for Chromium {
             }
             return to_json(&page.begin(deadline).await?);
         }
-        if action == "cdp_attach" {
-            // Nobody knows what is changed over it.
+        if matches!(action, "cdp_attach" | "expose") {
+            // Nobody knows what is changed over it, and what is exposed stays.
             session.is_altered.store(true, Ordering::Relaxed);
-            return to_json(&page.attach().await?);
+        }
+        if action == "cdp_attach" {
+            #[derive(Deserialize)]
+            struct Attach {
+                #[serde(default)]
+                browser: bool,
+            }
+            return to_json(&page.attach(from_json::<Attach>(params)?.browser).await?);
         }
         if action == "close_page" {
+            let film = session.pages.lock().unwrap().films.get(&scope.page).cloned();
+            if let Some(film) = film {
+                page.complete(&film).await;
+            }
             session.pages.lock().unwrap().open.remove(&scope.page);
             return to_json(&page.close().await?);
         }
-        act(&page, action, params, deadline).await
+        trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
@@ -655,6 +714,10 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             to_json(&())
         }
+        "snapshot" => {
+            let Wanted { call, phase, target } = from_borrowed(params)?;
+            to_json(&page.snapshot(&call, phase, target).await)
+        }
         "press" => {
             #[derive(Deserialize)]
             struct Press<'a> {
@@ -665,6 +728,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Press { key, target } = from_borrowed(params)?;
             if let Some(target) = target {
                 page.focus(target, deadline).await?;
+                page.before_input(None, Some(target)).await;
             }
             to_json(&page.press(&key, deadline).await?)
         }
@@ -740,12 +804,24 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             page.tab.cdp.send(Some(session), &method, params.unwrap_or(RawValue::NULL)).await
         }
-        "add_init_script" => {
+        "add_init_script" | "expose" => {
             #[derive(Deserialize)]
             struct Script {
                 source: String,
             }
-            to_json(&page.add_init_script(&from_json::<Script>(params)?.source).await?)
+            let Script { source } = from_json(params)?;
+            to_json(&if action == "expose" { page.expose(&source).await? } else { page.add_init_script(&source).await? })
+        }
+        "answer_call" => {
+            #[derive(Deserialize)]
+            struct Answer<'a> {
+                context: &'a str,
+                function: String,
+                #[serde(borrow)]
+                argument: &'a RawValue,
+            }
+            let Answer { context, function, argument } = from_borrowed(params)?;
+            to_json(&page.answer_call(context, &function, argument).await?)
         }
         "set_files" => {
             #[derive(Deserialize)]
@@ -806,6 +882,14 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
         "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await?),
+        "pdf" => {
+            #[derive(Deserialize)]
+            struct Print<'a> {
+                #[serde(borrow)]
+                paper: &'a RawValue,
+            }
+            page.send("Page.printToPDF", from_borrowed::<Print>(params)?.paper).await
+        }
         "screenshot" => page.take_picture(&from_json(params)?, deadline).await,
         _ => Err(PluginError::unsupported(action)),
     }

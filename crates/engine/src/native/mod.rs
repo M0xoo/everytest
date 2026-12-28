@@ -1,34 +1,46 @@
 //! A worker that runs translated tests by itself, on a thread of its own.
 
+mod artifacts;
+mod bigint;
 mod bridge;
 mod browser;
 mod builtins;
 mod cdp;
+mod clock;
 mod config;
+mod coverage;
 mod date;
 mod declare;
 mod events;
 mod expect;
+mod exposed;
 mod fixtures;
 mod frames;
 mod handles;
+mod har;
 mod images;
 mod interpret;
+mod iterators;
 mod journal;
+mod launched;
 mod line;
 mod modules;
 pub use modules::resolve;
 mod network;
+mod overlays;
 mod plugin;
 mod promises;
+mod proxies;
 mod request;
 mod run;
 mod scripts;
 mod selector;
 mod settings;
 mod snapshots;
+mod sockets;
 mod steps;
 mod timers;
+mod tracing;
 mod value;
 mod values;
 mod web;
@@ -62,6 +74,7 @@ use journal::{Journal, Kind, draw};
 use line::Line;
 use modules::Modules;
 use steps::RunningTest;
+use tracing::Tracers;
 use value::{Fields, Place, Scope, Stop, Value};
 
 /// How deep the functions of a test can call each other depends on this.
@@ -84,6 +97,7 @@ struct World {
     random: Cell<u64>,
     /// Where the test's code last called something.
     calling: RefCell<Option<Place>>,
+    tracers: Tracers,
     declaring: RefCell<Option<Rc<Suite>>>,
     test: RefCell<Option<Rc<RunningTest>>>,
     tables: RefCell<Tables>,
@@ -122,6 +136,7 @@ impl World {
             depth: Cell::default(),
             random: Cell::new(RandomState::new().build_hasher().finish() | 1),
             calling: RefCell::default(),
+            tracers: Tracers::default(),
             declaring: RefCell::default(),
             test: RefCell::default(),
             tables: RefCell::default(),
@@ -218,6 +233,7 @@ pub fn launch(
             outbox: own,
             next: Cell::default(),
             waiting: RefCell::default(),
+            browser: Rc::default(),
             contexts: RefCell::default(),
         };
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {

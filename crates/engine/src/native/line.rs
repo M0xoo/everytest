@@ -10,7 +10,7 @@ use std::{
 use everytest_protocol::{Json, Method, PluginError, SessionId, to_json};
 use tokio::sync::oneshot;
 
-use super::{World, browser::Context};
+use super::{World, browser::Context, launched::Browser};
 use crate::{
     plugins::Plugins,
     worker::{Call, Outbox, WorkerId},
@@ -25,6 +25,7 @@ pub struct Line {
     pub outbox: Outbox,
     pub next: Cell<u64>,
     pub waiting: RefCell<HashMap<u64, oneshot::Sender<Answer>>>,
+    pub browser: Rc<Browser>,
     pub contexts: RefCell<HashMap<SessionId, Weak<Context>>>,
 }
 

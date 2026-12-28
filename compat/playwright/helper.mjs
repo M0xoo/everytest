@@ -232,7 +232,12 @@ const operations = {
     things.get(id)[name] = unpack(value);
     return { ok: null };
   },
-  list: ({ id }) => ({ ok: pack([...things.get(id)]) }),
+  // What comes little by little is asked for step by step.
+  list({ id }) {
+    const thing = things.get(id);
+    const steps = thing[Symbol.asyncIterator]?.();
+    return { ok: steps ? reference(steps) : pack([...thing]) };
+  },
   date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),

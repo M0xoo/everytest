@@ -43,7 +43,10 @@ fn a_wait_overlaps_unless_it_is_awaited() {
 
 #[test]
 fn says_what_it_cannot_translate_and_where() {
-    assert_eq!(obstacles("let a = 1;\nfunction* b() {}\nouter: while (a) {}"), ["2: a generator function", "3: a label"]);
+    assert_eq!(
+        obstacles("let a = 1;\nclass B { [a] = 1 }\nwith (a) {}"),
+        ["2: a field with a computed name", "3: this statement"]
+    );
 }
 
 #[test]

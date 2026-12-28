@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 pub type Name = Arc<str>;
 
+/// Begins the names of members that are known by a symbol. The rest is what the symbol is called.
+pub const SYMBOL: char = '\0';
+
 /// Where something is written. Two programs that differ only in this are equal.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Position {
@@ -93,8 +96,13 @@ pub enum StmtKind {
     },
     Block(Block),
     Return(Option<Expr>),
-    Break,
+    /// Ends the loop around it, or whatever has this label.
+    Break(Option<Name>),
     Continue,
+    Labeled {
+        label: Name,
+        body: Block,
+    },
     Throw(Expr),
     Try {
         body: Block,
@@ -133,9 +141,17 @@ pub struct Method {
     pub name: Name,
     pub decorators: Vec<Expr>,
     pub function: Arc<Function>,
-    /// Called by reading the member instead of calling it.
-    pub is_getter: bool,
+    pub kind: MethodKind,
     pub is_static: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    Plain,
+    /// Called by reading the member.
+    Getter,
+    /// Called by giving the member a value.
+    Setter,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +171,8 @@ pub struct Function {
     pub has_this: bool,
     /// Whether its result is a promise, for callers that do not wait.
     pub is_async: bool,
+    /// Whether it only runs as far as somebody asks for what it yields.
+    pub is_generator: bool,
     /// Where it is in the file, in bytes.
     pub span: Span,
 }
@@ -199,6 +217,13 @@ pub enum ExprKind {
     Bool(bool),
     Number(f64),
     Text(Name),
+    /// A whole number of any size, in decimal digits.
+    BigInt(Name),
+    /// The texts of a template that a function gets, with what was written for them.
+    Texts {
+        texts: Vec<Name>,
+        raw: Vec<Name>,
+    },
     /// Text with values in it: one more text than there are values.
     Template {
         texts: Vec<Name>,
@@ -210,6 +235,11 @@ pub enum ExprKind {
     },
     List(Vec<Item>),
     Object(Vec<Entry>),
+    /// An object some of whose members are functions called by reading or changing them.
+    ObjectWithAccessors {
+        accessors: Arc<Class>,
+        entries: Vec<Entry>,
+    },
     Function(Arc<Function>),
     /// JavaScript that does not run here but in the page it is given to.
     InPage(Name),
@@ -259,6 +289,10 @@ pub enum ExprKind {
     Start(Box<Expr>),
     /// The result of what [`ExprKind::Start`] began, or the value itself.
     Wait(Box<Expr>),
+    /// Hands a value to whoever goes through the generator, and answers what they give back.
+    Yield(Box<Expr>),
+    /// The same with everything there is to go through in a value.
+    YieldAll(Box<Expr>),
     /// Evaluates all of them at the same time and answers their results as a list.
     Together(Vec<Item>),
 }

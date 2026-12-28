@@ -90,6 +90,28 @@ struct Outgoing<'a, P> {
 
 type Reply = Result<Json>;
 
+/// What the browser says over one connection, in its order.
+enum Heard {
+    Event(Event),
+    Reply(oneshot::Sender<Reply>, Reply),
+}
+
+/// Receives the events of a connection. Replies wait in the same line, so that nobody goes on before what happened
+/// earlier is known.
+pub struct Line(mpsc::UnboundedReceiver<Heard>);
+
+impl Line {
+    pub async fn recv(&mut self) -> Option<Event> {
+        loop {
+            match self.0.recv().await? {
+                Heard::Event(event) => return Some(event),
+                // Nobody may wait for it any more.
+                Heard::Reply(waiting, reply) => drop(waiting.send(reply)),
+            }
+        }
+    }
+}
+
 struct Waiting {
     session: Option<String>,
     reply: oneshot::Sender<Reply>,
@@ -99,7 +121,7 @@ struct Waiting {
 struct Routes {
     closed: bool,
     replies: HashMap<u64, Waiting>,
-    sessions: HashMap<String, mpsc::UnboundedSender<Event>>,
+    sessions: HashMap<String, mpsc::UnboundedSender<Heard>>,
     /// The connections to tabs that nobody has asked for yet, by target.
     tabs: HashMap<String, String>,
     /// Who wants to know what happens in a browser context.
@@ -226,18 +248,26 @@ impl Cdp {
     fn route(&self, incoming: Incoming) {
         let mut routes = self.routes.lock().unwrap();
         if let Some(id) = incoming.id {
-            if let Some(Waiting { reply, .. }) = routes.replies.remove(&id) {
-                let _ = reply.send(match incoming.error {
+            if let Some(Waiting { session, reply: waiting }) = routes.replies.remove(&id) {
+                let reply = match incoming.error {
                     Some(error) => Err(PluginError::internal(error.message)),
                     None => Ok(incoming.result.unwrap_or_else(|| RawValue::NULL.to_owned())),
-                });
+                };
+                let line = session.and_then(|session| routes.sessions.get(&session));
+                let unheard = match line {
+                    Some(line) => line.send(Heard::Reply(waiting, reply)).err().map(|unheard| unheard.0),
+                    None => Some(Heard::Reply(waiting, reply)),
+                };
+                if let Some(Heard::Reply(waiting, reply)) = unheard {
+                    let _ = waiting.send(reply);
+                }
             }
         } else if let Some(method) = incoming.method {
             let event = Event { session: incoming.session_id.unwrap_or_default(), method, params: incoming.params };
             if event.session.is_empty() {
                 routes.notice(event);
             } else if let Some(events) = routes.sessions.get(&event.session) {
-                let _ = events.send(event);
+                let _ = events.send(Heard::Event(event));
             }
         }
     }
@@ -247,10 +277,10 @@ impl Cdp {
     }
 
     /// Receives the events of one attached target.
-    pub fn subscribe(&self, session: &str) -> mpsc::UnboundedReceiver<Event> {
+    pub fn subscribe(&self, session: &str) -> Line {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.routes.lock().unwrap().sessions.insert(session.to_owned(), sender);
-        receiver
+        Line(receiver)
     }
 
     /// Sends the events of `session` to whoever receives those of `other`.
@@ -264,7 +294,7 @@ impl Cdp {
     /// Puts an event of our own in line behind those `session` has received.
     pub fn pretend(&self, event: Event, session: &str) {
         if let Some(events) = self.routes.lock().unwrap().sessions.get(session) {
-            let _ = events.send(event);
+            let _ = events.send(Heard::Event(event));
         }
     }
 

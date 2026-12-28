@@ -118,6 +118,9 @@ The whole page and every step are in `.everytest/last-run.json`. What is typed i
 config the same with their options. The files are what Playwright writes. Of a test file that Node still has to run, they
 leave out annotations and ids.
 
+`video`, `screenshot` and `trace` in `use` leave the same files as in Playwright. The browser encodes videos itself, so there is
+nothing else to install, and `trace.zip` opens in Playwright's trace viewer.
+
 ## Speed
 
 Every test gets a fresh browser context. For more speed, let tests share one that is reset in between:

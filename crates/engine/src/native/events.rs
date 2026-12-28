@@ -13,6 +13,7 @@ use super::{
     World,
     browser::{Page, params},
     builtins,
+    handles::JsHandle,
     interpret::call_and_wait,
     journal::perform,
     steps::{RunningTest, record, spawn},
@@ -26,6 +27,8 @@ pub fn topic_of(event: &str) -> Flow<Option<&'static str>> {
         "console" | "pageerror" => "console",
         "dialog" => "dialog",
         "filechooser" => "filechooser",
+        "domcontentloaded" | "load" => "lifecycle",
+        "weberror" => "console",
         "close" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page" | "popup" => return Ok(None),
         _ => return Err(Stop::gap(format_args!("the event \"{event}\""))),
     }))
@@ -88,6 +91,11 @@ impl Listeners {
         id
     }
 
+    /// Has `function` told, like `on` does.
+    pub fn tell(&self, world: &World, event: &str, function: Value) {
+        self.add(event, Purpose::Tell { function, is_once: false, blame: Blame::now(world) });
+    }
+
     fn remove(&self, event: &str, function: &Value) {
         let mut list = self.list.borrow_mut();
         let is_it = |listener: &Listener| {
@@ -133,7 +141,7 @@ impl Listeners {
         is_heard
     }
 
-    async fn next(&self, event: &str, accepts: Accepts, limit: u64, what: &str) -> Flow<Value> {
+    pub async fn next(&self, event: &str, accepts: Accepts, limit: u64, what: &str) -> Flow<Value> {
         let (found, mut finds) = mpsc::unbounded_channel();
         let _waiting = Waiting(self, self.add(event, Purpose::Await { accepts, found }));
         match timeout(std::time::Duration::from_millis(limit), finds.recv()).await {
@@ -236,6 +244,30 @@ fn text(json: &Json, name: &str) -> Value {
     json[name].as_str().unwrap_or_default().into()
 }
 
+/// A value as a preview of an object says it.
+fn plain(value: &Json) -> String {
+    value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned)
+}
+
+/// A list from the preview of its members, which says nothing of the empty ones.
+fn list_of(members: &Json) -> String {
+    let members = members.as_array().into_iter().flatten();
+    let mut members: Vec<(usize, String)> =
+        members.filter_map(|member| Some((plain(&member["name"]).parse().ok()?, plain(&member["value"])))).collect();
+    members.sort_unstable();
+    let (mut shown, mut next) = (Vec::new(), 0);
+    for (index, value) in members {
+        match index - next {
+            0 => {}
+            1 => shown.push("empty".to_owned()),
+            missing => shown.push(format!("empty x {missing}")),
+        }
+        shown.push(value);
+        next = index + 1;
+    }
+    format!("[{}]", shown.join(", "))
+}
+
 pub struct ConsoleMessage {
     pub page: Weak<Page>,
     pub sent: Json,
@@ -245,36 +277,71 @@ pub fn page_value(page: &Weak<Page>) -> Value {
     page.upgrade().map_or(Value::Null, |page| Value::Host(page))
 }
 
-impl Host for ConsoleMessage {
-    fn kind(&self) -> &'static str {
-        "consoleMessage"
-    }
-
-    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+impl ConsoleMessage {
+    fn shown(&self) -> String {
         let shown = |argument: &Json| match argument {
             Json::Object(fields) if fields.get("type").is_some_and(|kind| kind == "string") => text(argument, "value").to_text(),
             _ => {
+                let preview = &argument["preview"]["properties"];
+                if argument["description"] == "Object" && preview.is_array() {
+                    let members = preview.as_array().into_iter().flatten();
+                    let members = members.map(|member| format!("{}: {}", plain(&member["name"]), plain(&member["value"])));
+                    return format!("{{{}}}", members.collect::<Vec<_>>().join(", "));
+                }
+                if argument["subtype"] == "node" {
+                    return "JSHandle@node".to_owned();
+                }
+                if argument["subtype"] == "array" && preview.is_array() {
+                    return list_of(preview);
+                }
+                match argument["unserializableValue"].as_str() {
+                    Some("-0") => return "0".to_owned(),
+                    Some(big) if big.ends_with('n') => return "undefined".to_owned(),
+                    _ => {}
+                }
                 let described = ["unserializableValue", "description"].iter().find_map(|name| argument[*name].as_str());
                 described
                     .map_or_else(|| argument.get("value").map_or(Value::Undefined, Value::from_json).to_text(), ToOwned::to_owned)
             }
         };
+        self.sent["args"].as_array().into_iter().flatten().map(shown).collect::<Vec<_>>().join(" ")
+    }
+
+    fn location(&self) -> Json {
+        let place = &self.sent["stackTrace"]["callFrames"][0];
+        let number = |name: &str| place[name].as_u64().unwrap_or(0);
+        json!({
+            "url": place["url"].as_str().unwrap_or_default(),
+            "lineNumber": number("lineNumber"),
+            "columnNumber": number("columnNumber"),
+        })
+    }
+
+    /// Its type, its text and where it comes from.
+    pub fn describe(&self) -> (String, String, Json) {
+        (text(&self.sent, "type").to_text(), self.shown(), self.location())
+    }
+}
+
+impl Host for ConsoleMessage {
+    fn kind(&self) -> &'static str {
+        "consoleMessage"
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
         let outcome = match &*method {
             "type" => Ok(text(&self.sent, "type")),
-            "text" => {
-                let shown: Vec<_> = self.sent["args"].as_array().into_iter().flatten().map(shown).collect();
-                Ok(shown.join(" ").into())
-            }
-            "location" => {
-                let place = &self.sent["stackTrace"]["callFrames"][0];
-                let number = |name: &str| place[name].as_u64().unwrap_or(0);
-                Ok(Value::from_json(&json!({
-                    "url": place["url"].as_str().unwrap_or_default(),
-                    "lineNumber": number("lineNumber"),
-                    "columnNumber": number("columnNumber"),
-                })))
-            }
+            "text" => Ok(self.shown().into()),
+            "location" => Ok(Value::from_json(&self.location())),
             "page" => Ok(page_value(&self.page)),
+            "args" => self.page.upgrade().map_or_else(
+                || Ok(Value::list([])),
+                |page| {
+                    let sent = self.sent["args"].as_array().into_iter().flatten();
+                    let held = sent.map(|sent| Ok(Value::Host(JsHandle::told(&world, &page, sent)?)));
+                    Ok(Value::list(held.collect::<Flow<Vec<_>>>()?))
+                },
+            ),
             _ => Err(Stop::gap(format_args!("consoleMessage.{method}()"))),
         };
         Box::pin(std::future::ready(outcome))
@@ -343,6 +410,27 @@ impl Host for FileChooser {
                 _ => return Err(Stop::gap(format_args!("fileChooser.{method}()"))),
             })
         })
+    }
+}
+
+/// What a context tells of an error in one of its pages.
+pub struct WebError {
+    pub page: Weak<Page>,
+    pub error: Value,
+}
+
+impl Host for WebError {
+    fn kind(&self) -> &'static str {
+        "webError"
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        let outcome = match &*method {
+            "error" => Ok(self.error.clone()),
+            "page" => Ok(page_value(&self.page)),
+            _ => Err(Stop::gap(format_args!("webError.{method}()"))),
+        };
+        Box::pin(std::future::ready(outcome))
     }
 }
 

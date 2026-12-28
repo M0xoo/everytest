@@ -16,6 +16,7 @@ pub enum Topic {
     Console,
     Dialog,
     FileChooser,
+    Lifecycle,
 }
 
 /// How a held request goes on.
@@ -124,6 +125,8 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
         frame_id: Option<String>,
         request: Request,
         r#type: Option<String>,
+        timestamp: f64,
+        wall_time: f64,
         redirect_response: Option<Response>,
     }
     #[derive(Deserialize)]
@@ -141,17 +144,28 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
         headers: Value,
         #[serde(default)]
         from_service_worker: bool,
+        /// How long each part of it took.
+        timing: Option<Json>,
+        #[serde(rename = "remoteIPAddress")]
+        address: Option<String>,
+        #[serde(rename = "remotePort")]
+        port: Option<u32>,
+        protocol: Option<String>,
+        security_details: Option<Json>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Extra {
         request_id: String,
         headers: Value,
+        headers_text: Option<String>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Ended {
         request_id: String,
+        timestamp: f64,
+        encoded_data_length: Option<f64>,
         #[serde(default)]
         error_text: Option<String>,
     }
@@ -187,7 +201,7 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
                 "request",
                 json!({
                     "id": sent.request_id, "request": sent.request.describe(), "kind": kind, "navigation": navigation,
-                    "redirected": sent.redirect_response, "frame": sent.frame_id,
+                    "redirected": sent.redirect_response, "frame": sent.frame_id, "at": sent.timestamp, "wall": sent.wall_time,
                 }),
             ))
         }
@@ -196,13 +210,19 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
             Some(("response", json!({ "id": request_id, "response": response })))
         }
         "Network.requestWillBeSentExtraInfo" | "Network.responseReceivedExtraInfo" => {
-            let Extra { request_id, headers } = event.parse().ok()?;
+            let Extra { request_id, headers, headers_text } = event.parse().ok()?;
             let of = if method.starts_with("Network.request") { "request" } else { "response" };
-            Some(("headers", json!({ "id": request_id, "of": of, "headers": headers })))
+            Some((
+                "headers",
+                json!({ "id": request_id, "of": of, "headers": headers, "size": headers_text.map(|text| text.len()) }),
+            ))
         }
         "Network.loadingFinished" | "Network.loadingFailed" => {
-            let Ended { request_id, error_text } = event.parse().ok()?;
-            Some(("request_ended", json!({ "id": request_id, "error": error_text })))
+            let Ended { request_id, timestamp, encoded_data_length, error_text } = event.parse().ok()?;
+            Some((
+                "request_ended",
+                json!({ "id": request_id, "error": error_text, "at": timestamp, "length": encoded_data_length }),
+            ))
         }
         _ => None,
     }
@@ -219,7 +239,7 @@ impl Page {
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
-            Topic::Console | Topic::Dialog => Ok(()),
+            Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
         }
     }
 

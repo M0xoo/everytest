@@ -12,9 +12,10 @@ use indexmap::IndexMap;
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
 use super::{
-    World,
-    browser::{Browser, Context},
+    World, artifacts,
+    browser::Context,
     interpret::{call_and_wait, wanted_fixtures},
+    launched::BrowserType,
     plugin::{self, Connection},
     request::{self, RequestFactory, Requests},
     settings, steps,
@@ -55,11 +56,14 @@ pub const OPTIONS: &[&str] = &[
     "viewport",
 ];
 
-/// Options that change nothing a test can see: our own timeline is always recorded, and there is one browser.
 /// Options that say which browser it is.
 const LAUNCH_OPTIONS: &[&str] = &["channel", "headless", "launchOptions"];
 
-pub const HARMLESS_OPTIONS: &[&str] = &["contextOptions", "screenshot", "trace", "video"];
+/// Options about what a test leaves behind.
+const ARTIFACT_OPTIONS: &[&str] = &["screenshot", "trace", "video"];
+
+/// Options for the context as a whole, for which there is no option of their own, or that is not set.
+const CONTEXT_OPTIONS: &str = "contextOptions";
 
 /// Options that change what a page sees, which are not built yet. Ignoring one would test something else.
 pub const UNSUPPORTED_OPTIONS: &[&str] = &["clientCertificates", "proxy"];
@@ -112,7 +116,7 @@ fn built_in() -> Table {
         let name = Name::from(name);
         (Arc::clone(&name), Rc::new(Definition { name, source, previous: None, scope, is_auto: false, is_option, needs }))
     };
-    let options = OPTIONS.iter().chain(LAUNCH_OPTIONS).chain(HARMLESS_OPTIONS).map(|name| {
+    let options = OPTIONS.iter().chain(LAUNCH_OPTIONS).chain(ARTIFACT_OPTIONS).chain([&CONTEXT_OPTIONS]).map(|name| {
         let value = match *name {
             "isolate" => true.into(),
             "browserName" | "defaultBrowserType" => "chromium".into(),
@@ -122,8 +126,9 @@ fn built_in() -> Table {
         definition(name, Source::Value(value), true, &[])
     });
     let mut table: IndexMap<_, _> = options.collect();
+    let for_context: Vec<_> = OPTIONS.iter().copied().chain([CONTEXT_OPTIONS, "video"]).collect();
     table.extend([
-        definition("context", Source::Context, false, OPTIONS),
+        definition("context", Source::Context, false, &for_context),
         definition("page", Source::Page, false, &["context"]),
         definition("request", Source::Request, false, request::OPTIONS),
         definition("browser", Source::Browser, false, &[]),
@@ -325,7 +330,12 @@ impl Pool {
             }
             let (value, ending) = match &item.source {
                 Source::Context => {
-                    let context = Context::open(world, needs).await?;
+                    let mut options = needs;
+                    let more = options.shift_remove(CONTEXT_OPTIONS).unwrap_or_default();
+                    add_context_options(&mut options, table, &more);
+                    let video = options.shift_remove("video").unwrap_or_default();
+                    artifacts::film(world, &video, &mut options);
+                    let context = Context::open(&world.line.browser, world, options).await?;
                     (Value::Host(Rc::clone(&context) as _), Ending::Context(context))
                 }
                 Source::Page => {
@@ -343,9 +353,13 @@ impl Pool {
                     let (connection, subject) = Connection::open(world, &item.name, &options).await?;
                     (subject, Ending::Connection(connection))
                 }
-                Source::Browser => (Value::Host(Rc::new(Browser)), Ending::None),
+                Source::Browser => (Value::Host(Rc::clone(&world.line.browser) as _), Ending::None),
                 Source::Playwright => {
-                    let factory = [(Name::from("request"), Value::Host(Rc::new(RequestFactory)))];
+                    let factory = [
+                        (Name::from("request"), Value::Host(Rc::new(RequestFactory)) as Value),
+                        ("chromium".into(), Value::Host(Rc::new(BrowserType))),
+                        ("devices".into(), super::config::devices()),
+                    ];
                     (Value::object(factory.into_iter().collect()), Ending::None)
                 }
                 Source::Value(function) => run(world, &item.name, function, Value::object(needs), info).await?,
@@ -356,7 +370,7 @@ impl Pool {
     }
 
     /// Tears everything down, newest first, and answers what went wrong.
-    pub async fn tear_down(&self, world: &World) -> Vec<Stop> {
+    pub async fn tear_down(&self, world: &Rc<World>) -> Vec<Stop> {
         let mut errors = Vec::new();
         loop {
             let Some(live) = self.live.borrow_mut().pop() else { return errors };
@@ -376,11 +390,21 @@ impl Pool {
                         ),
                     }
                 }
-                Ending::Context(context) => context.close(world).await,
+                Ending::Context(context) => artifacts::close(world, &context).await,
                 Ending::Connection(connection) => connection.close(world).await,
                 Ending::None => Ok(()),
             };
             errors.extend(ended.err());
+        }
+    }
+}
+
+/// Adds what `contextOptions` says to options nobody set.
+pub fn add_context_options(options: &mut Fields, table: &Table, more: &Value) {
+    let Value::Object(more) = more else { return };
+    for (name, value) in &*more.fields.borrow() {
+        if table.get(name).is_none_or(|definition| definition.previous.is_none()) {
+            options.insert(Arc::clone(name), value.clone());
         }
     }
 }

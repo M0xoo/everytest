@@ -17,7 +17,7 @@ use crate::{
     cdp::{Cdp, Pending, SESSION_GONE},
     input::Held,
     settings::Viewport,
-    tab::{LoadState, Reporter, State, Tab},
+    tab::{BINDING, LoadState, Reporter, State, Tab},
 };
 
 /// How long a page may stay busy once it is loaded.
@@ -34,6 +34,7 @@ pub struct Page {
     /// The size it was given.
     viewport: Mutex<Option<(f64, f64)>>,
     is_touched: AtomicBool,
+    has_binding: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +80,7 @@ impl Page {
             screen: Mutex::new((1.0, false)),
             viewport: Mutex::default(),
             is_touched: AtomicBool::default(),
+            has_binding: AtomicBool::default(),
         }
     }
 
@@ -152,11 +154,15 @@ impl Page {
         Ok(version.user_agent)
     }
 
-    /// Opens another connection to the tab, for a test that speaks the browser's own protocol.
-    pub async fn attach(&self) -> Result<String> {
+    /// Opens another connection to the tab, or to the whole browser, for a test that speaks the browser's own protocol.
+    pub async fn attach(&self, to_browser: bool) -> Result<String> {
         let cdp = &self.tab.cdp;
-        let asked = json!({ "targetId": self.target, "flatten": true });
-        let Attached { session_id } = cdp.request(None, "Target.attachToTarget", asked).await?;
+        let Attached { session_id } = if to_browser {
+            cdp.request(None, "Target.attachToBrowserTarget", json!({})).await?
+        } else {
+            let asked = json!({ "targetId": self.target, "flatten": true });
+            cdp.request(None, "Target.attachToTarget", asked).await?
+        };
         let mut events = cdp.subscribe(&session_id);
         let tab = Arc::clone(&self.tab);
         tokio::spawn(async move {
@@ -354,11 +360,23 @@ impl Page {
 
     /// Runs `source` in every document from here on, before the page's own scripts.
     pub async fn add_init_script(&self, source: &str) -> Result<()> {
+        self.add_script(json!({ "source": source })).await
+    }
+
+    /// Like [`Self::add_init_script`], also in the documents that are there. The script can reach the test.
+    pub async fn expose(&self, source: &str) -> Result<()> {
+        if !self.has_binding.swap(true, Ordering::Relaxed) {
+            self.tab.add_to_all("Runtime.addBinding", json!({ "name": BINDING })).await?;
+        }
+        self.add_script(json!({ "source": source, "runImmediately": true })).await
+    }
+
+    async fn add_script(&self, script: serde_json::Value) -> Result<()> {
         #[derive(Deserialize)]
         struct Added {
             identifier: String,
         }
-        let added = self.tab.add_to_all("Page.addScriptToEvaluateOnNewDocument", json!({ "source": source })).await?;
+        let added = self.tab.add_to_all("Page.addScriptToEvaluateOnNewDocument", script).await?;
         // A page that waits answers nothing, and is not reset either.
         let added: Option<Added> = from_json(Some(&*added))?;
         self.init_scripts.lock().unwrap().extend(added.map(|added| added.identifier));

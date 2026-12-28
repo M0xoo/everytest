@@ -11,6 +11,7 @@ use crate::{
     cdp::{Pending, SESSION_GONE},
     keys::{self, Key},
     page::Page,
+    trace,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -136,6 +137,7 @@ impl Page {
             if aim.trial {
                 return self.move_with(point, modifiers, deadline).await;
             }
+            self.before_input(Some(point), Some(target)).await;
             let has_landed = async {
                 self.click_at(point, options, modifiers).await?;
                 let asked = to_json(&json!({ "inFrame": frame != self.root() }))?;
@@ -195,6 +197,7 @@ impl Page {
         let modifiers = wanted_modifiers(modifiers)?;
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: false, press: false };
         let (point, _) = self.aim(&aimed, deadline).await?;
+        self.before_input(Some(point), Some(target)).await;
         self.move_with(point, modifiers, deadline).await
     }
 
@@ -269,6 +272,7 @@ impl Page {
     pub async fn tap(&self, target: &RawValue, aim: &Aim, deadline: Instant) -> Result<()> {
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press: false };
         let (point, _) = self.aim(&aimed, deadline).await?;
+        self.before_input(Some(point), Some(target)).await;
         if aim.trial { Ok(()) } else { self.tap_at(point, deadline).await }
     }
 
@@ -298,6 +302,7 @@ impl Page {
     pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
         let aimed = |target, position| Aimed { target, position, force: drag.force, enabled: false, press: false };
         let (start, _) = self.aim(&aimed(drag.target, drag.from_position), deadline).await?;
+        self.before_input(Some(start), Some(drag.target)).await;
         if !drag.trial {
             self.move_once(start, deadline).await?;
             self.mouse_down(Button::Left, 1).await?;
@@ -360,6 +365,10 @@ impl Page {
     // --- keyboard ---
 
     pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
+        if trace::is_on() {
+            self.focus(target, deadline).await?;
+            self.before_input(None, Some(target)).await;
+        }
         // Inputs such as dates take a value directly; text is typed over the selection.
         let (is_typed, _): (bool, _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;

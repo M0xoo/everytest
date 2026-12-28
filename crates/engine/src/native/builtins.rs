@@ -4,23 +4,27 @@ use std::{
     cell::RefCell,
     cmp::Ordering,
     collections::VecDeque,
+    ops::Range,
     rc::Rc,
     sync::Arc,
     thread::available_parallelism,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use everytest_language::Name;
+use everytest_language::{Name, SYMBOL};
 
 use super::{
     World,
+    bigint::Big,
     bridge::only_local,
     date,
     interpret::{call, call_and_wait},
+    iterators::{Generator, ITERATOR, Steps, Symbol},
     journal::{Kind, draw},
     promises,
-    value::{Fields, Flow, Host, Local, Native, Promise, Regex, Stop, Thrown, Value},
-    web::{Address, Query},
+    proxies::Proxy,
+    value::{Fields, Flow, Host, List, Local, Native, Promise, Regex, Stop, Thrown, Value},
+    web::{Address, Bytes, Query},
 };
 
 /// Every method below, for telling whether a file can run before it does.
@@ -227,7 +231,9 @@ pub fn iterate(value: &Value) -> Flow<Vec<Value>> {
         Value::Text(text) => Ok(text.chars().map(|character| character.to_string().into()).collect()),
         other if let Some(collection) = other.as_host::<Collection>() => Ok(collection.items()),
         other if let Some(query) = other.as_host::<Query>() => Ok(query.items()),
+        other if let Some(bytes) = other.as_host::<Bytes>() => Ok(bytes.numbers()),
         other if let Some(rest) = other.as_host::<Cursor>() => Ok(rest.0.take().into()),
+        other if let Some(generator) = other.as_host::<Generator>() => generator.rest(),
         other if super::bridge::holds_remote(other) => Err(Stop::gap("going through something that lives in Node")),
         other => Err(Stop::type_error(format!("{} is not iterable", other.show()))),
     }
@@ -264,7 +270,7 @@ impl Host for Cursor {
         })
     }
 
-    fn takes_time(&self) -> bool {
+    fn takes_time(&self, _: &str) -> bool {
         false
     }
 }
@@ -277,10 +283,12 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
             None => Value::Undefined,
         },
         (Value::List(list), "length") => list.borrow().len().into(),
+        (Value::List(list), _) => list.members.borrow().get(name).cloned().unwrap_or_default(),
         (Value::Regex(regex), "source") => Value::Text(Arc::clone(&regex.source)),
         (Value::Regex(regex), "flags") => Value::Text(Arc::clone(&regex.flags)),
         (Value::Error(error), "message") => error.message.as_str().into(),
         (Value::Error(error), "name") => Value::Text(Arc::clone(&error.name)),
+        (Value::Error(error), name) if error.members.borrow().contains_key(name) => error.members.borrow()[name].clone(),
         (Value::Error(_), "stack") => object.to_text().into(),
         (Value::Class(class), "name") => Value::Text(Arc::clone(&class.class.name)),
         (Value::Class(class), _) => {
@@ -314,7 +322,102 @@ pub fn position(value: &Value, length: usize, missing: usize) -> usize {
     if from_start.is_nan() { 0 } else { from_start.clamp(0.0, length as f64) as usize }
 }
 
+/// A number with commas, as English writes it.
+fn grouped(number: f64, arguments: &[Value]) -> Flow<String> {
+    let (language, options) = (argument(arguments, 0), argument(arguments, 1));
+    let is_english = language.is_nothing() || language.as_text().is_some_and(|text| &**text == "en-US" || &**text == "en");
+    let known = |name: &Name| matches!(&**name, "minimumFractionDigits" | "maximumFractionDigits");
+    let is_known = if let Value::Object(object) = &options { object.fields.borrow().keys().all(known) } else { true };
+    if !is_english || !is_known {
+        return Err(Stop::gap("toLocaleString() with this language or these options"));
+    }
+    if !number.is_finite() {
+        return Ok(if number.is_nan() {
+            "NaN"
+        } else if number > 0.0 {
+            "∞"
+        } else {
+            "-∞"
+        }
+        .to_owned());
+    }
+    let fewest = index(&options.field("minimumFractionDigits")).unwrap_or(0);
+    let most = index(&options.field("maximumFractionDigits")).unwrap_or(3.max(fewest));
+    let text = format!("{:.most$}", number.abs());
+    let (whole, part) = text.split_once('.').unwrap_or((&text, ""));
+    let kept = part.trim_end_matches('0').len().max(fewest);
+    let mut out = if number < 0.0 { "-".to_owned() } else { String::new() };
+    for (at, digit) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if kept > 0 {
+        out.push('.');
+        out.push_str(&part[..kept]);
+    }
+    Ok(out)
+}
+
+/// A number in another base, with up to 52 digits after the point.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "digits are small")]
+fn in_radix(number: f64, radix: usize) -> String {
+    if radix == 10 || !(2..=36).contains(&radix) || !number.is_finite() {
+        return super::value::number_to_text(number);
+    }
+    let digit = |value: f64| char::from_digit(value as u32, radix as u32).unwrap_or('0');
+    let (mut whole, mut part) = (number.abs().trunc(), number.abs().fract());
+    let mut digits = Vec::new();
+    while whole >= 1.0 || digits.is_empty() {
+        digits.push(digit(whole % radix as f64));
+        whole = (whole / radix as f64).trunc();
+    }
+    let mut out: String = (number < 0.0).then_some('-').into_iter().chain(digits.into_iter().rev()).collect();
+    if part > 0.0 {
+        out.push('.');
+        for _ in 0..52 {
+            part *= radix as f64;
+            out.push(digit(part.trunc()));
+            part = part.fract();
+            if part == 0.0 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// `structuredClone(value)`
+fn deep_copy(value: &Value) -> Flow<Value> {
+    Ok(match value {
+        Value::List(list) => Value::list(list.borrow().iter().map(deep_copy).collect::<Flow<Vec<_>>>()?),
+        Value::Object(object) => {
+            let fields = object.fields.borrow();
+            let fields = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL));
+            Value::object(fields.map(|(name, value)| Ok((Arc::clone(name), deep_copy(value)?))).collect::<Flow<Fields>>()?)
+        }
+        other if let Some(collection) = other.as_host::<Collection>() => {
+            let entries = collection.entries.borrow();
+            let entries = entries.iter().map(|(key, value)| Ok((deep_copy(key)?, deep_copy(value)?)));
+            let entries = RefCell::new(entries.collect::<Flow<Vec<_>>>()?);
+            Value::Host(Rc::new(Collection { is_map: collection.is_map, is_weak: false, entries }))
+        }
+        other if other.as_host::<date::Date>().is_some() => date::construct(std::slice::from_ref(other)),
+        other if other.is_function() || matches!(other, Value::Class(_) | Value::Promise(_)) => {
+            return Err(Stop::named("DataCloneError", format!("{} could not be cloned.", other.show())));
+        }
+        other => {
+            only_local(other, "copying")?;
+            other.clone()
+        }
+    })
+}
+
 pub async fn call_method(world: &Rc<World>, object: &Value, name: &str, arguments: Vec<Value>) -> Flow<Value> {
+    if name == ITERATOR {
+        return Ok(Cursor::over(iterate(object)?));
+    }
     let found = match object {
         Value::Text(text) => text_method(world, text, name, &arguments).await?,
         Value::List(list) => list_method(world, object, list, name, &arguments).await?,
@@ -327,6 +430,8 @@ pub async fn call_method(world: &Rc<World>, object: &Value, name: &str, argument
         Value::Number(number) => match name {
             "toFixed" => Some(format!("{number:.*}", index(&argument(&arguments, 0)).unwrap_or(0)).into()),
             "toString" if arguments.is_empty() => Some(object.to_text().into()),
+            "toString" => Some(in_radix(*number, index(&argument(&arguments, 0)).unwrap_or(10)).into()),
+            "toLocaleString" => Some(grouped(*number, &arguments)?.into()),
             _ => None,
         },
         Value::Object(fields) if name == "hasOwnProperty" => {
@@ -343,13 +448,33 @@ pub async fn call_method(world: &Rc<World>, object: &Value, name: &str, argument
 }
 
 fn first_match(regex: &Regex, text: &str) -> Value {
-    match regex.compiled().find(text) {
-        Some(found) => Value::list(
-            (0..=found.captures.len())
-                .map(|group| found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from)),
-        ),
-        None => Value::Null,
+    regex.compiled().find(text).map_or(Value::Null, |found| matched(&found, text))
+}
+
+/// The parts of a match, with where it is and the parts that have a name.
+fn matched(found: &regress::Match, text: &str) -> Value {
+    let part = |range: Option<Range<usize>>| range.and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from);
+    let groups: Fields = found.named_groups().map(|(name, range)| (Name::from(name), part(range))).collect();
+    let parts = Value::list((0..=found.captures.len()).map(|group| part(found.group(group))));
+    let members = [
+        ("index", text[..found.start()].encode_utf16().count().into()),
+        ("input", text.into()),
+        ("groups", if groups.is_empty() { Value::Undefined } else { Value::object(groups) }),
+    ];
+    with_members(parts, members)
+}
+
+fn with_members<const N: usize>(list: Value, members: [(&str, Value); N]) -> Value {
+    if let Value::List(list) = &list {
+        list.members.borrow_mut().extend(members.into_iter().map(|(name, value)| (Name::from(name), value)));
     }
+    list
+}
+
+/// What a function that is written before a template gets first.
+pub fn texts(texts: &[Name], raw: &[Name]) -> Value {
+    let list = |texts: &[Name]| Value::list(texts.iter().cloned().map(Value::Text));
+    with_members(list(texts), [("raw", list(raw))])
 }
 
 async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Value]) -> Flow<Option<Value>> {
@@ -421,12 +546,7 @@ async fn text_method(world: &Rc<World>, text: &str, name: &str, arguments: &[Val
         }
         "matchAll" => {
             let Value::Regex(regex) = &first else { return Err(Stop::gap("matchAll() without a regular expression")) };
-            Cursor::over(regex.compiled().find_iter(text).map(|found| {
-                Value::list(
-                    (0..=found.captures.len())
-                        .map(|group| found.group(group).and_then(|range| text.get(range)).map_or(Value::Undefined, Value::from)),
-                )
-            }))
+            Cursor::over(regex.compiled().find_iter(text).map(|found| matched(&found, text)))
         }
         "replace" | "replaceAll" => replace(world, text, &first, &argument(arguments, 1), name == "replaceAll").await?.into(),
         "localeCompare" => {
@@ -481,13 +601,7 @@ async fn replace(world: &Rc<World>, text: &str, what: &Value, with: &Value, all:
     Ok(out)
 }
 
-async fn list_method(
-    world: &Rc<World>,
-    object: &Value,
-    list: &Rc<RefCell<Vec<Value>>>,
-    name: &str,
-    arguments: &[Value],
-) -> Flow<Option<Value>> {
+async fn list_method(world: &Rc<World>, object: &Value, list: &Rc<List>, name: &str, arguments: &[Value]) -> Flow<Option<Value>> {
     let first = argument(arguments, 0);
     let length = list.borrow().len();
     let given = list.borrow().clone();
@@ -679,12 +793,20 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
 // --- objects made with `new` ---
 
 pub fn error(name: &str, message: &str) -> Value {
-    Value::Error(Rc::new(Thrown { name: name.into(), message: message.into(), at: None, is_gap: false }))
+    Value::Error(Rc::new(Thrown {
+        name: name.into(),
+        message: message.into(),
+        at: None,
+        is_gap: false,
+        members: RefCell::default(),
+    }))
 }
 
 /// A `Set` or a `Map`.
 pub struct Collection {
     is_map: bool,
+    /// Whether it holds its keys only for as long as something else does, which nobody can see.
+    is_weak: bool,
     entries: RefCell<Vec<(Value, Value)>>,
 }
 
@@ -707,7 +829,12 @@ impl Collection {
 
 impl Host for Collection {
     fn kind(&self) -> &'static str {
-        if self.is_map { "Map" } else { "Set" }
+        match (self.is_map, self.is_weak) {
+            (true, false) => "Map",
+            (false, false) => "Set",
+            (true, true) => "WeakMap",
+            (false, true) => "WeakSet",
+        }
     }
     fn get(&self, name: &str) -> Option<Value> {
         (name == "size").then(|| self.entries.borrow().len().into())
@@ -756,8 +883,9 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
             error(class, &message)
         }
         "Date" => date::construct(&arguments),
-        "Set" | "Map" => {
-            let collection = Collection { is_map: class == "Map", entries: RefCell::default() };
+        "Set" | "Map" | "WeakSet" | "WeakMap" => {
+            let collection =
+                Collection { is_map: class.ends_with("Map"), is_weak: class.starts_with("Weak"), entries: RefCell::default() };
             if !first.is_nothing() {
                 for item in iterate(&first)? {
                     if collection.is_map {
@@ -779,6 +907,7 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
                 regex(other.to_text().into(), if flags.is_nothing() { "".into() } else { flags.to_text().into() })?
             }
         },
+        "Proxy" => Proxy::value(first, argument(&arguments, 1)),
         "Promise" => promises::construct(world, &first).await?,
         other => return Err(Stop::gap(format_args!("`new {other}()`"))),
     })
@@ -815,7 +944,9 @@ fn extreme(name: &'static str, start: f64, pick: fn(f64, f64) -> f64) -> (&'stat
 fn fields_of(value: &Value) -> Flow<Vec<(Value, Value)>> {
     Ok(match value {
         Value::Object(object) => {
-            object.fields.borrow().iter().map(|(name, value)| (Value::Text(Arc::clone(name)), value.clone())).collect()
+            let fields = object.fields.borrow();
+            let named = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL));
+            named.map(|(name, value)| (Value::Text(Arc::clone(name)), value.clone())).collect()
         }
         Value::List(list) => {
             list.borrow().iter().enumerate().map(|(index, item)| (index.to_string().into(), item.clone())).collect()
@@ -838,7 +969,9 @@ fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
         let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
         let line = shown.collect::<Vec<_>>().join(" ");
         let kind = if is_error { crate::Output::Err } else { crate::Output::Out };
-        world.console.told(kind(line + "\n"));
+        let line = line + "\n";
+        world.tracers.printed(&line, is_error);
+        world.console.told(kind(line));
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))
@@ -1055,8 +1188,10 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             Value::native("from", |world, arguments| async move {
                 let given = argument(&arguments, 0);
                 let items = match &given {
-                    Value::Object(_) => vec![Value::Undefined; index(&given.field("length")).unwrap_or(0)],
-                    other => iterate(other)?,
+                    Value::Object(object) if object.fields.borrow().contains_key("length") => {
+                        vec![Value::Undefined; index(&given.field("length")).unwrap_or(0)]
+                    }
+                    _ => Steps::over(&world, given).await?.all(&world).await?,
                 };
                 let Some(change) = arguments.get(1) else { return Ok(Value::list(items)) };
                 let mut changed = Vec::with_capacity(items.len());
@@ -1144,6 +1279,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ("UTC", Value::pure("UTC", |arguments| Ok(date::utc(arguments).into()))),
         ("parse", Value::pure("parse", |arguments| Ok(date::parse(&argument(arguments, 0).to_text()).into()))),
     ];
+    let (symbol, symbols) = Symbol::global();
     let empty = |name: &'static str| (name, namespace(name, None, Vec::new()));
     vec![
         ("Object", namespace("Object", None, object)),
@@ -1194,6 +1330,12 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         empty("URLSearchParams"),
         empty("Set"),
         empty("Map"),
+        ("structuredClone", Value::pure("structuredClone", |arguments| deep_copy(&argument(arguments, 0)))),
+        empty("WeakSet"),
+        empty("WeakMap"),
+        empty("Proxy"),
+        ("BigInt", namespace("BigInt", Some(Value::pure("BigInt", Big::from)), Vec::new())),
+        ("Symbol", namespace("Symbol", Some(symbol), symbols)),
         empty("RegExp"),
     ]
     .into_iter()

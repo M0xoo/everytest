@@ -1,5 +1,6 @@
 name: Effect proof
 # Each rival does one thing more than its test says, still passes, and the board has to notice.
+# What only repeats what is there already does not count.
 on:
   push:
     branches: [speed-board-trial]

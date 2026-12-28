@@ -32,7 +32,7 @@ for (let tries = 0; spawnSync('curl', ['-sk', '-o', '/dev/null', url]).status !=
 const VARIANTS = {
   playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', all: 'idle,drawn,warm_up,fonts,observer',
 };
-const FLAGS = {};
+const FLAGS = { after: '--disable-dev-shm-usage' };
 const STAND_IN = { playwright_without: 'without', everytest_with: 'with', everytest_moved: 'moved', light_with: 'with' };
 Object.assign(VARIANTS, { playwright_without: null, everytest_with: '', everytest_moved: '', light: '', light_with: '' });
 const LIGHT = existsSync(join(process.env.HOME, '.cache/ms-playwright')) && readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true }).map((at) => join(process.env.HOME, '.cache/ms-playwright', at)).find((at) => /\/(chrome-headless-shell|headless_shell)$/.test(at));
@@ -64,7 +64,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   rmSync(program_, { force: true });
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(variant.startsWith('light') ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(/^(light|after)/.test(variant) ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
   if (watch) {
@@ -96,12 +96,13 @@ for (const at of readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { r
 }
 once('playwright', {}, files.length || name !== 'tiptap' ? files : ['src/Examples/Default/index']); once('everytest', {}, files.length || name !== 'tiptap' ? files : ['src/Examples/Default/index']); // warm up
 if (process.env.TRACE) for (const variant of ['everytest', 'everytest_with']) once(variant, { STAND_IN_TRACE: join(results, `${variant}.strace`) }, files, '1');
-if (mode === 'time') {
+if (mode.startsWith('time:')) {
+  const tools = mode.slice(5).split(',');
   // Rounds without the relay first: they show what recording costs.
   const plain = [];
-  for (let round = 1; round <= Number(rounds); round++) for (const tool of ['playwright', 'everytest']) plain.push(once(tool, {}, files, '1'));
+  for (let round = 1; round <= Number(rounds); round++) for (const tool of tools) plain.push(once(tool, {}, files, '1'));
   shell(`'${process.execPath}' '${join(import.meta.dirname, '../compat/time/relay.mjs')}' install`, folder);
-  for (let round = 1; round <= Number(rounds); round++) for (const tool of ['playwright', 'everytest']) {
+  for (let round = 1; round <= Number(rounds); round++) for (const tool of tools) {
     const to = join(results, 'time', `${tool}-${round}`);
     mkdirSync(to, { recursive: true });
     once(tool, { TIME_FOLDER: to }, files, '1');
@@ -110,10 +111,13 @@ if (mode === 'time') {
     for (let tries = 0; count('.done') < count('.said') && tries < 150; tries++) await new Promise((resume) => setTimeout(resume, 200));
   }
   const sums = (tool) => middle(plain.filter((r) => r.variant === tool).map((r) => Object.values(r.tests).reduce((all, t) => all + t.ms, 0))) / 1000;
-  console.log(`${name} without recording, sum of all tests: playwright ${sums('playwright').toFixed(2)} s, everytest ${sums('everytest').toFixed(2)} s\n`);
+  console.log(`${name} without recording, sum of all tests, s: ${tools.map((tool) => `${tool} ${sums(tool).toFixed(2)}`).join(', ')}\n`);
+  console.log('| tool | browser it started |\n|---|---|');
+  for (const tool of tools) console.log(`| ${tool} | ${[...started[tool]].join('; ')} |`);
+  console.log('');
   console.log(spawnSync(process.execPath, [join(import.meta.dirname, '../compat/time/split.mjs'), join(results, 'time')], { encoding: 'utf8', maxBuffer: 1e9 }).stdout);
   process.kill(-server.pid);
-  process.exit(0);
+  process.exit([...started.after].join() === [...started.playwright].join() ? 0 : 1);
 }
 if (mode === 'timeline') {
   for (let round = 1; round <= Number(rounds); round++) {

@@ -1,12 +1,12 @@
-name: Quill
+name: Tool time
 on:
   push:
-    branches: [quill-trial]
+    branches: [tool-time-trial]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: quill-trial-Quill
+  group: tool-time-trial
   cancel-in-progress: true
 jobs:
   measure:
@@ -17,15 +17,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: whole suite, run: "quill 10 playwright,before,light,light_all,light_all_no_warm_up" }
-          - { name: processor time, run: "quill 5 playwright,before,light,light_all", watch: "1" }
+          - { name: quill, node: 22, run: "quill 5 time:playwright,before,after" }
+          - { name: tiptap, node: 24, run: "tiptap 5 time:playwright,before,after src/Examples/Default/index", grep: React }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
@@ -41,10 +41,10 @@ jobs:
         shell: bash
         env:
           RUN: ${{ matrix.run }}
-          WATCH: ${{ matrix.watch }}
+          GREP: ${{ matrix.grep }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Quill ${{ matrix.name }}
+          name: tool time ${{ matrix.name }}
           path: results
           retention-days: 14

@@ -20,6 +20,9 @@ const pages = {
     document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: late; src: url(/late) } p { font-family: late }</style>');
     document.querySelector('p').textContent = 'styled';
   }, 300)\`),
+  '/busy': page('<input>', \`for (const type of ['input', 'keydown']) document.querySelector('input').addEventListener(type, () => {
+    for (const end = performance.now() + 400; performance.now() < end; );
+  })\`),
   '/missing': page('<main></main>', "setTimeout(() => (document.querySelector('main').innerHTML = '<button>Go</button>'), 400)"),
 };
 createServer((request, response) => {
@@ -92,6 +95,12 @@ for (const [name, sleep] of [
 ]) {
   test(`a sleep of 1 s with ${name}`, async ({ project }) => {
     check(await run(project, `test('sleeps', async ({ page }) => { await page.goto('/plain'); ${sleep}; });`), 'sleep', 1000);
+  });
+}
+
+for (const [name, input] of [['typed into', `fill('a')`], ['given a key', `press('Shift')`]]) {
+  test(`a page that is busy for 400 ms when it is ${name}`, async ({ project }) => {
+    check(await run(project, `test('types', async ({ page }) => { await page.goto('/busy'); await page.locator('input').${input}; });`), 'handle', 400);
   });
 }
 

@@ -50,19 +50,22 @@
     electron.dialog[name] = name.endsWith('Sync') ? refuse : async () => refuse();
   }
 
-  // Windows are open but cannot be seen, and the last one to come to the front passes for the focused one.
+  // Windows are open but cannot be seen, except on Linux, and the last one to come to the front passes for the focused one.
   const { BrowserWindow } = electron;
   let front = [];
   const raise = (window) => (front = [...front.filter((other) => other !== window), window]);
   BrowserWindow.getFocusedWindow = () => front.at(-1) ?? null;
   app.prependListener('browser-window-created', (_, window) => {
-    let opacity = 1;
-    window.setOpacity(0);
+    // Linux would not draw it, and pictures of it would never come.
+    if (process.platform !== 'linux') {
+      let opacity = 1;
+      window.setOpacity(0);
+      window.setOpacity = (wanted) => (opacity = wanted);
+      window.getOpacity = () => opacity;
+    }
     window.setIgnoreMouseEvents(true);
     if (process.platform === 'darwin') window.setHiddenInMissionControl(true);
     else window.setSkipTaskbar(true);
-    window.setOpacity = (wanted) => (opacity = wanted);
-    window.getOpacity = () => opacity;
     window.setIgnoreMouseEvents = () => {};
     const drop = () => (front = front.filter((other) => other !== window));
     window.on('hide', drop);

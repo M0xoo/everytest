@@ -52,9 +52,9 @@ for (let round = 0; round < Number(rounds); round++) {
   for (const tool of order) {
     const { verdicts, seconds } = tools[tool](['tasks.spec.ts']);
     const failed = [...verdicts].filter(([, verdict]) => verdict !== 'passed').map(([name]) => name);
-    if (failed.length) {
+    if (failed.length || !verdicts.size) {
       passed = false;
-      console.log(`round ${round + 1}, ${tool} failed: ${failed.join(', ')}`);
+      console.log(`round ${round + 1}, ${tool} failed: ${failed.join(', ') || 'it ran nothing'}`);
     }
     times[tool].push(seconds);
   }

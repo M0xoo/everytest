@@ -227,6 +227,10 @@ impl Routes {
 
     fn leave(&mut self, session: &str) {
         self.sessions.remove(session);
+        self.abandon(session);
+    }
+
+    fn abandon(&mut self, session: &str) {
         for (_, waiting) in self.replies.extract_if(|_, waiting| waiting.session.as_deref() == Some(session)) {
             let _ = waiting.reply.send(Err(PluginError::internal(SESSION_GONE)));
         }
@@ -388,6 +392,11 @@ impl Cdp {
 
     pub fn unsubscribe(&self, session: &str) {
         self.routes.lock().unwrap().sessions.remove(session);
+    }
+
+    /// Tells whoever waits for a target that it will not answer any more.
+    pub fn abandon(&self, session: &str) {
+        self.routes.lock().unwrap().abandon(session);
     }
 
     /// Forgets a target that is gone, and tells whoever waits for it, as the browser does not.

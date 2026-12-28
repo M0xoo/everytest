@@ -370,12 +370,12 @@ impl Page {
 
     pub async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {
         let mut state = self.tab.state.subscribe();
-        let closed = match timeout_at(deadline, state.wait_for(|s| s.closed || done(s))).await {
-            Err(_) => return Err(PluginError::timeout(what())),
-            Ok(Err(_)) => true,
-            Ok(Ok(state)) => state.closed,
-        };
-        if closed { Err(PluginError::closed("the page is closed")) } else { Ok(()) }
+        match timeout_at(deadline, state.wait_for(|s| s.closed || done(s))).await {
+            Err(_) => Err(PluginError::timeout(what())),
+            Ok(Ok(state)) if state.crashed => Err(PluginError::closed("the page crashed")),
+            Ok(Ok(state)) if !state.closed => Ok(()),
+            Ok(_) => Err(PluginError::closed("the page is closed")),
+        }
     }
 
     /// Runs `source` in every document from here on, before the page's own scripts.

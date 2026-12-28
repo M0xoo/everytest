@@ -472,6 +472,8 @@ const ACTIONS: &[(&str, &str)] = &[
         "Run a JavaScript `function` in the page with `argument`, the elements of `target` and `handles`; `keep` its answer there",
     ),
     ("release", "Forget an `object` that `evaluate` kept"),
+    ("collect_garbage", "Free what the page no longer uses"),
+    ("frame_element", "The element that shows the `frame`, kept in the page"),
     ("content_frame", "The id of the frame that the kept `object` shows"),
     ("cdp_attach", "Open a connection that speaks the browser's own protocol, to the page or the `browser`; answers its id"),
     ("cdp_send", "Send the command `method` with `params` over the connection `session`"),
@@ -873,6 +875,14 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             } else {
                 page.evaluate(&frame, &call, deadline).await
             }
+        }
+        "collect_garbage" => page.send("HeapProfiler.collectGarbage", json!({})).await.map(drop).and_then(|()| to_json(&())),
+        "frame_element" => {
+            #[derive(Deserialize)]
+            struct Shown<'a> {
+                frame: &'a str,
+            }
+            page.frame_element(from_borrowed::<Shown>(params)?.frame).await
         }
         "release" | "content_frame" => {
             #[derive(Deserialize)]

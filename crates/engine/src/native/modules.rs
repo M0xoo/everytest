@@ -17,6 +17,7 @@ use super::{
     World, artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
     expect::{self, Expect},
+    history,
     interpret::{hoist, statement},
     journal::Chance,
     launched::{self, BrowserType},
@@ -133,6 +134,8 @@ pub struct Modules {
     in_node: RefCell<HashSet<PathBuf>>,
     /// Whether the file that was read last, or what it imports, has to do with the clipboard.
     pub uses_clipboard: Cell<bool>,
+    /// The events that its pages have to tell from the start.
+    pub needed_events: RefCell<Vec<Name>>,
 }
 
 /// Whether some code reads or fills the clipboard, or presses the keys that do.
@@ -287,6 +290,8 @@ impl Modules {
             pending.extend(file.files().filter(|path| !self.in_node.borrow().contains(*path)).map(Path::to_owned));
             reached.push((path, file));
         }
+        let methods = reached.iter().flat_map(|(_, file)| file.methods.iter().map(|(name, _)| name));
+        *self.needed_events.borrow_mut() = history::needed_by(methods);
         self.uses_clipboard.set(reached.iter().any(|(_, file)| is_about_clipboard(&file.source)));
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
@@ -297,6 +302,7 @@ impl Modules {
                 process::METHODS,
                 selector::METHODS,
                 windows::METHODS,
+                history::METHODS,
                 workers::METHODS,
                 browser::METHODS,
                 launched::METHODS,

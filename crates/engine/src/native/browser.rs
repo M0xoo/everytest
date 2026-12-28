@@ -27,6 +27,7 @@ use super::{
     frames::{self, Frame, FrameLocator, Frames},
     handles::{self, JsHandle, PageCall},
     har::{self, Plan, Recorder},
+    history::{History, Storage},
     journal::{is_read, perform},
     launched::Browser,
     network::{self, Routes, Traffic},
@@ -152,7 +153,7 @@ impl Context {
             exposed: Exposed::default(),
             sockets: Sockets::default(),
             recorders: RefCell::default(),
-            expected: RefCell::default(),
+            expected: world.modules.needed_events.borrow().clone().into(),
             init_scripts: RefCell::default(),
             changes: RefCell::default(),
             granted: RefCell::default(),
@@ -239,16 +240,22 @@ impl Context {
             page: u64,
             #[serde(default)]
             url: String,
+            /// The document stays.
+            #[serde(default)]
+            within: bool,
         }
         match event {
             "page_error" => self.errors.borrow_mut().extend(parsed::<String>(data)),
             "url" => {
-                if let Ok(Moved { page, url }) = parsed(data) {
+                if let Ok(Moved { page, url, within }) = parsed(data) {
                     if let Some(origin) = Url::parse(&url).ok().map(|url| url.origin()).filter(url::Origin::is_tuple) {
                         self.origins.borrow_mut().insert(origin.ascii_serialization());
                     }
                     self.urls.borrow_mut().insert(page, url);
                     if let Some(page) = self.page(page) {
+                        if !within {
+                            page.history.turn();
+                        }
                         page.emit(world, "framenavigated", Value::Host(Frame::of(&page, None)));
                     }
                 }
@@ -434,6 +441,34 @@ impl Context {
         outcome
     }
 
+    /// Has its sites start over with what `stored` says.
+    async fn replace_storage(self: &Rc<Self>, world: &Rc<World>, stored: &Value) -> Flow<()> {
+        const REPLACE: &str = "async (items) => {
+            localStorage.clear();
+            for (const { name } of await indexedDB.databases()) indexedDB.deleteDatabase(name);
+            for (const { name, value } of items) localStorage.setItem(name, value);
+        }";
+        self.clear_cookies(world, &Value::Undefined).await?;
+        self.add_cookies(world, cookies_of(stored)?).await?;
+        let mut origins: IndexMap<String, serde_json::Value> =
+            self.origins.borrow().iter().map(|origin| (origin.clone(), json!([]))).collect();
+        if let Value::List(given) = stored.field("origins") {
+            for origin in &*given.borrow() {
+                let items = origin.field("localStorage").to_json().filter(serde_json::Value::is_array);
+                origins.insert(origin.field("origin").to_text(), items.unwrap_or_else(|| json!([])));
+            }
+        }
+        if origins.is_empty() {
+            return Ok(());
+        }
+        let page = self.open_page(world).await?;
+        for (origin, items) in origins {
+            let replaced = page.use_origin(world, &origin, REPLACE, items).await;
+            replaced.map_err(|error| failed("context.setStorageState()", &error))?;
+        }
+        page.discard(world).await
+    }
+
     /// Changes the settings of every page, also of those opened later.
     async fn change(self: &Rc<Self>, world: &World, method: &str, settings: serde_json::Value) -> Flow<Value> {
         self.changes.borrow_mut().push(settings.clone());
@@ -504,6 +539,8 @@ impl Context {
             frames: Frames::default(),
             media: RefCell::default(),
             workers: RefCell::default(),
+            history: History::default(),
+            dialog: RefCell::default(),
         })
     }
 
@@ -615,6 +652,7 @@ impl Context {
         self.is_closed.set(true);
         world.line.contexts.borrow_mut().remove(&self.session);
         // Its pages know it and it knows them.
+        self.pages.borrow().iter().for_each(|page| page.history.forget());
         self.pages.borrow_mut().clear();
         self.services.borrow_mut().clear();
         self.downloads.take().iter().for_each(|download| download.forget());
@@ -826,6 +864,21 @@ impl Host for Context {
                     let place = argument(&arguments, 0).to_json();
                     self.change(&world, &method, json!({ "geolocation": place })).await?
                 }
+                "setHTTPCredentials" => {
+                    let known = argument(&arguments, 0);
+                    // Without a name there are none.
+                    let known = if known.is_nothing() {
+                        json!({ "username": "", "password": "" })
+                    } else {
+                        settings::credentials(&known)
+                    };
+                    self.change(&world, &method, json!({ "httpCredentials": known })).await?
+                }
+                "setStorageState" => {
+                    let stored = read_state(&world, &argument(&arguments, 0))?;
+                    self.replace_storage(&world, &stored).await?;
+                    Value::Undefined
+                }
                 "setOffline" => {
                     let is_offline = argument(&arguments, 0).is_true();
                     self.change(&world, &method, json!({ "offline": is_offline })).await?
@@ -988,6 +1041,9 @@ pub struct Page {
     /// What `emulateMedia` was asked for.
     media: RefCell<Fields>,
     workers: RefCell<Vec<Rc<Worker>>>,
+    pub history: History,
+    /// The one that is open.
+    dialog: RefCell<Option<Rc<Dialog>>>,
 }
 
 impl Emitter for Page {
@@ -1170,7 +1226,19 @@ impl Page {
                 self.emit(world, event, message);
             }
             "call" => drop(tokio::task::spawn_local(exposed::answer(Rc::clone(world), Rc::clone(self), data))),
-            "domcontentloaded" | "load" => drop(self.emit(world, event, Value::Host(Rc::clone(self) as _))),
+            "domcontentloaded" | "load" => {
+                let this = Value::Host(Rc::clone(self) as _);
+                if event == "load" {
+                    self.context.tell(world, "pageload", &this);
+                }
+                self.emit(world, event, this);
+            }
+            "crash" => drop(self.emit(world, event, Value::Host(Rc::clone(self) as _))),
+            "dialog_closed" => {
+                if let Some(dialog) = self.dialog.take() {
+                    self.emit(world, "dialogclosed", Value::Host(dialog));
+                }
+            }
             "exception" => {
                 let error = events::thrown(&data);
                 self.context.tell(world, "weberror", &Value::Host(Rc::new(WebError { page, error: error.clone() })));
@@ -1179,6 +1247,7 @@ impl Page {
             "file_chooser" => drop(self.emit(world, "filechooser", Value::Host(Rc::new(FileChooser { page, sent: data })))),
             "dialog" => {
                 let dialog = Rc::new(Dialog { page, sent: data });
+                *self.dialog.borrow_mut() = Some(Rc::clone(&dialog));
                 if !self.emit(world, event, Value::Host(Rc::clone(&dialog) as _)) {
                     let world = Rc::clone(world);
                     // Nobody would answer it, and the page waits.
@@ -1234,7 +1303,9 @@ impl Page {
     fn end(self: &Rc<Self>, world: &Rc<World>) {
         if !self.is_closed.replace(true) {
             self.video().iter().for_each(|video| video.end());
-            self.emit(world, "close", Value::Host(Rc::clone(self) as _));
+            let this = Value::Host(Rc::clone(self) as _);
+            self.context.tell(world, "pageclose", &this);
+            self.emit(world, "close", this);
         }
     }
 
@@ -1290,7 +1361,8 @@ impl Page {
     fn emit(self: &Rc<Self>, world: &Rc<World>, event: &str, value: Value) -> bool {
         self.context.recorders.borrow().iter().for_each(|recorder| recorder.hear(world, self, event, &value));
         self.context.tracing.hear(world, self, event, &value);
-        const SHARED: &[&str] = &["console", "dialog", "request", "requestfailed", "requestfinished", "response"];
+        self.history.note(event, &value);
+        const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
         let is_heard = self.listeners.emit(world, event, &value);
         (SHARED.contains(&event) && self.context.listeners.emit(world, event, &value)) || is_heard
     }
@@ -1428,6 +1500,8 @@ impl Host for Page {
             "coverage" => Some(Value::Host(Rc::new(Coverage(this?)))),
             "keyboard" => Some(Value::Host(Rc::new(Keyboard(this?)))),
             "mouse" => Some(Value::Host(Rc::new(Mouse(this?)))),
+            "localStorage" => Some(Value::Host(Rc::new(Storage { page: this?, name: "localStorage" }))),
+            "sessionStorage" => Some(Value::Host(Rc::new(Storage { page: this?, name: "sessionStorage" }))),
             "touchscreen" => Some(Value::Host(Rc::new(Touchscreen(this?)))),
             _ => None,
         }
@@ -1439,6 +1513,9 @@ impl Host for Page {
                 return Ok(answer);
             }
             let first = argument(&arguments, 0);
+            if let Some(answer) = self.history.call(&world, &method, &first) {
+                return Ok(answer);
+            }
             let shown = first.to_text();
             let given = options(Some(&first));
             let limit = given.get("timeout").and_then(Value::as_number).or(self.navigation_timeout.get());
@@ -1470,6 +1547,15 @@ impl Host for Page {
                     })
                     .await?;
                     Value::Undefined
+                }
+                "hideHighlight" => {
+                    self.ask(&world, "evaluate", params([("function", HIDE_HIGHLIGHT.into())]), None)
+                        .await
+                        .map_err(|error| failed("page.hideHighlight()", &error))?;
+                    Value::Undefined
+                }
+                "requestGC" => {
+                    plain(self.step(&world, || "page.requestGC()".into(), "collect_garbage", Params::new(), None).await?)
                 }
                 "workers" => Value::list(self.workers.borrow().iter().map(|worker| Value::Host(Rc::clone(worker) as _))),
                 // Only a person watching could go on.
@@ -1636,7 +1722,16 @@ pub const METHODS: &[&str] = &[
     "click",
     "close",
     "content",
+    "frameElement",
+    "getProperties",
+    "headerValues",
+    "hideHighlight",
     "highlight",
+    "localStorage",
+    "requestGC",
+    "sessionStorage",
+    "setHTTPCredentials",
+    "setStorageState",
     "context",
     "count",
     "dblclick",
@@ -1816,10 +1911,18 @@ pub struct Locator {
 /// Lays a colored box over the element, which lets clicks through.
 const HIGHLIGHT: &str = "(element) => {
     const { left, top, width, height } = element.getBoundingClientRect();
+    const known = document.querySelectorAll('x-everytest-highlight');
+    for (const box of known) if (box.target === element) box.remove();
     const box = document.createElement('x-everytest-highlight');
+    box.target = element;
     box.style.cssText = `all: initial; position: fixed; left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px;
         z-index: 2147483647; pointer-events: none; background: #6fa8dc7f; outline: 1px solid #1c5fd0`;
     document.documentElement.append(box);
+}";
+
+const HIDE_HIGHLIGHT: &str = "(element) => {
+    const known = document.querySelectorAll('x-everytest-highlight');
+    for (const box of known) if (!element || box.target === element) box.remove();
 }";
 
 /// What the plugin calls the things a locator can tell about its element.
@@ -1953,6 +2056,10 @@ impl Host for Locator {
                 "scrollIntoViewIfNeeded" => done(self.act(&world, &method, "scroll_into_view", none(), &own, "").await?),
                 "highlight" => {
                     self.run_script(&world, HIGHLIGHT, Value::Undefined, None).await?;
+                    Value::Undefined
+                }
+                "hideHighlight" => {
+                    self.run_script(&world, HIDE_HIGHLIGHT, Value::Undefined, None).await?;
                     Value::Undefined
                 }
                 "selectText" => done(self.act(&world, &method, "select_text", none(), &own, "").await?),

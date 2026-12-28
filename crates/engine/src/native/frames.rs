@@ -324,6 +324,11 @@ impl Host for Frame {
                 "page" => Value::Host(Rc::clone(page) as _),
                 "name" => self.told().map(|told| told.name).unwrap_or_default().into(),
                 "isDetached" => (self.id.is_some() && self.told().is_none()).into(),
+                "frameElement" => {
+                    let Some(id) = &self.id else { return Err(Stop::error("Frame has been detached.")) };
+                    let owner = page.tell_plugin(&world, "frame_element", json!({ "frame": id })).await?;
+                    Value::Host(JsHandle::read(&world, page, owner.as_ref())?)
+                }
                 "parentFrame" => match &self.id {
                     None => Value::Null,
                     Some(_) => Value::Host(Frame::of(page, self.told().and_then(|told| told.parent).as_deref())),

@@ -18,6 +18,7 @@ mod fixtures;
 mod frames;
 mod handles;
 mod har;
+mod history;
 mod images;
 mod interpret;
 mod iterators;

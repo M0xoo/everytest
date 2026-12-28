@@ -130,6 +130,7 @@ pub struct State {
     /// It is a service worker instead of a tab.
     pub is_service: bool,
     pub closed: bool,
+    pub crashed: bool,
     /// Every origin loaded so far, in any frame of our process.
     pub origins: BTreeSet<String>,
     /// Another process has shown a part of the tab.
@@ -338,6 +339,7 @@ impl Tab {
         });
         let commands = [
             ("Page.enable", json!({})),
+            ("Inspector.enable", json!({})),
             ("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
             ("Runtime.enable", json!({})),
             ("Log.enable", json!({})),
@@ -698,6 +700,11 @@ impl Tab {
                 }
                 news.extend(gone(state.remove(&frame_id)));
             }
+            "Inspector.targetCrashed" if event.session == self.session => {
+                (state.closed, state.crashed) = (true, true);
+                self.cdp.abandon(&event.session);
+                news.push(("crash", json!({ "data": null })));
+            }
             "Input.dragIntercepted" => state.drag = Some(event.parse::<Intercepted>().ok()?.data),
             "Runtime.executionContextCreated" => {
                 let ContextCreated { context } = event.parse().ok()?;
@@ -739,7 +746,9 @@ impl Tab {
                         frame.navigating = false;
                         if frame.url != details.url {
                             frame.url = details.url;
-                            news.push(address(state, &details.frame_id));
+                            let (name, mut data) = address(state, &details.frame_id);
+                            data["within"] = true.into();
+                            news.push((name, data));
                         }
                     }
                     "Page.frameStartedNavigating" => {

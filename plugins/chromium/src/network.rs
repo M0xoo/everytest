@@ -71,8 +71,8 @@ pub struct Gate {
     credentials: Option<Credentials>,
     /// For the proxy on the way.
     at_proxy: Option<Credentials>,
-    /// The test decides about requests; otherwise they only stop here to be able to sign in.
-    is_held: bool,
+    /// The test decides about requests that match these; without any they only stop here to be able to sign in.
+    patterns: Vec<String>,
     /// Requests that were given the credentials; asking again means they are wrong.
     signed_in: BTreeSet<(String, bool)>,
 }
@@ -92,7 +92,7 @@ impl Gate {
             source: Option<String>,
         }
         match event.method.as_str() {
-            "Fetch.requestPaused" if !self.is_held => {
+            "Fetch.requestPaused" if self.patterns.is_empty() => {
                 let Stopped { request_id, .. } = event.parse().ok()?;
                 Some(("Fetch.continueRequest", json!({ "requestId": request_id })))
             }
@@ -190,6 +190,7 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
             let kind = paused.resource_type.to_lowercase();
             Some(("route", json!({ "id": paused.request_id, "request": request, "kind": kind, "frame": paused.frame_id })))
         }
+        "Page.javascriptDialogClosed" if topics.contains(&Topic::Dialog) => Some(("dialog_closed", Value::Null)),
         "Page.javascriptDialogOpening" if topics.contains(&Topic::Dialog) => Some(("dialog", event.parse().ok()?)),
         // Only sent once intercepted.
         "Page.fileChooserOpened" => Some(("file_chooser", event.parse().ok()?)),
@@ -248,13 +249,13 @@ impl Page {
 
     /// Answers servers that ask for a name and password.
     pub async fn sign_in_with(&self, credentials: Credentials) -> Result<()> {
-        self.tab.gate.lock().unwrap().credentials = Some(credentials);
-        self.hold_requests(&[]).await
+        self.tab.gate.lock().unwrap().credentials = Some(credentials).filter(|known| !known.username.is_empty());
+        self.set_gate().await
     }
 
     pub async fn sign_in_at_proxy(&self, credentials: Credentials) -> Result<()> {
         self.tab.gate.lock().unwrap().at_proxy = Some(credentials);
-        self.hold_requests(&[]).await
+        self.set_gate().await
     }
 
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
@@ -265,13 +266,17 @@ impl Page {
 
     /// Holds requests that match any of `patterns`, which may contain `*` and `?`, until [`Self::decide`].
     pub async fn hold_requests(&self, patterns: &[String]) -> Result<()> {
+        self.tab.gate.lock().unwrap().patterns = patterns.to_vec();
+        self.set_gate().await
+    }
+
+    async fn set_gate(&self) -> Result<()> {
+        let (patterns, signs_in) = {
+            let gate = self.tab.gate.lock().unwrap();
+            (gate.patterns.clone(), gate.credentials.is_some() || gate.at_proxy.is_some())
+        };
         // A cached answer would never be asked for.
         let cache = self.tab.send_to_all("Network.setCacheDisabled", json!({ "cacheDisabled": !patterns.is_empty() }));
-        let signs_in = {
-            let mut gate = self.tab.gate.lock().unwrap();
-            gate.is_held = !patterns.is_empty();
-            gate.credentials.is_some() || gate.at_proxy.is_some()
-        };
         let hold = if signs_in {
             // Only requests that pass here are asked to sign in.
             self.tab.send_to_all("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }], "handleAuthRequests": true }))

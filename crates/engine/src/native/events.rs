@@ -26,12 +26,12 @@ pub fn topic_of(event: &str) -> Flow<Option<&'static str>> {
     Ok(Some(match event {
         "request" | "response" | "requestfinished" | "requestfailed" => "network",
         "console" | "pageerror" => "console",
-        "dialog" => "dialog",
+        "dialog" | "dialogclosed" => "dialog",
         "filechooser" => "filechooser",
-        "domcontentloaded" | "load" => "lifecycle",
+        "domcontentloaded" | "load" | "pageload" => "lifecycle",
         "weberror" => "console",
-        "close" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page" | "popup" | "serviceworker"
-        | "worker" => return Ok(None),
+        "close" | "crash" | "pageclose" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page"
+        | "popup" | "serviceworker" | "worker" => return Ok(None),
         _ => return Err(Stop::gap(format_args!("the event \"{event}\""))),
     }))
 }
@@ -451,7 +451,10 @@ pub fn thrown(sent: &Json) -> Value {
     let described = match (exception["description"].as_str(), exception.get("value")) {
         (Some(description), _) => description.to_owned(),
         (None, Some(value)) => Value::from_json(value).to_text(),
-        (None, None) => details["text"].as_str().unwrap_or_default().to_owned(),
+        (None, None) => {
+            let text = details["text"].as_str().unwrap_or_default();
+            text.strip_prefix("Uncaught ").unwrap_or(text).to_owned()
+        }
     };
     let named = described.split_once(": ").filter(|(name, _)| {
         name.ends_with("Error") && name.chars().all(|character| character.is_alphanumeric() || character == '_')

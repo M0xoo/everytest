@@ -79,12 +79,21 @@ def keep(options, folder, name):
         shutil.copy(report, kept)
 
 
+def in_gallery(options):
+    """How many pictures an Android phone knows, which neither tool is asked for."""
+    if options.platform != "android":
+        return None
+    asked = "content query --uri content://media/external/images/media --projection _id"
+    said = subprocess.run(["adb", "-s", options.device, "shell", asked], check=True, capture_output=True, text=True).stdout
+    return said.count("Row: ")
+
+
 def run_round(options, number):
     runs = []
     for group, flows, alone in groups(options):
         order = list(TOOLS)[:: 1 if number % 2 == 0 else -1]
         for tool in order:
-            took, found = 0, {}
+            took, found, before = 0, {}, in_gallery(options)
             # Maestro only finds the media of a flow in the folder that it is given.
             whole = [flows[0].parent] if not alone and flows == sorted(flows[0].parent.glob("*.yaml")) else flows
             for part in [[flow] for flow in flows] if alone else [whole]:
@@ -98,6 +107,9 @@ def run_round(options, number):
                 found |= cases or {}
             flows_said = {name: {"passed": why is None, "why": why, "seconds": time} for name, (why, time) in found.items()}
             runs.append({"round": number, "group": group, "tool": tool, "seconds": round(took, 2), "load": os.getloadavg()[0], "flows": flows_said})
+            if before is not None:
+                runs[-1]["pictures added"] = in_gallery(options) - before
+                print(f"{tool} added {runs[-1]['pictures added']} pictures")
             print(f"round {number}, {group}, {tool}: {took:.1f}s, {sum(flow['passed'] for flow in flows_said.values())} of {len(flows_said)} pass", flush=True)
     return runs
 

@@ -2,7 +2,7 @@
 // usage: node run.mjs <recipe.json> <folder to work in> <everytest binary> <folder for results>
 // It runs code of other people, so it belongs on a machine that is thrown away.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { read } from '../playwright/conformance/report.mjs';
@@ -122,6 +122,9 @@ const once = async (tool, tests, log) => {
   } catch {
     problem ??= `no report\n${ran.output.slice(-3000)}`;
   }
+  // every step with its time, to look at later where a run spent it
+  const lastRun = resolve(folder, dirname(recipe.config ?? '.'), '.everytest/last-run.json');
+  if (tool === 'everytest' && existsSync(lastRun)) copyFileSync(lastRun, join(results, `${name}.${log}.steps.json`));
   const load = loadavg()[0];
   console.log(`${log}: ${tests_.size} tests in ${ran.seconds.toFixed(1)}s, load ${load.toFixed(1)}${problem ? `, ${problem}` : ''}`);
   return { tool, seconds: ran.seconds, load, tests: tests_, problem, left: ran.left, output: ran.output };

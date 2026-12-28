@@ -58,6 +58,7 @@ jobs:
           }
           const times = Object.fromEntries(Object.keys(cases).map((name) => [name, []]));
           for (let round = 0; round <= 20; round++) for (const [name, [cwd, [program, ...args]]] of Object.entries(cases)) {
+            await fetch('http://127.0.0.1:4311/forget');
             const began = process.hrtime.bigint();
             const { status, stdout } = spawnSync(program, args, { cwd, env, encoding: 'utf8' });
             const ms = Number(process.hrtime.bigint() - began) / 1e6;
@@ -65,9 +66,10 @@ jobs:
             if (round) times[name].push(ms);
           }
           for (const [name, all] of Object.entries(times)) { all.sort((a, b) => a - b); console.log(`${name.padEnd(48)} ${all[10].toFixed(1).padStart(7)} ms  (${all[0].toFixed(1)} to ${all.at(-1).toFixed(1)})`); }
-          for (const [name, file] of [['playwright-1', 'us'], ['hurl-1', 'them']]) {
-            const command = file === 'us' ? [e, 'check', '--no-session', '-j', '1'] : ['sh', '-c', `exec ${hurl} --test --jobs 1 *.hurl`];
-            spawnSync('strace', ['-f', '-r', '-tt', '-e', 'trace=execve,clone,clone3,connect,openat,exit_group,sendto,recvfrom,write,futex', '-o', resolve(`${file}.strace`), ...command], { cwd: name, env });
+          for (const [name, file] of [['playwright-25', 'us'], ['hurl-25', 'them']]) {
+            const command = file === 'us' ? [e, 'check', '--no-session', '-j', '4'] : ['sh', '-c', `exec ${hurl} --test --jobs 4 *.hurl`];
+            await fetch('http://127.0.0.1:4311/forget');
+            spawnSync('strace', ['-f', '-r', '-tt', '-e', 'trace=execve,clone,clone3,connect,openat,exit_group,sendto,recvfrom,write,writev,read,epoll_wait,futex,close', '-o', resolve(`${file}.strace`), ...command], { cwd: name, env });
           }
           spawnSync(e, ['stop'], { env }); server.kill();
           END

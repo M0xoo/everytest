@@ -43,11 +43,18 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   rmSync(report, { force: true });
   const off = VARIANTS[variant];
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
+  const used = join(results, 'used.json'), watch = process.env.WATCH && spawn('python3', ['-I', join(import.meta.dirname, 'watch.py'), used], { stdio: 'inherit' });
+  if (watch) { rmSync(used, { force: true }); spawnSync('sleep', ['0.3']); }
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
     cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', ...(variant.startsWith('light') ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
+  if (watch) {
+    watch.kill('SIGTERM');
+    for (let tries = 0; !existsSync(used) && tries < 100; tries++) spawnSync('sleep', ['0.05']);
+    spawnSync('sleep', ['0.1']);
+  }
   const visit = (suite, path) => {
     for (const spec of suite.specs ?? []) {
       const [r] = spec.tests[0].results;
@@ -57,7 +64,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   };
   if (!existsSync(report)) throw new Error(`${variant}: no report\n${(ran.stdout + ran.stderr).slice(-3000)}`);
   for (const suite of JSON.parse(readFileSync(report, 'utf8')).suites) visit(suite, '');
-  return { variant, whole, tests };
+  return { variant, whole, tests, used: watch ? JSON.parse(readFileSync(used, 'utf8')) : undefined };
 };
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 for (const at of readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true })) {
@@ -124,6 +131,15 @@ if (existsSync(join(results, `${name}.rounds.json`))) {
     const sums = ran.filter((r) => r.variant === variant).map((r) => titles.reduce((sum, title) => sum + r.tests[title].ms / 1000, 0)).sort((x, y) => x - y);
     console.log(`| ${variant} | ${middle(sums).toFixed(2)} | ${sums[0].toFixed(2)} | ${sums.at(-1).toFixed(2)} |`);
   }
+}
+if (process.env.WATCH) {
+  const ran = JSON.parse(readFileSync(join(results, `${name}.rounds.json`), 'utf8')), variants = mode.split(',');
+  const kinds = [...new Set(ran.flatMap((r) => Object.keys(r.used.sums)))];
+  const of = (variant, take) => middle(ran.filter((r) => r.variant === variant).map(take));
+  const rows = kinds.map((kind) => [kind, ...variants.map((variant) => of(variant, (r) => r.used.sums[kind] ?? 0))]).filter(([, ...all]) => Math.max(...all) >= 0.05).sort((x, y) => Math.max(...y.slice(1)) - Math.max(...x.slice(1)));
+  console.log(`\n| processor time, s, median of a run | ${variants.join(' | ')} |\n|---|${variants.map(() => '---|').join('')}`);
+  rows.unshift(['all processes of the run', ...variants.map((variant) => of(variant, (r) => Object.values(r.used.sums).reduce((x, y) => x + y, 0)))], ['the whole machine, app server too', ...variants.map((variant) => of(variant, (r) => r.used.machine))]);
+  for (const [kind, ...all] of rows) console.log(`| ${kind} | ${all.map((x) => x.toFixed(2)).join(' | ')} |`);
 }
 process.kill(-server.pid);
 process.exit(0);

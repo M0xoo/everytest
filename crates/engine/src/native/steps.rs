@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use everytest_protocol::Typed;
 use tokio::{
     sync::Notify,
     task::JoinHandle,
@@ -76,11 +77,41 @@ pub fn spawn<F: Future<Output: 'static> + 'static>(work: F) -> JoinHandle<F::Out
     }
 }
 
+/// What a step types, which those who follow the run only get to see when it is no password.
+pub struct Typing {
+    text: String,
+    /// The title of the step without it.
+    title: String,
+    is_plain: Cell<bool>,
+}
+
+impl Typing {
+    pub fn new(text: &str, title: String) -> Self {
+        Self { text: text.to_owned(), title, is_plain: Cell::default() }
+    }
+
+    /// Takes in what the plugin said about where the text went.
+    pub fn went(&self, typed: Typed) {
+        self.is_plain.set(!typed.is_secret);
+    }
+}
+
 /// Records `work` in the timeline of the running test, below the step it happens in.
 pub async fn record<T>(
     world: &World,
     title: impl FnOnce() -> String,
     kind: &'static str,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
+    record_typing(world, title, kind, None, work).await
+}
+
+/// The same for a step that types.
+pub async fn record_typing<T>(
+    world: &World,
+    title: impl FnOnce() -> String,
+    kind: &'static str,
+    typing: Option<&Typing>,
     work: impl Future<Output = Flow<T>>,
 ) -> Flow<T> {
     let Some(test) = world.test() else { return work.await };
@@ -101,7 +132,7 @@ pub async fn record<T>(
         test: test.id.clone(),
         step: call,
         parent: above.call,
-        title: entry.title.clone(),
+        title: typing.map_or(&entry.title, |typing| &typing.title).clone(),
         kind: kind.to_owned(),
         start: entry.start,
         file: place.as_ref().map(|place| place.file.to_path_buf()),
@@ -112,21 +143,27 @@ pub async fn record<T>(
     let was_replaying = is_replaying();
     let began = Instant::now();
     let work = STEPS.scope(Rc::clone(&entry.steps), work);
-    let is_watched = world.console.is_watched();
-    let outcome = if is_watched && above.call == 0 { glance::during(world, &test, work).await } else { work.await };
+    let is_followed = world.console.is_followed();
+    let outcome = if is_followed && above.call == 0 { glance::during(world, &test, work).await } else { work.await };
     entry.duration.set(Some(tenths(began.elapsed())));
     entry.is_kept.set(was_replaying && is_replaying());
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
+    let plain = typing.filter(|typing| typing.is_plain.get());
+    if let Some(typing) = typing.filter(|_| plain.is_none()) {
+        // Where it was to go is not known when that failed.
+        world.console.hide(&entry.title, &typing.title, outcome.is_ok().then_some(&typing.text));
+    }
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),
         step: call,
         duration: entry.duration.get().unwrap_or_default(),
+        title: plain.map(|_| entry.title.clone()),
         error: entry.error.borrow().clone(),
         kept: entry.is_kept.get(),
     });
-    if is_watched && entry.steps.entries.borrow().is_empty() && !is_replaying() {
+    if is_followed && entry.steps.entries.borrow().is_empty() && !is_replaying() {
         glance::take(world, &test).await;
     }
     world.tracers.end(world, call, outcome.as_ref().err()).await;

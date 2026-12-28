@@ -169,6 +169,7 @@ impl Server {
             overrides,
             keep_after: Some(1000),
             env: text_environment(),
+            record: env::var_os("CI").is_none(),
             ..Options::default()
         };
         let cancelled = context.ct.clone();

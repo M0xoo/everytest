@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     io,
+    mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     path::Path,
     process::{ExitStatus, Stdio},
@@ -122,6 +123,19 @@ impl Pty {
             }
         }
         Ok(())
+    }
+
+    /// Whether what is typed does not show although lines are edited, as when a password is asked for.
+    pub fn is_secret(&self) -> bool {
+        let mut settings = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: the descriptor is open, the pointer is valid, and what it points to is only read once it is written.
+        let settings = unsafe {
+            if libc::tcgetattr(self.0.as_raw_fd(), settings.as_mut_ptr()) != 0 {
+                return false;
+            }
+            settings.assume_init()
+        };
+        settings.c_lflag & libc::ICANON != 0 && settings.c_lflag & libc::ECHO == 0
     }
 
     pub fn resize(&self, size: Size) -> io::Result<()> {

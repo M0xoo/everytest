@@ -134,6 +134,10 @@ struct CheckArgs {
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
     #[arg(long)]
     watch: bool,
+    /// Whether to keep the run with pictures of the screen in `.everytest/runs`, for EveryTest Studio to open later.
+    /// The default is `false` when `CI` is set
+    #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
+    record: Option<bool>,
     #[command(flatten)]
     flows: FlowArgs,
 }
@@ -262,6 +266,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
         watch: args.watch,
+        record: args.record.unwrap_or_else(|| env::var_os("CI").is_none()),
     };
     args.flows.apply(&mut options, directory);
     options

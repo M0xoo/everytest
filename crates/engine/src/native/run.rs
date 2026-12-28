@@ -159,7 +159,7 @@ fn files(directory: &Path) -> Vec<PathBuf> {
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
             let name = entry.file_name();
-            if name == "node_modules" || name.to_string_lossy().starts_with(".git") {
+            if name == "node_modules" || name == ".everytest" || name.to_string_lossy().starts_with(".git") {
                 continue;
             }
             match entry.file_type() {
@@ -871,7 +871,7 @@ impl Attempt<'_> {
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
         let console = &self.worker.world.console;
-        let is_shown = console.is_watched() || self.worker.live.is_some();
+        let is_shown = console.is_followed() || self.worker.live.is_some();
         if self.is_skipped || !self.has_failed() && !is_shown {
             return;
         }

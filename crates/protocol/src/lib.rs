@@ -133,6 +133,16 @@ pub struct Selected {
     pub args: Vec<serde_json::Value>,
 }
 
+/// Actions by these names type their first argument, and may answer with [`Typed`].
+pub const TYPING: &[&str] = &["fill", "paste", "submit", "type"];
+
+/// What an action that types answers, for reports to leave out what nobody should read.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Typed {
+    /// Whether it went where a password goes.
+    pub is_secret: bool,
+}
+
 /// What a session begins with when a test asked for the fixture.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]

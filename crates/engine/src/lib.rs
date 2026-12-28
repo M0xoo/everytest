@@ -5,6 +5,7 @@ pub mod for_node;
 mod native;
 mod output;
 mod plugins;
+mod record;
 mod report;
 mod run;
 mod runtime;

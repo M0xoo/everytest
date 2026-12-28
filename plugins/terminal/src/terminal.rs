@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result, Setup, View, from_json};
+use everytest_plugin_sdk::{PluginError, Result, Setup, Typed, View, from_json};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -185,6 +185,12 @@ impl Terminal {
         program.pty.write(&bytes).await.map_err(PluginError::internal)?;
         *turn = bytes.iter().any(u8::is_ascii_control).then(Instant::now);
         Ok(())
+    }
+
+    /// Sends a text that someone types, and answers whether the program asks for something secret.
+    pub async fn send_text(&self, bytes: impl FnOnce(&Screen) -> Result<Vec<u8>>) -> Result<Typed> {
+        let is_secret = self.running()?.pty.is_secret();
+        self.send(bytes).await.map(|()| Typed { is_secret })
     }
 
     fn running(&self) -> Result<Arc<Running>> {

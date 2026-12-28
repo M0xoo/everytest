@@ -30,6 +30,7 @@ everytest check --grep "places an order"
 | `--repeat-each <number>` | How often to run every test |
 | `--timeout <ms>` | How long a test may take |
 | `-x` | Stop after the first failure |
+| `--record false` | Keep nothing of this run for [Studio](/docs/studio/) |
 | `--isolate false` | Let tests [share a browser context](/docs/speed/) |
 
 `everytest check --help` lists all of them.

@@ -4,7 +4,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use everytest_language::Name;
 use everytest_protocol::{
-    Action, ActionKind, Hello, Json, Manifest, Method, PROTOCOL_VERSION, Selected, SessionId, Setup, Usage, VIEW,
+    Action, ActionKind, Hello, Json, Manifest, Method, PROTOCOL_VERSION, Selected, SessionId, Setup, TYPING, Usage, VIEW,
+    event::HIDDEN,
 };
 use serde_json::json;
 use tokio::time::Instant;
@@ -13,7 +14,7 @@ use super::{
     World,
     browser::{diverged, failed, parsed},
     journal::perform,
-    steps::record,
+    steps::{Typing, record_typing},
     value::{Flow, Host, Local, Stop, Value},
 };
 use crate::{event::Shown, plugins, worker::SubjectView};
@@ -178,6 +179,11 @@ impl Subject {
         let key = json!([connection.name.as_ref(), connection.session, action.name, usage]).to_string();
         usage.timeout = world.time_left(own_limit(arguments).or(limit));
         let usage = json!(usage);
+        let is_typing = action.kind == ActionKind::Act && TYPING.contains(&&*action.name);
+        let typing = arguments.first().and_then(Value::as_text).filter(|_| is_typing).map(|text| {
+            let hidden = [&[Value::from(HIDDEN)], &arguments[1..]].concat();
+            Typing::new(text, self.show_call(&action.name, &hidden))
+        });
         let separator = if action.kind == ActionKind::Expect { " failed\n\n" } else { ": " };
         let work = async {
             if let Some(journal) = &*world.journal.borrow() {
@@ -191,9 +197,14 @@ impl Subject {
             })?;
             let answer = answer.as_ref().map(|answer| parsed::<serde_json::Value>(Some(answer))).transpose();
             let answer = answer.map_err(|error| failed(&title(), &error))?;
+            if let Some(typing) = &typing {
+                // A plugin that says nothing has no such places.
+                typing.went(answer.and_then(|answer| serde_json::from_value(answer).ok()).unwrap_or_default());
+                return Ok(Value::Undefined);
+            }
             Ok(answer.filter(|answer| !answer.is_null()).map_or(Value::Undefined, |answer| Value::from_json(&answer)))
         };
-        record(world, &title, "call", work).await
+        record_typing(world, &title, "call", typing.as_ref(), work).await
     }
 
     /// Checks what `expect()` was asked to.

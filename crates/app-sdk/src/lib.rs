@@ -10,7 +10,7 @@ mod screen;
 use std::{future::Future, path::PathBuf, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use everytest_plugin_sdk::{Action, ActionKind, ErrorCode, PluginError, Result, Usage, VIEW, View};
+use everytest_plugin_sdk::{Action, ActionKind, ErrorCode, PluginError, Result, Typed, Usage, VIEW, View};
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
@@ -404,12 +404,22 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
         }
         "fill" | "clear" | "type" => {
             let text = if action == "clear" { "" } else { text()? };
-            if has_target {
-                focus(driver, usage, end, action == "type").await?;
-            } else if action == "type" {
-                driver.ready_for_keys().await?;
+            let is_secret = if has_target {
+                focus(driver, usage, end, action == "type").await?
+            } else {
+                if action == "type" {
+                    driver.ready_for_keys().await?;
+                }
+                driver.look().await?.elements.iter().any(|element| element.is_focused && element.is_secret)
+            };
+            if action == "type" {
+                driver.type_text(text).await?
+            } else {
+                driver.set_text(text).await?
             }
-            if action == "type" { driver.type_text(text).await? } else { driver.set_text(text).await? }
+            if action != "clear" {
+                return Ok(json!(Typed { is_secret }));
+            }
         }
         "press" => {
             if has_target {
@@ -486,18 +496,19 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
     Ok(Value::Null)
 }
 
-/// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any.
-async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<()> {
-    let has_focus = |screen: &Screen, element: usize| {
-        let inner = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused);
-        inner.is_some_and(|(inner, _)| inner == element || screen.around(inner).any(|outer| outer == element))
+/// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any. Answers
+/// whether that field hides what is typed.
+async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<bool> {
+    let focused_in = |screen: &Screen, element: usize| {
+        let (inner, field) = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused)?;
+        (inner == element || screen.around(inner).any(|outer| outer == element)).then_some(field.is_secret)
     };
     let mut is_ready = !for_keys;
     loop {
         let screen = driver.look().await?;
-        if only_one(&screen, usage)?.is_ok_and(|element| has_focus(&screen, element)) {
+        if let Some(is_secret) = only_one(&screen, usage)?.ok().and_then(|element| focused_in(&screen, element)) {
             if is_ready {
-                return Ok(());
+                return Ok(is_secret);
             }
             driver.ready_for_keys().await?;
             is_ready = true;
@@ -513,16 +524,12 @@ async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool
         let soon = end.min(Instant::now() + Duration::from_secs(1));
         let focused = until(driver, soon, |screen| {
             Ok(only_one(screen, usage)?.and_then(|element| {
-                if has_focus(screen, element) {
-                    Ok(())
-                } else {
-                    Err(format!("{} did not get the focus", screen.describe(element)))
-                }
+                focused_in(screen, element).ok_or_else(|| format!("{} did not get the focus", screen.describe(element)))
             }))
         });
         match focused.await {
             Err(PluginError { code: ErrorCode::Timeout, .. }) if Instant::now() < end => {}
-            Ok(()) if for_keys => {}
+            Ok(_) if for_keys => {}
             outcome => return outcome,
         }
     }

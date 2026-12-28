@@ -1,8 +1,8 @@
-// Runs tests with --watch and checks what it tells to a program that shows the run.
+// Runs tests with --watch and checks what it tells to a program that shows the run, and what is kept of a run.
 // usage: node watch.mjs <everytest binary>   (EVERYTEST_RUNTIME=node has Node run the tests)
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const binary = resolve(process.argv[2]);
@@ -57,7 +57,9 @@ try {
   // The same as Playwright calls them.
   assert.deepEqual(found.tests.map(({ id }) => id), ['4bb17c2992a2b9ccc470-e796f05a9d9c030cc0ef', '4bb17c2992a2b9ccc470-99aced6d7da4bbe1fc58']);
   assert.deepEqual(found.tests.map(({ titles, line }) => [titles.at(-1), line]), [['buys', 2], ['does nothing', 8]]);
+  assert.equal(others.pop().event, 'finished');
   assert(others.every(({ event }) => event === 'printed'));
+  assert(!existsSync(at('.everytest/runs')));
   const [buys, nothing] = found.tests.map(({ id }) => id);
 
   assert(buys && nothing && buys !== nothing);
@@ -100,12 +102,61 @@ try {
   assert(view.areas[line].every((side) => side > 0), view.areas[line]);
   assert.equal(view.size.length, 2);
 
+  const { event, passed, problem } = all.at(-1);
+  assert.deepEqual([event, passed, problem], ['finished', false, null]);
+
   // Nobody who does not ask gets any of it.
   const plain = await check();
   assert(!plain.stdout.includes('"event"'));
   const last = at('.everytest/last-run.json');
   if (existsSync(last)) assert.doesNotMatch(readFileSync(last, 'utf8'), /"(areas|similar_areas|picture)"/);
-  console.log('watch.mjs: all is told');
+
+  // The same is kept of every run, with the pictures and the code beside it.
+  const runs = at('.everytest/runs');
+  const kept = () => readdirSync(runs).filter((name) => name !== '.gitignore').sort();
+  const read = (name) => readFileSync(join(runs, name, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(kept().length, 2);
+  const [watched, unwatched] = kept();
+  const without = ({ event, ...rest }) => (event === 'screen' ? { event, test: rest.test, at: rest.at } : { event, ...rest });
+  assert.deepEqual(read(watched).map(without), all.map(without));
+  const record = read(unwatched);
+  assert.deepEqual([record[0].event, record[0].branch, record.at(-1).event], ['run', 'topic', 'finished']);
+  assert.deepEqual(record.filter(({ event }) => event === 'ended').map(({ status }) => status).sort(), ['failed', 'passed']);
+  assert.equal(readFileSync(join(runs, unwatched, 'sources/a.spec.ts.txt'), 'utf8'), FILES['a.spec.ts']);
+  const pictures = record.filter(({ event }) => event === 'screen').map(({ shows }) => shows.file);
+  assert(byNode || pictures.length > 0);
+  for (const picture of pictures) assert.equal(readFileSync(join(runs, unwatched, 'pictures', picture)).toString('hex', 0, 2), 'ffd8');
+  await check('--record', 'false');
+  assert.equal(kept().length, 2);
+  // The code that is kept is not taken for tests.
+  assert.equal(events(await check('--list', '--watch'))[1].tests.length, 2);
+
+  // No password gets into it, wherever it was typed.
+  if (!byNode) {
+    writeFileSync(at('b.spec.ts'), `import { test, expect } from '@playwright/test';
+test('signs in', async ({ page }) => {
+  const secret = process.env.SHOP_SECRET;
+  await page.setContent('<input aria-label="Name"><input type="password" aria-label="Password"><p></p>');
+  await page.getByLabel('Name').fill('Ada');
+  await page.getByLabel('Password').fill(secret);
+  await page.getByLabel('Password').pressSequentially(secret);
+  await page.keyboard.insertText(secret);
+  await page.getByLabel('Name').pressSequentially(' Lovelace');
+  console.log('typed ' + secret);
+  await page.goto('/?password=' + encodeURIComponent(secret));
+  await expect(page.getByRole('heading')).toHaveText(secret);
+});
+`);
+    env.SHOP_SECRET = 'hunter 2&';
+    const { stdout } = await check('--watch', 'b.spec.ts');
+    const said = readFileSync(join(runs, kept().at(-1), 'events.jsonl'), 'utf8');
+    for (const text of [stdout, said]) assert.doesNotMatch(text, /hunter/);
+    const [begun, ended] = ['step_began', 'step_ended'].map((name) => events({ stdout }).filter(({ event }) => event === name));
+    const titles = begun.map(({ step, title }) => ended.find((end) => end.step === step).title ?? title).filter((title) => /fill|keyboard/.test(title));
+    assert.deepEqual(titles.map((title) => title.replace(/^.*\.(?=fill|type|insertText)/, '')),
+      ["fill('Ada')", "fill('•••')", "type('•••')", "insertText('•••')", "type(' Lovelace')"]);
+  }
+  console.log('watch.mjs: all is told and kept');
 } finally {
   await new Promise((resolve) => execFile(binary, ['stop'], { cwd: directory, env }, resolve));
   rmSync(directory, { recursive: true, maxRetries: 5 });

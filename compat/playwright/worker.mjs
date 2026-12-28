@@ -23,7 +23,7 @@ let workerPool = new FixturePool('worker');
 
 function* walk(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name.startsWith('.git')) continue;
+    if (entry.name === 'node_modules' || entry.name === '.everytest' || entry.name.startsWith('.git')) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) yield* walk(path);
     else yield path;

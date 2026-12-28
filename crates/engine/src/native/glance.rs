@@ -41,7 +41,7 @@ pub async fn take(world: &World, test: &RunningTest) {
     let at = tenths(test.started.elapsed());
     let Ok(Some(shows)) = timeout(PATIENCE, look(world, test)).await else { return };
     let mut hasher = DefaultHasher::new();
-    let (Shown::Picture(said) | Shown::Text(said)) = &shows;
+    let (Shown::Picture(said) | Shown::File(said) | Shown::Text(said)) = &shows;
     said.hash(&mut hasher);
     let look = hasher.finish();
     if test.glanced.replace(look) != look {

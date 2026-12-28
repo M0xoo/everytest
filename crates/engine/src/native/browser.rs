@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, from_json};
+use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, event::HIDDEN, from_json};
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
@@ -37,7 +37,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, record},
+    steps::{LastCall, Typing, record, record_typing},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -182,7 +182,7 @@ impl Context {
             context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
         }
         artifacts::trace_context(world, &context).await?;
-        if world.console.is_watched() {
+        if world.console.is_followed() {
             context.expect(world, "request")?;
         }
         if is_whole {
@@ -1998,12 +1998,18 @@ impl Locator {
         given: &Fields,
         shown: &str,
     ) -> Flow<Option<Json>> {
+        let (asked, timeout) = self.asked(fields, given);
+        self.page.step(world, || format!("{}.{name}({shown})", self.title), action, asked, timeout).await
+    }
+
+    /// The parameters of an action, and how long it may take.
+    fn asked(&self, fields: Params, given: &Fields) -> (Params, Option<f64>) {
         let timeout = given.get("timeout").and_then(Value::as_number).or(self.page.action_timeout.get());
         let mut asked = sent(given);
         asked.remove("timeout");
         asked.extend(fields);
         asked.insert("target".to_owned(), self.parts.clone().into());
-        self.page.step(world, || format!("{}.{name}({shown})", self.title), action, asked, timeout).await
+        (asked, timeout)
     }
 
     /// Runs JavaScript of ours on the element, which is no step of its own.
@@ -2098,7 +2104,17 @@ impl Host for Locator {
                 "selectText" => done(self.act(&world, &method, "select_text", none(), &own, "").await?),
                 "clear" => done(self.act(&world, "clear", "fill", params([("text", "".into())]), &own, "").await?),
                 "fill" => {
-                    done(self.act(&world, "fill", "fill", params([("text", first.to_text().into())]), &second, &shown).await?)
+                    let text = first.to_text();
+                    let typing = Typing::new(&text, format!("{}.fill('{HIDDEN}')", self.title));
+                    let title = || format!("{}.fill({shown})", self.title);
+                    let (asked, timeout) = self.asked(params([("text", text.into())]), &second);
+                    let work = async {
+                        let answer = self.page.ask(&world, "fill", asked, timeout).await;
+                        let typed = answer.and_then(|typed| parsed(typed.as_ref())).map_err(|error| failed(&title(), &error))?;
+                        typing.went(typed);
+                        Ok(Value::Undefined)
+                    };
+                    record_typing(&world, title, "call", Some(&typing), work).await?
                 }
                 "press" => {
                     done(self.act(&world, "press", "press", params([("key", first.to_text().into())]), &second, &shown).await?)
@@ -2186,9 +2202,21 @@ struct Keyboard(Rc<Page>);
 
 impl Keyboard {
     async fn write(&self, world: &World, text: &str, delay: Option<f64>) -> Flow<Value> {
-        let title = || format!("keyboard.type('{text}')");
-        let work = async { self.0.press(world, text, delay).await.map_err(|error| failed(&title(), &error)) };
-        record(world, title, "call", work).await?;
+        self.type_text(world, "type", text, self.0.press(world, text, delay)).await
+    }
+
+    /// Records `work`, which types `text` into whatever has the focus.
+    async fn type_text(&self, world: &World, method: &str, text: &str, work: impl Future<Output = Reply>) -> Flow<Value> {
+        let title = || format!("keyboard.{method}('{text}')");
+        let typing = Typing::new(text, format!("keyboard.{method}('{HIDDEN}')"));
+        let work = async {
+            if world.console.is_followed() {
+                let typed = self.0.ask(world, "types_secret", Params::new(), None).await;
+                typing.went(typed.and_then(|typed| parsed(typed.as_ref())).unwrap_or(Typed { is_secret: true }));
+            }
+            work.await.map(drop).map_err(|error| failed(&title(), &error))
+        };
+        record_typing(world, title, "call", Some(&typing), work).await?;
         Ok(Value::Undefined)
     }
 }
@@ -2236,7 +2264,10 @@ impl Host for Keyboard {
                 "press" => ("press", "key"),
                 "down" => ("key_down", "key"),
                 "up" => ("key_up", "key"),
-                "insertText" => ("insert_text", "text"),
+                "insertText" => {
+                    let asked = params([("text", text.as_str().into())]);
+                    return self.type_text(&world, &method, &text, self.0.ask(&world, "insert_text", asked, None)).await;
+                }
                 _ => return Err(Stop::gap(format_args!("keyboard.{method}()"))),
             };
             let title = || format!("keyboard.{method}('{text}')");

@@ -2,18 +2,20 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::channel,
     },
     time::Instant,
 };
 
+use everytest_protocol::event::HIDDEN;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::{Event, event};
+use crate::{Event, Options, Result, event, record::Record};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,8 +51,14 @@ struct Shared {
     is_quiet: AtomicBool,
     /// Whether the reader wants events.
     is_watched: AtomicBool,
-    /// When the run that is watched began, and the root of its project.
+    /// Whether anyone wants events.
+    is_followed: AtomicBool,
+    /// Keeps the run.
+    record: Mutex<Option<Record>>,
+    /// When the run began, and the root of its project.
     run: Mutex<Option<(Instant, PathBuf)>>,
+    /// Texts that must not be in events, and what is there instead.
+    hidden: Mutex<Vec<(String, String)>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
 }
@@ -61,11 +69,17 @@ impl Console {
     }
 
     pub fn send(&self, output: Output) {
-        let output = match output {
-            Output::Out(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: false })),
-            Output::Err(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: true })),
-            output => output,
-        };
+        if self.is_followed()
+            && let Output::Out(text) | Output::Err(text) = &output
+        {
+            self.happened(|| Event::Printed { text: text.clone(), is_error: matches!(output, Output::Err(_)) });
+        }
+        if !self.is_watched() {
+            self.tell(output);
+        }
+    }
+
+    fn tell(&self, output: Output) {
         if let Some(reader) = &*self.shared.reader.lock().unwrap() {
             let _ = reader.send(output);
         }
@@ -82,14 +96,68 @@ impl Console {
         told.unwrap_or_default()
     }
 
-    pub fn set_watched(&self, is_watched: bool) {
-        self.shared.is_watched.store(is_watched, Ordering::Relaxed);
+    /// Begins a run of the project in `root`: whether the reader wants events, and whether they are kept. One that goes
+    /// on with a kept test belongs to the run before.
+    pub async fn begin(&self, root: &Path, options: &Options, goes_on: bool) {
+        let is_kept = options.record && !options.list && options.live.is_none();
+        self.shared.is_watched.store(options.watch, Ordering::Relaxed);
+        self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
+        *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
+        self.shared.hidden.lock().unwrap().clear();
+        if !goes_on {
+            *self.shared.record.lock().unwrap() = None;
+        }
+        let run = (options.watch || is_kept && !goes_on).then(|| event::run(root.to_owned(), options.env.clone()));
+        let Some(run) = run else { return };
+        let (told, asked) = channel();
+        if is_kept && !goes_on {
+            *self.shared.record.lock().unwrap() = Some(Record::begin(root.to_owned(), asked));
+        }
+        if options.watch {
+            let run = run.await;
+            let _ = told.send(run.clone());
+            self.tell(Output::Event(Box::new(Event::Run(run))));
+        } else {
+            // Nobody waits for it, and asking git takes as long as a short test.
+            tokio::spawn(async move { told.send(run.await) });
+        }
     }
 
-    /// Tells what is known of a run. Has to come before anything else that happens in it.
-    pub fn begin(&self, run: event::Run) {
-        *self.shared.run.lock().unwrap() = Some((Instant::now(), run.root.clone()));
-        self.happened(|| Event::Run(run));
+    /// Ends a run, and waits until all of it is kept. If a test waits to be carried on with, the record waits too.
+    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) {
+        let began = self.shared.run.lock().unwrap().as_ref().map(|(began, _)| *began);
+        self.happened(|| Event::Finished {
+            passed: matches!(outcome, Ok(true)),
+            duration: began.map_or(0.0, |began| (began.elapsed().as_secs_f64() * 1000.0).round()),
+            problem: outcome.as_ref().err().map(ToString::to_string),
+        });
+        let settled = self.shared.record.lock().unwrap().as_ref().map(Record::settle);
+        if let Some(settled) = settled {
+            let _ = settled.await;
+        }
+        if !has_kept {
+            *self.shared.record.lock().unwrap() = None;
+        }
+    }
+
+    /// Keeps a title that has something typed in it out of events, and the typed text itself if that is a password.
+    pub fn hide(&self, title: &str, shown: &str, secret: Option<&String>) {
+        const SHORTEST: usize = 4;
+        if !self.is_followed() {
+            return;
+        }
+        let mut hidden = self.shared.hidden.lock().unwrap();
+        let mut add = |text: &str, instead: &str| {
+            if !hidden.iter().any(|(known, _)| known == text) {
+                hidden.push((text.to_owned(), instead.to_owned()));
+            }
+        };
+        add(title, shown);
+        // Less than that is part of other words.
+        if let Some(secret) = secret.filter(|secret| secret.chars().count() >= SHORTEST) {
+            add(secret, HIDDEN);
+            add(&url::form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>(), HIDDEN);
+        }
     }
 
     pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {
@@ -98,18 +166,32 @@ impl Console {
         self.happened(|| Event::Began { test: test.to_owned(), attempt, carries_on, at, worker });
     }
 
-    pub fn is_watched(&self) -> bool {
+    fn is_watched(&self) -> bool {
         self.shared.is_watched.load(Ordering::Relaxed)
     }
 
-    /// Tells the reader, if it wants to know.
+    /// Whether anyone wants to know what happens.
+    pub fn is_followed(&self) -> bool {
+        self.shared.is_followed.load(Ordering::Relaxed)
+    }
+
+    /// Tells whoever wants to know.
     pub fn happened(&self, event: impl FnOnce() -> Event) {
+        if !self.is_followed() {
+            return;
+        }
+        let mut event = event();
+        if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
+            event::localize(&mut event, root);
+        }
+        for (text, instead) in &*self.shared.hidden.lock().unwrap() {
+            event::replace(&mut event, text, instead);
+        }
         if self.is_watched() {
-            let mut event = event();
-            if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
-                event::localize(&mut event, root);
-            }
-            self.send(Output::Event(Box::new(event)));
+            self.tell(Output::Event(Box::new(event.clone())));
+        }
+        if let Some(record) = &*self.shared.record.lock().unwrap() {
+            record.add(event);
         }
     }
 

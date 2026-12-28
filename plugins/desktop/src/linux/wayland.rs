@@ -556,7 +556,8 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for Heard {
                 if let Some((before, _)) = state.offer.take() {
                     before.destroy();
                 }
-                let kinds = |offer: &ZwlrDataControlOfferV1| state.offered.remove(&offer.id().protocol_id()).unwrap_or_default();
+                let mut kinds =
+                    |offer: &ZwlrDataControlOfferV1| state.offered.remove(&offer.id().protocol_id()).unwrap_or_default();
                 let offer = id.map(|offer| (offer.clone(), kinds(&offer)));
                 state.offer = offer;
             }

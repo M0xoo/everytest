@@ -75,7 +75,8 @@ impl App {
                      to support AT-SPI, as GTK, Qt, Electron and web views do",
                 ));
             }
-            app.wait(app.home.changes.borrow().to_owned(), PAUSE).await?;
+            let changes = *app.home.changes.borrow();
+            app.wait(changes, PAUSE).await?;
         }
         Ok(app)
     }

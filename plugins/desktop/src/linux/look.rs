@@ -1,5 +1,7 @@
 //! What the elements that an app tells about look like to a test.
 
+use std::sync::Arc;
+
 use everytest_app_sdk::{Area, Element, Point, Screen};
 
 use super::{
@@ -23,7 +25,7 @@ pub struct Meant {
 pub struct Look {
     pub screen: Screen,
     pub meant: Vec<Meant>,
-    pub told: Told,
+    pub told: Arc<Told>,
 }
 
 /// Where the elements around one put it.
@@ -91,7 +93,7 @@ fn role_of(node: &Node, around: &str) -> &'static str {
 impl Look {
     /// `windows` has the frontmost first. `is_local` says that no app knows where its windows are, as on Wayland.
     pub fn new(told: Told, windows: &[Window], is_local: bool) -> Self {
-        let mut look = Self { told, ..Self::default() };
+        let mut look = Self { told: Arc::new(told), ..Self::default() };
         let matched = look.match_windows(windows);
         let place = |window: Option<&Window>, node: &Node| {
             let is_shifted = is_local || node.toolkit == Toolkit::Gtk4;
@@ -140,7 +142,8 @@ impl Look {
     }
 
     fn take_in(&mut self, index: usize, mut place: Place, popups: &mut Vec<&Window>) {
-        let node = &self.told.nodes[index];
+        let told = Arc::clone(&self.told);
+        let node = &told.nodes[index];
         let around = place.parent.map(|parent| &*self.screen.elements[parent].role).unwrap_or_default();
         // GTK 4 builds its combo boxes from a button, which says the same.
         if node.role == role::SCROLL_BAR || (node.role == role::TOGGLE_BUTTON && around == "combobox") {
@@ -251,7 +254,8 @@ impl Look {
             cells.chunk_by(|one, other| nodes[*one].area.top == nodes[*other].area.top).map(<[usize]>::to_vec).collect()
         };
         // Those out of sight may not say where they are, but the ones before and after them do.
-        let is_placed = |row: &Vec<usize>| row.iter().any(|cell| self.told.nodes[*cell].area.top > f64::from(i32::MIN));
+        let told = Arc::clone(&self.told);
+        let is_placed = |row: &Vec<usize>| row.iter().any(|cell| told.nodes[*cell].area.top > f64::from(i32::MIN));
         let first = rows.iter().position(is_placed).unwrap_or_default();
         let is_popup = place.parent.is_some_and(|parent| {
             let root = self.screen.around(parent).last().unwrap_or(parent);

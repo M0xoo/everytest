@@ -35,8 +35,8 @@ fn main() -> std::io::Result<()> {
     runtime.block_on(everytest_plugin_sdk::serve(session::Desktop))
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() {
-    eprintln!("desktop apps can only be tested on a Mac and on Windows so far");
+    eprintln!("desktop apps can only be tested on a Mac, on Windows and on Linux");
     std::process::exit(1);
 }

@@ -3,7 +3,8 @@
     "linux": "GitHub Actions, Ubuntu 24.04, 4 processors",
     "linux-small": "GitHub Actions, Ubuntu 24.04, 2 processors",
     "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
-    "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6"
+    "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6",
+    "android-34": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 34 emulator"
   },
   "results": [
     {
@@ -412,6 +413,40 @@
         "everytest": {
           "rounds": 1,
           "median": 17.004
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "android-34",
+      "platform": "android",
+      "suite": "Maestro's Wikipedia flows, one fails in both tools",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process",
+      "count": 2,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "4a9b9dc",
+      "machine": "android-34",
+      "date": "2026-12-28",
+      "run": 52388199741,
+      "same": [
+        2,
+        2
+      ],
+      "effect": null,
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 27.04
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 28.86
         }
       },
       "app": null

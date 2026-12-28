@@ -78,7 +78,6 @@ struct Kept {
     worker: WorkerId,
     /// The worker that did the global setup.
     global: Option<WorkerId>,
-    servers: Vec<Option<Running>>,
 }
 
 /// Variables that differ from one command to the next without meaning anything to a test.
@@ -106,7 +105,15 @@ impl Engine {
         let (inbox, notices) = mpsc::unbounded_channel();
         let launcher = Launcher { directory, plugins: Arc::default(), inbox, console: Console::default() };
         Ok(Self {
-            crew: Crew { launcher, notices, waiting: VecDeque::new(), workers: HashMap::new(), next: 0, run: None },
+            crew: Crew {
+                launcher,
+                notices,
+                waiting: VecDeque::new(),
+                workers: HashMap::new(),
+                next: 0,
+                run: None,
+                servers: Vec::new(),
+            },
             kept: None,
         })
     }
@@ -326,13 +333,17 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
         return Ok(Outcome::Finished(true));
     }
 
-    let servers: Vec<Option<Running>> = servers.join_all().await.into_iter().collect::<Result<_>>()?;
+    let (started_servers, failed): (Vec<_>, Vec<_>) = servers.join_all().await.into_iter().partition(Result::is_ok);
+    crew.servers.extend(started_servers.into_iter().flatten().flatten());
+    if let Some(Err(error)) = failed.into_iter().next() {
+        return Err(error);
+    }
     let goal = options.keep_after.and_then(|_| only_goal(&tests, &config.projects)).cloned();
     let global = if config.global_setup || config.global_teardown { Some(crew.set_up(&mut idle).await?) } else { None };
     let work = Work { idle, config: &config, tests: &tests, for_node, options: &options, has_goal: goal.is_some(), started };
     let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
-        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, servers })));
+        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global })));
     }
     if let Some(global) = global {
         crew.global(global, Stage::Teardown).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
@@ -621,6 +632,8 @@ struct Crew {
     workers: HashMap<WorkerId, Hired>,
     next: WorkerId,
     run: Option<Run>,
+    /// What the current or kept run started.
+    servers: Vec<Running>,
 }
 
 struct Hired {
@@ -824,13 +837,13 @@ impl Crew {
             self.launcher.console.error_line(format_args!("  ! {error}"));
         }
         self.stop().await;
-        for server in kept.servers.into_iter().flatten() {
-            server.stop().await;
-        }
     }
 
+    /// Stops the workers, then the servers. The next run may need their ports at once.
     async fn stop(&mut self) {
         let stopping: JoinSet<()> = self.workers.drain().map(|(_, hired)| hired.worker.stop()).collect();
+        stopping.join_all().await;
+        let stopping: JoinSet<()> = self.servers.drain(..).map(Running::stop).collect();
         stopping.join_all().await;
     }
 }

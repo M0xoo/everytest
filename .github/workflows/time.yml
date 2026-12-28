@@ -20,6 +20,8 @@ jobs:
         include:
           - { name: runner, run: "tiptap 10 playwright,playwright_without,everytest,everytest_with,everytest_moved src/Examples/Default/index", grep: "React should set the correct type", trace: "1" }
           - { name: container with 64 MB, container: "ubuntu:24.04", run: "tiptap 10 playwright,playwright_without,everytest,everytest_with src/Examples/Default/index", grep: "React should set the correct type" }
+          - { name: quill, run: "quill 10 playwright,everytest,everytest_with,light,light_with history.spec.ts" }
+          - { name: quill whole, run: "quill 5 playwright,everytest,light_with" }
           - { name: whole suite, run: "tiptap 3 playwright,everytest,everytest_with" }
     steps:
       - if: matrix.container
@@ -31,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: ${{ startsWith(matrix.name, 'quill') && 22 || 24 }}
       - run: bash trial/place.sh | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

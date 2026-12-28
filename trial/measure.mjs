@@ -33,8 +33,10 @@ const VARIANTS = {
   playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', all: 'idle,drawn,warm_up,fonts,observer',
 };
 const FLAGS = {};
-const STAND_IN = { playwright_without: 'without', everytest_with: 'with', everytest_moved: 'moved' };
-Object.assign(VARIANTS, { playwright_without: null, everytest_with: '', everytest_moved: '' });
+const STAND_IN = { playwright_without: 'without', everytest_with: 'with', everytest_moved: 'moved', light_with: 'with' };
+Object.assign(VARIANTS, { playwright_without: null, everytest_with: '', everytest_moved: '', light: '', light_with: '' });
+const LIGHT = existsSync(join(process.env.HOME, '.cache/ms-playwright')) && readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true }).map((at) => join(process.env.HOME, '.cache/ms-playwright', at)).find((at) => /\/(chrome-headless-shell|headless_shell)$/.test(at));
+console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
 for (const name of Object.keys(FLAGS)) VARIANTS[name] = '';
 const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
   const report = join(results, 'report.json');
@@ -43,7 +45,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', ...(variant.startsWith('light') ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
   const visit = (suite, path) => {

@@ -7,7 +7,7 @@ const example = (project: Project, name: string) => project.copy(join(__dirname,
 for (const [name, count] of [
   ['pages', 2],
   ['database', 6],
-  ['terminal', 9],
+  ['terminal', 11],
 ] as const) {
   test(`the example for ${name}`, async ({ project }) => {
     example(project, name);

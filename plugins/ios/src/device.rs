@@ -5,7 +5,10 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::PoisonError,
+    sync::{
+        PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -41,6 +44,10 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
+/// An app that has just started misses a finger that is quicker.
+const FIRST_TAP: Duration = Duration::from_millis(150);
+/// How long a field may take to show what was typed.
+const SHOWS_WITHIN: Duration = Duration::from_millis(300);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 const STARTS_WITHIN: Duration = Duration::from_secs(20);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
@@ -58,6 +65,8 @@ pub struct Device {
     film: Mutex<Option<Film>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
+    /// Whether nothing was touched since an app started.
+    is_fresh: AtomicBool,
     _lock: Option<Lock>,
 }
 
@@ -202,6 +211,7 @@ impl Device {
             asked_since: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
+            is_fresh: AtomicBool::default(),
             _lock: lock,
         };
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
@@ -330,6 +340,7 @@ impl Device {
         let said = String::from_utf8_lossy(&said).into_owned();
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
         let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
+        self.is_fresh.store(true, Ordering::Relaxed);
         let end = Instant::now() + STARTS_WITHIN;
         while Instant::now() < end {
             let seen = self.see().await?;
@@ -341,6 +352,36 @@ impl Device {
         }
         Err(PluginError::timeout(format!("{bundle} did not come to the front; it may have crashed")))
     }
+
+    /// Whether the field shows `text` behind what was in it, instead of in its place.
+    async fn is_added(&self, old: &str, text: &str) -> Result<bool> {
+        let end = Instant::now() + SHOWS_WITHIN;
+        loop {
+            let screen = self.look().await?;
+            let now = written(&screen);
+            if is_behind(old, text, &now) {
+                return Ok(true);
+            }
+            if now == text || Instant::now() >= end {
+                return Ok(false);
+            }
+            self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
+        }
+    }
+}
+
+/// What is in the field that has the focus.
+fn written(screen: &Screen) -> String {
+    screen.elements.iter().find(|element| element.is_focused).map(|element| element.text.clone()).unwrap_or_default()
+}
+
+/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected. Passwords show as dots.
+fn is_behind(old: &str, text: &str, now: &str) -> bool {
+    let [old_length, length, new_length] = [old, text, now].map(|text| text.chars().count());
+    if text.is_empty() {
+        return old_length > 1 && new_length + 1 == old_length && old.starts_with(now);
+    }
+    old_length > 0 && new_length == old_length + length && now.starts_with(old)
 }
 
 async fn bundle_of(app: &Path) -> Result<String> {
@@ -369,8 +410,10 @@ impl Driver for Device {
         if let Some(since) = asked {
             sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
         }
+        let is_first = self.is_fresh.swap(false, Ordering::Relaxed);
+        let held = if is_first && finger.path.len() == 1 { finger.held.max(FIRST_TAP) } else { finger.held };
         let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
-        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(|_| true)
+        self.ask(json!({ "do": "touch", "path": path, "held": held.as_millis() })).await.map(|_| true)
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
@@ -388,8 +431,20 @@ impl Driver for Device {
     }
 
     async fn set_text(&self, text: &str) -> Result<()> {
-        self.press("Meta+a").await?;
-        if text.is_empty() { self.press("Backspace").await } else { self.type_text(text).await }
+        for _ in 0..3 {
+            let old = written(&self.look().await?);
+            self.press("Meta+a").await?;
+            if text.is_empty() {
+                self.press("Backspace").await?
+            } else {
+                self.type_text(text).await?
+            }
+            // A busy app misses that everything was selected.
+            if !self.is_added(&old, text).await? {
+                return Ok(());
+            }
+        }
+        Err(PluginError::timeout("the field keeps what was in it"))
     }
 
     async fn press(&self, key: &str) -> Result<()> {
@@ -455,6 +510,17 @@ impl Driver for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sees_when_nothing_was_selected() {
+        assert!(is_behind("camera", "cam", "cameracam"));
+        assert!(is_behind("•••", "new", "••••••"));
+        assert!(is_behind("cam", "", "ca"));
+        assert!(!is_behind("camera", "cam", "cam"));
+        assert!(!is_behind("", "cam", "cam"));
+        assert!(!is_behind("a", "", ""));
+        assert!(!is_behind("+1 555", "555", "+1 555"));
+    }
 
     #[test]
     fn sends_only_the_corners_of_a_gesture() {

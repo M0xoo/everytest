@@ -1,0 +1,482 @@
+// `describe`, `it` and the hooks, in the order in which Mocha runs them.
+
+const HOOKS = { before: 'before all', beforeEach: 'before each', afterEach: 'after each', after: 'after all' };
+
+/** Thrown by `this.skip()`. */
+class Skipped extends Error {}
+
+class Runnable {
+  constructor(title, fn, suite, type) {
+    Object.assign(this, { title, fn, body: fn?.toString() ?? '', parent: suite, type, async: fn?.length ?? 0, sync: !fn?.length, pending: false });
+    this.written = new Error();
+  }
+  get ctx() {
+    return this.parent.ctx;
+  }
+  titlePath() {
+    return [...this.parent.titlePath(), this.title];
+  }
+  fullTitle() {
+    return this.titlePath().join(' ');
+  }
+  isPending() {
+    return this.pending || Boolean(this.parent?.isPending());
+  }
+  timeout(ms) {
+    if (ms === undefined) return this.limit ?? setting('defaultCommandTimeout');
+    this.limit = ms;
+    this.isLimited = true;
+    state.relimit?.();
+    return this;
+  }
+  slow() {
+    return this;
+  }
+  retries(count) {
+    if (count === undefined) return this.ownRetries ?? -1;
+    this.ownRetries = count;
+    return this;
+  }
+  currentRetry() {
+    return this.attempt ?? 0;
+  }
+  isFailed() {
+    return this.state === 'failed';
+  }
+  isPassed() {
+    return this.state === 'passed';
+  }
+}
+
+class Context {
+  timeout(ms) {
+    const { runnable } = state;
+    if (ms === undefined) return runnable?.timeout();
+    runnable?.timeout(ms);
+    return this;
+  }
+  slow() {
+    return this;
+  }
+  skip() {
+    throw new Skipped('sync skip');
+  }
+  retries(count) {
+    if (count === undefined) return state.test?.retries();
+    state.test?.retries(count);
+    return this;
+  }
+  get _runnable() {
+    return state.runnable;
+  }
+}
+
+class Suite {
+  constructor(title, parent) {
+    Object.assign(this, { title, parent, suites: [], tests: [], hooks: { before: [], beforeEach: [], afterEach: [], after: [] }, settings: {}, pending: false });
+    this.root = !parent;
+    this.ctx = parent ? Object.create(parent.ctx) : new Context();
+  }
+  titlePath() {
+    return this.parent ? [...this.parent.titlePath(), this.title] : [];
+  }
+  fullTitle() {
+    return this.titlePath().join(' ');
+  }
+  isPending() {
+    return this.pending || Boolean(this.parent?.isPending());
+  }
+  timeout(ms) {
+    if (ms === undefined) return this.limit;
+    this.limit = ms;
+    return this;
+  }
+  slow() {
+    return this;
+  }
+  retries(count) {
+    if (count === undefined) return this.settings.retries;
+    this.settings.retries = count;
+    return this;
+  }
+  /** What a hook or test of this suite is told to do differently, the nearest first. */
+  *settingsAbove() {
+    if (this.parent) yield* this.parent.settingsAbove();
+    yield this.settings;
+  }
+  *allTests() {
+    yield* this.tests;
+    for (const suite of this.suites) yield* suite.allTests();
+  }
+  eachTest(callback) {
+    for (const test of this.allTests()) callback(test);
+  }
+  total() {
+    return [...this.allTests()].length;
+  }
+}
+
+const root = new Suite('', null);
+let current = root;
+let hasOnly = false;
+
+const split = (settings, fn) => (typeof settings === 'function' || settings === undefined ? [{}, settings ?? fn] : [settings, fn]);
+
+const suiteWith = (marks) => (title, given, callback) => {
+  const [settings, fn] = split(given, callback);
+  if (typeof title !== 'string' && typeof title !== 'function') title = String(title);
+  const suite = new Suite(typeof title === 'function' ? title.name : title, current);
+  suite.settings = settings;
+  if (fn === undefined && !marks.pending) throw new Error(`Suite "${suite.fullTitle()}" was defined but no callback was supplied. Supply a callback or explicitly skip the suite.`);
+  Object.assign(suite, marks);
+  hasOnly ||= Boolean(marks.only);
+  current.suites.push(suite);
+  current = suite;
+  try {
+    const result = fn?.call(suite, suite);
+    if (isPromise(result)) console.warn('Returning a Promise from "describe" is not supported. Tests must be defined synchronously.');
+  } finally {
+    current = suite.parent;
+  }
+  return suite;
+};
+
+const testWith = (marks) => (title, given, callback) => {
+  const [settings, fn] = split(given, callback);
+  const test = new Runnable(typeof title === 'function' ? title.name : String(title), fn, current, 'test');
+  Object.assign(test, { settings, cfg: settings, ...marks });
+  test.pending ||= !fn;
+  hasOnly ||= Boolean(marks.only);
+  current.tests.push(test);
+  return test;
+};
+
+const describe = Object.assign(suiteWith({}), { only: suiteWith({ only: true }), skip: suiteWith({ pending: true }) });
+const it = Object.assign(testWith({}), { only: testWith({ only: true }), skip: testWith({ pending: true }), retries() {} });
+const hookWith = (kind) => (name, given) => {
+  const fn = typeof name === 'function' ? name : given;
+  if (typeof fn !== 'function') throw new TypeError(`The hook "${kind}" needs a function`);
+  const called = typeof name === 'string' ? name : fn.name;
+  const hook = new Runnable(`"${HOOKS[kind]}" hook${called ? `: ${called}` : ''}`, fn, current, 'hook');
+  hook.hookName = HOOKS[kind];
+  current.hooks[kind].push(hook);
+  return hook;
+};
+
+Object.assign(window, {
+  describe, context: describe, suite: describe, xdescribe: describe.skip, xcontext: describe.skip,
+  it, specify: it, test: it, xit: it.skip, xspecify: it.skip,
+  before: hookWith('before'), beforeEach: hookWith('beforeEach'), afterEach: hookWith('afterEach'), after: hookWith('after'),
+  suiteSetup: hookWith('before'), suiteTeardown: hookWith('after'), setup: hookWith('beforeEach'), teardown: hookWith('afterEach'),
+});
+
+// --- which tests ---
+
+/** Leaves only what `only` marks, as Mocha does. */
+const isChosen = (suite) => {
+  const tests = suite.tests.filter(({ only }) => only);
+  const suites = suite.suites.filter((inner) => inner.only || isMarkedInside(inner));
+  if (tests.length || suites.length) {
+    suite.tests = tests;
+    suite.suites = suites;
+    for (const inner of suites) if (isMarkedInside(inner)) isChosen(inner);
+  }
+};
+const isMarkedInside = (suite) => suite.tests.some(({ only }) => only) || suite.suites.some((inner) => inner.only || isMarkedInside(inner));
+
+/** Every test in the order in which it runs. */
+const numbered = () => {
+  if (hasOnly) isChosen(root);
+  const all = [...root.allTests()];
+  all.forEach((test, index) => (test.index = index));
+  return all;
+};
+
+const settingsOf = (runnable) => {
+  const own = runnable.settings ? [runnable.settings] : [];
+  return Object.assign({}, ...runnable.parent.settingsAbove(), ...own);
+};
+
+const retriesOf = (test) => {
+  if (test.ownRetries !== undefined) return test.ownRetries;
+  const { retries = config.values.retries } = settingsOf(test);
+  const count = isDefined(retries) && typeof retries === 'object' ? retries.runMode : retries;
+  return typeof count === 'number' ? count : 0;
+};
+
+/** Whether the test is for this browser. */
+const isForHere = (test) => {
+  const { browser } = settingsOf(test);
+  return browser === undefined || Cypress.isBrowser(browser);
+};
+
+// --- running them ---
+
+/** A failure that the test's own listeners do not want to see is none. */
+const heard = (error, runnable) => {
+  if (!isHeard('fail')) return error;
+  try {
+    // Commands in a listener make no sense.
+    tell('fail', error, runnable);
+    return null;
+  } catch (other) {
+    return toError(other);
+  }
+};
+
+const NEVER_DONE = (ms) => `Timed out after \`${ms}ms\`. The \`done()\` callback was never invoked!`;
+const NEVER_RESOLVED = (ms) => `Timed out after \`${ms}ms\`. The test or hook returned a promise that never resolved.`;
+
+/** Runs a hook or the body of a test, and answers its error if it has one that counts. */
+const run = async (runnable, context) => {
+  freshQueue();
+  state.runnable = runnable;
+  state.context = context;
+  context.test = runnable;
+  let timer;
+  let interrupted;
+  const interrupt = new Promise((_, reject) => {
+    interrupted = reject;
+    state.interrupt = reject;
+  });
+  interrupt.catch(() => {});
+  try {
+    const { fn } = runnable;
+    let done;
+    const callback = fn.length ? new Promise((resolve, reject) => (done = (error) => (error ? reject(toError(error)) : resolve()))) : null;
+    let result = fn.call(context, done);
+    const hasCommands = state.queue.length > 0;
+    if (callback) {
+      if (hasCommands && isDefined(result) && isPromise(result)) stop('Cypress detected that you returned a promise in a test, but also invoked a done callback.');
+      result = callback;
+    }
+    if (hasCommands && isDefined(result) && !isPromise(result) && !(result instanceof Chainer) && result !== cy) {
+      stop(`Cypress detected that you invoked one or more cy commands but returned a different value.\n\nThe return value was:\n\n  > ${describeSubject(result)}\n\nBecause cy commands are asynchronous and are queued to be run later, it doesn't make sense to return anything else.\n\nFor convenience, you can also simply omit any return value or return \`undefined\` and Cypress will not error.\n\nIn previous versions of Cypress we automatically detected this and forced the cy commands to be returned. To make things less magical and clearer, we are now throwing an error.`);
+    }
+    const body = isPromise(result) ? Promise.resolve(result) : null;
+    if (body) {
+      // Only what no command waits for has a limit of its own.
+      const limit = () => {
+        pristine.clearTimeout(timer);
+        const ms = runnable.timeout();
+        const began = pristine.now();
+        const check = () => {
+          if (state.running.length || (state.current && !state.current.isDone)) return void (timer = pristine.setTimeout(check, ms));
+          if (pristine.now() - began >= ms - 1) interrupted(Object.assign(new Error(callback ? NEVER_DONE(ms) : NEVER_RESOLVED(ms)), { name: 'CypressError' }));
+          else timer = pristine.setTimeout(check, 10);
+        };
+        if (ms) timer = pristine.setTimeout(check, ms);
+      };
+      state.relimit = limit;
+      limit();
+    }
+    await Promise.race([drain(body), interrupt]);
+    await page.stable();
+    return null;
+  } catch (thrown) {
+    if (thrown instanceof Skipped) throw thrown;
+    return heard(withPlace(toError(thrown)), runnable);
+  } finally {
+    pristine.clearTimeout(timer);
+    state.relimit = null;
+    state.interrupt = null;
+    state.run = {};
+  }
+};
+
+/** Where in the test the command was written that failed. */
+const withPlace = (error) => {
+  if (state.current?.written && !error.place) {
+    try {
+      Object.defineProperty(error, 'place', { value: state.current.written.stack, configurable: true });
+    } catch {
+      // It stays without.
+    }
+  }
+  return error;
+};
+
+const suitesAbove = (suite) => (suite ? [...suitesAbove(suite.parent), suite] : []);
+
+class Run {
+  constructor(chosen, report) {
+    this.chosen = chosen;
+    this.report = report;
+  }
+
+  async all() {
+    await this.suite(root);
+  }
+
+  isAnyIn(suite) {
+    return [...suite.allTests()].some((test) => this.chosen.has(test.index));
+  }
+
+  /** Answers the suite whose tests cannot go on, if there is one. */
+  async suite(suite) {
+    if (!this.isAnyIn(suite)) return;
+    const tests = [...suite.allTests()].filter((test) => this.chosen.has(test.index));
+    const isAwake = (test) => !test.isPending() && isForHere(test);
+    const first = tests.find(isAwake);
+    if (first && !resumed.isPast(suite)) {
+      for (const hook of suite.hooks.before) {
+        const error = await this.hook(hook, first);
+        if (error) {
+          // The first test takes the blame, and no other test of the suite runs.
+          this.report.begin(first);
+          await this.finish(first, [error], hook);
+          for (const test of tests) if (test !== first && isAwake(test)) this.report.leave(test);
+          for (const test of tests) if (!isAwake(test)) this.report.skip(test);
+          for (const last of suite.hooks.after) await this.hook(last, first);
+          return;
+        }
+      }
+      resumed.passed(suite);
+    }
+    let stopped = null;
+    for (const test of suite.tests) {
+      if (!this.chosen.has(test.index) || resumed.isDone(test)) continue;
+      if (!isAwake(test)) this.report.skip(test);
+      else if (stopped) this.report.leave(test);
+      else stopped = await this.test(test, isLastOf(test, tests, isAwake));
+    }
+    for (const inner of suite.suites) {
+      if (stopped) {
+        for (const test of inner.allTests()) if (this.chosen.has(test.index)) isAwake(test) ? this.report.leave(test) : this.report.skip(test);
+      } else stopped = await this.suite(inner);
+    }
+    if (first) {
+      // The last test waits for the hooks behind it, as they can still make it fail.
+      for (const hook of suite.hooks.after) {
+        const error = await this.hook(hook, this.latest ?? first);
+        if (error && this.held) this.held.errors.push(error);
+        if (error) break;
+      }
+      if (!suitesAbove(suite.parent).some((outer) => outer.hooks.after.length && isLastIn(outer, suite, this))) this.letGo();
+    }
+    return stopped && stopped !== suite ? stopped : undefined;
+  }
+
+  letGo() {
+    if (!this.held) return;
+    const { test, errors, attempts } = this.held;
+    this.held = null;
+    this.report.end(test, errors, attempts);
+  }
+
+  async hook(hook, test) {
+    state.test = test;
+    Cypress.currentRetry = test.attempt ?? 0;
+    applySettings(settingsOf({ parent: hook.parent }));
+    const context = hook.parent.ctx;
+    context.currentTest = test;
+    try {
+      const error = await run(hook, context);
+      return error && hookError(error, hook, test);
+    } catch (skipped) {
+      if (!(skipped instanceof Skipped)) throw skipped;
+      return skipped;
+    }
+  }
+
+  /** Runs a test as often as it may be tried. Answers the suite of a hook that failed. */
+  async test(test) {
+    this.letGo();
+    this.latest = test;
+    const attempts = [];
+    const suites = suitesAbove(test.parent);
+    this.report.begin(test);
+    for (let attempt = resumed.attempt(test); ; attempt++) {
+      test.attempt = attempt;
+      test._currentRetry = attempt;
+      test.state = undefined;
+      test.err = undefined;
+      Cypress.currentRetry = attempt;
+      state.test = test;
+      listeners.test.clear();
+      applySettings(settingsOf(test));
+      await isolate(test);
+      tell('test:before:run', attributesOf(test), test);
+      let blamed = null;
+      const errors = [];
+      const began = pristine.now();
+      try {
+        for (const suite of suites) {
+          for (const hook of suite.hooks.beforeEach) {
+            const error = await this.hook(hook, test);
+            if (error instanceof Skipped) throw error;
+            if (error) {
+              errors.push(error);
+              blamed = suite;
+              break;
+            }
+          }
+          if (blamed) break;
+        }
+        if (!blamed) {
+          applySettings(settingsOf(test));
+          const error = await run(test, test.parent.ctx);
+          if (error) errors.push(error);
+        }
+      } catch (skipped) {
+        if (!(skipped instanceof Skipped)) throw skipped;
+        test.pending = true;
+        for (const suite of suites.toReversed()) for (const hook of suite.hooks.afterEach) await this.hook(hook, test);
+        this.report.skip(test);
+        return;
+      }
+      test.state = errors.length ? 'failed' : 'passed';
+      [test.err] = errors;
+      for (const suite of suites.toReversed()) {
+        for (const hook of suite.hooks.afterEach) {
+          const error = await this.hook(hook, test);
+          if (error) {
+            errors.push(error);
+            blamed ??= suite;
+            break;
+          }
+        }
+      }
+      test.state = errors.length ? 'failed' : 'passed';
+      [test.err] = errors;
+      test.duration = pristine.now() - began;
+      await endOfTest(test, errors);
+      tell('test:after:run', { ...attributesOf(test), state: test.state, err: test.err, duration: test.duration }, test);
+      attempts.push(test.state);
+      if (errors.length && attempt < retriesOf(test)) {
+        this.report.again(test, errors);
+        continue;
+      }
+      this.held = { test, errors, attempts };
+      return blamed;
+    }
+  }
+
+  async finish(test, errors) {
+    test.state = 'failed';
+    await endOfTest(test, errors);
+    this.report.end(test, errors, ['failed']);
+  }
+}
+
+const isLastOf = () => false;
+/** Whether nothing is left to run in `outer` once `inner` is over. */
+const isLastIn = (outer, inner, { chosen }) => {
+  const all = [...outer.allTests()].filter((test) => chosen.has(test.index));
+  const last = all.at(-1);
+  return [...inner.allTests()].includes(last);
+};
+
+const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
+
+const hookError = (error, hook, test) => {
+  if (error instanceof Skipped) return error;
+  const which = hook.hookName;
+  const suite = hook.parent.title;
+  const what = { 'before all': 'the remaining tests', 'before each': 'the remaining tests', 'after each': 'the remaining tests', 'after all': '' }[which];
+  const about = what
+    ? `Because this error occurred during a \`${which}\` hook we are skipping ${suite ? `${what} in the current suite: \`${suite}\`` : 'all of the remaining tests.'}`
+    : `Because this error occurred during a \`${which}\` hook we are skipping all of the remaining tests.`;
+  void test;
+  return reworded(error, `${error.message}\n\n${about}`);
+};

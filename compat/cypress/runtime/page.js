@@ -1,0 +1,423 @@
+// The application, in a frame next to the tests, and what it tells about itself.
+
+/** What a stopped clock must not touch. */
+const pristine = {
+  setTimeout: window.setTimeout.bind(window),
+  clearTimeout: window.clearTimeout.bind(window),
+  now: performance.now.bind(performance),
+};
+
+/** Asks the worker, which has Node and the browser. */
+const waitingCalls = new Map();
+let calls = 0;
+const call = (name, given = null) =>
+  new Promise((resolve, reject) => {
+    const id = ++calls;
+    waitingCalls.set(id, { resolve, reject });
+    window.__everytest_send(JSON.stringify({ id, name, given }));
+  });
+const say = (name, given = null) => window.__everytest_send(JSON.stringify({ name, given }));
+
+/** What the worker says: an answer, or news about a request. */
+window.__everytest_receive = (text) => {
+  const { id, value, error, news } = JSON.parse(text);
+  if (news) return hearOf(news);
+  const waiting = waitingCalls.get(id);
+  waitingCalls.delete(id);
+  if (error) waiting?.reject(Object.assign(new CypressError(error.message), error));
+  else waiting?.resolve(value);
+};
+
+const config = {
+  values: {},
+  /** What the test that runs changes. */
+  now: {},
+};
+const setting = (name) => (name in config.now ? config.now[name] : config.values[name]);
+const isVersion = (major) => config.major >= major;
+
+const applySettings = (settings) => {
+  const { retries, tags, env, browser, ...rest } = settings;
+  void retries, tags, browser;
+  config.now = { ...rest };
+  if (env) config.now.env = { ...config.values.env, ...env };
+  sizePage();
+};
+
+let size = null;
+const sizePage = (given) => {
+  const [width, height] = given ?? [setting('viewportWidth'), setting('viewportHeight')];
+  if (size?.[0] === width && size?.[1] === height) return;
+  size = [width, height];
+  Object.assign(page.frame.style, { width: `${width}px`, height: `${height}px` });
+};
+
+const page = {
+  frame: null,
+  /** Until when the page is on its way, if it is. */
+  coming: null,
+  /** The listeners of the visit that is on its way. */
+  visiting: null,
+  hasVisited: false,
+
+  get window() {
+    const { contentWindow } = this.frame;
+    try {
+      void contentWindow.document;
+    } catch {
+      stop(`The command was expected to run against origin \`${location.origin}\` but the application is at another origin.\n\nThis commonly happens when you have either not navigated to the expected origin or have navigated away unexpectedly.\n\nUsing \`cy.origin()\` to wrap the commands run on the other origin will likely fix this issue.\n\n\`cy.origin('<other origin>', () => {\`\n\`  <commands targeting the other origin go here>\`\n\`})\``);
+    }
+    return contentWindow;
+  },
+  get document() {
+    return this.window.document;
+  },
+
+  /** A new frame has no page, no history and nothing that still runs. */
+  renew() {
+    this.frame?.remove();
+    this.coming = null;
+    this.visiting = null;
+    this.hasVisited = false;
+    const frame = document.createElement('iframe');
+    frame.name = 'everytest-page';
+    frame.allow = '*';
+    frame.__everytest_begin = (win) => this.begin(win);
+    frame.addEventListener('load', () => this.loaded());
+    size = null;
+    this.frame = frame;
+    document.body.append(frame);
+    sizePage();
+  },
+
+  /** Before the first script of a page. */
+  begin(win) {
+    if (win.location.href === 'about:blank') return;
+    win.Cypress = Cypress;
+    this.come();
+    watchErrors(win);
+    win.alert = (text) => void tell('window:alert', text);
+    win.confirm = (text) => !tell('window:confirm', text).includes(false);
+    win.prompt = () => null;
+    win.addEventListener('beforeunload', (event) => {
+      tell('window:before:unload', event);
+      // Nobody is there to answer the question whether to stay.
+      event.stopImmediatePropagation();
+      delete event.returnValue;
+      this.come();
+    });
+    win.addEventListener('pagehide', (event) => {
+      tell('window:unload', event);
+      this.come();
+    });
+    win.addEventListener('hashchange', () => this.moved(win));
+    win.addEventListener('popstate', () => this.moved(win));
+    for (const name of ['pushState', 'replaceState']) {
+      const own = win.history[name];
+      win.history[name] = function (...given) {
+        const result = own.apply(this, given);
+        page.moved(win);
+        return result;
+      };
+    }
+    time.enter(win);
+    this.visiting?.onBeforeLoad?.call(state.context, win);
+    tell('window:before:load', win);
+  },
+
+  moved(win) {
+    if (this.address === win.location.href) return;
+    this.address = win.location.href;
+    tell('url:changed', this.address);
+  },
+
+  /** Commands wait from here on until the page is there. */
+  come() {
+    if (this.coming) return;
+    let arrive;
+    const arrival = new Promise((resolve) => (arrive = resolve));
+    this.coming = { arrival, arrive, since: pristine.now() };
+  },
+
+  loaded() {
+    const { coming } = this;
+    this.coming = null;
+    let win = null;
+    try {
+      win = this.frame.contentWindow;
+      void win.document;
+      if (win.location.href === 'about:blank') win = null;
+    } catch {
+      win = null;
+    }
+    if (win) {
+      this.moved(win);
+      tell('window:load', win);
+    }
+    coming?.arrive();
+  },
+
+  /** Waits for a page that is on its way. */
+  async stable() {
+    while (this.coming) {
+      const { arrival, since } = this.coming;
+      const limit = this.visiting?.timeout ?? setting('pageLoadTimeout');
+      let timer;
+      const late = new Promise((_, reject) => {
+        timer = pristine.setTimeout(() => {
+          this.coming = null;
+          reject(new CypressError(`Timed out after waiting \`${limit}ms\` for your remote page to load.\n\nYour page did not fire its \`load\` event within \`${limit}ms\`.\n\nYou can try increasing the \`pageLoadTimeout\` value in \`${config.values.configFile ?? 'cypress.config.js'}\` to wait longer.\n\nBrowsers will not fire the \`load\` event until all stylesheets and scripts are done downloading.\n\nWhen this \`load\` event occurs, Cypress will continue running commands.`, { isFinal: true }));
+        }, limit - (pristine.now() - since));
+      });
+      try {
+        await Promise.race([arrival, late]);
+      } finally {
+        pristine.clearTimeout(timer);
+      }
+    }
+  },
+};
+
+/** Errors that nothing in the page caught. A listener that answers false forgives them. */
+const watchErrors = (win) => {
+  const judge = (error, promise, event) => {
+    if (!state.runnable) return;
+    const isForgiven = () => {
+      const { runnable } = state;
+      return tell('uncaught:exception', error, runnable, promise).includes(false);
+    };
+    try {
+      if (isForgiven()) return;
+    } catch (thrown) {
+      return void state.interrupt?.(toError(thrown));
+    }
+    void event;
+    state.interrupt?.(fromApplication(error, Boolean(promise)));
+  };
+  win.addEventListener('error', (event) => {
+    // A file that did not load is no error of a script.
+    if (event.target !== win) return;
+    judge(event.error && typeof event.error === 'object' ? event.error : new Error(event.message), undefined, event);
+  });
+  win.addEventListener('unhandledrejection', (event) => {
+    const { reason, promise } = event;
+    judge(reason && typeof reason === 'object' && 'message' in reason ? reason : new Error(String(reason)), promise, event);
+  });
+};
+
+const fromApplication = (error, isRejection) => {
+  const kind = isRejection ? 'unhandled promise rejection' : 'uncaught exception';
+  const told = `The following error originated from your application code, not from Cypress.${isRejection ? ' It was caused by an unhandled promise rejection.' : ''}\n\n  > ${error.message}\n\nWhen Cypress detects uncaught errors originating from your application it will automatically fail the current test.\n\nThis behavior is configurable, and you can choose to turn this off by listening to the \`uncaught:exception\` event.`;
+  void kind;
+  const copy = Object.assign(new Error(told), { name: error.name ?? 'Error' });
+  copy.stack = `${copy.name}: ${told}\n${String(error.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line)).join('\n')}`;
+  return copy;
+};
+
+const fromTest = (error, isRejection) =>
+  reworded(
+    error,
+    `The following error originated from your test code, not from Cypress.${isRejection ? ' It was caused by an unhandled promise rejection.' : ''}\n\n  > ${error.message}\n\nWhen Cypress detects uncaught errors originating from your test code it will automatically fail the current test.`,
+  );
+
+window.addEventListener('error', (event) => {
+  const error = event.error && typeof event.error === 'object' ? event.error : new Error(event.message);
+  if (state.interrupt) state.interrupt(fromTest(error, false));
+  else loadErrors.push(error);
+});
+window.addEventListener('unhandledrejection', ({ reason }) => {
+  const error = toError(reason);
+  if (state.interrupt) state.interrupt(fromTest(error, true));
+  else loadErrors.push(error);
+});
+const loadErrors = [];
+
+/** What a test finds, before its first hook. */
+const isolate = async (test) => {
+  state.aliases = new Map();
+  requests.forget();
+  boxes.restore();
+  time.restore();
+  Object.keys(root.ctx).forEach((name) => delete root.ctx[name]);
+  const isShared = settingsOf(test).testIsolation ?? config.values.testIsolation;
+  if (isShared === false && page.frame) return void (await call('begin', { keeps: true }));
+  page.renew();
+  localStorage.clear();
+  sessionStorage.clear();
+  await call('begin', { keeps: false });
+};
+
+const endOfTest = async (test, errors) => {
+  if (errors.length && setting('screenshotOnRunFailure') !== false) await call('failed', { titles: test.titlePath(), attempt: test.attempt }).catch(() => {});
+};
+
+// --- commands about the page ---
+
+const address = (url) => {
+  const { baseUrl } = config.values;
+  try {
+    return new URL(url, baseUrl ? `${baseUrl.replace(/\/$/, '')}${/^[/?#]/.test(url) ? '' : '/'}` : page.address && page.address !== 'about:blank' ? page.address : undefined);
+  } catch {
+    return stop(`\`cy.visit()\` failed because \`${url}\` is no address, and there is no \`baseUrl\` in the config.`);
+  }
+};
+/** `/a` with `http://host/sub` is `http://host/sub/a`, as Cypress joins them. */
+const joined = (url) => {
+  const { baseUrl } = config.values;
+  if (!baseUrl || /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//')) return address(url);
+  return new URL(url === '' ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/${url.replace(/^\/+/, '')}`);
+};
+
+const LOAD_FAILED = (url, why) => `\`cy.visit()\` failed trying to load:\n\n${url}\n\n${why}`;
+
+parent('visit', async function (url, options = {}) {
+  if (url && typeof url === 'object') {
+    options = url;
+    ({ url } = options);
+  }
+  if (typeof url !== 'string') stop('`cy.visit()` must be called with a `url` or an `options` object containing a `url` as its 1st argument.');
+  const { method = 'GET', failOnStatusCode = true, qs, body, headers, auth } = options;
+  if (!['GET', 'POST'].includes(method)) stop(`\`cy.visit()\` was called with an invalid method: \`${method}\`. Method can only be \`GET\` or \`POST\`.`);
+  this.limit = Infinity;
+  const target = joined(url);
+  for (const [name, value] of Object.entries(qs ?? {})) target.searchParams.set(name, value);
+  if (target.username) {
+    options = { ...options, auth: auth ?? { username: decodeURIComponent(target.username), password: decodeURIComponent(target.password) } };
+    target.username = target.password = '';
+  }
+  if (target.origin !== location.origin) {
+    if (page.hasVisited) {
+      stop(`\`cy.visit()\` failed because you are attempting to visit a URL from a different origin.\n\nYou likely need to use \`cy.origin()\`.\n\nThe new URL is considered a different origin because the following parts of the URL are different:\n\n  > ${differing(target)}\n\nYou may only \`cy.visit()\` same-origin URLs within a single test.\n\nThe previous URL you visited was:\n\n  > '${location.origin}'\n\nYou're attempting to visit this URL:\n\n  > '${target.origin}'`);
+    }
+    // The tests go on from this one, in a page of that origin.
+    await call('move', { origin: target.origin, test: state.test.index, attempt: state.test.attempt ?? 0, passed: resumed.list() });
+    return new Promise(() => {});
+  }
+  const win = page.window;
+  const timeout = options.timeout ?? setting('pageLoadTimeout');
+  const now = win.location.href;
+  page.visiting = { onBeforeLoad: options.onBeforeLoad, timeout };
+  try {
+    if (target.hash && now !== 'about:blank' && now.split('#')[0] === target.href.split('#')[0] && page.hasVisited) {
+      win.location.hash = target.hash;
+      page.moved(win);
+    } else {
+      if (options.auth || method !== 'GET' || headers || body) await call('visitWith', { url: target.href, method, headers, body, auth: options.auth });
+      page.come();
+      if (now === target.href) win.location.reload();
+      else if (page.hasVisited) win.location.href = target.href;
+      else page.frame.src = target.href;
+      try {
+        await page.stable();
+      } catch (error) {
+        throw error;
+      }
+      await checkLoaded(target.href, failOnStatusCode);
+    }
+  } finally {
+    page.visiting = null;
+  }
+  page.hasVisited = true;
+  options.onLoad?.call(state.context, page.window);
+  this.keeps = page.window;
+  return page.window;
+});
+
+const differing = (target) => {
+  const parts = [['protocol', 'scheme'], ['hostname', 'hostname'], ['port', 'port']];
+  return parts.filter(([name]) => target[name] !== location[name]).map(([, word]) => word).join(', ');
+};
+
+/** Whether the page that came is one, and the one that was asked for. */
+const checkLoaded = async (url, failOnStatusCode) => {
+  let win;
+  try {
+    win = page.frame.contentWindow;
+    void win.document.contentType;
+  } catch {
+    win = null;
+  }
+  if (!win) {
+    const why = await call('whyNot', { url }).catch(() => null);
+    if (why === null) return;
+    stop(LOAD_FAILED(url, `We attempted to make an http request to this URL but the request failed without a response.\n\nWe received this error at the network level:\n\n  > Error: ${why}\n\nCommon situations why this would fail:\n  - you don't have internet access\n  - you forgot to run / boot your web server\n  - your web server isn't accessible\n  - you have weird network configuration settings on your computer`));
+  }
+  const [{ responseStatus: status = 200 } = {}] = win.performance.getEntriesByType('navigation');
+  if (failOnStatusCode && status >= 400) {
+    stop(LOAD_FAILED(url, `The response we received from your web server was:\n\n  > ${status}: ${STATUS_TEXTS[status] ?? ''}\n\nThis was considered a failure because the status code was not \`2xx\`.\n\nIf you do not want status codes to cause failures pass the option: \`failOnStatusCode: false\``));
+  }
+  const { contentType } = win.document;
+  if (!/html|xml/.test(contentType)) {
+    stop(LOAD_FAILED(url, `The \`content-type\` of the response we received from your web server was:\n\n  > \`${contentType}\`\n\nThis was considered a failure because responses must have \`content-type: 'text/html'\`\n\nHowever, you can likely use \`cy.request()\` instead of \`cy.visit()\`.\n\n\`cy.request()\` will automatically get and set cookies and enable you to parse responses.`));
+  }
+};
+
+const STATUS_TEXTS = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 410: 'Gone', 418: "I'm a Teapot", 422: 'Unprocessable Entity', 429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
+
+parent('reload', async function (forced, options) {
+  if (forced && typeof forced === 'object') [forced, options] = [false, forced];
+  if (forced !== undefined && typeof forced !== 'boolean') stop('`cy.reload()` can only accept a boolean or `options` as its arguments.');
+  this.limit = Infinity;
+  page.come();
+  page.window.location.reload();
+  if (options?.timeout) page.visiting = { timeout: options.timeout };
+  await page.stable();
+  page.visiting = null;
+  this.keeps = page.window;
+  return page.window;
+});
+
+parent('go', async function (where) {
+  const steps = where === 'back' ? -1 : where === 'forward' ? 1 : where;
+  if (typeof steps === 'string') stop(`\`cy.go()\` accepts either \`forward\` or \`back\`. You passed: \`${where}\``);
+  if (!Number.isInteger(steps) || !steps) stop(`\`cy.go()\` accepts only a string or number argument${steps === 0 ? '. The number provided was: `0`' : ''}`);
+  this.limit = Infinity;
+  const win = page.window;
+  win.history.go(steps);
+  // It takes a moment until a page begins to leave, and some steps stay in the page.
+  await new Promise((resolve) => {
+    win.addEventListener('popstate', resolve, { once: true });
+    win.addEventListener('beforeunload', resolve, { once: true, capture: true });
+    pristine.setTimeout(resolve, 100);
+  });
+  await page.stable();
+  this.keeps = page.window;
+  return page.window;
+});
+
+const PHONES = {
+  'macbook-16': [1536, 960], 'macbook-15': [1440, 900], 'macbook-13': [1280, 800], 'macbook-11': [1366, 768], 'ipad-2': [768, 1024], 'ipad-mini': [768, 1024],
+  'iphone-xr': [414, 896], 'iphone-x': [375, 812], 'iphone-6+': [414, 736], 'iphone-se2': [375, 667], 'iphone-8': [375, 667], 'iphone-7': [375, 667], 'iphone-6': [375, 667], 'iphone-5': [320, 568], 'iphone-4': [320, 480], 'iphone-3': [320, 480],
+  'samsung-s10': [360, 760], 'samsung-note9': [414, 846],
+};
+parent('viewport', async function (width, height) {
+  if (typeof width === 'string') {
+    const known = PHONES[width];
+    if (!known) stop(`\`cy.viewport()\` could not find a preset for: \`${width}\`. Available presets are: ${Object.keys(PHONES).map((name) => `\`${name}\``).join(', ')}`);
+    if (height !== undefined && !['landscape', 'portrait'].includes(height)) stop(`\`cy.viewport()\` can only accept \`landscape\` or \`portrait\` as valid orientations. Your orientation was: \`${height}\``);
+    [width, height] = height === 'landscape' ? known.toReversed() : known;
+  }
+  if (typeof width !== 'number' || typeof height !== 'number' || Number.isNaN(width + height)) stop('`cy.viewport()` can only accept a string preset or a `width` and `height` as numbers.');
+  if (width < 0 || height < 0) stop('`cy.viewport()` `width` and `height` must be at least 0px.');
+  config.now.viewportWidth = width;
+  config.now.viewportHeight = height;
+  sizePage([width, height]);
+  tell('viewport:changed', { viewportWidth: width, viewportHeight: height });
+  // The page hears of it with its next frame.
+  await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  this.keeps = null;
+  return null;
+});
+
+query('window', () => () => page.window);
+query('document', () => () => page.document);
+query('title', () => () => page.document.title);
+query('url', (options = {}) => () => (options.decode ? decodeURIComponent(page.window.location.href) : page.window.location.href));
+query('hash', () => () => page.window.location.hash);
+query('location', (name) => () => {
+  const { hash, host, hostname, href, origin, pathname, port, protocol, search } = page.window.location;
+  const parts = { auth: '', authObj: undefined, hash, host, hostname, href, origin, pathname, port, protocol, search, originPolicy: origin, superDomain: hostname.split('.').slice(-2).join('.'), superDomainOrigin: origin, toString: () => href };
+  if (name === undefined || typeof name === 'object') return parts;
+  if (!(name in parts)) stop(`Location object does not have key: \`${name}\``);
+  return parts[name];
+});

@@ -1,3 +1,5 @@
+mod mcp;
+
 use std::{
     collections::HashMap,
     env,
@@ -24,6 +26,8 @@ enum Command {
     /// Run tests; takes the options of `playwright test`
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
+    /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
+    Mcp,
     /// Stop the background sessions that make the next run start faster
     Stop,
     #[command(hide = true)]
@@ -151,6 +155,7 @@ impl CarryOn {
 async fn main() -> ExitCode {
     let passed = match Cli::parse().command {
         Command::Check(args) => check(*args).await,
+        Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop => {
             println!("  stopped {} sessions", session::stop_all().await);
             Ok(true)
@@ -176,19 +181,19 @@ async fn check(args: CheckArgs) -> Result<bool> {
         // A run that starts there can also leave a failed test there to carry on with.
         session::ensure(&directory).await;
     }
-    if use_session && let Some(outcome) = session::run(&directory, &options).await {
+    if use_session && let Some(outcome) = session::run(&directory, &options, |output| output.print()).await {
         return outcome;
     }
     options.keep_after = None;
-    run_here(directory, options).await
+    run_here(directory, options, |output| output.print()).await
 }
 
-async fn run_here(directory: PathBuf, options: Options) -> Result<bool> {
+async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + Send + 'static) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
     let printer = tokio::spawn(async move {
         while let Some(output) = output.recv().await {
-            output.print();
+            show(output);
         }
     });
     let outcome = engine.run(options, sender).await;
@@ -249,6 +254,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
         keep_after: args.carry_on.keep_after(),
+        live: None,
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
         watch: args.watch,

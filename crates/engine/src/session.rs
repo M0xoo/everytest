@@ -44,8 +44,8 @@ enum Reply {
     Busy {},
 }
 
-/// Runs in the session of `directory`; `None` when there is none to use.
-pub async fn run(directory: &Path, options: &Options) -> Option<Result<bool>> {
+/// Runs in the session of `directory` and hands what it prints to `show`; `None` when there is none to use.
+pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Result<bool>> {
     let stream = UnixStream::connect(address(directory)?).await.ok()?;
     let (reader, mut writer) = stream.into_split();
     write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.ok()?;
@@ -53,7 +53,7 @@ pub async fn run(directory: &Path, options: &Options) -> Option<Result<bool>> {
     let mut buffer = String::new();
     loop {
         match read_frame::<Reply, _>(&mut reader, &mut buffer).await {
-            Ok(Some(Reply::Output(output))) => output.print(),
+            Ok(Some(Reply::Output(output))) => show(output),
             Ok(Some(Reply::Finished(outcome))) => return Some(outcome.map_err(Error::Setup)),
             Ok(Some(Reply::Busy {})) => return None,
             Ok(None) | Err(_) => return Some(Err(Error::Setup("the session stopped during the run; run it again".into()))),

@@ -80,12 +80,13 @@ for (const [name, server] of [['an installed program', 'mysql'], ['a container',
       test.skip(server === address, 'it stays');
       const data = () => readdirSync('/tmp').filter((file) => file.startsWith('everytest-mysql-')).join();
       const there = () => (server === image ? containers(project) : data());
-      const before = await there();
+      // That of the test before may still be going away.
+      await expect.poll(there, { timeout: 30_000 }).toBe('');
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project);
-      await expect.poll(there, { timeout: 60_000 }).not.toBe(before);
+      await expect.poll(there, { timeout: 60_000 }).not.toBe('');
       expect((await run).said).toContain('the database plugin failed');
-      await expect.poll(there, { timeout: 30_000 }).toBe(before);
+      await expect.poll(there, { timeout: 30_000 }).toBe('');
     });
   });
 }

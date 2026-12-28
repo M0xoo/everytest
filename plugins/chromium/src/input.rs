@@ -187,14 +187,7 @@ impl Page {
             sent.push(self.mouse("mouseReleased", Some(options.button), count));
         }
         sent.extend(self.hold_modifiers(before)?.1);
-        // The browser answers once the page has reacted.
-        let reacted = async {
-            for reply in sent {
-                reply.await?;
-            }
-            Ok(())
-        };
-        phases::spend(phases::HANDLE, reacted).await
+        reacted(sent).await
     }
 
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
@@ -287,8 +280,7 @@ impl Page {
         };
         let (start, end) = (touch("touchStart", &[point]), touch("touchEnd", &[]));
         let done = async {
-            start.await?;
-            end.await?;
+            reacted([start, end]).await?;
             self.settle(&self.root(), deadline).await
         };
         self.unless_closed(done.await).map(drop)
@@ -300,7 +292,7 @@ impl Page {
             (held.pointer, held.modifiers)
         };
         let turned = json!({ "type": "mouseWheel", "x": left, "y": top, "deltaX": x, "deltaY": y, "modifiers": modifiers });
-        self.send("Input.dispatchMouseEvent", turned).await.map(drop)
+        reacted([self.send("Input.dispatchMouseEvent", turned)]).await
     }
 
     pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
@@ -427,7 +419,7 @@ impl Page {
 
     pub async fn insert_text(&self, text: &str) -> Result<()> {
         self.catch_up().await;
-        self.send("Input.insertText", json!({ "text": text })).await.map(drop)
+        reacted([self.send("Input.insertText", json!({ "text": text }))]).await
     }
 
     pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {
@@ -446,9 +438,7 @@ impl Page {
             sent.push(self.key_up(modifier)?);
         }
         let done = async {
-            for reply in sent {
-                reply.await?;
-            }
+            reacted(sent).await?;
             self.settle(&self.root(), deadline).await
         };
         self.unless_closed(done.await).map(drop)
@@ -510,6 +500,17 @@ impl Page {
         }
         sent
     }
+}
+
+/// The browser answers an input once the page has reacted.
+async fn reacted(sent: impl IntoIterator<Item = Pending>) -> Result<()> {
+    let replies = async {
+        for reply in sent {
+            reply.await?;
+        }
+        Ok(())
+    };
+    phases::spend(phases::HANDLE, replies).await
 }
 
 fn unknown_key(name: &str) -> PluginError {

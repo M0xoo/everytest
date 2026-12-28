@@ -6,11 +6,14 @@ use std::{
     env, fs,
     fs::{DirBuilder, File, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use everytest_protocol::{read_frame, write_frame};
@@ -40,7 +43,10 @@ enum Request {
         options: Box<Options>,
         log: PathBuf,
     },
-    Stop {},
+    /// Ends the session if it belongs to this directory, or if none is given.
+    Stop {
+        directory: Option<PathBuf>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,13 +60,54 @@ pub enum Reply {
     Finished(std::result::Result<bool, String>),
     /// Another run is using this session.
     Busy {},
+    /// The session is about to end. The next one can run it.
+    Ending {},
 }
 
-/// Runs in the session of `directory` and hands what it prints to `show`; `None` when there is none to use.
-pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Result<bool>> {
-    let stream = socket::connect(&address(directory)?).await.ok()?;
+/// What a session says to [`Request::Stop`].
+#[derive(Serialize, Deserialize)]
+struct Stopping {
+    directory: PathBuf,
+    /// Not when another directory was meant.
+    is_ending: bool,
+}
+
+/// How a session answered a run.
+enum Answer {
+    Done(Result<bool>),
+    Busy,
+    Ending,
+}
+
+/// Runs in the session of `directory` and hands what it prints to `show`; `None` when another run is using it.
+pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Result<Option<Result<bool>>> {
+    let began = Instant::now();
+    loop {
+        // A list is not worth starting one.
+        if options.list && socket::connect(&address(directory)?).await.is_err() {
+            return Ok(None);
+        }
+        ensure(directory, false).await?;
+        let patience = match ask(&address(directory)?, options, &show).await {
+            Answer::Done(outcome) => return Ok(Some(outcome)),
+            // It stops its servers first.
+            Answer::Ending => Duration::from_secs(10),
+            // It may not know yet that the run it is busy with was interrupted.
+            Answer::Busy => Duration::from_millis(200),
+        };
+        if began.elapsed() > patience {
+            return Ok(None);
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn ask(address: &Path, options: &Options, show: impl Fn(Output)) -> Answer {
+    let Ok(stream) = socket::connect(address).await else { return Answer::Ending };
     let (reader, mut writer) = tokio::io::split(stream);
-    write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.ok()?;
+    if write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.is_err() {
+        return Answer::Ending;
+    }
     let mut reader = BufReader::new(reader);
     let mut buffer = String::new();
     let mut has_begun = false;
@@ -68,25 +115,29 @@ pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> 
         match read_frame::<Reply, _>(&mut reader, &mut buffer).await {
             Ok(Some(Reply::Started {})) => has_begun = true,
             Ok(Some(Reply::Output(output))) => show(output),
-            Ok(Some(Reply::Finished(outcome))) => return Some(outcome.map_err(Error::Setup)),
-            Ok(Some(Reply::Busy {})) => return None,
+            Ok(Some(Reply::Finished(outcome))) => return Answer::Done(outcome.map_err(Error::Setup)),
+            Ok(Some(Reply::Busy {})) => return Answer::Busy,
+            Ok(Some(Reply::Ending {})) => return Answer::Ending,
             Ok(Some(Reply::Leaves(_))) => {}
-            Ok(None) | Err(_) if !has_begun => return None,
-            Ok(None) | Err(_) => return Some(Err(Error::Setup("the session stopped during the run; run it again".into()))),
+            Ok(None) | Err(_) if !has_begun => return Answer::Ending,
+            Ok(None) | Err(_) => {
+                return Answer::Done(Err(Error::Setup("the session stopped during the run; run it again".into())));
+            }
         }
     }
 }
 
 /// Runs in the session of `directory` without waiting for the end. What happens is written to `log`, a line for each
-/// [`Reply`]. `Ok(false)` when another run is using the session.
+/// [`Reply`]. `Ok(false)` when another run is using the session, or it
+/// is about to end.
 pub async fn run_afar(directory: &Path, options: Options, log: PathBuf) -> Result<bool> {
-    ensure(directory, true).await;
+    ensure(directory, true).await?;
     let gone = || Error::Setup("the background session did not start".into());
-    let mut stream = socket::connect(&address(directory).ok_or_else(gone)?).await.map_err(|_| gone())?;
+    let mut stream = socket::connect(&address(directory)?).await.map_err(|_| gone())?;
     write_frame(&mut stream, &Request::RunAfar { options: Box::new(options), log }).await.map_err(|_| gone())?;
     match read_frame::<Reply, _>(&mut BufReader::new(stream), &mut String::new()).await {
         Ok(Some(Reply::Started {})) => Ok(true),
-        Ok(Some(Reply::Busy {})) => Ok(false),
+        Ok(Some(Reply::Busy {} | Reply::Ending {})) => Ok(false),
         Ok(Some(Reply::Finished(Err(problem)))) => Err(Error::Setup(problem)),
         _ => Err(gone()),
     }
@@ -102,32 +153,42 @@ pub fn is_going_on(log: &Path) -> bool {
     File::open(mark(log)).is_ok_and(|mark| matches!(mark.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
-/// Whether `directory` has a session.
-pub async fn is_up(directory: &Path) -> bool {
-    match address(directory) {
-        Some(address) => socket::connect(&address).await.is_ok(),
-        None => false,
+/// Makes sure `directory` has a session. `is_afar`: it runs tests for another computer.
+pub async fn ensure(directory: &Path, is_afar: bool) -> Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(3);
+    let failed = |reason: &str| Error::Setup(format!("no session could start, so nothing is kept for the next run: {reason}"));
+    let address = address(directory).map_err(|error| failed(&error.to_string()))?;
+    let is_up = async || socket::connect(&address).await.is_ok();
+    if is_up().await {
+        return Ok(());
     }
-}
-
-/// Makes sure `directory` has a session, unless that takes too long. `is_afar`: it runs tests for another computer.
-pub async fn ensure(directory: &Path, is_afar: bool) {
-    if is_up(directory).await {
-        return;
-    }
-    let Ok(mut process) = start(directory, is_afar) else { return };
+    let mut process = start(directory, is_afar).map_err(|error| failed(&error.to_string()))?;
     let up = async {
-        while !is_up(directory).await && matches!(process.try_wait(), Ok(None)) {
+        while !is_up().await {
+            if !matches!(process.try_wait(), Ok(None)) {
+                return false;
+            }
             sleep(Duration::from_millis(2)).await;
         }
+        true
     };
-    let _ = timeout(Duration::from_secs(3), up).await;
+    match timeout(PATIENCE, up).await {
+        Ok(true) => Ok(()),
+        // Another one may have been quicker.
+        Ok(false) if is_up().await => Ok(()),
+        Ok(false) => {
+            let mut said = String::new();
+            let _ = process.stderr.take().map(|mut errors| errors.read_to_string(&mut said));
+            Err(failed(said.trim().trim_start_matches("Error: ")))
+        }
+        Err(_) => Err(failed(&format!("it was not ready after {}s", PATIENCE.as_secs()))),
+    }
 }
 
 fn start(directory: &Path, is_afar: bool) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     command.arg("session").args(is_afar.then_some("--afar")).current_dir(directory);
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     detach(&mut command);
     command.spawn()
 }
@@ -152,49 +213,50 @@ fn detach(command: &mut Command) {
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
 }
 
-/// Stops the session of `directory` and whatever it runs.
-pub async fn stop(directory: &Path) -> bool {
-    match address(directory) {
-        Some(address) => stop_at(&address).await,
-        None => false,
-    }
+/// The folders of sessions, by what `everytest stop` did.
+#[derive(Default)]
+pub struct Stopped {
+    pub ended: Vec<PathBuf>,
+    pub left: Vec<PathBuf>,
 }
 
-async fn stop_at(address: &Path) -> bool {
-    let Ok(mut stream) = socket::connect(address).await else { return false };
-    if write_frame(&mut stream, &Request::Stop {}).await.is_err() {
-        return false;
+/// Stops the sessions of `directory`, or of every folder.
+pub async fn stop(directory: Option<&Path>) -> Result<Stopped> {
+    let folder = folder()?;
+    let mut stopped = Stopped::default();
+    for entry in fs::read_dir(&folder).map_err(Error::io(format!("cannot read {}", folder.display())))?.flatten() {
+        let Ok(mut stream) = socket::connect(&entry.path()).await else { continue };
+        if write_frame(&mut stream, &Request::Stop { directory: directory.map(ToOwned::to_owned) }).await.is_err() {
+            continue;
+        }
+        let mut reader = BufReader::new(stream);
+        let Ok(Some(answer)) = read_frame::<Stopping, _>(&mut reader, &mut String::new()).await else { continue };
+        if answer.is_ending {
+            // It hangs up when it is gone.
+            let _ = timeout(Duration::from_secs(10), reader.read(&mut [0])).await;
+            stopped.ended.push(answer.directory);
+        } else {
+            stopped.left.push(answer.directory);
+        }
     }
-    // It hangs up when it is gone.
-    let _ = timeout(Duration::from_secs(10), stream.read(&mut [0])).await;
-    true
-}
-
-/// Stops every session and answers how many there were.
-pub async fn stop_all() -> usize {
-    let mut stopped = 0;
-    let Some(entries) = folder().and_then(|folder| fs::read_dir(folder).ok()) else { return 0 };
-    for entry in entries.flatten() {
-        stopped += usize::from(stop_at(&entry.path()).await);
-    }
-    stopped
+    stopped.ended.sort_unstable();
+    Ok(stopped)
 }
 
 /// Serves runs of `directory` until nobody has asked for one in a while.
 pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
-    let address = address(&directory).ok_or_else(|| Error::Setup("there is no home directory for sessions".into()))?;
+    let address = address(&directory)?;
     if socket::connect(&address).await.is_ok() {
         return Ok(());
     }
     let failed = || Error::io(format!("cannot listen on {}", address.display()));
-    if let Some(folder) = address.parent() {
-        create_private(folder).map_err(failed())?;
-    }
-    let engine = Engine::new(directory)?;
+    let engine = Engine::new(directory.clone())?;
     let mut listener = Listener::bind(&address).map_err(failed())?;
+    // Whoever started it reads until here.
+    hush().map_err(failed())?;
     let idle = if is_afar { IDLE_AFAR } else { IDLE };
-    let (engine, stop, halted) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let turn = Arc::new(Mutex::new(false));
+    let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
+    let (turn, directory) = (Arc::new(Turn::default()), Arc::new(directory));
     loop {
         let accepted = tokio::select! {
             () = stop.notified() => break,
@@ -202,10 +264,10 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
         };
         match accepted {
             Ok(Ok(stream)) => {
-                let (engine, stop) = (Arc::clone(&engine), Arc::clone(&stop));
-                let (turn, halted) = (Arc::clone(&turn), Arc::clone(&halted));
+                let (engine, stop, turn) = (Arc::clone(&engine), Arc::clone(&stop), Arc::clone(&turn));
+                let directory = Arc::clone(&directory);
                 tokio::spawn(async move {
-                    if !answer(stream, &engine, &turn, &halted).await {
+                    if !answer(stream, &directory, &engine, &turn).await {
                         stop.notify_one();
                     }
                 });
@@ -220,7 +282,29 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
     Ok(())
 }
 
-/// Creates a folder that only this user can open, such as that of the sessions: whoever can connect runs code as this user.
+/// Lets go of stderr, which nobody reads any more.
+#[cfg(unix)]
+fn hush() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let nothing = File::options().write(true).open("/dev/null")?;
+    // SAFETY: both are open files of ours.
+    unsafe { libc::dup2(nothing.as_raw_fd(), libc::STDERR_FILENO) };
+    Ok(())
+}
+
+/// Lets go of stderr, which nobody reads any more. Rust drops what is printed to none.
+#[cfg(windows)]
+fn hush() -> io::Result<()> {
+    const STD_ERROR_HANDLE: u32 = -12_i32 as u32;
+    unsafe extern "system" {
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: only changes what later calls of this process get as its stderr.
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, std::ptr::null_mut()) };
+    Ok(())
+}
+
+/// Creates a folder that only this user can open.
 pub fn create_private(folder: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
@@ -235,35 +319,56 @@ async fn let_go(engine: &Mutex<Engine>) {
     }
 }
 
-/// Handles one connection and answers whether the session can go on. A run has the `turn` until its caller
-/// knows how it ended; the engine is busy for a moment longer, getting ready for the next one. The `turn` says
-/// whether the session is ending, and takes no more runs. A run ends early when it is `halted`.
+/// Whose run it is.
+#[derive(Default)]
+struct Turn {
+    /// A run has it until its caller knows how it ended; the engine is busy for a moment longer, getting ready for
+    /// the next one.
+    taken: Mutex<()>,
+    /// The session takes no more runs.
+    is_ending: AtomicBool,
+    /// Tells a run to end early.
+    halted: Notify,
+}
+
+/// Handles one connection and answers whether the session can go on.
 async fn answer(
     stream: impl AsyncRead + AsyncWrite + Send + 'static,
+    directory: &Path,
     engine: &Mutex<Engine>,
-    turn: &Mutex<bool>,
-    halted: &Notify,
+    turn: &Turn,
 ) -> bool {
     let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
     let (options, log) = match read_frame(&mut reader, &mut String::new()).await {
         Ok(Some(Request::Run(options))) => (options, None),
         Ok(Some(Request::RunAfar { options, log })) => (options, Some(log)),
-        Ok(Some(Request::Stop {})) => {
+        Ok(Some(Request::Stop { directory: wanted })) => {
+            let is_ending = wanted.is_none_or(|wanted| wanted == directory);
+            let _ = write_frame(&mut writer, &Stopping { directory: directory.to_owned(), is_ending }).await;
+            if !is_ending {
+                return true;
+            }
+            turn.is_ending.store(true, Ordering::Relaxed);
             // Only a run that goes on hears this. It stops its servers before it gives the turn away.
-            halted.notify_waiters();
-            let _turn = timeout(Duration::from_secs(8), turn.lock()).await;
+            turn.halted.notify_waiters();
+            let _taken = timeout(Duration::from_secs(8), turn.taken.lock()).await;
             let_go(engine).await;
             return false;
         }
         Ok(None) | Err(_) => return true,
     };
-    let Some(mut is_ending) = turn.try_lock().ok().filter(|is_ending| !**is_ending) else {
+    let taken = turn.taken.try_lock();
+    if turn.is_ending.load(Ordering::Relaxed) {
+        let _ = write_frame(&mut writer, &Reply::Ending {}).await;
+        return true;
+    }
+    let Ok(taken) = taken else {
         let _ = write_frame(&mut writer, &Reply::Busy {}).await;
         return true;
     };
     if let Some(log) = log {
-        return answer_afar(*options, &log, writer, engine, is_ending, halted).await;
+        return answer_afar(*options, &log, writer, engine, turn, taken).await;
     }
     // Running elsewhere instead would find the server of a kept test in its way.
     let mut engine = engine.lock().await;
@@ -274,15 +379,15 @@ async fn answer(
     let outcome = tokio::select! {
         outcome = engine.run(*options, sender) => outcome,
         // The caller was interrupted. Starting over is the safest way to end whatever was running.
-        () = async { tokio::select! { _ = reader.read(&mut unread) => {}, () = halted.notified() => {} } } => {
-            *is_ending = true;
+        () = async { tokio::select! { _ = reader.read(&mut unread) => {}, () = turn.halted.notified() => {} } } => {
+            turn.is_ending.store(true, Ordering::Relaxed);
             // The next run may need the ports of its servers.
             engine.abandon().await;
             return false;
         }
     };
     let Ok(mut writer) = relay.await else { return false };
-    drop(is_ending);
+    drop(taken);
     let finished = Reply::Finished(outcome.map_err(|error| error.to_string()));
     let _ = write_frame(&mut writer, &finished).await;
     engine.prepare_again().is_ok()
@@ -294,8 +399,8 @@ async fn answer_afar(
     log: &Path,
     mut writer: impl AsyncWrite + Unpin,
     engine: &Mutex<Engine>,
-    mut is_ending: MutexGuard<'_, bool>,
-    halted: &Notify,
+    turn: &Turn,
+    taken: MutexGuard<'_, ()>,
 ) -> bool {
     let begun =
         File::create(mark(log)).and_then(|mark| mark.lock().map(|()| mark)).and_then(|mark| Ok((mark, File::create_new(log)?)));
@@ -324,8 +429,8 @@ async fn answer_afar(
     });
     let outcome = tokio::select! {
         outcome = engine.run(options, sender) => outcome,
-        () = halted.notified() => {
-            *is_ending = true;
+        () = turn.halted.notified() => {
+            turn.is_ending.store(true, Ordering::Relaxed);
             engine.abandon().await;
             return false;
         }
@@ -333,7 +438,7 @@ async fn answer_afar(
     let Ok(mut file) = write.await else { return false };
     let _ = record(&mut file, &Reply::Leaves(engine.leaves().to_vec()));
     let _ = record(&mut file, &Reply::Finished(outcome.map_err(|error| error.to_string())));
-    drop((mark, is_ending));
+    drop((mark, taken));
     engine.prepare_again().is_ok()
 }
 
@@ -352,11 +457,12 @@ async fn relay<W: AsyncWrite + Unpin>(mut output: mpsc::UnboundedReceiver<Output
 }
 
 /// A session belongs to a directory, to one build of EveryTest, and to what decides how processes start.
-fn address(directory: &Path) -> Option<PathBuf> {
-    let executable = env::current_exe().ok()?;
+fn address(directory: &Path) -> Result<PathBuf> {
+    let failed = || Error::io("cannot tell which build this is".to_owned());
+    let executable = env::current_exe().map_err(failed())?;
     let mut hasher = DefaultHasher::new();
     directory.hash(&mut hasher);
-    fs::metadata(&executable).ok()?.modified().ok()?.hash(&mut hasher);
+    fs::metadata(&executable).and_then(|found| found.modified()).map_err(failed())?.hash(&mut hasher);
     executable.hash(&mut hasher);
     let mut settings: Vec<_> = env::vars_os()
         .filter(|(name, _)| {
@@ -366,11 +472,39 @@ fn address(directory: &Path) -> Option<PathBuf> {
         .collect();
     settings.sort_unstable();
     settings.hash(&mut hasher);
-    Some(folder()?.join(format!("{:016x}", hasher.finish())))
+    Ok(folder()?.join(format!("{:016x}", hasher.finish())))
 }
 
-fn folder() -> Option<PathBuf> {
-    Some(runtime::cache()?.join("sessions"))
+/// Where the sockets are. Whoever can connect runs code as this user, and whoever listens is told our environment.
+///
+/// Their paths may have 104 bytes on a Mac, so they are not in the cache, whose path can be long. Each cache still has its own.
+#[cfg(unix)]
+fn folder() -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let mut hasher = DefaultHasher::new();
+    cache()?.hash(&mut hasher);
+    // SAFETY: only asks who we are.
+    let user = unsafe { libc::getuid() };
+    let ours = PathBuf::from(format!("/tmp/everytest-sessions-{user}"));
+    let folder = ours.join(format!("{:016x}", hasher.finish()));
+    create_private(&folder).map_err(Error::io(format!("cannot create {}", folder.display())))?;
+    let found = fs::symlink_metadata(&ours).map_err(Error::io(format!("cannot look at {}", ours.display())))?;
+    if !found.is_dir() || found.uid() != user || found.mode() & 0o077 != 0 {
+        return Err(Error::Setup(format!("others can use {}", ours.display())));
+    }
+    Ok(folder)
+}
+
+/// Where the files are that stand for pipes.
+#[cfg(windows)]
+fn folder() -> Result<PathBuf> {
+    let folder = cache()?.join("sessions");
+    create_private(&folder).map_err(Error::io(format!("cannot create {}", folder.display())))?;
+    Ok(folder)
+}
+
+fn cache() -> Result<PathBuf> {
+    runtime::cache().ok_or_else(|| Error::Setup("there is no home directory".into()))
 }
 
 #[cfg(test)]
@@ -380,24 +514,24 @@ mod tests {
     #[tokio::test]
     async fn a_run_waits_for_an_engine_that_gets_ready_but_not_for_another_run() {
         let engine = Mutex::new(Engine::new(env::temp_dir()).unwrap());
-        let turn = Mutex::new(false);
-        let halted = Notify::new();
+        let turn = Turn::default();
         let _getting_ready = engine.lock().await;
         let reply = async || {
             let (mut caller, session) = tokio::io::duplex(1024);
             write_frame(&mut caller, &Request::Run(Box::default())).await.unwrap();
             let (mut reader, mut buffer) = (BufReader::new(caller), String::new());
             tokio::select! {
-                _ = answer(session, &engine, &turn, &halted) => {}
+                _ = answer(session, Path::new("/"), &engine, &turn) => {}
                 () = sleep(Duration::from_millis(200)) => return None,
             }
             read_frame::<Reply, _>(&mut reader, &mut buffer).await.unwrap()
         };
         assert!(reply().await.is_none());
-        let mut running = turn.lock().await;
+        let running = turn.taken.lock().await;
         assert!(matches!(reply().await, Some(Reply::Busy {})));
-        *running = true;
+        turn.is_ending.store(true, Ordering::Relaxed);
+        assert!(matches!(reply().await, Some(Reply::Ending {})));
         drop(running);
-        assert!(matches!(reply().await, Some(Reply::Busy {})), "it is about to end");
+        assert!(matches!(reply().await, Some(Reply::Ending {})));
     }
 }

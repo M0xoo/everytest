@@ -673,6 +673,17 @@
     return false;
   }
 
+  function reveal(element) {
+    if (element.scrollIntoViewIfNeeded) return element.scrollIntoViewIfNeeded(true);
+    const { left, top, right, bottom } = element.getBoundingClientRect();
+    const holds = (box) => left >= box.left && top >= box.top && right <= box.right && bottom <= box.bottom;
+    let isSeen = holds({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    for (let node = parentOf(element); isSeen && node && node !== document.documentElement; node = parentOf(node)) {
+      if (node instanceof Element && getComputedStyle(node).overflow !== 'visible') isSeen = holds(node.getBoundingClientRect());
+    }
+    if (!isSeen) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  }
+
   function hitTest(point) {
     let hit = document.elementFromPoint(point.x, point.y);
     while (hit?.shadowRoot) {
@@ -1438,7 +1449,7 @@
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
         if (isMoving(element)) return `${describe(element)} is still moving`;
-        element.scrollIntoViewIfNeeded(true);
+        reveal(element);
         return { value: null };
       }, timeout),
 
@@ -1491,7 +1502,7 @@
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
         if (isMoving(element)) return `${describe(element)} is still moving`;
-        element.scrollIntoViewIfNeeded(true);
+        reveal(element);
         const { x, y, width, height } = element.getBoundingClientRect();
         return { value: { x, y, width, height } };
       }, timeout),

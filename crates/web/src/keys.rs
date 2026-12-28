@@ -1,5 +1,6 @@
 //! The names of keys, and what they type.
 
+use everytest_plugin_sdk::{PluginError, Result};
 use serde::Serialize;
 
 pub const ALT: u8 = 1;
@@ -130,6 +131,23 @@ fn character_key(name: &str, shift: bool) -> Option<Key> {
         (None, Some(other)) => typed(other, "", 0),
         (None, None) => None,
     }
+}
+
+pub fn unknown_key(name: &str) -> PluginError {
+    PluginError::invalid(format!("unknown key `{name}`"))
+}
+
+/// The modifiers an action asks for. One that names none leaves the held ones alone.
+pub fn wanted_modifiers(names: &[String]) -> Result<Option<u8>> {
+    let bits = modifier_bits(names)?;
+    Ok((!names.is_empty()).then_some(bits))
+}
+
+pub fn modifier_bits(names: &[impl AsRef<str>]) -> Result<u8> {
+    names.iter().try_fold(0, |bits, name| {
+        let name = name.as_ref();
+        modifier_bit(name).map(|bit| bits | bit).ok_or_else(|| PluginError::invalid(format!("unknown modifier `{name}`")))
+    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,645 @@
+//! Drives Firefox for tests, over the protocol it has for that. Each session is a browser of its own for as long as it
+//! lasts, as pages can only have the focus one at a time.
+
+mod bidi;
+mod browser;
+mod cookies;
+mod input;
+mod network;
+mod page;
+mod picture;
+mod remote;
+mod scripts;
+mod settings;
+mod tab;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use bidi::{Bidi, Newcomer};
+use browser::{Browser, Launch};
+use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
+use everytest_web::{
+    params::{Button, Call, ClickOptions, Decision, Elements, LoadState, Point, Settings, Topic, one},
+    picture::Area,
+};
+use page::Page;
+use serde::Deserialize;
+use serde_json::{json, value::RawValue};
+use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
+
+type PageId = u64;
+
+/// A blank user context with one page, set up before anyone asks for it.
+struct Prepared {
+    user: String,
+    page: Page,
+    accepts_insecure: bool,
+}
+
+async fn prepare(bidi: &Arc<Bidi>, accepts_insecure: bool) -> Result<Prepared> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Created {
+        user_context: String,
+    }
+    let asked = json!({ "acceptInsecureCerts": accepts_insecure });
+    let Created { user_context: user } = bidi.request("browser.createUserContext", asked).await?;
+    let page = Page::open(bidi, &user, true).await?;
+    Ok(Prepared { user, page, accepts_insecure })
+}
+
+/// A browser that no session has right now, and what gets ready in it for the next one.
+struct Idle {
+    browser: Arc<Browser>,
+    prepared: Option<Prepared>,
+}
+
+async fn get_ready(launch: Launch) -> Result<Idle> {
+    let browser = Arc::new(Browser::launch(&launch).await?);
+    let prepared = Some(prepare(&browser.bidi, false).await?);
+    Ok(Idle { browser, prepared })
+}
+
+#[derive(Default)]
+struct Firefox {
+    idle: Mutex<HashMap<Launch, VecDeque<JoinHandle<Result<Idle>>>>>,
+    /// All that were started, to be stopped in the end.
+    browsers: Mutex<Vec<Arc<Browser>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Config {
+    /// A session never uses what another one had, so there is nothing to save by sharing.
+    #[serde(rename = "isolate")]
+    _isolate: bool,
+    settings: Settings,
+    /// Whether the test hears of windows that its pages open.
+    holds_windows: bool,
+    /// Every session has a browser of its own anyway.
+    #[serde(rename = "owner")]
+    _owner: Option<String>,
+    #[serde(rename = "downloads")]
+    _downloads: Option<std::path::PathBuf>,
+    /// Which browser it is and how it is started.
+    launch: Launch,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            _isolate: true,
+            settings: Settings::default(),
+            holds_windows: false,
+            _owner: None,
+            _downloads: None,
+            launch: Launch::default(),
+        }
+    }
+}
+
+struct Session {
+    launch: Launch,
+    browser: Arc<Browser>,
+    user: String,
+    accepts_insecure: bool,
+    events: Events,
+    pages: Arc<Pages>,
+}
+
+#[derive(Default)]
+struct Pages {
+    next: AtomicU64,
+    open: Mutex<HashMap<PageId, Arc<Page>>>,
+}
+
+impl Pages {
+    fn add(&self, page: Page, events: &Events) -> PageId {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        page.tab.report_to(events.clone(), id);
+        self.open.lock().unwrap().insert(id, Arc::new(page));
+        id
+    }
+
+    /// Takes in the windows that pages open.
+    async fn follow(self: Arc<Self>, mut news: mpsc::UnboundedReceiver<Newcomer>, events: Events, is_told: bool) {
+        while let Some(Newcomer { tab, opener }) = news.recv().await {
+            let known = self.open.lock().unwrap().iter().find(|(_, page)| page.tab.root == opener).map(|(id, _)| *id);
+            let id = self.add(Page::of(tab), &events);
+            if is_told && let Ok(data) = to_json(&json!({ "page": id, "opener": known })) {
+                events.emit("window", data);
+            }
+        }
+    }
+}
+
+impl Session {
+    fn page(&self, id: PageId) -> Result<Arc<Page>> {
+        let page = self.pages.open.lock().unwrap().get(&id).cloned();
+        page.ok_or_else(|| PluginError::closed("the page is closed"))
+    }
+}
+
+impl Firefox {
+    /// A browser for a new session, one that is ready if there is any.
+    async fn idle(&self, launch: &Launch) -> Result<Idle> {
+        loop {
+            let ready = self.idle.lock().unwrap().get_mut(launch).and_then(VecDeque::pop_front);
+            let Some(ready) = ready else {
+                let idle = get_ready(launch.clone()).await?;
+                self.browsers.lock().unwrap().push(Arc::clone(&idle.browser));
+                return Ok(idle);
+            };
+            let idle = ready.await.map_err(PluginError::internal)??;
+            if !idle.browser.bidi.is_closed() {
+                let mut browsers = self.browsers.lock().unwrap();
+                if !browsers.iter().any(|known| Arc::ptr_eq(known, &idle.browser)) {
+                    browsers.push(Arc::clone(&idle.browser));
+                }
+                return Ok(idle);
+            }
+        }
+    }
+}
+
+/// What every page action carries.
+#[derive(Deserialize)]
+struct Scope {
+    #[serde(default)]
+    page: PageId,
+    #[serde(default = "Scope::default_timeout")]
+    timeout: u64,
+}
+
+impl Scope {
+    fn default_timeout() -> u64 {
+        30_000
+    }
+}
+
+const ACTIONS: &[(&str, &str)] = &[
+    ("new_page", "Open another tab; answers its page id"),
+    ("close_page", "Close a tab"),
+    ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
+    ("cookies", "The cookies of every page of the session"),
+    ("add_cookie", "Add or replace `cookie`"),
+    ("goto", "Load `url`, until `until`"),
+    ("reload", "Reload the page"),
+    ("traverse", "Move `delta` entries through history"),
+    ("wait_for_load", "Wait for the load state `until`"),
+    ("url", "The current address"),
+    ("click", "Click `target` once it is visible, enabled, still and uncovered"),
+    ("hover", "Move the pointer over `target`"),
+    ("drag", "Drag `target` onto `to`"),
+    ("mouse_move", "Move the pointer to `x`, `y` in `steps`"),
+    ("mouse_down", "Press a mouse `button`"),
+    ("mouse_up", "Release a mouse `button`"),
+    ("wheel", "Turn the mouse wheel by `x`, `y`"),
+    ("scroll_into_view", "Scroll until `target` is in view"),
+    ("fill", "Replace the value of `target` with `text`"),
+    ("insert_text", "Type `text` into the focused element"),
+    ("press", "Press the chord `key`, on `target` when given"),
+    ("key_down", "Hold `key` down"),
+    ("key_up", "Release `key`"),
+    ("select", "Choose `options` in the <select> `target`"),
+    ("focus", "Focus `target`"),
+    ("blur", "Remove focus from `target`"),
+    ("select_text", "Select the text of `target`"),
+    ("dispatch_event", "Dispatch a DOM event of `type` on `target`"),
+    ("wait_for", "Wait until `target` is attached, detached, visible or hidden"),
+    ("expect", "Wait until `matcher` holds for `target`, or for the page"),
+    ("read", "Read a `property` of `target`"),
+    ("look", "The page as an outline, and what is similar when nothing matches `target`"),
+    ("set_files", "Choose the files at `paths` in the file input `target`"),
+    ("forget_history", "Make the current document the only one in the history"),
+    ("set_headers", "Send `headers` with every request of the page"),
+    ("watch", "Send events of the `topic` network, console, dialog, filechooser or lifecycle"),
+    ("hold_requests", "Send a `route` event for requests matching `patterns`, and hold them until decided"),
+    ("decide_request", "Continue, fulfill or abort the held request `id`"),
+    ("response_body", "The body of the answer to the request `id`"),
+    ("answer_dialog", "Accept or dismiss the open dialog"),
+    ("title", "The document title"),
+    ("content", "The document's HTML"),
+    (
+        "evaluate",
+        "Run a JavaScript `function` in the page with `argument`, the elements of `target` and `handles`; `keep` its answer there",
+    ),
+    ("release", "Forget an `object` that `evaluate` kept"),
+    ("frame_element", "The element that shows the `frame`, kept in the page"),
+    ("content_frame", "The id of the frame that the kept `object` shows"),
+    ("wait_for_function", "Call a JavaScript `function` until it answers something other than null"),
+    ("add_init_script", "Run `source` in every new document"),
+    ("expose", "Run `source` in every document, where `__everytest_call(text)` sends a `call` event"),
+    ("answer_call", "Run a JavaScript `function` with `argument` in the `context` a `call` event came from"),
+    ("emulate", "Change the `settings` a session can be opened with"),
+    ("tap", "Touch `target`"),
+    ("tap_at", "Touch the page at `x`, `y`"),
+    ("set_viewport", "Resize the page to `width` by `height`"),
+    ("bring_to_front", "Make the tab the one in front"),
+    ("screenshot", "A picture of the page or of `target`, base64 encoded"),
+];
+
+impl Plugin for Firefox {
+    type Session = Session;
+
+    fn name(&self) -> &str {
+        "firefox"
+    }
+
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn actions(&self) -> Vec<Action> {
+        ACTIONS
+            .iter()
+            .map(|(name, about)| Action { name: (*name).into(), description: (*about).into(), kind: ActionKind::Act })
+            .collect()
+    }
+
+    async fn prepare(&self, forecast: Forecast) -> Result<()> {
+        let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
+        let mut idle = self.idle.lock().unwrap();
+        let ready = idle.entry(config.launch.clone()).or_default();
+        while ready.len() < forecast.sessions.min(forecast.at_once) {
+            ready.push_back(tokio::spawn(get_ready(config.launch.clone())));
+        }
+        Ok(())
+    }
+
+    async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
+        let Config { settings, holds_windows, launch, .. } =
+            if config.is_some() { from_json(config)? } else { Config::default() };
+        let Idle { browser, prepared } = self.idle(&launch).await?;
+        let bidi = &browser.bidi;
+        let accepts_insecure = settings.ignore_https_errors;
+        let prepared = match prepared.filter(|prepared| prepared.accepts_insecure == accepts_insecure) {
+            Some(prepared) => prepared,
+            None => prepare(bidi, accepts_insecure).await?,
+        };
+        let Prepared { user, page, .. } = prepared;
+        page.apply(&settings, Some(&user)).await?;
+        bidi.focus(&page.tab.root).await?;
+        let pages = Arc::<Pages>::default();
+        pages.add(page, &events);
+        tokio::spawn(Arc::clone(&pages).follow(bidi.watch(&user), events.clone(), holds_windows));
+        Ok(Session { launch, browser, user, accepts_insecure, events, pages })
+    }
+
+    async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        let bidi = &session.browser.bidi;
+        match action {
+            "new_page" => {
+                let page = Page::open(bidi, &session.user, false).await?;
+                return to_json(&session.pages.add(page, &session.events));
+            }
+            "cookies" | "add_cookie" => return cookies::act(session, action, params).await,
+            _ => {}
+        }
+        let scope: Scope = from_json(params)?;
+        let page = session.page(scope.page)?;
+        let deadline = Instant::now() + Duration::from_millis(scope.timeout);
+        match action {
+            "begin_page" => {
+                #[derive(Deserialize)]
+                struct Begin<'a> {
+                    #[serde(borrow)]
+                    calls: Vec<(&'a str, &'a RawValue)>,
+                }
+                for (action, params) in from_borrowed::<Begin>(params)?.calls {
+                    act(&page, action, Some(params), deadline).await?;
+                }
+                to_json(&page.begin(deadline).await?)
+            }
+            "close_page" => {
+                session.pages.open.lock().unwrap().remove(&scope.page);
+                to_json(&page.close().await?)
+            }
+            _ => act(&page, action, params, deadline).await,
+        }
+    }
+
+    async fn close(&self, session: &Session) -> Result<()> {
+        let (browser, user, accepts_insecure) = (Arc::clone(&session.browser), session.user.clone(), session.accepts_insecure);
+        let next = tokio::spawn(async move {
+            let bidi = &browser.bidi;
+            bidi.ignore(&user);
+            if !bidi.is_closed() {
+                bidi.send("browser.removeUserContext", json!({ "userContext": user })).await?;
+            }
+            let prepared = prepare(bidi, accepts_insecure).await.ok();
+            Ok(Idle { browser, prepared })
+        });
+        self.idle.lock().unwrap().entry(session.launch.clone()).or_default().push_back(next);
+        Ok(())
+    }
+
+    async fn shutdown(&self) {
+        let idle = std::mem::take(&mut *self.idle.lock().unwrap());
+        // Those that are still starting go with their tasks.
+        idle.into_values().flatten().for_each(|task| task.abort());
+        let browsers = std::mem::take(&mut *self.browsers.lock().unwrap());
+        for browser in browsers {
+            browser.stop().await;
+        }
+    }
+}
+
+async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Instant) -> Result<Json> {
+    #[derive(Deserialize)]
+    struct Target<'a> {
+        #[serde(borrow)]
+        target: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Within<'a> {
+        #[serde(borrow)]
+        within: Option<&'a RawValue>,
+    }
+    let target = || from_borrowed::<Target>(params).map(|t| t.target);
+    // The frame an action on a whole document is about.
+    let within = || from_borrowed::<Within>(params).map(|w| w.within);
+
+    match action {
+        "emulate" => {
+            #[derive(Deserialize)]
+            struct Changed {
+                settings: Settings,
+            }
+            to_json(&page.apply(&from_json::<Changed>(params)?.settings, None).await?)
+        }
+        "goto" => {
+            #[derive(Deserialize)]
+            struct Goto {
+                url: String,
+                #[serde(default)]
+                until: LoadState,
+            }
+            let Goto { url, until } = from_json(params)?;
+            to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
+        }
+        "reload" | "wait_for_load" => {
+            #[derive(Deserialize)]
+            struct Until {
+                #[serde(default)]
+                until: LoadState,
+            }
+            let Until { until } = from_json(params)?;
+            if action == "reload" {
+                page.reload(until, deadline).await?
+            } else {
+                page.wait_for_load(&page.frame(within()?, deadline).await?, until, deadline).await?
+            }
+            to_json(&())
+        }
+        "traverse" => {
+            #[derive(Deserialize)]
+            struct Traverse {
+                delta: i64,
+            }
+            to_json(&page.traverse(from_json::<Traverse>(params)?.delta, deadline).await?)
+        }
+        "url" => to_json(&page.url()),
+        "click" => {
+            let options: ClickOptions = from_json(params)?;
+            to_json(&page.click(target()?, &from_json(params)?, &options, deadline).await?)
+        }
+        "hover" => {
+            #[derive(Deserialize)]
+            struct Modified {
+                #[serde(default)]
+                modifiers: Vec<String>,
+            }
+            let Modified { modifiers } = from_json(params)?;
+            to_json(&page.hover(target()?, &from_json(params)?, &modifiers, deadline).await?)
+        }
+        "drag" => to_json(&page.drag(&from_borrowed(params)?, deadline).await?),
+        "mouse_move" => {
+            #[derive(Deserialize)]
+            struct Move {
+                x: f64,
+                y: f64,
+                #[serde(default = "one")]
+                steps: u32,
+            }
+            let Move { x, y, steps } = from_json(params)?;
+            to_json(&page.move_to(Point { x, y }, steps).await?)
+        }
+        "mouse_down" | "mouse_up" => {
+            #[derive(Deserialize)]
+            struct Press {
+                #[serde(default)]
+                button: Button,
+            }
+            let Press { button } = from_json(params)?;
+            if action == "mouse_down" {
+                page.mouse_down(button).await?
+            } else {
+                page.mouse_up(button, deadline).await?
+            }
+            to_json(&())
+        }
+        "wheel" => {
+            let Point { x, y } = from_json(params)?;
+            to_json(&page.wheel(x, y).await?)
+        }
+        "key_down" | "key_up" => {
+            #[derive(Deserialize)]
+            struct Named {
+                key: String,
+            }
+            let Named { key } = from_json(params)?;
+            to_json(&page.key(&key, action == "key_down", deadline).await?)
+        }
+        "fill" | "insert_text" => {
+            #[derive(Deserialize)]
+            struct Text {
+                text: String,
+            }
+            let Text { text } = from_json(params)?;
+            if action == "fill" {
+                page.fill(target()?, &text, deadline).await?
+            } else {
+                page.insert_text(&text, deadline).await?
+            }
+            to_json(&())
+        }
+        "press" => {
+            #[derive(Deserialize)]
+            struct Press<'a> {
+                key: String,
+                #[serde(borrow)]
+                target: Option<&'a RawValue>,
+            }
+            let Press { key, target } = from_borrowed(params)?;
+            if let Some(target) = target {
+                page.focus(target, deadline).await?;
+            }
+            to_json(&page.press(&key, deadline).await?)
+        }
+        "focus" => to_json(&page.focus(target()?, deadline).await?),
+        "select_text" => to_json(&page.select_text(target()?, deadline).await?),
+        "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
+        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
+            if action == "read" {
+                page.let_draw().await;
+            }
+            let mut asked: serde_json::Map<String, serde_json::Value> = from_json(params)?;
+            // Without a target it is about a whole document.
+            let Some(given) = asked.remove("target").filter(|target| !target.is_null()) else {
+                let (frame, asked) = (page.frame(within()?, deadline).await?, to_json(&asked)?);
+                loop {
+                    if let Some(answer) = page.inject_in(&frame, action, &asked, deadline).await? {
+                        return Ok(answer);
+                    }
+                }
+            };
+            let argument = |target: &RawValue| {
+                let mut asked = asked.clone();
+                asked.insert("target".to_owned(), serde_json::from_str(target.get()).unwrap_or_default());
+                asked
+            };
+            let given = to_json(&given)?;
+            if asked.get("property").is_some_and(|property| property == "box") {
+                let (area, frame) = page.inject_at::<Option<Area>, _>(&given, action, argument, deadline).await?;
+                return match area {
+                    Some(area) => to_json(&page.in_window(area, &frame).await?),
+                    None => to_json(&()),
+                };
+            }
+            Ok(page.inject_at(&given, action, argument, deadline).await?.0)
+        }
+        "evaluate" | "wait_for_function" => {
+            let call: Call = from_borrowed(params)?;
+            let elements: Elements = from_borrowed(params)?;
+            let frame = page.frame(within()?, deadline).await?;
+            if page.tab.state.borrow().frames.contains_key(&frame) {
+                page.load_fonts().await;
+            }
+            if action == "wait_for_function" {
+                page.wait_for_function(within()?, &call, deadline).await
+            } else if elements.target.is_some() || elements.node.is_some() {
+                page.evaluate_on(&elements, &call, deadline).await
+            } else {
+                page.evaluate(&frame, &call, deadline).await
+            }
+        }
+        "frame_element" => {
+            #[derive(Deserialize)]
+            struct Shown<'a> {
+                frame: &'a str,
+            }
+            page.frame_element(from_borrowed::<Shown>(params)?.frame).await
+        }
+        "release" | "content_frame" => {
+            #[derive(Deserialize)]
+            struct Held<'a> {
+                object: &'a str,
+                frame: Option<&'a str>,
+            }
+            let Held { object, frame } = from_borrowed(params)?;
+            if action == "content_frame" {
+                return to_json(&page.content_frame(frame, object).await?);
+            }
+            page.release(frame, object);
+            to_json(&())
+        }
+        "add_init_script" | "expose" => {
+            #[derive(Deserialize)]
+            struct Script {
+                source: String,
+            }
+            let Script { source } = from_json(params)?;
+            to_json(&if action == "expose" { page.expose(&source).await? } else { page.add_init_script(&source).await? })
+        }
+        "answer_call" => {
+            #[derive(Deserialize)]
+            struct Answer<'a> {
+                context: &'a str,
+                function: String,
+                #[serde(borrow)]
+                argument: &'a RawValue,
+            }
+            let Answer { context, function, argument } = from_borrowed(params)?;
+            to_json(&page.answer_call(context, &function, argument).await?)
+        }
+        "set_files" => {
+            #[derive(Deserialize)]
+            struct Files {
+                paths: Vec<String>,
+            }
+            let Files { paths } = from_json(params)?;
+            to_json(&page.set_files(&from_borrowed(params)?, &paths, deadline).await?)
+        }
+        "tap" => to_json(&page.tap(target()?, &from_json(params)?, deadline).await?),
+        "tap_at" => to_json(&page.tap_at(from_json(params)?, deadline).await?),
+        "bring_to_front" => to_json(&page.tab.bidi.focus(&page.tab.root).await?),
+        "forget_history" => to_json(&page.forget_history().await?),
+        "set_headers" => {
+            #[derive(Deserialize)]
+            struct Headers {
+                headers: serde_json::Map<String, serde_json::Value>,
+            }
+            to_json(&page.set_headers(&from_json::<Headers>(params)?.headers).await?)
+        }
+        "watch" => {
+            #[derive(Deserialize)]
+            struct Watch {
+                topic: Topic,
+            }
+            to_json(&page.watch(from_json::<Watch>(params)?.topic).await?)
+        }
+        "hold_requests" => {
+            #[derive(Deserialize)]
+            struct Hold {
+                patterns: Vec<String>,
+            }
+            to_json(&page.hold_requests(&from_json::<Hold>(params)?.patterns).await?)
+        }
+        "decide_request" => {
+            #[derive(Deserialize)]
+            struct Decide {
+                id: String,
+                decision: Decision,
+            }
+            let Decide { id, decision } = from_json(params)?;
+            to_json(&page.decide(&id, decision).await?)
+        }
+        "response_body" => {
+            #[derive(Deserialize)]
+            struct Answered {
+                id: String,
+            }
+            page.response_body(&from_json::<Answered>(params)?.id).await
+        }
+        "answer_dialog" => {
+            #[derive(Deserialize)]
+            struct Answer {
+                accept: bool,
+                text: Option<String>,
+            }
+            let Answer { accept, text } = from_json(params)?;
+            to_json(&page.answer_dialog(accept, text.as_deref()).await?)
+        }
+        "set_viewport" => to_json(&page.set_viewport(from_json(params)?).await?),
+        "screenshot" => page.take_picture(&from_json(params)?, deadline).await,
+        _ => Err(PluginError::unsupported(action)),
+    }
+}
+
+fn from_borrowed<'a, T: Deserialize<'a>>(params: Option<&'a RawValue>) -> Result<T> {
+    serde_json::from_str(params.map_or("null", RawValue::get))
+        .map_err(|e| PluginError::invalid(format!("invalid parameters: {e}")))
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    serve(Firefox::default()).await
+}

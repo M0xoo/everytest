@@ -13,6 +13,8 @@ export const MODULES = [
   { id: 'ios', label: 'iPhone', w: 1.34, h: 2.72 },
   { id: 'redis', label: 'Your plugin', w: 1.9, h: 1.72 },
 ];
+/** In the catalog, but not on the dock of the home page. */
+const ALONE = [{ id: 'database', w: 2.95, h: 2.24 }, { id: 'desktop', w: 3.3, h: 2.4 }];
 const GAP = 0.36;
 function lineUp(modules) {
   const w = modules.reduce((sum, m) => sum + m.w, 0) + GAP * (modules.length - 1);
@@ -107,6 +109,26 @@ const draw = {
   },
   android(c, w, h, step) { draw.phone(c, w, h, step, false); },
   ios(c, w, h, step) { draw.phone(c, w, h, step, true); },
+  database(c, w, h, step) {
+    rr(c, 0, 0, w, h, 0, '#fff');
+    text(c, 'orders', 36, 74, `600 38px ${MONO}`, INK); text(c, step === 2 ? '3 rows' : '2 rows', w - 36, 74, `400 27px ${MONO}`, GREY, 'right');
+    rr(c, 0, 108, w, 62, 0, '#e9ecf0');
+    const row = (y, cells, fill, bold) => { text(c, cells[0], 36, y, `${bold} 28px ${MONO}`, fill); text(c, cells[1], 190, y, `${bold} 28px ${MONO}`, fill); text(c, cells[2], w - 36, y, `${bold} 28px ${MONO}`, fill, 'right'); };
+    row(149, ['id', 'customer', 'total'], GREY, 500);
+    row(228, ['1040', 'Bob', '$12.00'], INK, 400); rr(c, 36, 254, w - 72, 2, 0, '#e1e5ea');
+    row(306, ['1041', 'Cleo', '$18.00'], INK, 400);
+    if (step === 2) { rr(c, 18, 340, w - 36, 72, 12, '#ffc400'); row(386, ['1042', 'Ada', '$36.00'], INK, 600); }
+  },
+  desktop(c, w, h, step) {
+    rr(c, 0, 0, w, h, 0, '#dfe5ee');
+    rr(c, 0, 0, w, 44, 0, '#f7f8fa');
+    text(c, 'Shop', 28, 31, `700 24px ${SANS}`, INK); ['File', 'Edit', 'Window'].forEach((name, i) => text(c, name, 112 + [0, 66, 138][i], 31, `400 24px ${SANS}`, INK));
+    rr(c, 74, 88, w - 148, h - 136, 18, '#fff');
+    ['#ec6a5e', '#f4bf4f', '#61c554'].forEach((color, i) => { c.beginPath(); c.arc(106 + i * 28, 118, 9, 0, 7); c.fillStyle = color; c.fill(); });
+    if (step === 2) { tick(c, w / 2, 230, 44); text(c, 'Order placed', w / 2, 336, `700 44px ${SANS}`, INK, 'center'); text(c, 'It arrives on Thursday.', w / 2, 384, `400 27px ${SANS}`, GREY, 'center'); return; }
+    text(c, 'Your cart', 110, 206, `700 44px ${SANS}`, INK); text(c, '2 enamel mugs', 110, 272, `400 29px ${SANS}`, GREY); text(c, '$36.00', w - 110, 272, `600 29px ${SANS}`, INK, 'right');
+    button(c, w - 110 - 260, h - 160, 260, 74, step, 14);
+  },
   redis(c, w, h, step) {
     rr(c, 0, 0, w, h, 0, '#ffc400');
     text(c, 'redis', 30, 64, `600 40px ${MONO}`, INK);
@@ -118,7 +140,7 @@ const draw = {
 };
 
 export async function mount(host, { onStep, onPick, onLayout, only }) {
-  const modules = only ? MODULES.filter(m => m.id === only) : MODULES, DOCK = lineUp(modules);
+  const modules = only ? [...MODULES, ...ALONE].filter(m => m.id === only) : MODULES, DOCK = lineUp(modules);
   await Promise.all(['400 30px "Host Grotesk"', '600 30px "Host Grotesk"', '700 30px "Host Grotesk"', '400 30px "Geist Mono"', '500 30px "Geist Mono"', '600 30px "Geist Mono"'].map(f => document.fonts.load(f)));
   const still = only || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: !!only });
@@ -151,7 +173,7 @@ export async function mount(host, { onStep, onPick, onLayout, only }) {
   cable.castShadow = true; if (!only) scene.add(cable);
   const collar = box(0.3, 0.32, 0.32, 0.07, plastic('#17191d')); collar.position.set(-DOCK.w / 2 - 0.1, -0.38, -0.3); if (!only) scene.add(collar);
 
-  const bodies = { page: '#f1f2f4', terminal: '#3a3e46', android: '#54705f', ios: '#cfd3da', redis: '#ffc400' };
+  const bodies = { page: '#f1f2f4', terminal: '#3a3e46', android: '#54705f', ios: '#cfd3da', redis: '#ffc400', database: '#f1f2f4', desktop: '#cfd3da' };
   for (const m of modules) {
     const D = m.id === 'page' || m.id === 'terminal' ? 0.24 : 0.2, edge = m.id === 'redis' ? 0.05 : 0.07;
     const radius = m.id === 'android' || m.id === 'ios' ? 0.19 : 0.1;

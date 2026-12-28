@@ -1,6 +1,6 @@
 ---
 title: Android apps
-description: Test an app on emulators that EveryTest starts itself.
+description: Test an app on an Android emulator, or on your phone.
 short: Android
 ---
 
@@ -19,11 +19,21 @@ test('keeps the address', async ({ android }) => {
 });
 ```
 
-Every test gets a freshly installed state of the app.
+You need the Android SDK with one virtual device. Every test gets a freshly installed state of the app.
+
+## Which emulator it uses
+
+- An emulator that already runs is used as it is.
+- If none runs, EveryTest starts one without a window, and stops it at the end. It leaves the virtual device unchanged.
+- `avd` names the virtual device to use:
+
+```ts
+use: { androidOptions: { app: 'build/app-debug.apk', avd: 'Pixel_9' } }
+```
 
 ## Several tests at once
 
-Let three emulators run tests at the same time:
+Let up to three emulators run tests at the same time, those that already run included:
 
 ```ts
 use: { androidOptions: { app: 'build/app-debug.apk', devices: 3 } }

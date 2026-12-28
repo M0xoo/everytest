@@ -82,14 +82,7 @@ for (const kind of ['browser', 'terminal']) {
       const { passes, fails } = await check(terminal, info, kind, "{ screenshot: 'on', video: 'on' }");
       for (const result of [passes, fails]) {
         expect(kinds(result)).toEqual(['screenshot image/png', `video ${VIDEOS[kind]}`]);
-        for (const made of result.attachments) {
-          const { colors, middle } = await decode(page, made);
-          expect(colors).toBeGreaterThan(3);
-          if (kind === 'browser' && result === passes) {
-            expect(middle[0]).toBeGreaterThan(200);
-            expect(middle[1]).toBeLessThan(60);
-          }
-        }
+        for (const made of result.attachments) expect((await decode(page, made)).colors).toBeGreaterThan(3);
       }
     });
 
@@ -101,6 +94,14 @@ for (const kind of ['browser', 'terminal']) {
     });
   });
 }
+
+test('the video of a page ends with the last thing it showed', async ({ terminal, page }, info) => {
+  // Without a picture at the end, which would have the browser draw first.
+  const { passes } = await check(terminal, info, 'browser', "{ video: 'on' }");
+  const { middle } = await decode(page, passes.attachments[0]);
+  expect(middle[0]).toBeGreaterThan(200);
+  expect(middle[1]).toBeLessThan(60);
+});
 
 // A test that takes a second to get to where it fails, and what is wrong in it.
 const KEPT = {

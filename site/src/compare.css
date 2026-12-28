@@ -62,5 +62,5 @@
  .every td{display:grid;grid-template-columns:36% 1fr;gap:10px;margin-top:6px}.every td::before{content:attr(data-is);color:var(--soft)}
  .able{table-layout:fixed;font-size:.93rem}.able thead th:not(:first-child){writing-mode:vertical-rl;rotate:180deg;height:104px;padding:10px 0;line-height:42px}
  .able thead .us{border-radius:0 0 12px 12px;box-shadow:inset 0 -4px 0 var(--plug)}.able thead th:first-child{width:37%}.able tbody th{padding:12px 6px 12px 0}.able td{padding:12px 2px;text-align:center;font-size:.8rem}.able td::before{display:block;margin:2px auto 5px}
- .still{left:12px;right:12px;bottom:12px;translate:none;justify-content:space-between;gap:10px;padding-left:16px;font-size:.95rem}.still .clock{min-width:3.2em}
+ .still{left:12px;right:12px;bottom:12px;translate:none;justify-content:space-between;gap:8px;padding-left:14px;font-size:.95rem}.still .clock{min-width:3.2em;font-size:1.15rem}.still button{padding:0 12px}
 }

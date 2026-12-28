@@ -15,6 +15,7 @@ everytest-maestro = { path = "crates/maestro" }
 everytest-playwright = { path = "crates/playwright" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
+everytest-remote = { path = "crates/remote" }
 base64 = "0.22"
 brotli = "9"
 core-foundation = "0.10"
@@ -32,6 +33,8 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "time", "fs"] }

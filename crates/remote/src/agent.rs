@@ -1,0 +1,359 @@
+//! The side of the machine where tests run.
+//!
+//! It lives as long as its connection. The run itself is in a session, which writes a log; whoever connects next reads on
+//! from there.
+
+use std::{
+    env, fs,
+    fs::File,
+    io::{BufRead, BufReader as Lines, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
+use everytest_engine::{Error, Options, Result, cache, session, session::Reply};
+use tokio::{
+    io::BufReader,
+    sync::mpsc,
+    task::spawn_blocking,
+    time::{interval, sleep},
+};
+
+use crate::{
+    files::{compare, left, pack, unpack, write},
+    wire::{Answer, Entry, GREETING, Hello, Order, Project, receive, send},
+};
+
+/// How often it says that it is there.
+const PULSE: Duration = Duration::from_secs(2);
+/// How often it looks for news of a run.
+const LOOK: Duration = Duration::from_millis(5);
+/// How many runs of a project can still be told about.
+const REMEMBERED: usize = 5;
+
+type Outbox = mpsc::Sender<(Answer, Vec<u8>)>;
+
+/// Where everything of one project is.
+struct Home {
+    /// Its files, as on the other computer.
+    root: PathBuf,
+    /// Where tests run.
+    directory: PathBuf,
+    /// What was sent.
+    sent: PathBuf,
+    runs: PathBuf,
+}
+
+impl Home {
+    fn new(project: &Project) -> Result<Self> {
+        let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..";
+        if !is_name(&project.key) || !is_name(&project.name) {
+            return Err(Error::Setup("the project has no usable name".into()));
+        }
+        let home = env::home_dir().ok_or_else(|| Error::Setup("this user has no home directory".into()))?;
+        // Not in a folder with a dot, as many tools leave out what is in one.
+        let base = home.join("everytest").join(&project.key);
+        let root = base.join(&project.name);
+        let runs = base.join("runs");
+        let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
+        fs::create_dir_all(&root).and_then(|()| fs::create_dir_all(&runs)).map_err(failed)?;
+        let root = root.canonicalize().map_err(failed)?;
+        #[cfg(windows)]
+        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let directory = project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
+        Ok(Self { root, directory, sent: base.join("sent.json"), runs })
+    }
+
+    fn log(&self, run: &str) -> PathBuf {
+        self.runs.join(run).with_extension("log")
+    }
+
+    fn sent(&self) -> Vec<Entry> {
+        fs::read(&self.sent).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    }
+
+    /// Whether any run still uses the files.
+    fn is_in_use(&self) -> bool {
+        self.logs().iter().any(|log| session::is_going_on(log))
+    }
+
+    fn logs(&self) -> Vec<PathBuf> {
+        let logs = fs::read_dir(&self.runs).into_iter().flatten().flatten().map(|file| file.path());
+        logs.filter(|path| path.extension().is_some_and(|extension| extension == "log")).collect()
+    }
+
+    fn forget_old_runs(&self) {
+        let written = |log: &PathBuf| fs::metadata(log).and_then(|about| about.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut logs = self.logs();
+        logs.sort_by_key(|log| std::cmp::Reverse(written(log)));
+        for log in logs.iter().skip(REMEMBERED - 1).filter(|log| !session::is_going_on(log)) {
+            let _ = fs::remove_file(session::mark(log));
+            let _ = fs::remove_file(log);
+        }
+    }
+}
+
+/// What an agent is started for. All but the first are for checking a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Serve,
+    /// Sends back what it gets.
+    Echo,
+    /// Says nothing at all.
+    Silence,
+    /// Says a lot and ends.
+    Leave,
+    /// Says whether another one of these is still running.
+    Alone,
+}
+
+impl Act {
+    /// How many bytes [`Act::Leave`] writes.
+    pub const LAST_WORDS: usize = 300_000;
+    const ALL: [Self; 5] = [Self::Serve, Self::Echo, Self::Silence, Self::Leave, Self::Alone];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Serve => "serve",
+            Self::Echo => "echo",
+            Self::Silence => "silence",
+            Self::Leave => "leave",
+            Self::Alone => "alone",
+        }
+    }
+}
+
+/// Does what an agent called `name` does.
+pub async fn act(name: &str) -> Result<()> {
+    let act = Act::ALL.into_iter().find(|act| act.name() == name);
+    let act = act.ok_or_else(|| Error::Setup(format!("there is no agent \"{name}\"")))?;
+    if act == Act::Serve {
+        return serve().await;
+    }
+    println!("{GREETING}{{\"variables\":[]}}");
+    let (mut stdin, mut stdout) = (std::io::stdin(), std::io::stdout());
+    let failed = |source| Error::Io { context: "the connection is gone".to_owned(), source };
+    match act {
+        Act::Leave => {
+            stdout.write_all(&vec![b'x'; Act::LAST_WORDS]).and_then(|()| stdout.flush()).map_err(failed)?;
+        }
+        Act::Alone => {
+            let file = cache().unwrap_or_else(env::temp_dir).join("alone.lock");
+            let file = File::create(file).map_err(failed)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while file.try_lock().is_err() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let word = if Instant::now() < deadline { b"y" } else { b"n" };
+            stdout.write_all(word).and_then(|()| stdout.flush()).map_err(failed)?;
+            let _ = std::io::copy(&mut stdin, &mut std::io::sink());
+        }
+        Act::Silence => {
+            let _ = std::io::copy(&mut stdin, &mut std::io::sink());
+        }
+        Act::Echo | Act::Serve => {
+            let mut buffer = vec![0; 64 * 1024];
+            while let Ok(count @ 1..) = std::io::Read::read(&mut stdin, &mut buffer) {
+                stdout.write_all(&buffer[..count]).and_then(|()| stdout.flush()).map_err(failed)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Does what the other side orders, over stdin and stdout, until it hangs up.
+async fn serve() -> Result<()> {
+    let hello = Hello { variables: env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect() };
+    let hello = serde_json::to_string(&hello).map_err(|error| Error::Setup(error.to_string()))?;
+    println!("{GREETING}{hello}");
+    let (outbox, mut outgoing) = mpsc::channel::<(Answer, Vec<u8>)>(16);
+    let speak = async {
+        let mut stdout = tokio::io::stdout();
+        while let Some((answer, bytes)) = outgoing.recv().await {
+            if send(&mut stdout, &answer, &bytes).await.is_err() {
+                break;
+            }
+        }
+    };
+    let pulse = async {
+        let mut beat = interval(PULSE);
+        loop {
+            beat.tick().await;
+            // When there is no room, enough is on its way.
+            let _ = outbox.try_send((Answer::Alive {}, Vec::new()));
+        }
+    };
+    let listen = async {
+        let mut agent = Agent { home: None, wanted: Vec::new(), outbox: outbox.clone() };
+        let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
+        let mut line = String::new();
+        while let Ok(Some((order, bytes))) = receive::<Order>(&mut reader, &mut line).await {
+            if let Err(error) = agent.obey(order, bytes).await {
+                let _ = outbox.send((Answer::Problem(error.to_string()), Vec::new())).await;
+            }
+        }
+    };
+    tokio::select! {
+        () = speak => {}
+        () = pulse => {}
+        () = listen => {}
+    }
+    // Reading from stdin cannot be cancelled, and would keep this process.
+    std::process::exit(0)
+}
+
+struct Agent {
+    home: Option<Arc<Home>>,
+    /// The files that are expected.
+    wanted: Vec<Entry>,
+    outbox: Outbox,
+}
+
+impl Agent {
+    async fn answer(&self, answer: Answer) {
+        let _ = self.outbox.send((answer, Vec::new())).await;
+    }
+
+    fn home(&self) -> Result<Arc<Home>> {
+        self.home.clone().ok_or_else(|| Error::Setup("no project was named".into()))
+    }
+
+    async fn obey(&mut self, order: Order, bytes: Vec<u8>) -> Result<()> {
+        match order {
+            Order::Project(project) => {
+                let home = Home::new(&project)?;
+                self.answer(Answer::Here(home.root.clone())).await;
+                self.home = Some(Arc::new(home));
+            }
+            Order::Files(entries) => {
+                let home = self.home()?;
+                if home.is_in_use() {
+                    self.answer(Answer::Waits {}).await;
+                    while home.is_in_use() {
+                        sleep(Duration::from_millis(200)).await;
+                    }
+                }
+                self.wanted.clone_from(&entries);
+                let wants = spawn_blocking(move || {
+                    let wants = compare(&home.root, &home.sent(), &entries)?;
+                    fs::write(&home.sent, serde_json::to_vec(&entries)?)?;
+                    fs::create_dir_all(&home.directory)?;
+                    Ok::<_, std::io::Error>((wants, home))
+                });
+                let failed = |source| Error::Io { context: "cannot compare the files of the project".to_owned(), source };
+                let (wants, home) = wants.await.map_err(|error| Error::Setup(error.to_string()))?.map_err(failed)?;
+                self.answer(Answer::Wants(wants)).await;
+                // It gets ready while the files arrive.
+                tokio::spawn(async move { session::ensure(&home.directory, true).await });
+            }
+            Order::Content { index, .. } => {
+                let home = self.home()?;
+                let entry = self.wanted.get(index).ok_or_else(|| Error::Setup("a file arrived that nobody asked for".into()))?;
+                let written = unpack(&bytes).and_then(|content| write(&home.root, &entry.path, entry.kind, &content));
+                written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
+            }
+            Order::Run { run, from, options } => {
+                let home = self.home()?;
+                start(&home, &run, *options).await?;
+                tokio::spawn(follow(home.log(&run), from, self.outbox.clone()));
+            }
+            Order::Follow { run, from } => {
+                let log = self.home()?.log(&run);
+                if log.is_file() {
+                    tokio::spawn(follow(log, from, self.outbox.clone()));
+                } else {
+                    self.answer(Answer::Unknown {}).await;
+                }
+            }
+            Order::Stop { run } => {
+                let home = self.home()?;
+                let log = home.log(&run);
+                if session::is_going_on(&log) {
+                    session::stop(&home.directory).await;
+                    end(&log, "it was stopped");
+                }
+            }
+            Order::Results { run } => {
+                let home = self.home()?;
+                let found = spawn_blocking(move || results(&home, &run)).await.map_err(|error| Error::Setup(error.to_string()))?;
+                self.answer(Answer::Results(found)).await;
+            }
+            Order::Fetch(paths) => {
+                let home = self.home()?;
+                for path in paths {
+                    let (home, asked) = (Arc::clone(&home), path.clone());
+                    let packed = spawn_blocking(move || pack(&home.root, &asked)).await;
+                    // One that is gone by now is told as empty.
+                    let packed = packed.ok().and_then(std::result::Result::ok).unwrap_or_default();
+                    let _ = self.outbox.send((Answer::Content { path, bytes: packed.len() }, packed)).await;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Starts a run, unless an earlier connection did.
+async fn start(home: &Home, run: &str, options: Options) -> Result<()> {
+    let log = home.log(run);
+    home.forget_old_runs();
+    // Another connection may have been faster with the same folder.
+    while !log.is_file() && !session::run_afar(&home.directory, options.clone(), log.clone()).await? {
+        sleep(Duration::from_millis(200)).await;
+    }
+    Ok(())
+}
+
+/// Tells what a run said and says, without the first `from` replies.
+async fn follow(log: PathBuf, from: usize, outbox: Outbox) {
+    let Ok(file) = File::open(&log) else { return };
+    let mut lines = Lines::new(file);
+    let (mut line, mut seen, mut is_over) = (String::new(), 0, false);
+    loop {
+        match lines.read_line(&mut line) {
+            Ok(1..) if line.ends_with('\n') => {
+                let reply = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
+                line.clear();
+                let is_last = reply.get("finished").is_some();
+                seen += 1;
+                if seen > from && outbox.send((Answer::Reply(reply), Vec::new())).await.is_err() || is_last {
+                    return;
+                }
+            }
+            // The rest of the line is still being written.
+            Ok(_) if !is_over => {
+                is_over = !session::is_going_on(&log);
+                sleep(LOOK).await;
+            }
+            // Nothing came after the session was gone.
+            _ => {
+                end(&log, "EveryTest stopped there before the run was over; was the machine restarted?");
+                is_over = false;
+            }
+        }
+    }
+}
+
+/// Writes the end of a run that could not do so itself.
+fn end(log: &Path, problem: &str) {
+    if let Ok(mut file) = File::options().read(true).append(true).open(log) {
+        let mut last = [0];
+        let is_whole = file.seek(SeekFrom::End(-1)).and_then(|_| std::io::Read::read_exact(&mut file, &mut last)).is_err() || last == *b"\n";
+        if !is_whole {
+            let _ = file.write_all(b"\n");
+        }
+        let _ = session::record(&mut file, &Reply::Finished(Err(problem.to_owned())));
+    }
+}
+
+fn results(home: &Home, run: &str) -> Vec<crate::wire::Result> {
+    let log = home.log(run);
+    let Ok(since) = fs::metadata(session::mark(&log)).and_then(|about| about.modified()) else { return Vec::new() };
+    let replies = File::open(&log).into_iter().flat_map(|file| Lines::new(file).lines()).map_while(std::result::Result::ok);
+    let leaves = replies.filter(|line| line.starts_with("{\"leaves\"")).last();
+    let leaves = leaves.and_then(|line| serde_json::from_str(&line).ok());
+    let Some(Reply::Leaves(leaves)) = leaves else { return Vec::new() };
+    // Some file systems only know seconds.
+    left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves)
+}

@@ -1,0 +1,56 @@
+#!/bin/sh
+# A machine to reach over SSH that is this one, for the user who runs this: machine.sh start FOLDER | stop FOLDER
+# It needs no rights and changes nothing outside of FOLDER, which is also its home directory.
+set -e
+folder=$2
+case $1 in
+start)
+  mkdir -p "$folder/home"
+  ssh-keygen -q -t ed25519 -N '' -f "$folder/host"
+  ssh-keygen -q -t ed25519 -N '' -f "$folder/key"
+  cp "$folder/key.pub" "$folder/authorized"
+  chmod 600 "$folder/authorized"
+  for port in $(jot -r 20 20000 60000 2>/dev/null || shuf -i 20000-60000 -n 20); do
+    cat > "$folder/sshd_config" <<END
+Port $port
+ListenAddress 127.0.0.1
+HostKey $folder/host
+AuthorizedKeysFile $folder/authorized
+PidFile $folder/pid
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+MaxStartups 100
+SetEnv HOME=$folder/home XDG_CACHE_HOME=$folder/home/.cache XDG_CONFIG_HOME=$folder/home/.config ZDOTDIR=$folder/home "PATH=$PATH"
+END
+    "$(command -v sshd || echo /usr/sbin/sshd)" -f "$folder/sshd_config" -E "$folder/log" && break
+  done
+  echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$folder/host.pub")" > "$folder/known"
+  cat > "$folder/ssh_config" <<END
+Host box
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+Host stranger
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+  UserKnownHostsFile /dev/null
+Host locked
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/host
+Host nobody
+  HostName 127.0.0.1
+  Port 1
+Host *
+  IdentitiesOnly yes
+  UserKnownHostsFile $folder/known
+  StrictHostKeyChecking yes
+END
+  ;;
+stop)
+  [ -f "$folder/pid" ] && kill "$(cat "$folder/pid")"
+  ;;
+esac

@@ -53,6 +53,31 @@ const HEADLESS_FLAGS: &[&str] = &[
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ];
 
+/// A server that requests go through.
+#[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proxy {
+    pub server: String,
+    /// Domains that are asked directly, separated by commas.
+    #[serde(default)]
+    bypass: String,
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl Proxy {
+    /// Chromium would leave out this computer on its own.
+    pub fn bypassed(&self) -> String {
+        const LOOPBACK: &str = "<-loopback>";
+        match self.bypass.as_str() {
+            "" => LOOPBACK.to_owned(),
+            bypass if bypass.contains(LOOPBACK) => bypass.to_owned(),
+            bypass => format!("{LOOPBACK},{bypass}"),
+        }
+    }
+}
+
 /// Which browser it is and how it is started.
 #[derive(Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -62,6 +87,7 @@ pub struct Launch {
     executable: Option<PathBuf>,
     headed: bool,
     args: Vec<String>,
+    pub proxy: Option<Proxy>,
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
@@ -101,6 +127,10 @@ impl Launch {
                 Some((known, more)) => *known = format!("{known},{more}"),
                 None => flags.push(flag.clone()),
             }
+        }
+        if let Some(proxy) = &self.proxy {
+            flags.push(format!("--proxy-server={}", proxy.server));
+            flags.push(format!("--proxy-bypass-list={}", proxy.bypassed().replace(',', ";")));
         }
         flags
     }

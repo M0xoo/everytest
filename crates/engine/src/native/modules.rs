@@ -22,7 +22,7 @@ use super::{
     launched::{self, BrowserType},
     process,
     request::{self, RequestFactory},
-    sockets, tracing,
+    selector, sockets, tracing,
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows,
 };
@@ -222,8 +222,19 @@ const OF_NODE: &[&str] = &[
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
 /// What tests import that were written for EveryTest. It has everything Playwright has.
 const OURS: &str = "everytest";
-const PLAYWRIGHT_EXPORTS: [&str; 9] =
-    ["chromium", "default", "defineConfig", "devices", "expect", "mergeExpects", "mergeTests", "request", "test"];
+const PLAYWRIGHT_EXPORTS: &[&str] = &[
+    "chromium",
+    "default",
+    "defineConfig",
+    "devices",
+    "errors",
+    "expect",
+    "mergeExpects",
+    "mergeTests",
+    "request",
+    "selectors",
+    "test",
+];
 
 /// The file an import means, trying the endings that may be left out.
 pub fn resolve(from: &Path, name: &str) -> Option<PathBuf> {
@@ -284,6 +295,7 @@ impl Modules {
                 artifacts::METHODS,
                 builtins::METHODS,
                 process::METHODS,
+                selector::METHODS,
                 windows::METHODS,
                 browser::METHODS,
                 launched::METHODS,
@@ -528,11 +540,15 @@ fn playwright(world: &World) -> Fields {
         _ => Err(Stop::gap("defineConfig() with several configs")),
     });
     let merge = Value::pure("mergeTests", declare::merge);
+    let timeout =
+        Value::pure("TimeoutError", |arguments| Ok(builtins::error("TimeoutError", &builtins::argument(arguments, 0).to_text())));
     [
         ("default", world.test_function.clone()),
         ("test", world.test_function.clone()),
         ("expect", Expect::base()),
         ("devices", super::config::devices()),
+        ("errors", Value::object([(Name::from("TimeoutError"), timeout)].into_iter().collect())),
+        ("selectors", Value::Host(Rc::clone(&world.selectors) as _)),
         ("defineConfig", config),
         ("mergeTests", merge),
         ("mergeExpects", Value::pure("mergeExpects", expect::merge)),

@@ -143,6 +143,8 @@ pub struct Decorated {
 pub struct ClassValue {
     pub class: Arc<Class>,
     pub parent: Option<Rc<ClassValue>>,
+    /// The kind of error it extends, itself or through its parents.
+    pub error: Option<&'static str>,
     pub scope: Rc<Scope>,
     pub statics: Rc<Object>,
     pub decorated: Decorated,
@@ -166,6 +168,8 @@ pub struct Thrown {
     pub is_gap: bool,
     /// Whatever else it says, such as `matcherResult`.
     pub members: RefCell<Fields>,
+    /// What a class of the test made it of.
+    pub object: Option<Rc<Object>>,
 }
 
 #[derive(Clone)]
@@ -660,6 +664,7 @@ impl Stop {
             message: message.into(),
             at: None,
             is_gap: false,
+            object: None,
             members: RefCell::default(),
         })))
     }
@@ -677,6 +682,7 @@ impl Stop {
             message,
             at: None,
             is_gap: true,
+            object: None,
             members: RefCell::default(),
         })))
     }

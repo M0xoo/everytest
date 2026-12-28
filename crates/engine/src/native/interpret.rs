@@ -382,18 +382,23 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
 // --- classes ---
 
 async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) -> Flow<Value> {
-    let parent = match &class.extends {
+    let (parent, error) = match &class.extends {
         Some(parent) => match evaluate(world, parent, scope).await? {
-            Value::Class(parent) => Some(parent),
+            Value::Class(parent) => {
+                let error = parent.error;
+                (Some(parent), error)
+            }
+            Value::Native(native) if builtins::ERRORS.contains(&native.name) => (None, Some(native.name)),
             other => return Err(Stop::gap(format_args!("a class that extends {}", other.show()))),
         },
-        None => None,
+        None => (None, None),
     };
     // The class sees itself, whatever becomes of its name outside.
     let inner = Scope::inside(scope);
     let value = Rc::new(ClassValue {
         class: Arc::clone(class),
         parent,
+        error,
         scope: Rc::clone(&inner),
         statics: Rc::default(),
         decorated: Decorated::default(),
@@ -499,7 +504,7 @@ fn construct<'a>(
     Box::pin(async move {
         match (&class.class.constructor, &class.parent) {
             (Some(constructor), parent) => {
-                if parent.is_none() {
+                if parent.is_none() && class.error.is_none() {
                     initialize(world, class, this).await?;
                 }
                 let this = Some(Value::Object(Rc::clone(this)));
@@ -509,9 +514,24 @@ fn construct<'a>(
                 construct(world, parent, this, arguments).await?;
                 initialize(world, class, this).await
             }
-            (None, None) => initialize(world, class, this).await,
+            (None, None) => {
+                if let Some(kind) = class.error {
+                    become_error(world, this, kind, arguments).await?;
+                }
+                initialize(world, class, this).await
+            }
         }
     })
+}
+
+/// Gives a new object what the errors it extends have.
+async fn become_error(world: &Rc<World>, this: &Rc<Object>, kind: &'static str, arguments: Vec<Value>) -> Flow<()> {
+    let Value::Error(error) = builtins::construct(world, kind, arguments).await? else { return Ok(()) };
+    let mut fields = this.fields.borrow_mut();
+    fields.insert("name".into(), Value::Text(Arc::clone(&error.name)));
+    fields.insert("message".into(), error.message.as_str().into());
+    fields.extend(error.members.borrow().clone());
+    Ok(())
 }
 
 /// Gives a new object the fields its class declares.
@@ -604,6 +624,13 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
     if let Some(remote) = object.as_host::<Remote>() {
         return remote.member(world, name).await;
     }
+    if let Value::Error(error) = object
+        && let Some(own) = &error.object
+        && !matches!(name, "message" | "name" | "stack")
+        && !error.members.borrow().contains_key(name)
+    {
+        return Box::pin(member(world, &Value::Object(Rc::clone(own)), name)).await;
+    }
     if let Some(proxy) = object.as_host::<Proxy>() {
         return Box::pin(proxy.member(world, &name.into())).await;
     }
@@ -653,6 +680,12 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                     }
                     None => Err(Stop::type_error(format!("{name} is not a function"))),
                 }
+            }
+            Value::Error(error)
+                if let Some(own) = &error.object
+                    && own.class.as_ref().is_some_and(|class| inherited(class, name).is_some()) =>
+            {
+                call_member(world, &Value::Object(Rc::clone(own)), name, arguments).await
             }
             Value::Host(host) => {
                 let answer = Rc::clone(host).call(Rc::clone(world), Arc::clone(name), arguments).await?;
@@ -874,7 +907,13 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                 Value::Class(class) => {
                     let this = Rc::new(Object { class: Some(Rc::clone(class)), fields: RefCell::default() });
                     construct(world, class, &this, arguments).await?;
-                    Value::Object(this)
+                    if class.error.is_none() {
+                        return Ok(Value::Object(this));
+                    }
+                    let [name, message] = ["name", "message"].map(|name| Value::Object(Rc::clone(&this)).field(name).to_text());
+                    let Value::Error(error) = builtins::error(&name, &message) else { return Ok(Value::Object(this)) };
+                    let at = Some(scope.place(expr.at));
+                    Value::Error(Rc::new(Thrown { at, object: Some(this), ..(*error).clone() }))
                 }
                 Value::Native(native) => {
                     // An error says where it was made, not where it was thrown.
@@ -1018,6 +1057,8 @@ async fn evaluate_call(
         };
         if let Some(parent) = &class.parent {
             construct(world, parent, &this, arguments).await?;
+        } else if let Some(kind) = class.error {
+            become_error(world, &this, kind, arguments).await?;
         }
         initialize(world, &class, &this).await?;
         return Ok(Value::Undefined);
@@ -1201,6 +1242,7 @@ fn binary(operator: Binary, a: &Value, b: &Value) -> Flow<Value> {
         Binary::ShiftRightUnsigned => {
             f64::from(builtins::bits(a).cast_unsigned().wrapping_shr(builtins::bits(b).cast_unsigned())).into()
         }
+        Binary::InstanceOf => super::expect::is_made_by(a, b)?.into(),
         Binary::In => match b {
             Value::Object(object) => object.fields.borrow().contains_key(&*a.to_key()).into(),
             Value::List(list) => builtins::index(a).is_some_and(|index| index < list.borrow().len()).into(),

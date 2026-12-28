@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     fs,
     io::Read,
     rc::Rc,
@@ -9,10 +10,10 @@ use std::{
 };
 
 use everytest_language::Name;
-use reqwest::{Client, Method, redirect::Policy};
+use reqwest::{Client, Method, NoProxy, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::{sync::OnceCell, time::timeout};
+use tokio::time::timeout;
 use url::Url;
 
 use super::{
@@ -170,23 +171,30 @@ impl Jar {
 /// The connections of a worker, which its requests share.
 #[derive(Default)]
 pub struct Clients {
-    checking: OnceCell<Client>,
-    trusting: OnceCell<Client>,
+    known: RefCell<HashMap<(bool, String), Client>>,
 }
 
 impl Clients {
-    async fn get(&self, is_trusting: bool) -> Flow<&Client> {
-        let which = if is_trusting { &self.trusting } else { &self.checking };
-        which
-            .get_or_try_init(|| async {
-                let client = Client::builder()
-                    .redirect(Policy::none())
-                    .no_proxy()
-                    .http1_only()
-                    .tls_danger_accept_invalid_certs(is_trusting);
-                client.build().map_err(|error| Stop::error(format!("cannot send requests: {error}")))
-            })
-            .await
+    fn get(&self, is_trusting: bool, proxy: &Value) -> Flow<Client> {
+        let failed = |error: reqwest::Error| Stop::error(format!("cannot send requests: {error}"));
+        let key = (is_trusting, proxy.show());
+        if let Some(client) = self.known.borrow().get(&key) {
+            return Ok(client.clone());
+        }
+        let mut client =
+            Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
+        if !proxy.is_nothing() {
+            let [server, bypass, username, password] =
+                ["server", "bypass", "username", "password"].map(|name| proxy.field(name).as_text().cloned());
+            let mut proxy = reqwest::Proxy::all(&*server.unwrap_or_default()).map_err(failed)?;
+            if let Some(username) = username {
+                proxy = proxy.basic_auth(&username, &password.unwrap_or_default());
+            }
+            client = client.proxy(proxy.no_proxy(bypass.and_then(|bypass| NoProxy::from_string(&bypass))));
+        }
+        let client = client.build().map_err(failed)?;
+        self.known.borrow_mut().insert(key, client.clone());
+        Ok(client)
     }
 }
 
@@ -305,10 +313,10 @@ pub struct Requests {
 }
 
 /// Options that change what a server sees, which are not built yet.
-const UNSUPPORTED: &[&str] = &["clientCertificates", "proxy"];
+const UNSUPPORTED: &[&str] = &["clientCertificates"];
 /// The options of a test that its API requests follow.
 pub const OPTIONS: &[&str] =
-    &["baseURL", "extraHTTPHeaders", "httpCredentials", "ignoreHTTPSErrors", "storageState", "userAgent"];
+    &["baseURL", "extraHTTPHeaders", "httpCredentials", "ignoreHTTPSErrors", "proxy", "storageState", "userAgent"];
 
 /// Every method of the things in this file, for telling whether a file can run before it does.
 pub const METHODS: &[&str] = &[
@@ -430,7 +438,9 @@ impl Requests {
         }
 
         let allowed = super::builtins::index(&self.option(options, "maxRedirects")).unwrap_or(20);
-        let client = world.clients.get(self.option(options, "ignoreHTTPSErrors").is_true()).await?;
+        let client = &world
+            .clients
+            .get(self.option(options, "ignoreHTTPSErrors").is_true(), &super::settings::proxy(&self.option(options, "proxy")))?;
         for redirects in 0.. {
             let mut answer = self.ask(world, client, &url, &method, &headers, &body, None).await?;
             if answer.status == 401

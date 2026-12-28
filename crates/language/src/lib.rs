@@ -334,6 +334,7 @@ pub enum Binary {
     /// `==`, for which null and undefined are the same.
     LooselyEqual,
     LooselyNotEqual,
+    InstanceOf,
     Less,
     LessOrEqual,
     Greater,

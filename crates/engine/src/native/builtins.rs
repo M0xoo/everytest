@@ -793,12 +793,16 @@ async fn promise_method(world: &Rc<World>, promise: &Rc<Promise>, name: &str, ar
 
 // --- objects made with `new` ---
 
+/// Those that every test knows.
+pub const ERRORS: &[&str] = &["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"];
+
 pub fn error(name: &str, message: &str) -> Value {
     Value::Error(Rc::new(Thrown {
         name: name.into(),
         message: message.into(),
         at: None,
         is_gap: false,
+        object: None,
         members: RefCell::default(),
     }))
 }
@@ -879,9 +883,15 @@ impl Host for Collection {
 pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) -> Flow<Value> {
     let first = argument(&arguments, 0);
     Ok(match class {
-        "Error" | "TypeError" | "RangeError" => {
-            let message = if arguments.is_empty() { String::new() } else { first.to_text() };
-            error(class, &message)
+        name if ERRORS.contains(&name) => {
+            let message = if first.is_nothing() { String::new() } else { first.to_text() };
+            let error = error(class, &message);
+            if let (Value::Error(error), Value::Object(options)) = (&error, argument(&arguments, 1))
+                && let Some(cause) = options.fields.borrow().get("cause")
+            {
+                error.members.borrow_mut().insert("cause".into(), cause.clone());
+            }
+            error
         }
         "Date" => date::construct(&arguments),
         "Set" | "Map" | "WeakSet" | "WeakMap" => {
@@ -1337,6 +1347,10 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         error("Error"),
         error("TypeError"),
         error("RangeError"),
+        error("EvalError"),
+        error("ReferenceError"),
+        error("SyntaxError"),
+        error("URIError"),
         ("Buffer", namespace("Buffer", None, super::web::buffer())),
         empty("URL"),
         empty("URLSearchParams"),
@@ -1346,6 +1360,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         empty("WeakSet"),
         empty("WeakMap"),
         empty("Proxy"),
+        empty("Function"),
         ("BigInt", namespace("BigInt", Some(Value::pure("BigInt", Big::from)), Vec::new())),
         ("Symbol", namespace("Symbol", Some(symbol), symbols)),
         empty("RegExp"),

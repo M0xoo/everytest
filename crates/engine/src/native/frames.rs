@@ -123,12 +123,12 @@ impl Frame {
         Ok(Locator { page: Rc::clone(&self.page), parts: selector::join(&self.prefix(), parts)?, title })
     }
 
-    fn find(&self, selector: &str) -> Flow<Locator> {
-        self.locator(selector::parse(selector)?, format!("{}.locator('{selector}')", self.title()))
+    fn find(&self, world: &World, selector: &str) -> Flow<Locator> {
+        self.locator(selector::parse(selector, &world.selectors)?, format!("{}.locator('{selector}')", self.title()))
     }
 
-    fn first_of(&self, selector: &str) -> Flow<Locator> {
-        let mut locator = self.find(selector)?;
+    fn first_of(&self, world: &World, selector: &str) -> Flow<Locator> {
+        let mut locator = self.find(world, selector)?;
         locator.parts.push(json!({ "kind": "nth", "index": 0 }));
         Ok(locator)
     }
@@ -186,7 +186,7 @@ impl Frame {
                 self.arrive(world, &title, &wanted, until, limit, true).await?;
                 page.traffic.document(self.id.as_ref()).await?
             }
-            "waitForSelector" => handles::wait_for(world, self.first_of(&shown)?, rest()).await?,
+            "waitForSelector" => handles::wait_for(world, self.first_of(world, &shown)?, rest()).await?,
             "url" => self.url().into(),
             "title" | "content" => plain(page.step(world, title, method, self.within(Params::new()), None).await?),
             "evaluate" => {
@@ -198,26 +198,26 @@ impl Frame {
                 let kept = page.step(world, title, "evaluate", self.within(call.params(world)?), None).await?;
                 Value::Host(JsHandle::read(world, page, kept.as_ref())?)
             }
-            "$" => handles::hold_first(world, &self.find(&shown)?).await?,
+            "$" => handles::hold_first(world, &self.find(world, &shown)?).await?,
             "$$" => {
-                let held = handles::hold_all(world, &self.find(&shown)?).await?;
+                let held = handles::hold_all(world, &self.find(world, &shown)?).await?;
                 Value::list(held.into_iter().map(|held| Value::Host(held as _)))
             }
-            "$eval" => Rc::new(self.first_of(&shown)?).call(Rc::clone(world), "evaluate".into(), rest()).await?,
-            "$$eval" => Rc::new(self.find(&shown)?).call(Rc::clone(world), "evaluateAll".into(), rest()).await?,
+            "$eval" => Rc::new(self.first_of(world, &shown)?).call(Rc::clone(world), "evaluate".into(), rest()).await?,
+            "$$eval" => Rc::new(self.find(world, &shown)?).call(Rc::clone(world), "evaluateAll".into(), rest()).await?,
             "frameLocator" => {
                 let title = format!("{}.frameLocator('{shown}')", self.title());
-                Value::Host(Rc::new(FrameLocator { owner: Locator { title, ..self.find(&shown)? } }))
+                Value::Host(Rc::new(FrameLocator { owner: Locator { title, ..self.find(world, &shown)? } }))
             }
             "dragAndDrop" => {
-                let target = Value::Host(Rc::new(self.first_of(&argument(arguments, 1).to_text())?));
-                let source = Rc::new(self.first_of(&shown)?);
+                let target = Value::Host(Rc::new(self.first_of(world, &argument(arguments, 1).to_text())?));
+                let source = Rc::new(self.first_of(world, &shown)?);
                 source.call(Rc::clone(world), "dragTo".into(), vec![target, argument(arguments, 2)]).await?
             }
             // The older style, where the page takes the selector itself.
             name if DELEGATED.contains(&name) => {
                 let is_strict = arguments.last().is_some_and(|last| last.field("strict").is_true());
-                let locator = if is_strict { self.find(&shown)? } else { self.first_of(&shown)? };
+                let locator = if is_strict { self.find(world, &shown)? } else { self.first_of(world, &shown)? };
                 Rc::new(locator).call(Rc::clone(world), method.clone(), rest()).await?
             }
             name if scripts::IN_FRAMES.contains(&name) => {
@@ -381,7 +381,7 @@ impl Host for FrameLocator {
                 "frameLocator" => {
                     let shown = first.to_text();
                     let title = format!("{}.frameLocator('{shown}')", owner.title);
-                    let parts = inside(selector::parse(&shown)?)?;
+                    let parts = inside(selector::parse(&shown, &world.selectors)?)?;
                     Value::Host(Rc::new(Self { owner: Locator { page: Rc::clone(&owner.page), parts, title } }))
                 }
                 "owner" => Value::Host(Rc::new(owner.clone())),

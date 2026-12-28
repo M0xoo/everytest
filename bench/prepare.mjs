@@ -75,13 +75,25 @@ export async function prepare(called, choose) {
     return suite.effect(lines, files).sort();
   }
 
+  const stopSessions = () => {
+    for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop'], { env: { ...environment, XDG_CACHE_HOME: cache } });
+  };
+
   let number = 0;
-  return {
+  let holder;
+  const bench = {
     suite,
     copies,
     tools,
     /** Runs the suite once, after a pause: warm tools get ready for the next run after a run has ended. */
     async run(tool, { pause = 1000, isCounted = true, ...how }) {
+      // Only one tool at a time can hold a phone, so each gets it free, and a warm one gets ready again first.
+      const next = `${tools.indexOf(tool)}, ${how.warm}`;
+      if (suite.isHeldByOne && holder !== next) {
+        stopSessions();
+        holder = next;
+        if (how.warm) await bench.run(tool, { ...how, isCounted: false });
+      }
       const isSeen = suite.effect && !(isCounted && suite.isSeenOnlyInFiles);
       const report = join(work, 'reports', String(number++));
       mkdirSync(report, { recursive: true });
@@ -114,10 +126,11 @@ export async function prepare(called, choose) {
       return { repair: () => writeFileSync(file, marked), restore: () => writeFileSync(file, right) };
     },
     end() {
-      for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop'], { env: { ...environment, XDG_CACHE_HOME: cache } });
+      stopSessions();
       for (const server of servers) server.kill();
       suite.end?.();
       rmSync(work, { recursive: true, force: true });
     },
   };
+  return bench;
 }

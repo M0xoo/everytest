@@ -10,6 +10,7 @@ export default {
   tests: ['shows the settings', 'scrolls to what is further down', 'searches', 'comes back from a screen', 'finds a switch'],
   repaired: REPAIRED,
   atOnce: [1], // there is one phone
+  isHeldByOne: true,
   async prepare({ tools, must }) {
     const appium = tools.find(({ name }) => name === 'Appium');
     if (!appium) return {};

@@ -1,6 +1,6 @@
 name: Release
 # A tag such as v0.1.0 builds, signs, tries and publishes that version. Started by hand it is a rehearsal, which publishes
-# nothing; Macs take part if asked, as their minutes are expensive. Every step is a script that runs on a Mac too: see scripts/release/README.md.
+# nothing. Every step is a script that runs on a Mac too: see scripts/release/README.md.
 #
 # Secrets, in the environment `release`: MACOS_CERTIFICATE (a .p12 in base64), MACOS_CERTIFICATE_PASSWORD, APPLE_API_KEY
 # (the text of a .p8), APPLE_API_KEY_ID, APPLE_API_ISSUER. npm has none: it trusts this file in the environment `npm`.
@@ -12,7 +12,7 @@ on:
       macs:
         description: Macs too
         type: boolean
-        default: false
+        default: true
 permissions: {}
 concurrency:
   group: release-${{ github.ref }}

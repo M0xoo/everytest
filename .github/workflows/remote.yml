@@ -87,7 +87,7 @@ jobs:
           cp -r examples/pages /tmp/pages
           cd /tmp/pages && git init -q
           "$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/release/everytest" check --on far 2>&1 | tee /tmp/said || true
-          grep 'no Chromium found' /tmp/said
+          grep 'there is no browser yet' /tmp/said
   windows:
     runs-on: windows-2025
     timeout-minutes: 45

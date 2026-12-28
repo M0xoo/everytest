@@ -20,7 +20,7 @@ const test = base.extend<{ project: string; home: string }>({
   home: async ({}, use) => {
     const home = fs.mkdtempSync('/tmp/studio-');
     await use(home);
-    execFileSync(everytest, ['stop'], { env: { ...process.env, HOME: home } });
+    execFileSync(everytest, ['stop'], { env: { ...process.env, XDG_CACHE_HOME: home } });
     fs.rmSync(home, { recursive: true });
   },
   desktopOptions: async ({ project, home }, use) => {
@@ -30,6 +30,8 @@ const test = base.extend<{ project: string; home: string }>({
       env: {
         EVERYTEST: everytest,
         HOME: home,
+        // Its sessions as well, so that stopping them stops no others.
+        XDG_CACHE_HOME: home,
         PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? path.join(os.homedir(), 'Library/Caches/ms-playwright'),
       },
     });

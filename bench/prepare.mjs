@@ -85,6 +85,7 @@ export async function prepare(name, choose) {
     end() {
       for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop'], { env: { ...environment, XDG_CACHE_HOME: cache } });
       for (const server of servers) server.kill();
+      suite.end?.();
       rmSync(work, { recursive: true, force: true });
     },
   };

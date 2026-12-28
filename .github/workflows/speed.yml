@@ -6,7 +6,7 @@ on:
     inputs:
       suites:
         description: Which suites, separated by spaces
-        default: web terminal commands api database
+        default: web terminal commands api database android
       rounds:
         description: How often each tool runs each suite
         default: "7"
@@ -30,7 +30,7 @@ jobs:
       - id: suites
         run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
         env:
-          SUITES: ${{ inputs.suites || 'web terminal commands api database' }}
+          SUITES: ${{ inputs.suites || 'web terminal commands api database android' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
@@ -60,12 +60,30 @@ jobs:
         with:
           name: programs
       - run: tar -xzf programs.tar.gz
+      - name: Start a virtual phone
+        if: matrix.suite == 'android'
+        run: |
+          sudo chmod 666 /dev/kvm
+          sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
+          # the processor draws the screen: the same layout, in a quarter of the pixels
+          sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          timeout 300 "$ANDROID_HOME/platform-tools/adb" shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
+          sleep 30 # it goes on starting its own apps
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+        env:
+          IMAGE: system-images;android-34;default;x86_64
+          ANDROID_AVD_HOME: /home/runner/.android/avd
       - run: node bench/measure.mjs "$SUITE" target/release/everytest --rounds "$ROUNDS" ${TOOLS:+--tools "$TOOLS"} --out results
         env:
           SUITE: ${{ matrix.suite }}
           ROUNDS: ${{ inputs.rounds || '7' }}
           TOOLS: ${{ inputs.tools }}
-          MACHINE: linux
+          MACHINE: ${{ matrix.suite == 'android' && 'android-34' || 'linux' }}
       - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

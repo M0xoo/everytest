@@ -10,8 +10,6 @@ import { parseArgs } from 'node:util';
 import { range, rowId } from './board.mjs';
 import { prepare } from './prepare.mjs';
 
-const AT_ONCE = [1, 4];
-
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: { rounds: { type: 'string', default: '7' }, tools: { type: 'string' }, out: { type: 'string', default: 'results' } },
@@ -27,6 +25,7 @@ const { suite, tools, run, breakTest, end } = await prepare(name, (all) => {
   chosen.find((tool) => tool.name === 'EveryTest').binary = realpathSync(binary);
   return chosen;
 });
+const AT_ONCE = suite.atOnce ?? [1, 4];
 
 const seen = [];
 const told = new Set();
@@ -41,7 +40,8 @@ function keep(round, tool, mode, atOnce, result, expected) {
 }
 
 const turns = (round, all) => all.map((_, i) => all[(i + round) % all.length]);
-const isWarm = (tool) => Boolean(tool.binary);
+/** Whether a tool can keep something ready for its next run. */
+const isWarm = (tool) => Boolean(tool.binary || tool.hasWarmRuns);
 /** How many rounds each tool noticed that a test was broken on purpose. */
 const noticed = Object.fromEntries(tools.map((tool) => [tool.name, 0]));
 
@@ -70,7 +70,7 @@ const results = [];
 const us = tools.find((tool) => tool.binary);
 for (const tool of tools.filter((tool) => tool !== us)) {
   for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => [['first', atOnce], ['next', atOnce]]), ['failure', 1]]) {
-    const theirs = of(tool.name, mode === 'next' ? 'first' : mode, atOnce);
+    const theirs = of(tool.name, mode === 'next' && !isWarm(tool) ? 'first' : mode, atOnce);
     const mine = of('EveryTest', mode, atOnce);
     const judged = mode === 'failure' ? [suite.repaired] : suite.tests;
     const isSame = (title) => [...theirs, ...mine].every((run) => run.verdicts[title] === true);

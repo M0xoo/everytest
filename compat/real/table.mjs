@@ -13,7 +13,7 @@ const row = (cells) => console.log(`| ${cells.join(' | ')} |`);
 row(['Project', 'Listed (both)', 'Run', 'Passed (Playwright)', 'Passed (EveryTest)', 'Same', 'Different', 'Flaky by itself', 'Fail in both', 'Planted failures seen', 'Files in Rust', 'Files in Node', 'Tests at the same time', 'Playwright', 'EveryTest', 'Times']);
 row(Array(16).fill('---'));
 const totals = { tests: 0, same: 0, different: 0, unsteady: 0, rust: 0, node: 0 };
-for (const found of all.filter(({ workers }) => !workers)) {
+for (const found of all.filter(({ workers, time }) => !workers && !time)) {
   const { name, counts, list, node, flipped, problem } = found;
   if (!counts) {
     row([name, list ? `${list.playwright} / ${list.everytest}` : '-', cell(problem ?? 'stopped early'), ...Array(13).fill('-')]);
@@ -33,6 +33,19 @@ for (const found of all.filter(({ workers }) => !workers)) {
 row(['**All**', '', totals.tests, '', '', totals.same, totals.different, totals.unsteady, '', '', totals.rust, totals.node, '', '', '', '']);
 console.log(`\nMedians of the rounds without a failure that comes and goes, their number in brackets, with the start of the project's own server, on ${all[0]?.processors} processors of GitHub.`);
 
+const timed = all.filter(({ time }) => time);
+if (timed.length) {
+  console.log('\n## The app\'s time and the tool\'s\n\nSums over the tests that passed in every round with both, one worker. The app\'s time is what no tool can save, see compat/time.\n');
+  row(['Project', 'Tests', 'Left out', 'Tool', 'Total', 'App', 'Tool time', 'Whole run']);
+  row(Array(8).fill('---'));
+  const seconds = (time) => `${(time / 1000).toFixed(1)} s`;
+  for (const { name, time } of timed) {
+    for (const [tool, title] of [['playwright', 'Playwright'], ['everytest', 'EveryTest']]) {
+      row([name, time.tests, time.left, title, seconds(time[tool]), seconds(time.app), seconds(time[tool] - time.app), `${time.whole[tool].toFixed(1)} s`]);
+    }
+  }
+}
+
 const compared = all.filter(({ workers }) => workers);
 if (compared.length) {
   console.log('\n## With more workers\n\nMedians. Memory is the most that all programs together needed, the project\'s server included.\n');
@@ -49,7 +62,7 @@ if (compared.length) {
   }
 }
 
-for (const found of all.filter(({ workers }) => !workers)) {
+for (const found of all.filter(({ workers, time }) => !workers && !time)) {
   const missed = found.flipped?.missed ?? [];
   const problems = [...(found.problems ?? []), ...(found.list?.error ? [found.list.error] : []), ...(found.list?.differ ?? []), ...(found.list?.notes ?? [])];
   const left = found.left?.everytest ?? [];

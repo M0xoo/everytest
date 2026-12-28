@@ -1,16 +1,19 @@
 // Runs the suite of one real project with Playwright and with EveryTest, and writes down every test they judge differently.
-// usage: node run.mjs <recipe.json> <folder to work in> <everytest binary> <folder for results> [1,2,4]
-// With numbers of workers at the end it only compares how both use the machine with each of them.
+// usage: node run.mjs <recipe.json> <folder to work in> <everytest binary> <folder for results> [1,2,4|time]
+// With numbers of workers at the end it only compares how both use the machine with each of them, and with `time` it only
+// tells the app's time from the tool's, see ../time/README.md.
 // It runs code of other people, so it belongs on a machine that is thrown away.
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { read } from '../playwright/conformance/report.mjs';
+import { split } from '../time/split.mjs';
 import { failures, flip, isClean, judge, listed } from './judge.mjs';
 
 const [recipeFile, work, everytest, results] = process.argv.slice(2, 6).map((path) => resolve(path));
-const workerCounts = process.argv[6]?.split(',') ?? [];
+const splitsTime = process.argv[6] === 'time';
+const workerCounts = splitsTime ? [] : (process.argv[6]?.split(',') ?? []);
 const recipe = JSON.parse(readFileSync(recipeFile, 'utf8'));
 const name = basename(recipeFile, '.json');
 const checkout = join(work, name);
@@ -77,6 +80,8 @@ const run = (command, args, { cwd = folder, env = {}, limit = 10 * minutes, log 
       const seconds = (performance.now() - began) / 1000;
       clearTimeout(timer);
       await new Promise((resume) => setTimeout(resume, 1000));
+      const names = (ending) => readdirSync(env.TIME_FOLDER).filter((file) => file.endsWith(ending)).length;
+      for (let tries = 0; env.TIME_FOLDER && names('.done') < names('.said') && tries < 60; tries++) await new Promise((resume) => setTimeout(resume, 500));
       const left = [...processes()].filter(([pid, args]) => !before.has(pid) && !/^(ps |\[)|<defunct>/.test(args));
       for (const [pid] of left) spawnSync('kill', ['-9', pid]);
       if (log) writeFileSync(join(results, `${name}.${log}.txt`), output);
@@ -123,16 +128,16 @@ const tools = {
   playwright: [playwright, 'test'],
   everytest: [everytest, 'check'],
 };
-const once = async (tool, tests, log, extra = []) => {
+const once = async (tool, tests, log, extra = [], more = {}) => {
   for (const command of steps(recipe.reset)) await shell(command, folder);
   const report = join(results, `${name}.${log}.json`);
   rmSync(report, { force: true });
   const [command, verb] = tools[tool];
   const args = [verb, ...tests, ...config, ...projects, '--retries', '0', '--reporter', 'json', ...steps(recipe.options), ...extra];
-  const env = { PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report };
-  const [first, ...more] = [...steps(recipe.wrap), command, ...args];
+  const env = { PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, ...more };
+  const [first, ...rest] = [...steps(recipe.wrap), command, ...args];
   const watched = watch();
-  const ran = await run(first, more, { env, log, limit: (recipe.minutes ?? 8) * minutes });
+  const ran = await run(first, rest, { env, log, limit: (recipe.minutes ?? 8) * minutes });
   const machine = watched();
   const text = existsSync(report) ? readFileSync(report, 'utf8') : '';
   let tests_ = new Map();
@@ -184,6 +189,47 @@ if (workerCounts.length) {
     });
     save();
   }
+  process.exit(0);
+}
+
+const middle = (list) => {
+  const sorted = [...list].sort((a, b) => a - b);
+  return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
+};
+
+if (splitsTime) {
+  await shell(`'${process.execPath}' '${resolve(import.meta.dirname, '../time/relay.mjs')}' install`, folder);
+  const whole = { playwright: [], everytest: [] };
+  for (let round = 1; round <= rounds; round++) {
+    for (const tool of round % 2 ? ['playwright', 'everytest'] : ['everytest', 'playwright']) {
+      // recording takes time itself, so the totals are of runs without it
+      for (const kind of ['plain', 'recorded']) {
+        const kept = join(work, 'time', kind, `${tool}-${round}`);
+        mkdirSync(kept, { recursive: true });
+        const extra = ['--workers', '1', ...(tool === 'everytest' ? ['--no-session'] : [])];
+        const ran = await once(tool, tests, `${tool}-${kind}-${round}`, extra, kind === 'recorded' ? { TIME_FOLDER: kept } : {});
+        if (ran.problem) stop(`${tool}, ${kind}: ${ran.problem}`);
+        copyFileSync(join(results, `${name}.${tool}-${kind}-${round}.json`), join(kept, 'report.json'));
+        if (kind === 'plain') whole[tool].push(ran.seconds);
+      }
+    }
+  }
+  const [plain, recorded] = [await split(join(work, 'time/plain')), await split(join(work, 'time/recorded'))];
+  const both = ['playwright', 'everytest'];
+  const passes = (test) => both.every((tool) => test?.rounds[tool]?.length === rounds && test.rounds[tool].every(({ passed }) => passed));
+  const time = { tests: 0, left: 0, app: 0, playwright: 0, everytest: 0, whole: { playwright: middle(whole.playwright), everytest: middle(whole.everytest) } };
+  for (const [title, test] of plain) {
+    if (!passes(test) || !passes(recorded.get(title))) {
+      time.left++;
+      continue;
+    }
+    const totals = both.map((tool) => middle(test.rounds[tool].map(({ total }) => total)));
+    time.tests++;
+    time.app += Math.min(...totals, ...both.map((tool) => middle(recorded.get(title).rounds[tool].map(({ app }) => app))));
+    both.forEach((tool, at) => (time[tool] += totals[at]));
+  }
+  found.time = time;
+  save();
   process.exit(0);
 }
 

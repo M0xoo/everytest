@@ -10,6 +10,7 @@ description = "Runs EveryTest's tests: workers, plugins, reports and the backgro
 base64.workspace = true
 brotli.workspace = true
 everytest-language.workspace = true
+everytest-maestro.workspace = true
 everytest-playwright.workspace = true
 everytest-protocol.workspace = true
 flate2.workspace = true

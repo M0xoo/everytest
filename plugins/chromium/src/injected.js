@@ -256,7 +256,8 @@
     button: 'button', checkbox: 'checkbox', file: 'button', image: 'button', number: 'spinbutton', radio: 'radio', range: 'slider',
     reset: 'button', search: 'searchbox', submit: 'button', email: 'textbox', tel: 'textbox', text: 'textbox', url: 'textbox',
   };
-  const landmark = (role) => (element) => (element.closest('article,aside,main,nav,section') ? null : role);
+  const SECTIONS = 'article:not([role]),aside:not([role]),main:not([role]),nav:not([role]),section:not([role]),[role=article],[role=complementary],[role=main],[role=navigation],[role=region]';
+  const landmark = (role) => (element) => (element.closest(SECTIONS) ? null : role);
   const named = (role) => (element) => (element.hasAttribute('aria-label') || element.hasAttribute('aria-labelledby') ? role : null);
   const TAG_ROLES = {
     A: (e) => (e.hasAttribute('href') ? 'link' : null), AREA: (e) => (e.hasAttribute('href') ? 'link' : null),
@@ -265,20 +266,74 @@
     FIELDSET: 'group', FIGURE: 'figure', FOOTER: landmark('contentinfo'), FORM: named('form'),
     H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading', HEADER: landmark('banner'),
     HR: 'separator', HTML: 'document',
-    IMG: (e) => (e.getAttribute('alt') === '' && !e.hasAttribute('aria-label') ? 'presentation' : 'img'),
-    INPUT: (e) => (e.hasAttribute('list') && ['text', 'search', 'email', 'tel', 'url'].includes(e.type) ? 'combobox' : (INPUT_ROLES[e.type] ?? (e.type === 'hidden' ? null : 'textbox'))),
+    IMG: (e) => (e.getAttribute('alt') === '' && !e.title && !saysMore(e, '') && !hasTabIndex(e) ? 'presentation' : 'img'),
+    INPUT: (e) => (e.list && ['text', 'search', 'email', 'tel', 'url'].includes(e.type) ? 'combobox' : (INPUT_ROLES[e.type] ?? (e.type === 'hidden' ? null : 'textbox'))),
     INS: 'insertion', LI: 'listitem', MAIN: 'main', MARK: 'mark', MATH: 'math', MENU: 'list', METER: 'meter', NAV: 'navigation', OL: 'list',
     OPTGROUP: 'group', OPTION: 'option', OUTPUT: 'status', P: 'paragraph', PROGRESS: 'progressbar', SEARCH: 'search', SECTION: named('region'),
     SELECT: (e) => (e.multiple || e.size > 1 ? 'listbox' : 'combobox'), STRONG: 'strong', SUB: 'subscript', SUP: 'superscript', SVG: 'img',
-    TABLE: 'table', TBODY: 'rowgroup', TD: (e) => (e.closest('table')?.getAttribute('role') === 'grid' ? 'gridcell' : 'cell'), TEXTAREA: 'textbox',
-    TFOOT: 'rowgroup', TH: (e) => (e.scope === 'row' ? 'rowheader' : 'columnheader'), THEAD: 'rowgroup', TIME: 'time', TR: 'row', UL: 'list',
+    TABLE: 'table', TBODY: 'rowgroup', TD: (e) => (['grid', 'treegrid'].includes(explicitRole(e.closest('table'))) ? 'gridcell' : 'cell'), TEXTAREA: 'textbox',
+    TFOOT: 'rowgroup', TH: headerRole, THEAD: 'rowgroup', TIME: 'time', TR: 'row', UL: 'list',
   };
 
+  const ROLES = new Set([
+    'alert', 'alertdialog', 'application', 'article', 'banner', 'blockquote', 'button', 'caption', 'cell', 'checkbox', 'code', 'columnheader',
+    'combobox', 'complementary', 'contentinfo', 'definition', 'deletion', 'dialog', 'directory', 'document', 'emphasis', 'feed', 'figure', 'form',
+    'generic', 'grid', 'gridcell', 'group', 'heading', 'img', 'insertion', 'link', 'list', 'listbox', 'listitem', 'log', 'main', 'mark',
+    'marquee', 'math', 'menu', 'menubar', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'meter', 'navigation', 'none', 'note', 'option',
+    'paragraph', 'presentation', 'progressbar', 'radio', 'radiogroup', 'region', 'row', 'rowgroup', 'rowheader', 'scrollbar', 'search',
+    'searchbox', 'separator', 'slider', 'spinbutton', 'status', 'strong', 'subscript', 'superscript', 'switch', 'tab', 'table', 'tablist',
+    'tabpanel', 'term', 'textbox', 'time', 'timer', 'toolbar', 'tooltip', 'tree', 'treegrid', 'treeitem',
+  ]);
+  const explicitRole = (element) => element?.getAttribute('role')?.toLowerCase().split(/\s+/).find((role) => ROLES.has(role)) ?? null;
+
+  // The parents whose lack of meaning these share.
+  const PARTS_OF = {
+    DD: ['DL', 'DIV'], DIV: ['DL'], DT: ['DL', 'DIV'], LI: ['OL', 'UL'], TBODY: ['TABLE'], TD: ['TR'], TFOOT: ['TABLE'], TH: ['TR'],
+    THEAD: ['TABLE'], TR: ['THEAD', 'TBODY', 'TFOOT', 'TABLE'],
+  };
+
+  const hasTabIndex = (element) => element.hasAttribute('tabindex') && !Number.isNaN(Number(element.getAttribute('tabindex')));
+  const UNNAMEABLE = ['', 'caption', 'code', 'deletion', 'emphasis', 'generic', 'insertion', 'paragraph', 'presentation', 'strong', 'subscript', 'superscript'];
+  const GLOBAL =
+    '[aria-atomic],[aria-busy],[aria-controls],[aria-current],[aria-describedby],[aria-details],[aria-dropeffect],[aria-flowto],[aria-grabbed],[aria-hidden],[aria-keyshortcuts],[aria-live],[aria-owns],[aria-relevant]';
+
+  /** Whether an element of this role says something of itself that any element can. */
+  const saysMore = (element, role) =>
+    element.matches(GLOBAL) || (role !== 'generic' && element.hasAttribute('aria-roledescription')) ||
+    ((!role || !UNNAMEABLE.includes(role)) && element.matches('[aria-label],[aria-labelledby]'));
+
+  /** `role=presentation` does not count for what can be used, or says more of itself. */
+  function isPresentation(element, role) {
+    if (saysMore(element, role)) return false;
+    const isFocusable = element.matches('button,details,select,textarea,a[href],area[href],input:not([hidden])') || hasTabIndex(element);
+    return !isFocusable || (DISABLEABLE.has(element.nodeName) && element.matches(':disabled'));
+  }
+
+  function headerRole(cell) {
+    if (['col', 'colgroup'].includes(cell.scope)) return 'columnheader';
+    if (['row', 'rowgroup'].includes(cell.scope)) return 'rowheader';
+    const around = [cell.previousElementSibling, cell.nextElementSibling];
+    if (!around[0] && !around[1]) return cell.parentElement?.nodeName === 'TR' && cell.closest('table')?.rows.length <= 1 ? null : 'columnheader';
+    if (around.every((other) => other?.nodeName === 'TH')) return 'columnheader';
+    return around.some((other) => other?.nodeName === 'TD' && (other.children.length || other.textContent.trim())) ? 'rowheader' : 'columnheader';
+  }
+
+  function impliedRole(element) {
+    const rule = TAG_ROLES[element.nodeName.toUpperCase()];
+    const role = typeof rule === 'function' ? rule(element) : rule;
+    if (!role) return null;
+    for (let part = element, whole; PARTS_OF[part.nodeName]?.includes((whole = parentOf(part))?.nodeName); part = whole) {
+      if (['none', 'presentation'].includes(explicitRole(whole)) && isPresentation(whole, 'presentation')) return 'presentation';
+    }
+    return role;
+  }
+
   function roleOf(element) {
-    const explicit = element.getAttribute('role')?.trim().split(/\s+/)[0];
-    if (explicit) return explicit === 'none' ? 'presentation' : explicit;
-    const role = TAG_ROLES[element.nodeName.toUpperCase()];
-    return typeof role === 'function' ? role(element) : (role ?? null);
+    const role = explicitRole(element);
+    if (!role) return impliedRole(element);
+    if (!['none', 'presentation'].includes(role)) return role;
+    const implied = impliedRole(element);
+    return isPresentation(element, implied) ? 'presentation' : implied;
   }
 
   function hiddenFromAccessibility(element) {
@@ -291,6 +346,12 @@
     return false;
   }
 
+  // What these are cannot be told by naming them.
+  const NAMELESS = new Set([
+    'caption', 'code', 'definition', 'deletion', 'emphasis', 'generic', 'insertion', 'mark', 'paragraph', 'presentation', 'strong', 'subscript',
+    'suggestion', 'superscript', 'term', 'time',
+  ]);
+
   const NAMED_BY_CONTENT = new Set([
     'button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
     'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
@@ -299,7 +360,14 @@
   const referenced = (element, attribute) =>
     (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
 
-  function contentName(element, owner) {
+  /** What an element adds to the name of `owner`; `naming` collects those that add something. */
+  function partOf(element, owner, naming) {
+    const text = nameOf(element, true, owner, naming);
+    if (normalize(text)) naming?.add(element);
+    return text;
+  }
+
+  function contentName(element, owner, naming) {
     const parts = [];
     const pseudo = (which) => {
       const content = getComputedStyle(element, which).content;
@@ -310,7 +378,7 @@
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
       else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
         const block = !getComputedStyle(node).display.startsWith('inline');
-        const text = nameOf(node, true, owner);
+        const text = partOf(node, owner, naming);
         parts.push(block ? ` ${text} ` : text);
       }
     }
@@ -336,11 +404,11 @@
     return normalize(referenced(element, 'aria-errormessage').map((part) => part.textContent).join(' '));
   }
 
-  function nameOf(element, nested = false, owner = element) {
-    if (nested && element === owner) return '';
+  function nameOf(element, nested = false, owner = element, naming = undefined) {
+    if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => (label === element ? normalize(element.getAttribute('aria-label')) : nameOf(label, true, element))).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? normalize(element.getAttribute('aria-label')) : partOf(label, element, naming))).join(' '));
     }
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;
@@ -353,7 +421,7 @@
     if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }
-    if (element.labels?.length) return normalize([...element.labels].map((item) => nameOf(item, true, element)).join(' '));
+    if (element.labels?.length) return normalize([...element.labels].map((item) => partOf(item, element, naming)).join(' '));
     if (tag === 'INPUT' && element.type === 'file') return 'Choose File';
     if (tag === 'IMG' || tag === 'AREA' || (tag === 'INPUT' && element.type === 'image')) return normalize(element.alt || element.title);
     const caption = { FIELDSET: 'legend', TABLE: 'caption', FIGURE: 'figcaption', SVG: 'title' }[tag];
@@ -361,8 +429,8 @@
       const child = [...element.children].find((item) => item.nodeName.toLowerCase() === caption);
       if (child) return normalize(child.textContent);
     }
-    if (nested || NAMED_BY_CONTENT.has(roleOf(element))) {
-      const text = contentName(element, owner);
+    if (nested || tag === 'SUMMARY' || NAMED_BY_CONTENT.has(roleOf(element))) {
+      const text = contentName(element, owner, naming);
       if (normalize(text)) return nested ? text : normalize(text);
     }
     return normalize(element.title || element.getAttribute('placeholder'));
@@ -420,6 +488,7 @@
 
   const FINDERS = {
     nothing: () => [],
+    ref: (root, part) => [pointedOut.get(part.value)].filter((element) => element?.isConnected),
     known: (root, part) => {
       const element = held.get(part.number)?.deref();
       if (!element?.isConnected) throw new Invalid('the element is not attached to the document any more');
@@ -840,7 +909,7 @@
       return { pass: listMatches(received, expected, { raw: true }), received };
     }),
     toMatchAriaSnapshot: onOne((element, { expected }) => {
-      const received = ariaTree(element);
+      const received = ariaTree(element).items;
       return { pass: ariaContains(received, parseAria(expected)), received: renderAria(received) };
     }),
   };
@@ -851,13 +920,18 @@
 
   // --- aria snapshots ---
 
+  // In the order they are shown.
   const STATES = {
     checked: ['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem'],
     disabled: null,
     expanded: ['application', 'button', 'checkbox', 'combobox', 'gridcell', 'link', 'listbox', 'menuitem', 'row', 'rowheader', 'tab', 'treeitem'],
+    active: null,
+    invalid: ['application', 'checkbox', 'columnheader', 'combobox', 'gridcell', 'listbox', 'radiogroup', 'rowheader', 'searchbox', 'slider', 'spinbutton', 'switch', 'textbox', 'tree', 'treegrid'],
     level: ['heading', 'listitem', 'row', 'treeitem'],
     pressed: ['button'],
+    required: ['checkbox', 'columnheader', 'combobox', 'gridcell', 'listbox', 'radiogroup', 'rowheader', 'searchbox', 'spinbutton', 'switch', 'textbox', 'tree', 'treegrid'],
     selected: ['columnheader', 'gridcell', 'option', 'row', 'rowheader', 'tab', 'treeitem'],
+    'aria-hidden': null,
   };
   const threeWay = (value) => (value === 'mixed' ? 'mixed' : value === 'true');
 
@@ -871,8 +945,13 @@
         const expanded = element.getAttribute('aria-expanded');
         return expanded === null ? undefined : expanded === 'true';
       }
+      case 'invalid': {
+        const invalid = element.getAttribute('aria-invalid')?.trim().toLowerCase();
+        return !invalid || invalid === 'false' ? undefined : ['grammar', 'spelling'].includes(invalid) ? invalid : true;
+      }
       case 'level': return Number(/^H(\d)$/.exec(element.nodeName)?.[1] ?? element.getAttribute('aria-level')) || undefined;
       case 'pressed': return threeWay(element.getAttribute('aria-pressed'));
+      case 'required': return (['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName) && element.required) || element.getAttribute('aria-required') === 'true';
       case 'selected': return element.nodeName === 'OPTION' ? element.selected : element.getAttribute('aria-selected') === 'true';
     }
   }
@@ -883,39 +962,157 @@
     return display === 'inline' ? text : ` ${text} `;
   };
 
-  /** What an element shows to people who cannot see it: nested items, and texts in between. */
-  function ariaTree(root) {
-    const collect = (node, into) => {
-      if (node.nodeType === Node.TEXT_NODE) return void into.push(node.data);
-      if (node.nodeType !== Node.ELEMENT_NODE || hiddenFromAccessibility(node)) return;
-      const role = roleOf(node);
-      const isPlain = !role || ['presentation', 'document', 'generic'].includes(role);
-      const item = isPlain ? null : { role, name: nameOf(node), states: {}, props: {}, children: [] };
+  /** What agents call elements by, and the element each stands for since the last look. */
+  const nicknames = new WeakMap();
+  let pointedOut = new Map();
+  /** What the references of this document start with, once agents were shown it. */
+  let ownPrefix;
+  let nicknamed = 0;
+
+  function nicknameOf(element, role, name) {
+    const known = nicknames.get(element);
+    if (known?.role === role && known.name === name) return known.ref;
+    const ref = `e${++nicknamed}`;
+    nicknames.set(element, { role, name, ref });
+    return ref;
+  }
+
+  const withoutData = (url) => url.replace(/^(data:[^,]*,).*/s, '$1\u2026');
+
+  /** The shortest address that leads to the same place from here. */
+  function shortened(href) {
+    const base = document.baseURI;
+    if (!URL.canParse(href, base)) return href;
+    const url = new URL(href, base);
+    const leadsThere = (short) => URL.canParse(short, base) && new URL(short, base).href === url.href;
+    const ways = [];
+    if (url.href.startsWith(base)) ways.push(url.href.slice(base.length));
+    if (url.origin === new URL(base).origin) ways.push(url.pathname + url.search + url.hash);
+    return ways.find(leadsThere) ?? url.href;
+  }
+
+  function isRendered(text) {
+    const parent = text.parentElement;
+    if (!parent) return true;
+    return !(parent.nodeName === 'DETAILS' && !parent.open) && !(parent.nodeName === 'OPTION' && normalize(parent.getAttribute('label')));
+  }
+
+  /**
+   * What an element shows to people who cannot see it: nested items, and texts in between.
+   * Agents also get what can only be seen, and references to what they can use.
+   */
+  function ariaTree(root, forAgents = false) {
+    const seen = new Set();
+    const pointed = new Map();
+    const collect = (node, into, isShown) => {
+      if (seen.has(node)) return;
+      seen.add(node);
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (isShown && isRendered(node)) into.push(node.data);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const style = getComputedStyle(node);
+      isShown = !hiddenFromAccessibility(node) || (forAgents && isVisible(node));
+      if (!isShown && (!forAgents || style.display === 'none')) return;
+      const item = isShown ? itemOf(node, style, forAgents) : null;
       if (item) {
-        for (const state of Object.keys(STATES)) item.states[state] = stateOf(node, role, state);
-        if (role === 'link' && node.hasAttribute('href')) item.props.url = node.getAttribute('href');
-        if (role === 'textbox' && node.placeholder && node.placeholder !== item.name) item.props.placeholder = node.placeholder;
         into.push(item);
+        if (item.ref) pointed.set(item.ref, node);
       }
       const inside = item ? item.children : into;
-      const isApart = !item && getComputedStyle(node).display !== 'inline' || node.nodeName === 'BR';
+      const isApart = style.display !== 'inline' || node.nodeName === 'BR';
       if (isApart) inside.push(' ');
       inside.push(generated(node, '::before'));
       if (['INPUT', 'TEXTAREA'].includes(node.nodeName)) {
-        if (!['checkbox', 'radio', 'file'].includes(node.type)) inside.push(node.type === 'password' ? '' : node.value);
+        if (!['checkbox', 'radio', 'file'].includes(node.type)) inside.push(node.value);
       } else {
         const nodes = node.nodeName === 'SLOT' && node.assignedNodes().length ? node.assignedNodes() : (node.shadowRoot ?? node).childNodes;
-        for (const child of nodes) if (node.nodeName === 'SLOT' || !child.assignedSlot || node.shadowRoot) collect(child, inside);
+        for (const child of nodes) if (node.nodeName === 'SLOT' || !child.assignedSlot || node.shadowRoot) collect(child, inside, isShown);
       }
+      for (const owned of referenced(node, 'aria-owns')) collect(owned, inside, isShown);
       inside.push(generated(node, '::after'));
       if (isApart) inside.push(' ');
-      if (item) item.children = joinTexts(item.children);
+      if (!item) return;
+      item.children = joinTexts(item.children);
       // The name says it already.
-      if (item?.children.length === 1 && item.children[0] === item.name) item.children = [];
+      if (item.children.length === 1 && item.children[0] === item.name) item.children = [];
     };
     const found = [];
-    collect(root, found);
-    return joinTexts(found);
+    collect(root, found, true);
+    const items = joinTexts(found);
+    return { items: forAgents ? trimmed(items, new Map([...pointed].map(([ref, element]) => [element, ref]))) : items, pointed };
+  }
+
+  function itemOf(element, style, forAgents) {
+    const isFrame = ['IFRAME', 'FRAME'].includes(element.nodeName);
+    const role = isFrame ? 'iframe' : (roleOf(element) ?? (forAgents ? 'generic' : null));
+    if (!role || role === 'presentation') return null;
+    const isOneText = element.childNodes.length === 1 && element.firstChild.nodeType === Node.TEXT_NODE;
+    if (role === 'generic' && style.display === 'inline' && isOneText) return null;
+    const naming = new Set();
+    const name = isFrame || hiddenFromAccessibility(element) ? '' : nameOf(element, false, element, naming);
+    const item = { role, name, states: {}, props: {}, children: [], element, naming };
+    if (!isFrame) for (const state of Object.keys(STATES)) item.states[state] = stateOf(element, role, state);
+    if (role === 'link' && element.hasAttribute('href')) {
+      const href = element.getAttribute('href');
+      item.props.url = withoutData(forAgents ? shortened(href) : href);
+    }
+    if (role === 'textbox' && element.placeholder && element.placeholder !== name) item.props.placeholder = element.placeholder;
+    if (!forAgents) return item;
+    if (document.activeElement === element && document.hasFocus()) item.states.active = true;
+    if (element.getAttribute('aria-hidden')?.toLowerCase() === 'true') item.states['aria-hidden'] = true;
+    if (isFrame || (isVisible(element) && style.pointerEvents !== 'none')) {
+      item.ref = nicknameOf(element, role, name);
+      item.isPointedAt = style.cursor === 'pointer';
+    }
+    return item;
+  }
+
+  const NAMES_TELL_APART = new Set([
+    'alertdialog', 'application', 'banner', 'columnheader', 'complementary', 'contentinfo', 'dialog', 'document', 'figure', 'form', 'grid', 'group',
+    'listbox', 'main', 'menu', 'menubar', 'navigation', 'radiogroup', 'region', 'rowheader', 'search', 'table', 'tablist', 'tabpanel', 'toolbar',
+    'tree', 'treegrid',
+  ]);
+
+  /** Leaves out what an agent learns nothing from. `refs` knows the reference of each element. */
+  function trimmed(items, refs) {
+    const isText = (child) => typeof child === 'string';
+    const isPlain = (item) => item.role === 'generic' && !Object.keys(item.props).length;
+    // Texts that were part of a name, and are not shown on their own so far.
+    const untold = new Set();
+    const sourcesOf = (item) => (item.ref ? [...item.naming].map((element) => refs.get(element)).filter((ref) => ref && ref !== item.ref) : []);
+    const visit = (parent, above) => {
+      const inner = [...above, parent];
+      parent.children = parent.children.flatMap((item) => {
+        if (isText(item)) return [item];
+        const sources = sourcesOf(item);
+        sources.forEach((ref) => untold.add(ref));
+        if (item.ref && !(item.role === 'generic' && item.children.every(isText))) untold.delete(item.ref);
+        visit(item, inner);
+        const isClickable = item.ref && item.isPointedAt && !inner.some((outer) => outer.ref && outer.isPointedAt);
+        if (item.role === 'img' && !item.name && !item.children.length && !isClickable) return [];
+        if (sources.length) {
+          if (!NAMES_TELL_APART.has(item.role) && !sources.some((ref) => untold.has(ref))) item.name = '';
+          else sources.forEach((ref) => untold.delete(ref));
+        }
+        const [only] = item.children.length === 1 ? item.children : [];
+        if (only && !isText(only) && isPlain(item) && isPlain(only) && !only.name && !only.states.active) {
+          if (only.children.length === 1 && isText(only.children[0])) item.children = [only.children[0]];
+        }
+        if (parent.name && isPlain(item) && !item.states.active) {
+          const text = item.name ? !item.children.length && item.name : item.children.length === 1 && isText(item.children[0]) && item.children[0];
+          if (text === parent.name) {
+            if (item.ref) untold.add(item.ref);
+            return [];
+          }
+        }
+        const isWrapper = item.role === 'generic' && !item.name && item.children.length < 2 && item.children.every((child) => child.ref);
+        return isWrapper && (item.children.length || !isClickable) ? item.children : [item];
+      });
+      return parent.children;
+    };
+    return visit({ role: 'fragment', name: '', children: items, states: {}, props: {} }, []);
   }
 
   /** Makes one text of those side by side. */
@@ -937,10 +1134,30 @@
     return joined;
   }
 
-  const inYaml = (text) =>
-    /^[\s"'#%&*!|>@`{}[\],?-]|: |:$|\s$|\s#|^(true|false|null|yes|no|on|off|~|[\d.+-]+)$|^$/i.test(text) || /[\n\r\t]/.test(text) ? JSON.stringify(text) : text;
+  // Texts that YAML would take for something else.
+  const NOT_PLAIN =
+    /^$|^\s|\s$|^[-&*\],?!>|@"'#%[]|[{}`\0-\x08\x0b-\x1f\x7f-\x9f\n]|:(\s|$)|\s#|^(y|n|yes|no|true|false|on|off|null|~|[-+]?\.(inf|nan))$/i;
+  const needsQuotes = (text) => NOT_PLAIN.test(text) || !Number.isNaN(Number(text));
+  const inYaml = (text) => (needsQuotes(text) ? JSON.stringify(text) : text);
 
-  function renderAria(items, depth = 0) {
+  /** Everything shown of an item, in the words of the JSON. */
+  function* detailsOf(item, { boxes, prefix, isInPointed }) {
+    for (const state of Object.keys(STATES)) if (item.states[state]) yield [state, item.states[state]];
+    if (item.ref) yield ['ref', prefix + item.ref];
+    if (item.ref && item.isPointedAt && !isInPointed) yield ['cursor', 'pointer'];
+    if (boxes) {
+      const { x, y, width, height } = item.element.getBoundingClientRect();
+      yield ['box', { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) }];
+    }
+  }
+
+  /** The children to show below an item, and how. A text of its own is part of the item. */
+  function below(item, depth, look) {
+    const isCut = look.limit && depth === look.limit && !(item.children.length === 1 && typeof item.children[0] === 'string');
+    return [isCut ? [] : item.children, { ...look, isInPointed: look.isInPointed || (item.ref !== undefined && item.isPointedAt) }];
+  }
+
+  function renderAria(items, look = {}, depth = 0) {
     const lines = [];
     for (const item of items) {
       const indent = '  '.repeat(depth);
@@ -948,18 +1165,48 @@
         lines.push(`${indent}- text: ${inYaml(item)}`);
         continue;
       }
-      let key = item.role + (item.name ? ` ${JSON.stringify(item.name)}` : '');
-      for (const state of Object.keys(STATES)) {
-        const value = item.states[state];
-        if (value) key += value === true ? ` [${state}]` : ` [${state}=${value}]`;
+      let key = item.role + (item.name && item.name.length <= 900 ? ` ${JSON.stringify(item.name)}` : '');
+      for (const [detail, value] of detailsOf(item, look)) {
+        key += value === true ? ` [${detail}]` : ` [${detail}=${detail === 'box' ? Object.values(value) : value}]`;
       }
-      if (/: |:$| #/.test(key)) key = `'${key.replaceAll("'", "''")}'`;
+      if (needsQuotes(key)) key = `'${key.replaceAll("'", "''")}'`;
+      const [children, inside] = below(item, depth, look);
       const props = Object.entries(item.props).map(([name, value]) => `${indent}  - /${name}: ${inYaml(value)}`);
-      if (!props.length && !item.children.length) lines.push(`${indent}- ${key}`);
-      else if (!props.length && item.children.length === 1 && typeof item.children[0] === 'string') lines.push(`${indent}- ${key}: ${inYaml(item.children[0])}`);
-      else lines.push(`${indent}- ${key}:`, ...props, ...(item.children.length ? [renderAria(item.children, depth + 1)] : []));
+      if (!props.length && !children.length) lines.push(`${indent}- ${key}`);
+      else if (!props.length && children.length === 1 && typeof children[0] === 'string') lines.push(`${indent}- ${key}: ${inYaml(children[0])}`);
+      else lines.push(`${indent}- ${key}:`, ...props, ...(children.length ? [renderAria(children, inside, depth + 1)] : []));
     }
     return lines.join('\n');
+  }
+
+  function ariaJson(items, look, depth = 0) {
+    return items.map((item) => {
+      if (typeof item === 'string') return depth ? item : { role: 'text', text: item };
+      const shown = { role: item.role, ...(item.name && { name: item.name }) };
+      for (const [detail, value] of detailsOf(item, look)) shown[detail === 'aria-hidden' ? 'ariaHidden' : detail] = value;
+      Object.assign(shown, item.props);
+      const [children, inside] = below(item, depth, look);
+      if (children.length === 1 && typeof children[0] === 'string') shown.text = children[0];
+      else if (children.length) shown.children = ariaJson(children, inside, depth + 1);
+      return shown;
+    });
+  }
+
+  /** What `ariaSnapshot` shows, and the frames in it with how deep they are, for somebody else to look into. */
+  function lookAt(element, { mode, depth: limit, boxes, json, prefix }) {
+    const { items, pointed } = ariaTree(element, mode === 'ai');
+    pointedOut = pointed;
+    if (mode === 'ai') prefix = ownPrefix ??= prefix;
+    const frames = [];
+    const find = (items, depth) => {
+      for (const item of items) {
+        if (item.role === 'iframe' && item.ref) frames.push([item.ref, depth]);
+        if (typeof item !== 'string' && !(limit && depth === limit)) find(item.children, depth + 1);
+      }
+    };
+    find(items, 0);
+    const look = { limit, boxes, prefix };
+    return { shown: json ? ariaJson(items, look) : renderAria(items, look), base: document.baseURI, prefix, frames };
   }
 
   const fromYaml = (text) => {
@@ -1381,9 +1628,9 @@
       }, timeout, true),
 
     /** Reads now for `count` and `state`; other properties wait for the element. */
-    read: ({ target, property, name }, timeout) => {
+    read: ({ target, property, name, ...options }, timeout) => {
       const READ = {
-        aria: (e) => renderAria(ariaTree(e)), text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
+        aria: (e) => lookAt(e, options), text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
         attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: isDisabled, enabled: (e) => !isDisabled(e), editable: isEditable,
         box: (e) => {
           const { x, y, width, height } = e.getBoundingClientRect();

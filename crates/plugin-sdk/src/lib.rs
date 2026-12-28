@@ -34,8 +34,8 @@ pub trait Plugin: Send + Sync + 'static {
     fn actions(&self) -> Vec<Action>;
 
     /// Gets slow work for coming sessions out of the way. Each forecast replaces the one before.
-    fn prepare(&self, _forecast: Forecast) -> impl Future<Output = ()> + Send {
-        async {}
+    fn prepare(&self, _forecast: Forecast) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
     }
 
     /// Starts a session that shares no state with any other.
@@ -134,7 +134,7 @@ impl<P: Plugin> Server<P> {
                 })
             }
             Method::Prepare => {
-                self.plugin.prepare(from_json(params)?).await;
+                self.plugin.prepare(from_json(params)?).await?;
                 to_json(&())
             }
             Method::Open => {

@@ -1,6 +1,6 @@
 [
   { "title": "Start", "pages": ["getting-started", "playwright"] },
-  { "title": "What to test", "pages": ["web", "terminal", "android", "ios"] },
+  { "title": "What to test", "pages": ["web", "terminal", "android", "ios", "desktop"] },
   { "title": "Run and fix", "pages": ["mcp", "command-line", "failures", "carry-on", "speed", "reports"] },
   { "title": "Extend", "pages": ["write-a-plugin", "protocol"] }
 ]

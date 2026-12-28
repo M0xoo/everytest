@@ -29,6 +29,10 @@ jobs:
         working-directory: examples/pages
       - run: ../../target/release/everytest check
         working-directory: examples/shop
+      - run: ../../target/release/everytest check
+        working-directory: examples/api
+      - run: ../../target/release/everytest check
+        working-directory: examples/database
       # every test judged as Playwright judges it, whether Rust or Node runs it
       - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance

@@ -1,8 +1,9 @@
 # EveryTest
 
-A test runner for browsers, terminals, phone apps, APIs and whatever a plugin can reach, made for people and for coding agents.
-It runs Playwright suites as they are, and is written in Rust.
+A test runner for browsers, terminals, phone and Mac apps, APIs, databases and whatever a plugin can reach, made for people and
+for coding agents. It runs Playwright suites as they are, and is written in Rust.
 
+[Website](https://everytest.dev) ·
 [Documentation](site/docs/getting-started.md) ·
 [Example](#an-example) ·
 [Install](#install) ·
@@ -78,11 +79,13 @@ Then run this project's tests with it, or write a first one if there are none.
 | A test asks for | and gets | Needs |
 |---|---|---|
 | `page` | [A web page](site/docs/web.md), with the API of Playwright | Chrome or Chromium |
-| `request` | An HTTP API, without a page | |
+| `request` | [An HTTP API](examples/api), without a page | |
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
-| your own | [Anything a program can drive](site/docs/write-a-plugin.md), such as a database | A plugin |
+| `desktop` | [A Mac app](site/docs/desktop.md), in the background | A Mac |
+| `database` | [A SQLite database](examples/database): fill it, ask it, wait for what an app writes | |
+| your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
 One test can ask for several.
 
@@ -95,6 +98,11 @@ EveryTest translates the TypeScript of a suite and runs it in Rust, without star
 Node, and the run names each such file, with the line and the reason. [More about Playwright suites](site/docs/playwright.md)
 
 This repository has a suite that [runs under both](compat/playwright/conformance) and compares the verdict of every test.
+
+## Coming from Maestro
+
+`everytest check flow.yaml` runs a flow of Maestro as it is, on an Android emulator. [`compat/maestro`](compat/maestro) has flows
+that are compared with Maestro itself.
 
 ## For coding agents
 
@@ -119,8 +127,8 @@ test('stores an order', async ({ sqlite }) => {
 });
 ```
 
-[Write a plugin](site/docs/write-a-plugin.md) builds this one in Python, JavaScript, Go, Rust or Ruby. The browser, the terminal and
-the phones are [plugins](plugins) too.
+[Write a plugin](site/docs/write-a-plugin.md) builds this one in Python, JavaScript, Go, Rust or Ruby. The browser, the
+terminal, the phones, Mac apps and the database are [plugins](plugins) too.
 
 ## Documentation
 
@@ -134,7 +142,7 @@ the phones are [plugins](plugins) too.
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- Windows.
+- Windows, and desktop apps on anything but a Mac.
 - Packages to install. For now you build it yourself.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 

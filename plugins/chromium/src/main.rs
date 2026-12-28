@@ -10,6 +10,7 @@ mod page;
 mod picture;
 mod scripts;
 mod settings;
+mod socket;
 mod tab;
 mod trace;
 mod webm;
@@ -28,7 +29,7 @@ use std::{
 };
 
 use browser::{Browser, Launch, Proxy};
-use cdp::{Cdp, SERVICE_WORKER};
+use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
 use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use film::Film;
 use input::{Button, ClickOptions, Point, one};
@@ -40,7 +41,11 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use settings::{Credentials, Settings};
 use tab::LoadState;
-use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
+use tokio::{
+    sync::{Mutex as AsyncMutex, mpsc},
+    task::JoinHandle,
+    time::Instant,
+};
 use trace::Wanted;
 use windows::{Watch, keep_downloads};
 
@@ -53,7 +58,7 @@ type PageId = u64;
 
 /// A blank context with one tab, set up before anyone asks for it.
 struct Prepared {
-    context: String,
+    context: ContextId,
     page: Page,
 }
 
@@ -69,10 +74,11 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
         asked["proxyServer"] = proxy.server.into();
     }
     let created: Created = cdp.request(None, "Target.createBrowserContext", asked).await?;
-    let page = Page::open(&cdp, &created.browser_context_id).await?;
+    let context = ContextId(Some(created.browser_context_id));
+    let page = Page::open(&cdp, &context).await?;
     let warm_up = Call { function: WARM_UP.to_owned(), argument: RawValue::NULL, handles: Vec::new(), keep: false };
     page.evaluate(&page.root(), &warm_up, Instant::now() + Duration::from_secs(5)).await?;
-    Ok(Prepared { context: created.browser_context_id, page })
+    Ok(Prepared { context, page })
 }
 
 /// Sessions being prepared while nobody waits for them.
@@ -119,6 +125,8 @@ struct Desk {
     spares: Mutex<Spares>,
     /// Tabs of sessions that asked not to be isolated, being reset for the next one like them.
     used: Mutex<Vec<Used>>,
+    /// What happens outside the browser contexts that we made, for the session that has the whole browser.
+    rest: Mutex<Option<mpsc::UnboundedReceiver<News>>>,
 }
 
 struct Used {
@@ -132,6 +140,9 @@ struct Config {
     /// Whether the session gets a browser context, and with it a process, that nothing else has used.
     isolate: bool,
     settings: Settings,
+    /// Whether the session gets the browser itself, with the context and the pages it has from the start, which `meet`
+    /// then tells about. The browser ends with it, or is left if it was running before.
+    whole: bool,
     /// Where the files go that its pages download; without one they get none.
     downloads: Option<PathBuf>,
     /// Whether windows that its pages open wait until `begin_page` sets them up.
@@ -149,6 +160,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             isolate: true,
+            whole: false,
             settings: Settings::default(),
             holds_windows: false,
             downloads: None,
@@ -219,6 +231,17 @@ impl Desk {
 
     async fn open(self: &Arc<Self>, config: Config, events: Events) -> Result<Session> {
         let cdp = self.connection().await?;
+        if config.whole {
+            if self.launch.is_public {
+                // No context has this name, so all it hears is that the browser is gone.
+                let news = cdp.watch("");
+                let session = Session::new(self, cdp, ContextId::default(), config, events);
+                tokio::spawn(session.watch().run(news));
+                return Ok(session);
+            }
+            keep_downloads(&cdp, &ContextId::default(), config.downloads.as_deref());
+            return Ok(Session::new(self, cdp, ContextId::default(), config, events));
+        }
         if !config.isolate
             && let Some(prepared) = self.reuse(&config).await
         {
@@ -251,14 +274,23 @@ impl Desk {
         }
         self.spares.lock().unwrap().ready.clear();
         self.used.lock().unwrap().clear();
-        let launched = Browser::launch(&self.launch)?;
+        let launched = Browser::launch(&self.launch).await?;
         let cdp = Arc::clone(&launched.cdp);
+        let is_whole = self.launch.number.is_some() && !self.launch.is_public;
+        if is_whole {
+            *self.rest.lock().unwrap() = Some(cdp.watch_rest());
+        }
         // Windows that pages open wait for us before they load anything.
         let windows = json!({
             "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
             "filter": [{ "type": "page" }, { "type": SERVICE_WORKER }],
         });
-        drop(cdp.send(None, "Target.setAutoAttach", windows));
+        let attached = cdp.send(None, "Target.setAutoAttach", windows);
+        if is_whole {
+            // What is there already is told before this is answered.
+            attached.await?;
+            cdp.has_met();
+        }
         *browser = Some(launched);
         Ok(cdp)
     }
@@ -267,7 +299,7 @@ impl Desk {
 struct Session {
     desk: Arc<Desk>,
     cdp: Arc<Cdp>,
-    context: String,
+    context: ContextId,
     config: Config,
     events: Events,
     pages: Arc<Mutex<Pages>>,
@@ -307,18 +339,48 @@ impl Session {
         config: Config,
         events: Events,
     ) -> Result<Self> {
-        let pages = Arc::<Mutex<Pages>>::default();
-        let watch = Watch {
-            cdp: Arc::clone(&cdp),
-            events: events.clone(),
-            pages: Arc::clone(&pages),
-            holds_windows: config.holds_windows,
-        };
-        tokio::spawn(watch.run(cdp.watch(&context)));
+        let news = context.0.as_ref().map(|context| cdp.watch(context));
         keep_downloads(&cdp, &context, config.downloads.as_deref());
-        let session = Self { desk: Arc::clone(desk), cdp, context, config, events, pages, is_altered: AtomicBool::default() };
+        let session = Self::new(desk, cdp, context, config, events);
+        if let Some(news) = news {
+            tokio::spawn(session.watch().run(news));
+        }
         session.add(page).await?;
         Ok(session)
+    }
+
+    fn new(desk: &Arc<Desk>, cdp: Arc<Cdp>, context: ContextId, config: Config, events: Events) -> Self {
+        let (desk, pages) = (Arc::clone(desk), Arc::default());
+        Self { desk, cdp, context, config, events, pages, is_altered: AtomicBool::default() }
+    }
+
+    fn watch(&self) -> Watch {
+        Watch {
+            cdp: Arc::clone(&self.cdp),
+            events: self.events.clone(),
+            pages: Arc::clone(&self.pages),
+            holds_windows: self.config.holds_windows,
+        }
+    }
+
+    /// Finds out what a whole browser shows already, and follows what comes.
+    async fn meet(&self) -> Result<Vec<serde_json::Value>> {
+        let news = self.desk.rest.lock().unwrap().take();
+        let mut news = news.ok_or_else(|| PluginError::invalid("only a session with a whole browser can meet it, once"))?;
+        let watch = self.watch();
+        let mut found = watch.catch_up(&mut news).await;
+        if found.is_empty() && !self.config.launch.is_running() {
+            found.push(Page::open(&self.cdp, &self.context).await?);
+        }
+        let mut known = Vec::new();
+        for page in found {
+            let id = self.add(page).await?;
+            let mut told = self.page(id)?.tab.state.borrow().describe();
+            told["page"] = id.into();
+            known.push(told);
+        }
+        tokio::spawn(watch.run(news));
+        Ok(known)
     }
 
     async fn set_up(&self, page: &Page) -> Result<()> {
@@ -368,6 +430,8 @@ impl Scope {
 }
 
 const ACTIONS: &[(&str, &str)] = &[
+    ("endpoint", "Where others can join the browser of a session that has a whole public one"),
+    ("meet", "Begin with a session that has a whole browser; answers the pages it shows already"),
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
     ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
@@ -416,6 +480,8 @@ const ACTIONS: &[(&str, &str)] = &[
         "Run a JavaScript `function` in the page with `argument`, the elements of `target` and `handles`; `keep` its answer there",
     ),
     ("release", "Forget an `object` that `evaluate` kept"),
+    ("collect_garbage", "Free what the page no longer uses"),
+    ("frame_element", "The element that shows the `frame`, kept in the page"),
     ("content_frame", "The id of the frame that the kept `object` shows"),
     ("cdp_attach", "Open a connection that speaks the browser's own protocol, to the page or the `browser`; answers its id"),
     ("cdp_send", "Send the command `method` with `params` over the connection `session`"),
@@ -455,15 +521,17 @@ impl Plugin for Chromium {
             .collect()
     }
 
-    async fn prepare(&self, forecast: Forecast) {
-        // A browser that cannot start is reported by the first session that needs it.
+    async fn prepare(&self, forecast: Forecast) -> Result<()> {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
         let desk = self.shared(&config.launch);
-        if let Ok(cdp) = desk.connection().await {
+        let cdp = desk.connection().await?;
+        {
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
             spares.stock(&cdp);
         }
+        // It has started once it answers.
+        cdp.send(None, "Browser.getVersion", json!({})).await.map(drop)
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
@@ -472,6 +540,9 @@ impl Plugin for Chromium {
         let session = desk.open(config, events).await;
         if session.is_err() {
             desk.sessions.fetch_sub(1, Ordering::Relaxed);
+            if desk.launch.number.is_some() {
+                self.shared.lock().unwrap().retain(|_, known| !Arc::ptr_eq(known, &desk));
+            }
         }
         session
     }
@@ -485,6 +556,15 @@ impl Plugin for Chromium {
         struct Stored {
             cookies: Vec<serde_json::Value>,
         }
+        if action == "endpoint" {
+            let browser = session.desk.browser.lock().await;
+            let browser = browser.as_ref().ok_or_else(|| PluginError::closed("the browser is gone"))?;
+            let (address, pid) = browser.endpoint().await?;
+            return to_json(&json!({ "address": address, "pid": pid }));
+        }
+        if action == "meet" {
+            return to_json(&session.meet().await?);
+        }
         if action == "new_page" {
             let page = Page::open(&session.cdp, &session.context).await?;
             return to_json(&session.add(page).await?);
@@ -495,7 +575,7 @@ impl Plugin for Chromium {
                 id: String,
             }
             let Unwanted { id } = from_json(params)?;
-            let unwanted = json!({ "guid": id, "browserContextId": session.context });
+            let unwanted = session.context.of(json!({ "guid": id }));
             return to_json(&session.cdp.send(None, "Browser.cancelDownload", unwanted).await.map(drop)?);
         }
         if action == "save_film" {
@@ -516,13 +596,13 @@ impl Plugin for Chromium {
             return to_json(&film.save(&session.cdp, &path).await?);
         }
         if action == "cookies" {
-            let scope = json!({ "browserContextId": session.context });
+            let scope = session.context.of(json!({}));
             let stored: Stored = from_borrowed(Some(&session.cdp.send(None, "Storage.getCookies", scope).await?))?;
             return to_json(&stored.cookies);
         }
         if action == "add_cookie" {
             let New { cookie } = from_json(params)?;
-            let addition = json!({ "browserContextId": session.context, "cookies": [cookie] });
+            let addition = session.context.of(json!({ "cookies": [cookie] }));
             return to_json(&session.cdp.send(None, "Storage.setCookies", addition).await.map(drop)?);
         }
         let scope: Scope = from_json(params)?;
@@ -591,7 +671,14 @@ impl Plugin for Chromium {
 
     async fn close(&self, session: &Session) -> Result<()> {
         session.desk.sessions.fetch_sub(1, Ordering::Relaxed);
-        session.cdp.ignore(&session.context);
+        let Some(context) = &session.context.0 else {
+            self.shared.lock().unwrap().retain(|_, desk| !Arc::ptr_eq(desk, &session.desk));
+            if let Some(browser) = session.desk.browser.lock().await.take() {
+                browser.stop().await;
+            }
+            return Ok(());
+        };
+        session.cdp.ignore(context);
         if let Some(page) = session.reusable_page() {
             let (cdp, context) = (Arc::clone(&session.cdp), session.context.clone());
             let tab = tokio::spawn(async move {
@@ -599,13 +686,13 @@ impl Plugin for Chromium {
                 if clean.is_ok_and(|clean| clean) {
                     return Some(Prepared { context, page });
                 }
-                drop(cdp.send(None, "Target.disposeBrowserContext", json!({ "browserContextId": context })));
+                drop(cdp.send(None, "Target.disposeBrowserContext", context.of(json!({}))));
                 None
             });
             session.desk.used.lock().unwrap().push(Used { config: session.config.clone(), tab });
             return Ok(());
         }
-        let disposal = json!({ "browserContextId": session.context });
+        let disposal = session.context.of(json!({}));
         drop(session.cdp.send(None, "Target.disposeBrowserContext", disposal));
         Ok(())
     }
@@ -802,6 +889,14 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             } else {
                 page.evaluate(&frame, &call, deadline).await
             }
+        }
+        "collect_garbage" => page.send("HeapProfiler.collectGarbage", json!({})).await.map(drop).and_then(|()| to_json(&())),
+        "frame_element" => {
+            #[derive(Deserialize)]
+            struct Shown<'a> {
+                frame: &'a str,
+            }
+            page.frame_element(from_borrowed::<Shown>(params)?.frame).await
         }
         "release" | "content_frame" => {
             #[derive(Deserialize)]

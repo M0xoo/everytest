@@ -21,6 +21,8 @@ If it took a second or more to get to the step that fails, the test waits there,
 2. Run the same command again. The steps already done are not done again.
 3. Once the rest passes, the whole test runs once from the start. That run is the one that counts.
 
+Pictures, videos and traces that the test asks for are written when it stops, and again when it was carried on.
+
 ```out
   Carried on from where the test stopped, which saved 1.7s:
   ✓ checkout.spec.ts:3 › places an order 20ms

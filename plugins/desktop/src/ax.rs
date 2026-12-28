@@ -441,6 +441,22 @@ impl Node {
         self.set("AXValue", &CFNumber::from(number).as_CFType())
     }
 
+    /// For sliders that take no number, such as SwiftUI's: goes there in the steps they have, and answers where it ended.
+    pub fn step_to(&self, goal: f64) -> Option<f64> {
+        let mut at = self.can("AXIncrement").then(|| self.know()?.number)??;
+        loop {
+            let action = if at < goal { "AXIncrement" } else { "AXDecrement" };
+            if at == goal || !self.perform(action) {
+                return Some(at);
+            }
+            let next = self.know()?.number?;
+            if (next - goal).abs() >= (at - goal).abs() {
+                return Some(next);
+            }
+            at = next;
+        }
+    }
+
     pub fn perform(&self, action: &str) -> bool {
         let action = CFString::new(action);
         // SAFETY: both outlive the call.
@@ -532,5 +548,8 @@ pub fn window_numbers(pid: i32) -> Vec<i64> {
     let is_ours = |window: &CFDictionary<CFString, CFType>| {
         number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(0)
     };
-    list.iter().filter(|window| is_ours(window)).filter_map(|window| number(&window, "kCGWindowNumber")).collect()
+    let mut windows: Vec<_> = list.iter().filter(|window| is_ours(window)).collect();
+    // An app also has windows that are never shown.
+    windows.sort_by_key(|window| !window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen")));
+    windows.iter().filter_map(|window| number(window, "kCGWindowNumber")).collect()
 }

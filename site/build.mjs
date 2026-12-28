@@ -90,7 +90,7 @@ async function make() {
   for (const p of catalog.plugins) {
     let reference = '';
     if (p.actions) {
-      const actions = JSON.parse(read(`plugins/${p.id}.actions.json`)).filter(a => a.name !== 'view');
+      const actions = JSON.parse(read(`plugins/${p.id}.actions.json`)).filter(a => !['view', 'film', 'endFilm'].includes(a.name));
       const rich = s => escape(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\{ (?:[^{}]|\{[^{}]*\})*\}(?![^<]*<\/code>)/g, m => `<code>${m}</code>`);
       reference = `<section class="ref"><h2>Everything it can do</h2>${KINDS.map(([kind, word]) => { const some = actions.filter(a => a.kind === kind); return `<div class="kind"><h3>${word}</h3><dl class="facts">${some.map(a => `<div><dt><code>${kind === 'expect' ? '' : '.'}${a.name}</code></dt><dd>${rich(a.description)}</dd></div>`).join('')}</dl></div>`; }).join('')}</section>`;
     } else reference = `<section class="ref"><h2>Everything it can do</h2>${p.areas.map(([word, items]) => `<div class="kind"><h3>${word}</h3><dl class="facts">${items.map(([a, b]) => `<div><dt><code>${a}</code></dt><dd>${b}</dd></div>`).join('')}</dl></div>`).join('')}</section>`;
@@ -104,7 +104,8 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
 
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(read('src/home.html')) });
   write('search.json', JSON.stringify(index));
-  for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|jpg|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
+  for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
+  cpSync(join(here, '../install.sh'), join(out, 'install.sh'));
   cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
   await build({ entryPoints: ['home', 'site', 'catalog', 'picture'].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
   console.log(`${pages.length} docs pages, ${catalog.plugins.length} plugins`);

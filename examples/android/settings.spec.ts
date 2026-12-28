@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { test, expect } from 'everytest';
 
 test('shows the settings', async ({ android }) => {
@@ -30,4 +31,20 @@ test('switches', async ({ android }) => {
 
 test('says what is wrong', async ({ android }) => {
   await expect(expect(android.getByText('Nowhere')).toBeVisible({ timeout: 100 })).rejects.toThrow('nothing on the screen matches');
+});
+
+test.describe('evidence', () => {
+  test.describe.configure({ mode: 'serial' });
+  test.use({ screenshot: 'on', video: 'on' });
+  let folder: string;
+
+  test('is left behind', async ({ android }, info) => {
+    folder = info.outputDir;
+    await expect(android.getByText('Network & internet')).toBeVisible();
+  });
+
+  test('can be looked at', () => {
+    expect(fs.readFileSync(`${folder}/test-finished-1.png`, 'base64')).toMatch(/^iVBORw0KGgo/);
+    expect(fs.readFileSync(`${folder}/video.mp4`, 'base64')).toMatch(/^AAAA..Z0eX/);
+  });
 });

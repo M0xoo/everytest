@@ -298,6 +298,21 @@ fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
 }
 
 impl Launch {
+    /// What the browser says when it does not start at all, such as the library it misses.
+    pub async fn trouble(&self) -> Option<PluginError> {
+        if self.is_running() {
+            return None;
+        }
+        let executable = self.executable().ok()?;
+        let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
+        if said.status.success() {
+            return None;
+        }
+        let said = String::from_utf8_lossy(&said.stderr);
+        let help = if said.contains("shared libraries") { "; `npx playwright install-deps chromium` installs them" } else { "" };
+        Some(PluginError::internal(format!("the browser does not start: {}{help}", said.trim())))
+    }
+
     fn executable(&self) -> Result<PathBuf> {
         let missing = |what: String| PluginError::invalid(format!("{what}; set EVERYTEST_CHROMIUM to the browser to use"));
         if let Some(executable) = &self.executable {
@@ -316,7 +331,14 @@ impl Launch {
         let whole = || downloaded("chromium-", &["Google Chrome for Testing", "Chromium", "chrome"]);
         let installed = ["chrome", "chromium"].into_iter().flat_map(|name| places(name).unwrap_or_default());
         let found = shell.or_else(whole).or_else(|| installed.map(PathBuf::from).find(|path| path.is_file()));
-        found.ok_or_else(|| missing("no Chromium found".to_owned()))
+        let download = if needs_all { "chromium" } else { "chromium-headless-shell" };
+        // Linux servers do not have the libraries of a browser either.
+        let libraries = if cfg!(target_os = "linux") { "--with-deps " } else { "" };
+        found.ok_or_else(|| {
+            missing(format!(
+                "there is no browser yet; `npx playwright install {libraries}{download}` downloads one, or install Google Chrome"
+            ))
+        })
     }
 }
 

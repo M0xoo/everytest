@@ -20,38 +20,37 @@ pub const OPTIONS: &[&str] = &[
     "actionTimeout",
     "baseURL",
     "browserName",
+    "bypassCSP",
+    "colorScheme",
+    "contrast",
     "defaultBrowserType",
     "deviceScaleFactor",
     "extraHTTPHeaders",
+    "forcedColors",
+    "geolocation",
+    "hasTouch",
     "httpCredentials",
     "ignoreHTTPSErrors",
     "isMobile",
     "isolate",
+    "javaScriptEnabled",
+    "locale",
     "navigationTimeout",
+    "offline",
+    "permissions",
+    "reducedMotion",
     "storageState",
     "testIdAttribute",
+    "timezoneId",
     "userAgent",
     "viewport",
 ];
 
 /// Options that change nothing a test can see: our own timeline is always recorded, and there is one browser.
-pub const HARMLESS_OPTIONS: &[&str] =
-    &["channel", "contextOptions", "hasTouch", "headless", "launchOptions", "screenshot", "trace", "video"];
+pub const HARMLESS_OPTIONS: &[&str] = &["channel", "contextOptions", "headless", "launchOptions", "screenshot", "trace", "video"];
 
 /// Options that change what a page sees, which are not built yet. Ignoring one would test something else.
-pub const UNSUPPORTED_OPTIONS: &[&str] = &[
-    "acceptDownloads",
-    "bypassCSP",
-    "clientCertificates",
-    "colorScheme",
-    "geolocation",
-    "javaScriptEnabled",
-    "locale",
-    "offline",
-    "permissions",
-    "proxy",
-    "timezoneId",
-];
+pub const UNSUPPORTED_OPTIONS: &[&str] = &["acceptDownloads", "clientCertificates", "proxy"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {

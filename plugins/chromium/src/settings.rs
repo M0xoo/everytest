@@ -1,0 +1,173 @@
+//! What a page sees of the world around it: its screen, language, place, permissions and connection.
+
+use std::collections::BTreeMap;
+
+use everytest_plugin_sdk::{PluginError, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{network::Topic, page::Page};
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct Media {
+    /// `screen` or `print`; as it is when missing.
+    r#type: Option<String>,
+    /// Media features such as `prefers-color-scheme`. An empty value takes the override away.
+    #[serde(default)]
+    features: BTreeMap<String, String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    latitude: f64,
+    longitude: f64,
+    #[serde(default)]
+    accuracy: f64,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+    /// The only origin that gets them.
+    pub origin: Option<String>,
+}
+
+/// Everything is as the browser has it, except what is given.
+#[derive(Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct Settings {
+    viewport: Option<Viewport>,
+    device_scale_factor: Option<f64>,
+    is_mobile: bool,
+    has_touch: bool,
+    user_agent: Option<String>,
+    locale: Option<String>,
+    timezone_id: Option<String>,
+    media: Option<Media>,
+    geolocation: Option<Place>,
+    /// Replaces what was granted before; for `origin` alone when given.
+    permissions: Option<Vec<String>>,
+    origin: Option<String>,
+    http_credentials: Option<Credentials>,
+    #[serde(rename = "bypassCSP")]
+    bypass_csp: bool,
+    #[serde(rename = "ignoreHTTPSErrors")]
+    ignore_https_errors: bool,
+    java_script_disabled: bool,
+    offline: Option<bool>,
+}
+
+impl Settings {
+    pub async fn apply(&self, page: &Page, context: &str) -> Result<()> {
+        let mut sent = Vec::new();
+        if let Some(Viewport { width, height }) = self.viewport {
+            page.set_viewport(width, height, self.device_scale_factor.unwrap_or(1.0), self.is_mobile).await?;
+        }
+        if self.has_touch {
+            sent.push(page.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
+        }
+        if self.user_agent.is_some() || self.locale.is_some() {
+            let agent = match &self.user_agent {
+                Some(agent) => agent.clone(),
+                None => page.user_agent().await?,
+            };
+            let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale });
+            sent.push(page.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));
+        }
+        if let Some(timezone) = &self.timezone_id {
+            page.tab
+                .send_to_all("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }))
+                .await
+                .map_err(|_| PluginError::invalid(format!("unknown time zone `{timezone}`")))?;
+        }
+        if let Some(locale) = &self.locale {
+            match page.tab.send_to_all("Emulation.setLocaleOverride", json!({ "locale": locale })).await {
+                // Another tab of the same process has already set it.
+                Err(error) if !error.message.contains("Another locale override") => return Err(error),
+                _ => {}
+            }
+        }
+        if let Some(Media { r#type, features }) = &self.media {
+            let features: Vec<_> = features.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
+            let media = json!({ "media": r#type.as_deref().unwrap_or_default(), "features": features });
+            sent.push(page.tab.send_to_all("Emulation.setEmulatedMedia", media));
+        }
+        if let Some(place) = &self.geolocation {
+            sent.push(page.tab.send_to_all("Emulation.setGeolocationOverride", json!(place)));
+        }
+        if self.bypass_csp {
+            sent.push(page.tab.send_to_all("Page.setBypassCSP", json!({ "enabled": true })));
+        }
+        if self.ignore_https_errors {
+            sent.push(page.tab.send_to_all("Security.setIgnoreCertificateErrors", json!({ "ignore": true })));
+        }
+        if self.java_script_disabled {
+            sent.push(page.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
+        }
+        if let Some(offline) = self.offline {
+            page.watch(Topic::Network).await?;
+            let unlimited = json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
+            sent.push(page.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
+        }
+        for reply in sent {
+            reply.await?;
+        }
+        if let Some(names) = &self.permissions {
+            self.grant(names, page, context).await?;
+        }
+        if let Some(credentials) = &self.http_credentials {
+            page.sign_in_with(credentials.clone()).await?;
+        }
+        Ok(())
+    }
+
+    async fn grant(&self, names: &[String], page: &Page, context: &str) -> Result<()> {
+        if names.is_empty() {
+            return page.browser("Browser.resetPermissions", json!({ "browserContextId": context })).await;
+        }
+        let known = |name: &String| {
+            PERMISSIONS
+                .iter()
+                .find(|(ours, _)| ours == name)
+                .map(|(_, theirs)| *theirs)
+                .ok_or_else(|| PluginError::invalid(format!("unknown permission `{name}`")))
+        };
+        let permissions = names.iter().map(known).collect::<Result<Vec<_>>>()?;
+        let grant = json!({ "browserContextId": context, "permissions": permissions, "origin": self.origin });
+        page.browser("Browser.grantPermissions", without_nulls(grant)).await
+    }
+}
+
+fn without_nulls(mut value: Value) -> Value {
+    if let Value::Object(fields) = &mut value {
+        fields.retain(|_, value| !value.is_null());
+    }
+    value
+}
+
+const PERMISSIONS: &[(&str, &str)] = &[
+    ("accelerometer", "sensors"),
+    ("ambient-light-sensor", "sensors"),
+    ("background-sync", "backgroundSync"),
+    ("camera", "videoCapture"),
+    ("clipboard-read", "clipboardReadWrite"),
+    ("clipboard-write", "clipboardSanitizedWrite"),
+    ("geolocation", "geolocation"),
+    ("gyroscope", "sensors"),
+    ("local-fonts", "localFonts"),
+    ("local-network-access", "localNetworkAccess"),
+    ("magnetometer", "sensors"),
+    ("microphone", "audioCapture"),
+    ("midi", "midi"),
+    ("midi-sysex", "midiSysex"),
+    ("notifications", "notifications"),
+    ("payment-handler", "paymentHandler"),
+    ("storage-access", "storageAccess"),
+];

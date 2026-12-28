@@ -6,10 +6,16 @@ mod input;
 mod keys;
 mod network;
 mod page;
+mod scripts;
+mod settings;
+mod tab;
 
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -18,9 +24,12 @@ use cdp::Cdp;
 use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
-use page::{Elements, LoadState, Page};
+use page::Page;
+use scripts::Elements;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
+use settings::{Settings, Viewport};
+use tab::LoadState;
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
 
 /// A page that takes longer to leave is replaced instead.
@@ -44,7 +53,7 @@ async fn prepare(cdp: Arc<Cdp>) -> Result<Prepared> {
     }
     let created: Created = cdp.request(None, "Target.createBrowserContext", json!({ "disposeOnDetach": true })).await?;
     let page = Page::open(&cdp, &created.browser_context_id).await?;
-    page.evaluate(WARM_UP, RawValue::NULL, Instant::now() + Duration::from_secs(5)).await?;
+    page.evaluate(&page.root(), WARM_UP, RawValue::NULL, Instant::now() + Duration::from_secs(5)).await?;
     Ok(Prepared { context: created.browser_context_id, page })
 }
 
@@ -82,26 +91,17 @@ struct Used {
     tab: JoinHandle<Option<Prepared>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize)]
-struct Viewport {
-    width: u32,
-    height: u32,
-}
-
 #[derive(Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct Config {
     /// Whether the session gets a browser context, and with it a process, that nothing else has used.
     isolate: bool,
-    viewport: Option<Viewport>,
-    device_scale_factor: Option<f64>,
-    is_mobile: bool,
-    user_agent: Option<String>,
+    settings: Settings,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { isolate: true, viewport: None, device_scale_factor: None, is_mobile: false, user_agent: None }
+        Self { isolate: true, settings: Settings::default() }
     }
 }
 
@@ -141,6 +141,8 @@ struct Session {
     config: Config,
     events: Events,
     pages: Mutex<Pages>,
+    /// Its settings were changed on the way, so the next one would not start from the same.
+    is_altered: AtomicBool,
 }
 
 #[derive(Default)]
@@ -151,13 +153,7 @@ struct Pages {
 
 impl Session {
     async fn add(&self, page: Page) -> Result<PageId> {
-        if let Some(viewport) = self.config.viewport {
-            let scale = self.config.device_scale_factor.unwrap_or(1.0);
-            page.set_viewport(viewport.width, viewport.height, scale, self.config.is_mobile).await?;
-        }
-        if let Some(user_agent) = &self.config.user_agent {
-            page.send("Emulation.setUserAgentOverride", json!({ "userAgent": user_agent })).await?;
-        }
+        self.config.settings.apply(&page, &self.context).await?;
         let mut pages = self.pages.lock().unwrap();
         let id = pages.next;
         pages.next += 1;
@@ -169,7 +165,7 @@ impl Session {
     /// The session's only tab, when it may be shared and nothing is using it any more.
     fn reusable_page(&self) -> Option<Page> {
         let mut pages = self.pages.lock().unwrap();
-        if self.config.isolate || pages.next != 1 {
+        if self.config.isolate || pages.next != 1 || self.is_altered.load(Ordering::Relaxed) {
             return None;
         }
         Arc::into_inner(pages.open.remove(&0)?)
@@ -241,6 +237,9 @@ const ACTIONS: &[(&str, &str)] = &[
     ("evaluate", "Run a JavaScript `function` in the page with `argument`, then the elements of `target`"),
     ("wait_for_function", "Call a JavaScript `function` until it answers something other than null"),
     ("add_init_script", "Run `source` in every new document"),
+    ("emulate", "Change the `settings` a session can be opened with"),
+    ("tap", "Touch `target`"),
+    ("tap_at", "Touch the page at `x`, `y`"),
     ("set_viewport", "Resize the page to `width` by `height`"),
     ("screenshot", "A PNG of the page, base64 encoded"),
 ];
@@ -275,7 +274,7 @@ impl Plugin for Chromium {
         if !config.isolate
             && let Some(Prepared { context, page }) = self.reuse(&config).await
         {
-            let session = Session { cdp, context, config, events, pages: Mutex::default() };
+            let session = Session { cdp, context, config, events, pages: Mutex::default(), is_altered: AtomicBool::default() };
             session.add(page).await?;
             return Ok(session);
         }
@@ -291,7 +290,14 @@ impl Plugin for Chromium {
             Some(task) => task.await.map_err(PluginError::internal)??,
             None => prepare(Arc::clone(&cdp)).await?,
         };
-        let session = Session { cdp, context: prepared.context, config, events, pages: Mutex::default() };
+        let session = Session {
+            cdp,
+            context: prepared.context,
+            config,
+            events,
+            pages: Mutex::default(),
+            is_altered: AtomicBool::default(),
+        };
         session.add(prepared.page).await?;
         Ok(session)
     }
@@ -322,6 +328,15 @@ impl Plugin for Chromium {
         let scope: Scope = from_json(params)?;
         let page = session.page(scope.page)?;
         let deadline = Instant::now() + Duration::from_millis(scope.timeout);
+        if action == "emulate" {
+            #[derive(Deserialize)]
+            struct Changed {
+                settings: Settings,
+            }
+            session.is_altered.store(true, Ordering::Relaxed);
+            let Changed { settings } = from_json(params)?;
+            return to_json(&settings.apply(&page, &session.context).await?);
+        }
         if action == "close_page" {
             session.pages.lock().unwrap().open.remove(&scope.page);
             return to_json(&page.close().await?);
@@ -361,7 +376,14 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         #[serde(borrow)]
         target: &'a RawValue,
     }
+    #[derive(Deserialize)]
+    struct Within<'a> {
+        #[serde(borrow)]
+        within: Option<&'a RawValue>,
+    }
     let target = || from_borrowed::<Target>(params).map(|t| t.target);
+    // The frame an action on a whole document is about.
+    let within = || from_borrowed::<Within>(params).map(|w| w.within);
 
     match action {
         "goto" => {
@@ -372,7 +394,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 until: LoadState,
             }
             let Goto { url, until } = from_json(params)?;
-            to_json(&page.goto(&url, until, deadline).await?)
+            to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]
@@ -384,7 +406,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             if action == "reload" {
                 page.reload(until, deadline).await?
             } else {
-                page.wait_for_load(until, deadline).await?
+                page.wait_for_load(&page.frame(within()?, deadline).await?, until, deadline).await?
             }
             to_json(&())
         }
@@ -449,7 +471,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Named { key } = from_json(params)?;
             let sent = if action == "key_down" { page.key_down(&key) } else { page.key_up(&key) };
             sent?.await?;
-            to_json(&page.settle(deadline).await?)
+            to_json(&page.settle(&page.root(), deadline).await?)
         }
         "fill" | "insert_text" => {
             #[derive(Deserialize)]
@@ -473,14 +495,30 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Press { key, target } = from_borrowed(params)?;
             if let Some(target) = target {
-                page.inject::<()>("focus", &target, deadline).await?;
+                let _: ((), _) = page.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
             }
             to_json(&page.press(&key, deadline).await?)
         }
-        "focus" | "blur" => page.inject(action, &target()?, deadline).await,
-        "scroll_into_view" | "select_text" => page.inject(action, &target()?, deadline).await,
+        "focus" | "blur" | "scroll_into_view" | "select_text" => {
+            Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0)
+        }
         "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
-            page.inject(action, &params, deadline).await
+            let mut asked: serde_json::Map<String, serde_json::Value> = from_json(params)?;
+            // Without a target it is about a whole document.
+            let Some(given) = asked.remove("target").filter(|target| !target.is_null()) else {
+                let (frame, asked) = (page.frame(within()?, deadline).await?, to_json(&asked)?);
+                loop {
+                    if let Some(answer) = page.inject_in(&frame, action, &asked, deadline).await? {
+                        return Ok(answer);
+                    }
+                }
+            };
+            let argument = |target: &RawValue| {
+                let mut asked = asked.clone();
+                asked.insert("target".to_owned(), serde_json::from_str(target.get()).unwrap_or_default());
+                asked
+            };
+            Ok(page.inject_at(&to_json(&given)?, action, argument, deadline).await?.0)
         }
         "evaluate" | "wait_for_function" => {
             #[derive(Deserialize)]
@@ -493,11 +531,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let elements: Elements = from_borrowed(params)?;
             let argument = argument.unwrap_or(RawValue::NULL);
             if action == "wait_for_function" {
-                page.wait_for_function(&function, argument, deadline).await
+                page.wait_for_function(within()?, &function, argument, deadline).await
             } else if elements.target.is_some() || elements.node.is_some() {
                 page.evaluate_on(&elements, &function, argument, deadline).await
             } else {
-                page.evaluate(&function, argument, deadline).await
+                page.evaluate(&page.frame(within()?, deadline).await?, &function, argument, deadline).await
             }
         }
         "add_init_script" => {
@@ -515,6 +553,8 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Files { paths } = from_json(params)?;
             to_json(&page.set_files(&from_borrowed(params)?, &paths, deadline).await?)
         }
+        "tap" => to_json(&page.tap(target()?, &from_json(params)?, deadline).await?),
+        "tap_at" => to_json(&page.tap_at(from_json(params)?, deadline).await?),
         "forget_history" => page.send("Page.resetNavigationHistory", serde_json::json!({})).await,
         "set_headers" => {
             #[derive(Deserialize)]

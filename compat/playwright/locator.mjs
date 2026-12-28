@@ -146,6 +146,9 @@ export class Locator extends Finders(Object) {
   dblclick(options = {}) {
     return this.#act('dblclick', 'click', { clickCount: 2 }, options);
   }
+  tap(options = {}) {
+    return this.#act('tap', 'tap', {}, options);
+  }
   hover(options = {}) {
     return this.#act('hover', 'hover', {}, options);
   }

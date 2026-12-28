@@ -19,8 +19,13 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+/// How the error begins that a command to a target that is gone ends with.
+pub const SESSION_GONE: &str = "Session with given id not found";
+
 #[derive(Debug)]
 pub struct Event {
+    /// The attached target it is about.
+    pub session: String,
     pub method: String,
     pub params: Option<Json>,
 }
@@ -59,10 +64,15 @@ struct Outgoing<'a, P> {
 
 type Reply = Result<Json>;
 
+struct Waiting {
+    session: Option<String>,
+    reply: oneshot::Sender<Reply>,
+}
+
 #[derive(Default)]
 struct Routes {
     closed: bool,
-    replies: HashMap<u64, oneshot::Sender<Reply>>,
+    replies: HashMap<u64, Waiting>,
     sessions: HashMap<String, mpsc::UnboundedSender<Event>>,
 }
 
@@ -128,7 +138,7 @@ impl Cdp {
     fn route(&self, incoming: Incoming) {
         let mut routes = self.routes.lock().unwrap();
         if let Some(id) = incoming.id {
-            if let Some(reply) = routes.replies.remove(&id) {
+            if let Some(Waiting { reply, .. }) = routes.replies.remove(&id) {
                 let _ = reply.send(match incoming.error {
                     Some(error) => Err(PluginError::internal(error.message)),
                     None => Ok(incoming.result.unwrap_or_else(|| RawValue::NULL.to_owned())),
@@ -137,7 +147,7 @@ impl Cdp {
         } else if let (Some(method), Some(session)) = (incoming.method, incoming.session_id)
             && let Some(events) = routes.sessions.get(&session)
         {
-            let _ = events.send(Event { method, params: incoming.params });
+            let _ = events.send(Event { session, method, params: incoming.params });
         }
     }
 
@@ -152,8 +162,32 @@ impl Cdp {
         receiver
     }
 
+    /// Sends the events of `session` to whoever receives those of `other`.
+    pub fn join(&self, session: &str, other: &str) {
+        let mut routes = self.routes.lock().unwrap();
+        if let Some(events) = routes.sessions.get(other).cloned() {
+            routes.sessions.insert(session.to_owned(), events);
+        }
+    }
+
+    /// Puts an event of our own in line behind those `session` has received.
+    pub fn pretend(&self, event: Event, session: &str) {
+        if let Some(events) = self.routes.lock().unwrap().sessions.get(session) {
+            let _ = events.send(event);
+        }
+    }
+
     pub fn unsubscribe(&self, session: &str) {
         self.routes.lock().unwrap().sessions.remove(session);
+    }
+
+    /// Forgets a target that is gone, and tells whoever waits for it, as the browser does not.
+    pub fn leave(&self, session: &str) {
+        let mut routes = self.routes.lock().unwrap();
+        routes.sessions.remove(session);
+        for (_, waiting) in routes.replies.extract_if(|_, waiting| waiting.session.as_deref() == Some(session)) {
+            let _ = waiting.reply.send(Err(PluginError::internal(SESSION_GONE)));
+        }
     }
 
     /// Sends a command now and returns its pending reply, so commands can be sent back to back
@@ -170,7 +204,7 @@ impl Cdp {
         if routes.closed || self.writer.send(bytes).is_err() {
             return Pending::Failed(disconnected());
         }
-        routes.replies.insert(id, sender);
+        routes.replies.insert(id, Waiting { session: session.map(str::to_owned), reply: sender });
         Pending::Sent(receiver)
     }
 

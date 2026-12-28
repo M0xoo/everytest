@@ -50,6 +50,9 @@ const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
 #[cfg(not(target_os = "linux"))]
 const PLATFORM_FLAGS: &[&str] = &[];
 
+/// More flags for the browser, separated by spaces.
+const MORE_FLAGS: &str = "EVERYTEST_CHROMIUM_FLAGS";
+
 pub struct Browser {
     pub cdp: Arc<Cdp>,
     process: Mutex<Child>,
@@ -82,6 +85,7 @@ fn spawn(executable: &Path, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {
     command
         .args(FLAGS)
         .args(PLATFORM_FLAGS)
+        .args(env::var(MORE_FLAGS).unwrap_or_default().split_whitespace())
         .arg(format!("--user-data-dir={}", profile.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())

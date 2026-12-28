@@ -15,5 +15,3 @@ jobs:
           node-version: 24
       - run: firefox --version; ls -l "$(which firefox)"; nproc
       - run: node probe/firefox.mjs
-      - if: always()
-        run: node probe/firefox.mjs

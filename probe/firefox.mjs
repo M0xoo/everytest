@@ -26,7 +26,7 @@ writeFileSync(join(profile, 'user.js'), [
   ['browser.newtabpage.enabled', false], ['dom.ipc.processPrelaunch.enabled', true],
 ].map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join('\n'));
 let t = now();
-const child = spawn('firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port=0', '--remote-allow-system-access'], { stdio: ['ignore', 'ignore', 'pipe'] });
+const child = spawn('firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port=0', '--remote-allow-system-access'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
 const url = await new Promise((done) => { let said = ''; child.stderr.on('data', (d) => { said += d; const m = /listening on (ws:\S+)/.exec(said); if (m) done(m[1]); }); });
 show('launched ms', now() - t);
 const ws = new WebSocket(`${url}/session`);
@@ -96,6 +96,7 @@ await timed('keys', () => send('input.performActions', { context: one, actions: 
 show('typed', value(await call(one, '() => document.querySelector("#i").value + document.hasFocus()')));
 await attempt('fractional move', () => send('input.performActions', { context: one, actions: [{ type: 'pointer', id: 'mouse', actions: [{ type: 'pointerMove', x: 10.5, y: 10.25 }] }] }));
 
+if (0) await 0;
 const gone = call(one, '() => new Promise(() => {})', [], 'everytest');
 const long = call(one, '() => new Promise(() => {})');
 await send('browsingContext.navigate', { context: one, url: `${base}/b`, wait: 'none' });

@@ -60,6 +60,12 @@ jobs:
           (cd /tmp/runner && cargo build --release --locked -p everytest -p everytest-terminal)
           mkdir -p "target/selftest/$commit"
           cp /tmp/runner/target/release/everytest /tmp/runner/target/release/everytest-terminal "target/selftest/$commit"
+      # Not from the cache, which may lose it before the last job has begun.
+      - run: tar -czf runner.tar.gz target/selftest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner
+          path: runner.tar.gz
   postgres:
     needs: [build, runner]
     name: postgres (${{ matrix.image }})
@@ -80,13 +86,8 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: services-runner-${{ hashFiles('selftest/runner') }}
-          fail-on-cache-miss: true
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: docker run -d --name running -e POSTGRES_USER=owner -e POSTGRES_PASSWORD=not-to-be-seen -p 5499:5432 "$SELFTEST_POSTGRES_IMAGE"
       - run: ../../target/release/everytest check --no-session
         working-directory: examples/postgres
@@ -114,13 +115,8 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: services-runner-${{ hashFiles('selftest/runner') }}
-          fail-on-cache-miss: true
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: docker run -d --name running -e MYSQL_ROOT_PASSWORD=not-to-be-seen -p 3399:3306 "$SELFTEST_MYSQL_IMAGE"
       - run: ../../target/release/everytest check --no-session
         working-directory: examples/mysql
@@ -148,13 +144,8 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: services-runner-${{ hashFiles('selftest/runner') }}
-          fail-on-cache-miss: true
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       # the client, and the installed server
       - run: sudo apt-get update -q && sudo apt-get install -yq redis-server
       - run: docker run -d --name running -p 6399:6379 "$SELFTEST_REDIS_IMAGE" --requirepass not-to-be-seen
@@ -184,13 +175,8 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: services-runner-${{ hashFiles('selftest/runner') }}
-          fail-on-cache-miss: true
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: docker run -d --name running --network host -e MONGO_INITDB_ROOT_USERNAME=root -e MONGO_INITDB_ROOT_PASSWORD=not-to-be-seen "$SELFTEST_MONGODB_IMAGE" --port 27999
       # the installed server
       - run: sudo docker cp running:/usr/bin/mongod /usr/local/bin/mongod
@@ -221,13 +207,8 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: services-runner-${{ hashFiles('selftest/runner') }}
-          fail-on-cache-miss: true
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: sudo apt-get update -q && sudo apt-get install -yq amqp-tools
       - run: docker run -d --name running -e RABBITMQ_DEFAULT_USER=owner -e RABBITMQ_DEFAULT_PASS=not-to-be-seen -p 5699:5672 -p 15699:15672 rabbitmq:4-management
       - run: timeout 60 sh -c 'until docker exec running rabbitmq-diagnostics -q check_running; do sleep 1; done'
@@ -256,13 +237,8 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: services-runner-${{ hashFiles('selftest/runner') }}
-          fail-on-cache-miss: true
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: sudo apt-get update -q && sudo apt-get install -yq kcat
       - run: docker run -d --name running -p 9092:9092 apache/kafka:4.4.0
       - run: timeout 60 sh -c 'until kcat -L -b localhost:9092; do sleep 1; done'

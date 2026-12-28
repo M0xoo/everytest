@@ -15,7 +15,9 @@ const test = base.extend<{ phone: Phone }>({
     const built = await project.run(['sh', '-c', `[ -e ${apk}/address.apk ] || ${join(import.meta.dirname, 'app/build.sh')} ${apk}`]);
     if (built.exitCode) throw new Error(built.said);
     const phone = new Phone(project, `${apk}/address.apk`);
-    await phone.shell('settings put global window_animation_scale 0.5; settings delete global hide_error_dialogs; cmd uimode night no');
+    if (await phone.isVirtual()) {
+      await phone.shell('settings put global window_animation_scale 0.5; settings delete global hide_error_dialogs; cmd uimode night no');
+    }
     await use(phone);
     await phone.shell(`pm uninstall ${APP}`);
   },
@@ -26,6 +28,11 @@ class Phone {
 
   async shell(command: string) {
     return (await this.project.run([adb, '-s', address!, 'shell', command])).stdout;
+  }
+
+  /** Whether it is nobody's, and may be changed by more than EveryTest. */
+  async isVirtual() {
+    return (await this.shell('getprop ro.boot.qemu')).trim() === '1';
   }
 
   /** All that a test could have changed. */
@@ -58,7 +65,7 @@ class Phone {
 }
 
 test.describe.configure({ mode: 'default' });
-test.skip(!address, 'EVERYTEST_ANDROID_DEVICE has to be the address of an emulator, such as localhost:5555');
+test.skip(!address, 'EVERYTEST_ANDROID_DEVICE has to be an emulator at its address, such as localhost:5555, or a phone that may be used');
 
 const CHANGES = `
   await android.getByRole('textbox').fill('me@studio');
@@ -119,11 +126,13 @@ test('only the app is read from the log', async ({ project, phone }) => {
 });
 
 test('a test cannot cut its own connection', async ({ project, phone }) => {
+  test.skip(!address!.includes(':'), 'the device is not reached over the network');
   phone.write({ app: phone.apk }, 'await android.setOffline();');
   expect((await project.check()).said).toContain('use a cable');
 });
 
 test('a phone that sleeps is woken, and sleeps again', async ({ project, phone }) => {
+  test.skip(!(await phone.isVirtual()), 'a real phone may have a PIN');
   await phone.shell('input keyevent SLEEP');
   const awake = 'dumpsys power | grep mWakefulness=';
   phone.write({ app: phone.apk }, `expect((await android.shell('${awake}')).stdout).toContain('Awake');\n${CHANGES}`);
@@ -133,6 +142,7 @@ test('a phone that sleeps is woken, and sleeps again', async ({ project, phone }
 });
 
 test('says that a phone is locked', async ({ project, phone }) => {
+  test.skip(!(await phone.isVirtual()), 'nobody gives a real phone another PIN');
   await phone.shell('locksettings set-pin 1234; input keyevent SLEEP; sleep 1; input keyevent WAKEUP');
   phone.write({ app: phone.apk }, '');
   const { said } = await project.check();

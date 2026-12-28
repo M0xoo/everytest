@@ -9,6 +9,10 @@ const PAGES = {
     <label>Colour <select id="colour"><option>Red</option><option value="b">Blue</option></select></label>
     <button>Send</button><button type="button" disabled>Never</button></form><p id="done" role="status"></p>
     <ul><li>One</li><li>Two</li><li hidden>Three</li></ul>`),
+  '/network': page(`<button id="go" onclick="fetch('/api/echo?from=page', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ a: 1 }) }).then((r) => r.text()).then((t) => { out.textContent = t })">Go</button>
+    <button id="ask" onclick="out.textContent = String(confirm('Sure?')) + prompt('Name?', 'Ada')">Ask</button><button id="log" onclick="console.warn('careful', 3, true); setTimeout(() => { throw new TypeError('broken page') })">Log</button>
+    <button id="other" onclick="fetch('http://localhost:4197/api/echo', { method: 'PUT', headers: { 'x-extra': '1' }, body: 'hi' }).then((r) => r.text(), (e) => 'refused').then((t) => { out.textContent = t })">Other</button>
+    <button id="moved" onclick="fetch('/api/moved?status=302').then((r) => r.text()).then(() => { out.textContent = 'moved' })">Moved</button><p id="out"></p>`),
   '/input': page(`<style>body { margin: 0 } #pad { width: 300px; height: 100px; background: #eee } .item { width: 80px; height: 30px; background: #ccc; margin: 5px }</style>
     <div id="pad"></div><input id="text"><div id="veiled" style="position:relative"><button id="under">Under</button><div style="position:absolute;inset:0"></div></div>
     <div class="item" id="card" draggable="true">Card</div><div class="item" id="fixed" draggable="true">Fixed</div><div class="item" id="bin">Bin</div>

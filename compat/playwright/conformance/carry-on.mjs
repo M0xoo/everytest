@@ -142,6 +142,22 @@ const CASES = {
     project.edit('a.spec.ts', "'beforeEach", "'before each");
     assert.match((await project.run()).output, /Starting over: more than the test itself changed/);
   },
+  'responses it waited for are remembered': async (project) => {
+    const click = "await page.getByRole('link').click();";
+    project.edit('a.spec.ts', click, `const waiting = page.waitForResponse('/second');\n  ${click}\n  expect(await (await waiting).text()).toContain('Second');`);
+    await project.run();
+    project.edit('a.spec.ts', 'toHaveText(word)', "toHaveText('wrong')");
+    const second = await project.run();
+    assert(second.passed, second.output);
+    assert.match(second.output, /Carried on/);
+    assert.deepEqual(before(second), []);
+  },
+  'a test that listens to its page is not kept': async (project) => {
+    project.edit('a.spec.ts', "  await page.goto('/');", "  page.on('console', () => {});\n  await page.goto('/');");
+    const { output, log } = await project.run();
+    assert.doesNotMatch(output, /carries on/);
+    assert.equal(log.at(-1), 'afterEach');
+  },
   'a failure shows the page': async (project) => {
     const { output } = await project.run();
     assert.match(output, /The page then: http:\/\/\S+\n {6}\S/);

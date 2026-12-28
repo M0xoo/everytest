@@ -2,8 +2,10 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
+import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
+import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext } from './request.mjs';
 import { inPage, pack, unpack, untilInPage } from './values.mjs';
 
@@ -21,7 +23,7 @@ export function urlMatcher(expected, baseURL) {
 export function urlPattern(expected, baseURL) {
   if (expected instanceof RegExp) return expected;
   if (!expected.includes('*') && !/\{.*\}/.test(expected)) return resolveUrl(expected, baseURL);
-  const glob = expected.startsWith('*') || !baseURL ? expected : resolveUrl(expected, baseURL);
+  const glob = expected.startsWith('*') || !baseURL ? expected : resolveUrl(expected, baseURL).replaceAll('%7B', '{').replaceAll('%7D', '}');
   const source = glob.replace(/\*\*\/|\*\*|\*|\{([^}]*)\}|[.+?^$()|[\]\\]/g, (token, choices) => {
     if (token === '**/') return '(?:.*/)?';
     if (token === '**') return '.*';
@@ -33,7 +35,6 @@ export function urlPattern(expected, baseURL) {
 }
 
 function resolveUrl(url, baseURL) {
-  if (!baseURL) return url;
   try {
     return new URL(url, baseURL).href;
   } catch {
@@ -108,7 +109,83 @@ class Mouse {
   }
 }
 
-export class Page extends Finders(Object) {
+/** What has to be watched for an event to be told. */
+const TOPICS = {
+  request: 'network', response: 'network', requestfinished: 'network', requestfailed: 'network', console: 'console', pageerror: 'console',
+  dialog: 'dialog', close: null,
+};
+function topicOf(name, event) {
+  if (!(event in TOPICS)) throw new Error(`the event "${event}" of a ${name} is not supported by EveryTest yet`);
+  return TOPICS[event];
+}
+
+class ConsoleMessage {
+  #raw;
+  #page;
+  constructor(page, raw) {
+    this.#page = page;
+    this.#raw = raw;
+    return strictApi(this, 'consoleMessage');
+  }
+  type() {
+    return this.#raw.type;
+  }
+  text() {
+    return this.#raw.args.map(({ type, value, unserializableValue, description }) => (type === 'string' ? value : unserializableValue ?? description ?? String(value))).join(' ');
+  }
+  page() {
+    return this.#page;
+  }
+  location() {
+    const { url = '', lineNumber = 0, columnNumber = 0 } = this.#raw.stackTrace?.callFrames[0] ?? {};
+    return { url, lineNumber, columnNumber };
+  }
+}
+
+class Dialog {
+  #raw;
+  #page;
+  #answer;
+  constructor(page, raw, answer) {
+    this.#page = page;
+    this.#raw = raw;
+    this.#answer = answer;
+    return strictApi(this, 'dialog');
+  }
+  type() {
+    return this.#raw.type;
+  }
+  message() {
+    return this.#raw.message;
+  }
+  defaultValue() {
+    return this.#raw.defaultPrompt ?? '';
+  }
+  page() {
+    return this.#page;
+  }
+  accept(text) {
+    return this.#answer(true, text);
+  }
+  dismiss() {
+    return this.#answer(false);
+  }
+}
+
+function thrownError({ exceptionDetails: { exception, text } }) {
+  const description = exception?.description ?? (exception && 'value' in exception ? String(exception.value) : text);
+  const [, name, message] = /^(\w*Error): ([^]*?)(?=\n\s+at |$)/.exec(description) ?? [null, 'Error', description];
+  return Object.assign(new Error(message), { name, stack: description });
+}
+
+export class Page extends Emitter(Finders(Object)) {
+  _name = 'page';
+  #topics = new Set();
+  /** Watching has begun once this settles; what the test does next waits for it. */
+  #preparing;
+  #traffic;
+  #routes = new Routes();
+  #api;
   #context;
   #id;
   #closed = false;
@@ -117,17 +194,82 @@ export class Page extends Finders(Object) {
     super();
     this.#context = context;
     this.#id = id;
+    this._id = id;
     this._defaults = { action: context.options.actionTimeout, navigation: context.options.navigationTimeout };
     this.keyboard = strictApi(new Keyboard(this), 'keyboard');
     this.mouse = strictApi(new Mouse(this), 'mouse');
-    return strictApi(this, 'page');
+    this.#traffic = new Traffic(this, (event, value) => this._tell(event, value));
+    this.#api = strictApi(this, 'page');
+    return this.#api;
+  }
+
+  /** Straight to the plugin: these belong to no step of the test. */
+  #ask(action, params) {
+    return this.#context._ask(action, { ...params, page: this.#id });
+  }
+  #prepare(asked) {
+    this.#preparing = Promise.all([this.#preparing, asked]);
+    this.#preparing.catch(() => {});
+    return this.#preparing;
+  }
+  _expect(event) {
+    const topic = topicOf('page', event);
+    if (!topic || this.#topics.has(topic)) return;
+    this.#topics.add(topic);
+    this.#prepare(this.#ask('watch', { topic }));
+  }
+  _tell(event, value) {
+    const heard = this._emit(event, value);
+    return this.#context._emit(event, value) || heard;
+  }
+  /** What the plugin tells about this page. */
+  _hear(event, data) {
+    if (event === 'route') {
+      const decide = (id, decision) => this.#ask('decide_request', { id, decision });
+      return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
+    }
+    if (event === 'console') return this._tell('console', new ConsoleMessage(this.#api, data));
+    if (event === 'exception') return this._tell('pageerror', thrownError(data));
+    if (event !== 'dialog') return this.#traffic.hear(event, data);
+    const dialog = new Dialog(this.#api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
+    return this._tell('dialog', dialog) || dialog.dismiss();
+  }
+
+  _holdRequests() {
+    if (current.journal) current.journal.cannotRepeat = true;
+    return this.#prepare(this.#ask('hold_requests', { patterns: [...this.#routes.patterns, ...this.#context._routes.patterns] }));
+  }
+  route(url, handler, options) {
+    this.#routes.add(url, urlMatcher(url, this.#context.options.baseURL), handler, options);
+    return apiCall(`page.route('${url}')`, () => this._holdRequests());
+  }
+  unroute(url, handler) {
+    this.#routes.remove(url, handler);
+    return apiCall(`page.unroute('${url}')`, () => this._holdRequests());
+  }
+  unrouteAll() {
+    this.#routes.clear();
+    return apiCall('page.unrouteAll()', () => this._holdRequests());
+  }
+  waitForRequest(wanted, { timeout = this._defaults.action } = {}) {
+    return this.#waitForTraffic('waitForRequest', 'request', wanted, timeout);
+  }
+  waitForResponse(wanted, { timeout = this._defaults.action } = {}) {
+    return this.#waitForTraffic('waitForResponse', 'response', wanted, timeout);
+  }
+  #waitForTraffic(name, event, wanted, timeout) {
+    const isFunction = typeof wanted === 'function';
+    const matches = isFunction ? wanted : ((matcher) => (item) => matcher(item.url()))(urlMatcher(wanted, this.#context.options.baseURL));
+    const shown = isFunction ? '' : wanted instanceof RegExp ? wanted : `'${wanted}'`;
+    return this._wait(`${name}(${shown})`, event, matches, timeout, `matching ${event}`);
   }
 
   _find(parts, title) {
     return new Locator(this, parts, title);
   }
-  _call(action, params, timeout) {
+  async _call(action, params, timeout) {
     const { test } = current;
+    if (this.#preparing) await this.#preparing;
     if (test) test.lastCall = { page: this, target: undefined };
     return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) }).catch((error) => {
       if (test) test.lastCall = { page: this, target: params?.target };
@@ -247,8 +389,9 @@ export class Page extends Finders(Object) {
   }
   async close() {
     if (this.#closed) return;
-    this.#closed = true;
     await this._call('close_page', {});
+    this.#closed = true;
+    this._tell('close', this.#api);
   }
 }
 
@@ -298,7 +441,10 @@ const UNSUPPORTED = [
   'ignoreHTTPSErrors', 'locale', 'offline', 'permissions', 'proxy', 'storageState', 'timezoneId',
 ];
 
-export class BrowserContext {
+export class BrowserContext extends Emitter(Object) {
+  _name = 'context';
+  _routes = new Routes();
+  #topicEvents = new Set();
   #session;
   #first = true;
   #pages = [];
@@ -318,8 +464,10 @@ export class BrowserContext {
   }
 
   constructor(session, options) {
+    super();
     this.#session = session;
     this.options = options;
+    this._defaults = { action: options.actionTimeout };
     if (!BrowserContext.#urls.has(session)) BrowserContext.#urls.set(session, new Map());
     this._urls = BrowserContext.#urls.get(session);
     current.connection.listen(PLUGIN, session, (event, data) => {
@@ -327,7 +475,7 @@ export class BrowserContext {
       else if (event === 'url') {
         this._urls.set(data.page, data.url);
         current.journal?.loaded();
-      }
+      } else this.#pages.find((page) => page._id === data.page)?._hear(event, data.data);
     });
     return strictApi(this, 'context');
   }
@@ -351,7 +499,31 @@ export class BrowserContext {
     return perform(JSON.stringify([this.#session, id, action, asked]), { read: isRead(action), page }, send);
   }
   _look(params) {
-    return current.connection.request(PLUGIN, 'call', { session: this.#session, action: 'look', params: { ...params, timeout: 1000 } });
+    return this._ask('look', { ...params, timeout: 1000 });
+  }
+  /** Asks the plugin for something that is no step of the test. */
+  _ask(action, params) {
+    return current.connection.request(PLUGIN, 'call', { session: this.#session, action, params: { timeout: timeLeft(), ...params } });
+  }
+  _expect(event) {
+    topicOf('context', event);
+    this.#topicEvents.add(event);
+    for (const page of this.pages()) page._expect(event);
+  }
+  route(url, handler, options) {
+    this._routes.add(url, urlMatcher(url, this.options.baseURL), handler, options);
+    return apiCall(`context.route('${url}')`, () => this.#holdRequests());
+  }
+  unroute(url, handler) {
+    this._routes.remove(url, handler);
+    return apiCall(`context.unroute('${url}')`, () => this.#holdRequests());
+  }
+  unrouteAll() {
+    this._routes.clear();
+    return apiCall('context.unrouteAll()', () => this.#holdRequests());
+  }
+  #holdRequests() {
+    return Promise.all(this.pages().map((page) => page._holdRequests()));
   }
   get request() {
     this.#request ??= new APIRequestContext(this.options, {
@@ -376,6 +548,8 @@ export class BrowserContext {
     const page = new Page(this, id);
     for (const source of this.#initScripts) await page._call('add_init_script', { source });
     this.#pages.push(page);
+    for (const event of this.#topicEvents) page._expect(event);
+    if (this._routes.patterns.length) await page._holdRequests();
     return page;
   }
   async close() {

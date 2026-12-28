@@ -4,6 +4,7 @@ mod browser;
 mod cdp;
 mod input;
 mod keys;
+mod network;
 mod page;
 
 use std::{
@@ -16,6 +17,7 @@ use browser::Browser;
 use cdp::Cdp;
 use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use input::{Button, ClickOptions, Point, one};
+use network::{Decision, Topic};
 use page::{LoadState, Page};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
@@ -226,6 +228,11 @@ const ACTIONS: &[(&str, &str)] = &[
     ("expect", "Wait until `matcher` holds for `target`, or for the page"),
     ("read", "Read a `property` of `target`"),
     ("look", "The page as an outline, and what is similar when nothing matches `target`"),
+    ("watch", "Send events of the `topic` network, console or dialog"),
+    ("hold_requests", "Send a `route` event for requests matching `patterns`, and hold them until decided"),
+    ("decide_request", "Continue, fulfill or abort the held request `id`"),
+    ("response_body", "The body of the answer to the request `id`"),
+    ("answer_dialog", "Accept or dismiss the open dialog"),
     ("title", "The document title"),
     ("content", "The document's HTML"),
     ("evaluate", "Run a JavaScript `function` in the page with `argument`, then the elements of `target`"),
@@ -497,6 +504,45 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 source: String,
             }
             to_json(&page.add_init_script(&from_json::<Script>(params)?.source).await?)
+        }
+        "watch" => {
+            #[derive(Deserialize)]
+            struct Watch {
+                topic: Topic,
+            }
+            to_json(&page.watch(from_json::<Watch>(params)?.topic).await?)
+        }
+        "hold_requests" => {
+            #[derive(Deserialize)]
+            struct Hold {
+                patterns: Vec<String>,
+            }
+            to_json(&page.hold_requests(&from_json::<Hold>(params)?.patterns).await?)
+        }
+        "decide_request" => {
+            #[derive(Deserialize)]
+            struct Decide {
+                id: String,
+                decision: Decision,
+            }
+            let Decide { id, decision } = from_json(params)?;
+            to_json(&page.decide(&id, decision).await?)
+        }
+        "response_body" => {
+            #[derive(Deserialize)]
+            struct Answered {
+                id: String,
+            }
+            page.response_body(&from_json::<Answered>(params)?.id).await
+        }
+        "answer_dialog" => {
+            #[derive(Deserialize)]
+            struct Answer {
+                accept: bool,
+                text: Option<String>,
+            }
+            let Answer { accept, text } = from_json(params)?;
+            to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
         "set_viewport" => {
             let Viewport { width, height } = from_json(params)?;

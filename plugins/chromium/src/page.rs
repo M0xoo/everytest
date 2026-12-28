@@ -17,6 +17,7 @@ use tokio::{
 use crate::{
     cdp::{Cdp, Event, Pending},
     input::Held,
+    network::{Topic, translate},
 };
 
 const INJECTED: &str = include_str!("injected.js");
@@ -96,6 +97,8 @@ pub struct Page {
     held: Mutex<Held>,
     /// What the test added to run in new documents.
     init_scripts: Mutex<Vec<String>>,
+    /// What the test wants to hear about.
+    pub topics: Arc<Mutex<BTreeSet<Topic>>>,
 }
 
 /// What the injected script answers.
@@ -135,9 +138,17 @@ impl Page {
             reporter: Arc::default(),
             held: Mutex::default(),
             init_scripts: Mutex::default(),
+            topics: Arc::default(),
         };
         let events = cdp.subscribe(&page.session);
-        tokio::spawn(track(Arc::clone(cdp), page.session.clone(), page.state.clone(), Arc::clone(&page.reporter), events));
+        tokio::spawn(track(
+            Arc::clone(cdp),
+            page.session.clone(),
+            page.state.clone(),
+            Arc::clone(&page.reporter),
+            Arc::clone(&page.topics),
+            events,
+        ));
 
         let script = json!({ "source": INJECTED, "worldName": WORLD, "runImmediately": true });
         let setup = [
@@ -202,6 +213,7 @@ impl Page {
             return Ok(false);
         }
 
+        self.stop_watching().await?;
         let init_scripts = std::mem::take(&mut *self.init_scripts.lock().unwrap());
         for identifier in init_scripts {
             self.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": identifier })).await?;
@@ -575,6 +587,7 @@ async fn track(
     session: String,
     state: watch::Sender<State>,
     reporter: Arc<Mutex<Option<Reporter>>>,
+    topics: Arc<Mutex<BTreeSet<Topic>>>,
     mut events: mpsc::UnboundedReceiver<Event>,
 ) {
     while let Some(event) = events.recv().await {
@@ -582,6 +595,15 @@ async fn track(
             && let Some(problem) = describe_problem(&event)
         {
             reporter.emit("page_error", &problem);
+        }
+        let told = translate(&event, &topics.lock().unwrap());
+        if let Some((name, data)) = told
+            && let Some(reporter) = &*reporter.lock().unwrap()
+        {
+            reporter.emit(name, &json!({ "page": reporter.page, "data": data }));
+            if name == "dialog" {
+                continue;
+            }
         }
         if event.method == "Page.javascriptDialogOpening" {
             // Nobody is there to answer, and an open dialog blocks the page.

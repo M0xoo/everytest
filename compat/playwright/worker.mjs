@@ -566,6 +566,13 @@ const HANDLERS = {
   },
 };
 
+// Thrown where nothing waits for it, such as in a timer or a listener: the running test is to blame.
+process.on('uncaughtException', (error) => {
+  if (current.test) return current.test.giveUp(error);
+  console.error(error);
+  process.exit(1);
+});
+
 current.connection = await Connection.open(process.argv[2]);
 let queue = Promise.resolve();
 current.connection.onmessage = (message) => {

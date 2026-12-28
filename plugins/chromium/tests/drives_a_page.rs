@@ -313,3 +313,19 @@ fn a_shared_tab_forgets_what_was_held() {
     plugin.call(session, "mouse_move", json!({ "x": 20, "y": 20 })).unwrap();
     assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0 false");
 }
+
+#[test]
+fn a_shared_tab_forgets_what_was_watched_and_held() {
+    let (address, _) = serve("<!doctype html><p>real</p>");
+    let mut plugin = Plugin::start();
+    let session = plugin.open_shared();
+    plugin.call(session, "watch", json!({ "topic": "network" })).unwrap();
+    plugin.call(session, "add_init_script", json!({ "source": "globalThis.left = 1" })).unwrap();
+    plugin.call(session, "hold_requests", json!({ "patterns": ["*"] })).unwrap();
+    plugin.close(session);
+
+    let session = plugin.open_shared();
+    // Nobody would answer for a request that is still held.
+    plugin.call(session, "goto", json!({ "url": address, "timeout": 2000 })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => typeof left"), "undefined");
+}

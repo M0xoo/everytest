@@ -16,6 +16,8 @@ class Diverged extends Error {}
 export class Journal {
   entries = [];
   diverged = false;
+  /** The test handed out functions that are called when something happens; what they remember cannot be rebuilt. */
+  cannotRepeat = false;
   #kept;
   #next = 0;
   #start;
@@ -90,6 +92,7 @@ export class Journal {
    */
   resumeAt(testChanged) {
     const { entries } = this;
+    if (this.cannotRepeat) return undefined;
     if (testChanged) return { keep: entries.findLastIndex((entry) => !entry.read && !entry.error) + 1 };
     const pages = new Map(entries.filter(({ page }) => page).map(({ page }) => [`${page.session} ${page.id}`, page]));
     if (pages.size > 1) return undefined;

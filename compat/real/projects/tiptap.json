@@ -4,5 +4,6 @@
   "node": "24",
   "install": ["corepack pnpm install --frozen-lockfile", "npx vp run build", "npx vp run build:demos"],
   "projects": ["chromium"],
+  "jobMinutes": 70,
   "useCases": ["keyboard", "monorepo", "path-aliases", "evaluate", "drag-and-drop"]
 }

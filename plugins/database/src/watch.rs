@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep};
 
 /// How long to wait before looking at the files again.
 const LOOKS: Duration = Duration::from_millis(1);
-/// How long to wait before reading again what is only in memory.
+/// How long to wait at least before reading again, and always for what is only in memory.
 const PAUSE: Duration = Duration::from_millis(15);
 /// Two writes in a row can leave the same time, so it is read again this long after a change, then twice that, and so on.
 const AGAIN: Duration = Duration::from_millis(50);
@@ -25,6 +25,8 @@ const SELDOM: Duration = Duration::from_millis(500);
 const RESTS: u32 = 20;
 /// When nothing changed for so long, no write is going on. A journal that is still there is kept by the app, or was left.
 const QUIET: Duration = Duration::from_millis(50);
+/// The same when there is no journal: an app that writes again and again has begun the next write by then.
+const SETTLED: Duration = Duration::from_millis(10);
 /// How long to wait at most for an app that never stops writing.
 const HOLDS_OFF: Duration = Duration::from_millis(250);
 
@@ -56,7 +58,7 @@ impl Watch {
     /// Waits until it is worth a read, but not after `end`.
     pub async fn until_due(&mut self, end: Instant) {
         let mut due = None;
-        let rested = self.read.map(|read| Instant::now() + (read.elapsed() * RESTS).min(SELDOM));
+        let rested = self.read.map(|read| Instant::now() + (read.elapsed() * RESTS).clamp(PAUSE, SELDOM));
         loop {
             let seen: Vec<_> = self.files.iter().map(|file| ["", "-wal", "-journal"].map(|end| stamp(file, end))).collect();
             let now = Instant::now();
@@ -70,7 +72,8 @@ impl Watch {
             if now >= self.next && rested.is_none_or(|rested| now >= rested) {
                 let is_written = self.seen.iter().any(|[_, _, journal]| journal.is_some_and(|(size, _)| size > 0));
                 let is_after_a_write = has_changed && !is_written;
-                if is_after_a_write || now - self.changed >= QUIET || now - *due.get_or_insert(now) >= HOLDS_OFF {
+                let quiet = if is_written { QUIET } else { SETTLED };
+                if is_after_a_write || now - self.changed >= quiet || now - *due.get_or_insert(now) >= HOLDS_OFF {
                     break;
                 }
             }

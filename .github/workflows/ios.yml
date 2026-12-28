@@ -20,5 +20,6 @@ jobs:
       - run: cargo build --release --locked
       - run: app/build.sh
         working-directory: examples/ios
-      - run: ../../target/release/everytest check
+      # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
+      - run: ../../target/release/everytest check --timeout 120000
         working-directory: examples/ios

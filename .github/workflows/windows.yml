@@ -19,8 +19,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --all-targets -p everytest-desktop -- -D warnings
       - run: cargo test --locked -p everytest-engine -p everytest-app-sdk -p everytest-plugin-sdk -p everytest-desktop
-      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      # what is wrong in one step says nothing of the next
+      - id: build
+        run: cargo build --release --locked -p everytest -p everytest-desktop
+        if: ${{ !cancelled() }}
       - name: A test that holds passes, one that does not fails
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/small" && cd "$RUNNER_TEMP/small"
@@ -31,10 +35,12 @@ jobs:
           code=0; "$everytest" check fails.spec.ts || code=$?
           test "$code" = 1
       - run: ./build.ps1
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/desktop/windows
       - run: ../../../target/release/everytest check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/desktop/windows
       # with a server that has to be started and ended
       - run: ../../target/release/everytest check
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/api

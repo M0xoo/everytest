@@ -1,7 +1,8 @@
 // Every example is run, or at least read where it needs a phone.
 import { CATALOG, FILES, SKILL, blocks, expect, read, steady, test } from './docs';
 
-const PHONES = /\b(androidOptions|iosOptions)\b/;
+/** What needs a phone, or an app that only its author has. */
+const PHONES = /\b(androidOptions|iosOptions|desktopOptions)\b/;
 const at = ({ file, line }) => `${file}:${line}`;
 
 for (const file of FILES) {
@@ -33,9 +34,9 @@ for (const file of FILES) {
       if (/^test\(.*(page|request)/.test(code)) shop.write('everytest.config.ts', server);
       if (/^use: /.test(code)) shop.write('everytest.config.ts', `export default { ${code} };`);
       else if (isConfig) shop.write('everytest.config.ts', code);
-      shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.includes('database.') ? 'database' : 'terminal'} }) => {\n${steps}});\n`);
+      shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || code.includes('sqliteOptions');
+      const needsMore = PHONES.test(code) || /sqliteOptions|desktop\./.test(code);
       const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);
@@ -132,7 +133,7 @@ test('the options are there, and those said to be missing are not', async ({ sho
 
 test('the options for code come from the plugins', () => {
   for (const { id, options } of CATALOG.filter((plugin) => plugin.options.under)) {
-    const source = read(`plugins/${id}/src/${id === 'terminal' ? 'terminal' : 'main'}.rs`);
+    const source = read(`plugins/${id}/src/${{ terminal: 'terminal', desktop: 'session' }[id] ?? 'main'}.rs`);
     const fields = source.match(/struct Options \{([^]*?)\n\}/)![1].matchAll(/^ {4}(\w+):/gm);
     const names = [...fields].map(([, name]) => name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase()));
     // `timeout` is only for `run()`.

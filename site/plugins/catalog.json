@@ -23,7 +23,7 @@
       "about": "Installs your app on an emulator and uses it the way a person does. Every test gets a fresh copy of the app.",
       "needs": "macOS or Linux, with the Android SDK",
       "example": ["import { test, expect } from 'everytest';", "", "test.use({ androidOptions: { app: 'build/app-debug.apk' } });", "", "test('keeps the address', async ({ android }) => {", "  await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');", "  await android.getByRole('button', { name: 'Save' }).tap();", "  await android.launch();", "  await expect(android.getByText('me@studio')).toBeVisible();", "});"],
-      "options": { "under": "androidOptions", "list": [["app", "An APK to install"], ["package", "An app that is there already"], ["activity", "The screen to start with"], ["devices", "How many emulators may run, for as many tests at once"], ["ports", "Ports of your computer that are <code>localhost</code> on the device too"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["avd", "Which virtual device to use. Without it, an emulator that already runs is used, or the first one is started"], ["serial", "A device by its name in <code>adb devices</code>. The only way a real phone is used"]] }
+      "options": { "under": "androidOptions", "list": [["app", "An APK to install"], ["package", "An app that is there already"], ["activity", "The screen to start with"], ["devices", "How many emulators may run, for as many tests at once"], ["ports", "Ports of your computer that are <code>localhost</code> on the device too"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["avd", "Which virtual device to use. Without it, an emulator that already runs is used, or the first one is started"], ["serial", "A device by its name in <code>adb devices</code>. The only way a real phone is used"]] }
     },
     {
       "id": "ios", "picture": "ios", "name": "iPhone and iPad", "program": "everytest-ios", "fixture": "ios", "guide": "ios", "actions": true, "tags": ["phone", "mobile", "simulator", "xcode", "app", "ios"],
@@ -31,7 +31,15 @@
       "about": "Runs your app in simulators of its own and leaves yours alone. You need no Xcode project and no test bundle.",
       "needs": "macOS with Xcode",
       "example": ["import { test, expect } from 'everytest';", "", "test.use({ iosOptions: { app: 'build/Shop.app', askPermissions: true } });", "", "test('asks before it looks where you are', async ({ ios }) => {", "  await ios.getByRole('button', { name: 'Shops nearby' }).tap();", "  await ios.getByRole('button', { name: 'Allow Once' }).tap();", "});"],
-      "options": { "under": "iosOptions", "list": [["app", "An app built for the simulator, a folder that ends in <code>.app</code>"], ["bundleId", "An app that is there already"], ["device", "A model, such as <code>iPad mini</code>"], ["devices", "How many simulators may run, for as many tests at once"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["udid", "One of your own simulators"]] }
+      "options": { "under": "iosOptions", "list": [["app", "An app built for the simulator, a folder that ends in <code>.app</code>"], ["bundleId", "An app that is there already"], ["device", "A model, such as <code>iPad mini</code>"], ["devices", "How many simulators may run, for as many tests at once"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["udid", "One of your own simulators"]] }
+    },
+    {
+      "id": "desktop", "picture": "desktop", "name": "Mac apps", "program": "everytest-desktop", "fixture": "desktop", "guide": "desktop", "actions": true, "tags": ["macos", "app", "window", "menu", "native"],
+      "summary": "Windows, menus and buttons, in the background.",
+      "about": "Uses your Mac app through what it tells assistive technology. The mouse, the keyboard and the front window stay yours.",
+      "needs": "macOS",
+      "example": ["import { test, expect } from 'everytest';", "", "test.use({ desktopOptions: { app: 'build/Notes.app' } });", "", "test('writes a note', async ({ desktop }) => {", "  await desktop.getByPlaceholder('Title').fill('Buy milk');", "  await desktop.getByRole('button', { name: 'Add' }).click();", "  await expect(desktop.getByText('Buy milk')).toBeVisible();", "});"],
+      "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"]] }
     },
     {
       "id": "database", "picture": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "sql", "db", "storage"],
@@ -46,7 +54,6 @@
     { "name": "Postgres", "summary": "Check what your app wrote to its database.", "sample": "await expect(postgres).toHaveRow(\n  'orders', { id: 1042, state: 'placed' });" },
     { "name": "Redis", "summary": "Fill a cache, then look for keys.", "sample": "await redis.seed({ 'cart:42': '2 mugs' });\nawait expect(redis).toHaveKey('order:1042');" },
     { "name": "Email", "summary": "Catch the mail your app sends and read it.", "sample": "const mail = inbox.getBySubject('Your order');\nawait expect(mail).toContainText('1042');" },
-    { "name": "Message queues", "summary": "Publish an event and see who reacts.", "sample": "await queue.publish('order.placed',\n  { id: 1042 });\nawait expect(queue).toBeEmpty();" },
-    { "name": "Desktop apps", "summary": "Windows, menus and buttons on macOS, Windows and Linux.", "sample": "await desktop.getByRole('menuitem',\n  { name: 'Export' }).click();" }
+    { "name": "Message queues", "summary": "Publish an event and see who reacts.", "sample": "await queue.publish('order.placed',\n  { id: 1042 });\nawait expect(queue).toBeEmpty();" }
   ]
 }

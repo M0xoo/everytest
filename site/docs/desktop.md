@@ -21,8 +21,19 @@ test('writes a note', async ({ desktop }) => {
 
 Apps stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can use many apps at once.
 
+## Menus and shortcuts
+
+```ts
+await desktop.menu('Edit', 'Delete All…');
+await desktop.press('Meta+a');
+```
+
+`menu` names the way through the menu bar.
+
 ## Allow it once
 
 macOS asks once whether your terminal may use other apps. Allow it in Privacy & Security › Accessibility.
 
-There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
+It works on macOS only, not on Windows or Linux yet. There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
+
+> Everything the plugin can do is on the [plugin page](/plugins/desktop/).

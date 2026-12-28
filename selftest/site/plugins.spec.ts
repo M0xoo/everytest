@@ -6,6 +6,7 @@ const HELLO = '{"id":1,"method":"hello","params":{"protocol":1}}\n';
 
 for (const { id, program } of CATALOG.filter((plugin) => plugin.actions)) {
   test(`${program} does what its page says`, async ({ shop }) => {
+    test.skip(id === 'desktop' && process.platform !== 'darwin', 'it only runs on a Mac');
     // It stops when its input ends, so that is held open until it has answered.
     const file = join(dirname(process.env.EVERYTEST_UNDER_TEST!), program);
     const { stdout } = await shop.run(['sh', '-c', '{ cat; sleep 1; } | "$0"', file], { input: HELLO });

@@ -3,7 +3,6 @@
     "linux": "GitHub Actions, Ubuntu 24.04, 4 processors",
     "linux-small": "GitHub Actions, Ubuntu 24.04, 2 processors",
     "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
-    "android-34": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 34 emulator",
     "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6"
   },
   "results": [
@@ -76,19 +75,11 @@
       "app": null
     },
     {
-      "id": "never", "place": "close",
+      "id": "never", "place": "close", "scope": "without starting and ending",
       "tests": "Waiting for something that never comes", "about": "One web flow that looks for a text that is not there. It has to fail, and does in both. Most of the time is the wait before they give up.",
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
       "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [1, 1],
       "total": { "tool": { "rounds": 1, "median": 18.365 }, "everytest": { "rounds": 1, "median": 17.004 } },
-      "app": null
-    },
-    {
-      "id": "android-34", "place": "close",
-      "tests": "2 Android flows on Android 34", "about": "One of the two fails in both tools on this version of Android.",
-      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
-      "machine": "android-34", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
-      "total": { "tool": { "rounds": 1, "median": 27.04 }, "everytest": { "rounds": 1, "median": 28.86 } },
       "app": null
     }
   ],

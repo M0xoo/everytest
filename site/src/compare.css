@@ -7,6 +7,7 @@
 .compare main>.race{margin-top:36px;background:var(--dock);color:#eff1f4;padding:26px 0 34px}
 .race .ways{flex-wrap:wrap;margin-left:-16px}.race .ways button{color:var(--dock-soft)}.race .ways button:hover{background:#ffffff14}
 .race .ways [aria-pressed=true],.race .ways [aria-pressed=true]:hover{background:#eff1f4;color:#17191d}
+.race :focus-visible{outline-color:#eff1f4}
 .lanes{position:relative;margin-top:22px}.lane{margin-bottom:18px}
 .who{display:flex;align-items:baseline;gap:18px;font-size:1.15rem}.who b{font-weight:600}.of{color:var(--dock-soft)}
 .clock{font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -43,11 +44,11 @@
 .able .yes::before{background:var(--ink);box-shadow:none}.able .us.yes::before{background:var(--plug)}.able .trial::before{background:linear-gradient(90deg,var(--them) 50%,transparent 50%)}
 .every{font-size:.98rem}.every th,.every td{padding:12px 14px 12px 0;line-height:1.4}.every tbody th{font-weight:500;width:18%}.every td b{font-weight:600;white-space:nowrap}.every code{font-size:.88em}
 .again{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 64px;margin-top:52px}.again h3{font-size:1.2rem;font-weight:600;letter-spacing:-.01em;margin-bottom:8px}.again p{color:var(--soft)}.again .code{margin:14px 0 0}
-.names{color:var(--dock-soft);margin-top:64px;font-size:.95rem;max-width:80ch}.names+footer{margin-top:28px}
+.names{color:var(--dock-soft);margin-top:64px;font-size:.95rem;max-width:80ch}
 .still{position:fixed;z-index:20;left:50%;bottom:20px;translate:-50%;display:flex;align-items:center;gap:18px;background:var(--dock);color:#eff1f4;padding:6px 8px 6px 20px;border-radius:14px;box-shadow:0 0 0 1px #ffffff2e,0 10px 30px #0005;overflow:hidden;white-space:nowrap}
 .still b{font-weight:600}.still .clock{font-size:1.3rem;font-weight:600;min-width:4.4em;text-align:right}.still button{min-height:44px;padding:0 16px;border-radius:9px;background:#ffffff1f;font-weight:550}
 .still i{position:absolute;left:0;bottom:0;height:3px;width:calc(var(--p,0)*100%);background:var(--dock-them)}
-.compare footer{padding-bottom:52px}
+.compare .end .wrap>footer{margin-top:28px;padding-bottom:52px}
 @media(max-width:860px){
  .compare h1{font-size:2.35rem;min-height:3.15em}.compare main>.race{margin-top:22px;padding:12px 0 24px}.race .ways{margin:0 -10px}.race .ways button{padding:0 10px;font-size:.95rem}
  .lanes{margin-top:12px}.lane{margin-bottom:12px}.track{height:44px;margin-top:4px}.track em{line-height:44px}.track i{padding-right:1px}

@@ -61,6 +61,8 @@ struct Shared {
     run: Mutex<Option<(Instant, PathBuf)>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
+    /// Requests that may have something in them of which nobody knows yet whether it is a secret.
+    held: Mutex<Vec<Event>>,
     mask: Mutex<Mask>,
 }
 
@@ -131,8 +133,29 @@ impl Console {
             if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
                 event::localize(&mut event, root);
             }
-            self.send(Output::Event(Box::new(event)));
+            for event in self.settled(event) {
+                self.send(Output::Event(Box::new(event)));
+            }
         }
+    }
+
+    /// What can be told by now, in the order it happened. A page may send what is typed before the typing is over, and
+    /// only then it is known whether that was a secret.
+    fn settled(&self, event: Event) -> Vec<Event> {
+        let is_waiting = self.mask().is_waiting();
+        let mut held = self.shared.held.lock().unwrap();
+        if is_waiting && matches!(event, Event::Request { .. }) {
+            held.push(event);
+            return Vec::new();
+        }
+        let is_due = |earlier: &mut Event| match (&event, earlier) {
+            _ if !is_waiting => true,
+            (Event::Ended { test, .. }, Event::Request { test: own, .. }) => test == own,
+            _ => false,
+        };
+        let mut due: Vec<_> = held.extract_if(.., is_due).collect();
+        due.push(event);
+        due
     }
 
     pub fn set_quiet(&self, is_quiet: bool) {
@@ -155,5 +178,48 @@ impl Console {
 
     pub fn error_line(&self, text: impl std::fmt::Display) {
         self.send(Output::Err(format!("{text}\n")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_waits_until_it_is_known_what_was_typed() {
+        let console = Console::default();
+        let (reader, mut told) = mpsc::unbounded_channel();
+        console.connect(Some(reader));
+        console.shared.is_watched.store(true, Ordering::Relaxed);
+        let mut heard = || {
+            let mut heard = String::new();
+            while let Ok(output) = told.try_recv() {
+                let Output::Event(event) = output else { continue };
+                heard += &serde_json::to_string(&event).unwrap();
+            }
+            heard
+        };
+        let event = |json: &str| serde_json::from_str::<Event>(json).unwrap();
+        let request = r#"{"event":"request","test":"a","start":1,"duration":1,"method":"GET","url":"/?q=correct-horse","kind":"fetch","status":200,"error":null}"#;
+        let ended = r#"{"event":"step_ended","test":"a","step":1,"duration":1,"error":null,"kept":false}"#;
+
+        console.mask().hide("fill('correct-horse')", "fill('•••')");
+        console.happened(|| event(request));
+        assert_eq!(heard(), "");
+        console.mask().add("correct-horse");
+        console.mask().know("fill('correct-horse')", true);
+        console.happened(|| event(ended));
+        let said = heard();
+        assert!(said.find("/?q=•••") < said.find("step_ended") && !said.contains("horse"), "{said}");
+        console.happened(|| event(request));
+        assert!(heard().contains("/?q=•••"));
+
+        // Nobody says what became of this one.
+        console.mask().hide("fill('something')", "fill('•••')");
+        console.happened(|| event(request));
+        console.happened(|| {
+            event(r#"{"event":"ended","test":"a","status":"failed","duration":1,"kept":false,"errors":[],"page_errors":[]}"#)
+        });
+        assert!(heard().contains("\"request\""));
     }
 }

@@ -2,7 +2,7 @@ name: Maestro
 # the same flows with Maestro and with EveryTest, in turns on one machine
 on:
   push:
-    branches: [maestro]
+    branches: [measure-web]
   workflow_dispatch:
     inputs:
       platforms:
@@ -17,12 +17,12 @@ on:
 permissions:
   contents: read
 env:
-  ROUNDS: ${{ inputs.rounds || '1' }}
+  ROUNDS: ${{ inputs.rounds || '10' }}
   ONLY: ${{ inputs.only }}
   MAESTRO_CLI_NO_ANALYTICS: "1"
 jobs:
   web:
-    if: contains(inputs.platforms || 'android', 'web')
+    if: contains(inputs.platforms || 'web', 'web')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -48,7 +48,7 @@ jobs:
             web.json
             web
   android:
-    if: contains(inputs.platforms || 'android', 'android')
+    if: contains(inputs.platforms || 'web', 'android')
     strategy:
       fail-fast: false
       matrix:
@@ -92,7 +92,7 @@ jobs:
             emulator.log
             ~/.maestro/tests
   ios:
-    if: contains(inputs.platforms || 'android', 'ios')
+    if: contains(inputs.platforms || 'web', 'ios')
     runs-on: macos-26
     timeout-minutes: 330
     steps:

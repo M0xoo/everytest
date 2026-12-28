@@ -82,10 +82,6 @@ impl Film {
         Some((ACKNOWLEDGE, json!({ "sessionId": session_id })))
     }
 
-    fn is_empty(&self) -> bool {
-        self.pictures.lock().unwrap().is_empty()
-    }
-
     /// Writes the video to `path`.
     pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path) -> Result<()> {
         #[derive(Serialize)]
@@ -137,14 +133,13 @@ impl Film {
 }
 
 impl Page {
-    /// Sees to it that there is at least one picture, as a page may close before the browser sends any.
+    /// Adds what the page shows last, as it may close before the browser sends that.
     pub async fn complete(&self, film: &Film) {
         #[derive(Deserialize)]
         struct Taken {
             data: String,
         }
-        if film.is_empty()
-            && let Ok(taken) = self.send("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 90 })).await
+        if let Ok(taken) = self.send("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 90 })).await
             && let Ok(Taken { data }) = from_json(Some(&*taken))
         {
             film.pictures.lock().unwrap().push(Picture { at: now(), data });

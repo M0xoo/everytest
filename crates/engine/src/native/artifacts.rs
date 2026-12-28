@@ -278,6 +278,7 @@ pub async fn before_close_fixture(world: &World, connection: &Connection) -> Flo
 
 fn video_type(path: &Path) -> &'static str {
     match path.extension().and_then(|extension| extension.to_str()) {
+        Some("gif") => "image/gif",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
         _ => "application/octet-stream",

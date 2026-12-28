@@ -5,11 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 everytest-plugin-sdk.workspace = true
+gif.workspace = true
 libc.workspace = true
+memmap2.workspace = true
+png.workspace = true
 regress.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+swash.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
 

@@ -24,6 +24,7 @@ use tokio::{
 use crate::{
     adb::{self, Adb},
     keys,
+    settings::Hold,
 };
 
 /// Built from `device/` by `device/build.sh`.
@@ -34,8 +35,8 @@ pub struct Device {
     helper: Mutex<Option<Helper>>,
     /// The packages of the apps it has, by their file and what was in it.
     installed: Mutex<HashMap<PathBuf, (String, String)>>,
-    /// How it was set up before the tests.
-    before: Mutex<Option<String>>,
+    /// What keeps it set up for tests.
+    hold: Mutex<Option<Hold>>,
     /// What films the screen right now.
     film: Mutex<Option<JoinHandle<Result<adb::Output>>>>,
     /// When something was last done to it.
@@ -59,14 +60,6 @@ const KEYBOARD_COMES_WITHIN: Duration = Duration::from_secs(1);
 /// Its app may have to be started for it.
 const KEYBOARD_OPENS_WITHIN: Duration = Duration::from_secs(10);
 const KEYBOARD_GOES_WITHIN: Duration = Duration::from_secs(2);
-
-/// Nobody has to see how windows come and go, or answer that something is slow.
-const SETTINGS: &[(&str, &str)] = &[
-    ("global window_animation_scale", "0"),
-    ("global transition_animation_scale", "0"),
-    ("global animator_duration_scale", "0"),
-    ("global hide_error_dialogs", "1"),
-];
 
 /// One that was started here.
 pub struct Emulator {
@@ -122,7 +115,7 @@ impl Device {
             adb: Adb { serial },
             helper: Mutex::default(),
             installed: Mutex::default(),
-            before: Mutex::default(),
+            hold: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
             emulator,
@@ -148,17 +141,9 @@ impl Device {
 
     /// Sets it up for tests, until [`restore`](Self::restore).
     pub async fn prepare(&self) -> Result<()> {
-        let mut before = self.before.lock().await;
-        if before.is_none() {
-            let ask: Vec<_> = SETTINGS.iter().map(|(name, _)| format!("settings get {name}")).collect();
-            let known = self.adb.shell(&ask.join("; ")).await?;
-            let restore = SETTINGS.iter().zip(known.lines()).map(|((name, _), value)| match value {
-                "null" => format!("settings delete {name}"),
-                value => format!("settings put {name} {value}"),
-            });
-            *before = Some(restore.collect::<Vec<_>>().join("; "));
-            let set: Vec<_> = SETTINGS.iter().map(|(name, value)| format!("settings put {name} {value}")).collect();
-            self.adb.shell(&set.join("; ")).await?;
+        let mut hold = self.hold.lock().await;
+        if hold.as_ref().is_none_or(Hold::is_gone) {
+            *hold = Some(Hold::take(&self.adb).await?);
         }
         Ok(())
     }
@@ -209,8 +194,8 @@ impl Device {
     }
 
     pub async fn restore(&self) {
-        if let Some(restore) = self.before.lock().await.take() {
-            let _ = self.adb.run(&restore).await;
+        if let Some(hold) = self.hold.lock().await.take() {
+            hold.end().await;
         }
     }
 

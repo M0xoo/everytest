@@ -4,6 +4,7 @@ mod adb;
 mod device;
 mod keys;
 mod pool;
+mod settings;
 
 use std::{path::PathBuf, sync::Arc};
 

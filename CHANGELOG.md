@@ -24,3 +24,4 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - An MCP server and a skill for coding agents.
 - Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
   what happens in a run.
+- An installer for macOS and Linux, and a package for npm with types for editors.

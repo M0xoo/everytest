@@ -46,6 +46,10 @@ pub struct Options {
 impl Options {
     pub fn parse(value: Option<&Value>) -> Result<Self> {
         let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(Self::default()) };
+        // The error of serde would quote it, and it can hold secrets.
+        if value.get("env").is_some_and(|env| !env.is_object()) {
+            return Err(PluginError::invalid("env has to be an object of names and values"));
+        }
         Self::deserialize(value).map_err(|error| PluginError::invalid(error.to_string()))
     }
 }

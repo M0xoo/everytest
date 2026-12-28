@@ -7,7 +7,7 @@ import './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, record, trimStack } from './current.mjs';
-import { FixturePool, parameterNames, resolveFixtures } from './fixtures.mjs';
+import { FixturePool, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
 
 enableCompileCache();
@@ -193,6 +193,7 @@ class RunningTest {
 async function runTest(test, file, project, attempt, beforeAll) {
   const running = (current.test = new RunningTest(test, project, file, attempt));
   const table = resolveFixtures(test.layers, project.use, test.suite.path.flatMap((suite) => suite.uses));
+  current.requestDefaults = requestDefaults(table);
   const pool = new FixturePool('test', workerPool);
   const errors = [];
   let skipped = false;
@@ -257,7 +258,17 @@ async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
   const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
   const own = current.test;
-  return record(hook.title, 'hook', async () => hook.body(await workerPool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+  const defaults = current.requestDefaults;
+  current.requestDefaults = requestDefaults(table);
+  const pool = new FixturePool('hook', workerPool);
+  let errors;
+  try {
+    await record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
+  } finally {
+    errors = await pool.tearDown();
+    current.requestDefaults = defaults;
+  }
+  if (errors.length) throw errors[0];
 }
 
 async function runGroup({ project: projectIndex, file, tests, attempt, serial }) {

@@ -2,10 +2,11 @@
 
 use std::{
     collections::HashMap,
-    env,
-    path::PathBuf,
+    env, fs,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use everytest_protocol::{
@@ -43,6 +44,9 @@ struct Routes {
 
 struct Plugin {
     name: String,
+    executable: PathBuf,
+    /// When the executable was last changed, as it was at the start.
+    built: Option<SystemTime>,
     requests: mpsc::UnboundedSender<Request>,
     routes: Mutex<Routes>,
 }
@@ -79,6 +83,17 @@ impl Plugins {
         }
     }
 
+    /// Stops plugins whose executable is another one by now. A session would go on with the old one otherwise.
+    pub fn drop_outdated(&self) {
+        self.running.lock().unwrap().retain(|name, plugin| {
+            let current = find(name) == plugin.executable && modified(&plugin.executable) == plugin.built;
+            if !current {
+                plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Shutdown, None, None, None);
+            }
+            current
+        });
+    }
+
     fn get(&self, name: &str) -> Result<Arc<Plugin>, PluginError> {
         let mut running = self.running.lock().unwrap();
         if let Some(plugin) = running.get(name).filter(|plugin| plugin.routes.lock().unwrap().failure.is_none()) {
@@ -93,6 +108,7 @@ impl Plugins {
 impl Plugin {
     fn start(name: &str) -> Result<Arc<Self>, PluginError> {
         let executable = find(name);
+        let built = modified(&executable);
         let mut process = Command::new(&executable)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -102,7 +118,7 @@ impl Plugin {
             return Err(PluginError::internal("the plugin has no stdin or stdout"));
         };
         let (requests, outgoing) = mpsc::unbounded_channel();
-        let plugin = Arc::new(Self { name: name.to_owned(), requests, routes: Mutex::default() });
+        let plugin = Arc::new(Self { name: name.to_owned(), executable, built, requests, routes: Mutex::default() });
         tokio::spawn(write(input, outgoing));
         tokio::spawn(Arc::clone(&plugin).read(output));
         let hello = to_json(&Hello { protocol: PROTOCOL_VERSION })?;
@@ -218,5 +234,11 @@ async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>
 fn find(name: &str) -> PathBuf {
     let file = format!("everytest-{name}");
     let beside = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&file)));
-    beside.filter(|path| path.is_file()).unwrap_or_else(|| file.into())
+    let on_path = env::var_os("PATH").unwrap_or_default();
+    let mut candidates = beside.into_iter().chain(env::split_paths(&on_path).map(|folder| folder.join(&file)));
+    candidates.find(|path| path.is_file()).unwrap_or_else(|| file.into())
+}
+
+fn modified(file: &Path) -> Option<SystemTime> {
+    fs::metadata(file).ok()?.modified().ok()
 }

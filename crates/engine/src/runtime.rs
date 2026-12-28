@@ -26,6 +26,7 @@ const FILES: &[(&str, &str)] = files![
     "locator.mjs",
     "page.mjs",
     "registry.mjs",
+    "request.mjs",
     "worker.mjs",
 ];
 

@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, strictApi, timeLeft } from './current.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
+import { APIRequestContext } from './request.mjs';
 
 const PLUGIN = 'chromium';
 
@@ -82,6 +83,10 @@ export class Page extends Finders(Object) {
 
   context() {
     return this.#context;
+  }
+  /** Shares its cookies with the pages of the context. */
+  get request() {
+    return this.#context.request;
   }
   isClosed() {
     return this.#closed;
@@ -186,6 +191,7 @@ export class BrowserContext {
   #session;
   #first = true;
   #pages = [];
+  #request;
   _urls = new Map();
   errors = [];
 
@@ -209,6 +215,14 @@ export class BrowserContext {
 
   _request(method, action, params) {
     return current.connection.request(PLUGIN, method, { session: this.#session, action, params });
+  }
+  get request() {
+    this.#request ??= new APIRequestContext(this.options, {
+      read: () => this._request('call', 'cookies', {}),
+      // A browser drops a cookie it does not accept without a word.
+      write: (cookie) => this._request('call', 'add_cookie', { cookie }).catch(() => {}),
+    });
+    return this.#request;
   }
   pages() {
     return this.#pages.filter((page) => !page.isClosed());

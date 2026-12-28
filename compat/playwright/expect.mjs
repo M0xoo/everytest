@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, timeLeft, trimStack } from './current.mjs';
 import { Locator, pattern } from './locator.mjs';
 import { Page, urlMatcher, urlPattern } from './page.mjs';
+import { APIResponse, describeResponse } from './request.mjs';
 
 class ExpectError extends Error {
   name = 'ExpectError';
@@ -217,6 +218,13 @@ function createExpect(custom = {}, settings = {}) {
 
     const names = received instanceof Locator ? LOCATOR_MATCHERS : received instanceof Page ? PAGE_MATCHERS : {};
     for (const name of Object.keys(names)) table[name] = guard((...args) => pageMatcher(received, name, not, args, defaults()));
+
+    if (received instanceof APIResponse) {
+      const title = `expect(response)${not ? '.not' : ''}.toBeOK()`;
+      table.toBeOK = guard(() => apiCall(title, async () => {
+        if (received.ok() === not) throw new ExpectError(`${title} failed\n\nReceived: ${await describeResponse(received)}`);
+      }));
+    }
 
     for (const [name, test] of Object.entries(VALUE_MATCHERS)) {
       if (table[name]) continue;

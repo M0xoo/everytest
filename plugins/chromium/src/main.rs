@@ -195,6 +195,8 @@ impl Scope {
 const ACTIONS: &[(&str, &str)] = &[
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
+    ("cookies", "The cookies of every page of the session"),
+    ("add_cookie", "Add or replace `cookie`"),
     ("goto", "Load `url`, until `until`"),
     ("reload", "Reload the page"),
     ("traverse", "Move `delta` entries through history"),
@@ -270,9 +272,27 @@ impl Plugin for Chromium {
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        #[derive(Deserialize)]
+        struct New {
+            cookie: serde_json::Value,
+        }
+        #[derive(Deserialize)]
+        struct Stored {
+            cookies: Vec<serde_json::Value>,
+        }
         if action == "new_page" {
             let page = Page::open(&session.cdp, &session.context).await?;
             return to_json(&session.add(page).await?);
+        }
+        if action == "cookies" {
+            let scope = json!({ "browserContextId": session.context });
+            let stored: Stored = from_borrowed(Some(&session.cdp.send(None, "Storage.getCookies", scope).await?))?;
+            return to_json(&stored.cookies);
+        }
+        if action == "add_cookie" {
+            let New { cookie } = from_json(params)?;
+            let addition = json!({ "browserContextId": session.context, "cookies": [cookie] });
+            return to_json(&session.cdp.send(None, "Storage.setCookies", addition).await.map(drop)?);
         }
         let scope: Scope = from_json(params)?;
         let page = session.page(scope.page)?;

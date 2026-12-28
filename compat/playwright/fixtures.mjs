@@ -1,6 +1,8 @@
 // Fixtures: values tests ask for by name, set up on demand and torn down in reverse.
-import { current } from './current.mjs';
+import { current, strictApi } from './current.mjs';
+import { devices } from './devices.mjs';
 import { Browser } from './page.mjs';
+import { APIRequestContext, REQUEST_OPTIONS, request } from './request.mjs';
 
 const option = (value) => [value, { option: true }];
 
@@ -29,8 +31,16 @@ const BUILT_IN = {
     await context.close();
   },
   page: async ({ context }, use) => use(await context.newPage()),
+  playwright: [async ({}, use) => use(strictApi({ request, devices }, 'playwright')), { scope: 'worker' }],
+  request: async (options, use) => {
+    const context = await APIRequestContext.open(options);
+    await use(context);
+    await context.dispose();
+  },
 };
-const CONTEXT_OPTIONS = Object.keys(BUILT_IN).filter((name) => !['browser', 'context', 'page', 'contextOptions'].includes(name));
+const CONTEXT_OPTIONS = Object.keys(BUILT_IN).filter((name) => Array.isArray(BUILT_IN[name]) && BUILT_IN[name][1].option && name !== 'contextOptions');
+/** Built-in fixtures that take whole groups of options, which their parameters cannot spell out. */
+const NEEDS = { context: ['browser', 'contextOptions', ...CONTEXT_OPTIONS], request: REQUEST_OPTIONS };
 
 function definition(name, declared, previous) {
   const [value, settings] = Array.isArray(declared) && declared.length === 2 && typeof declared[1] === 'object' && declared[1] !== null &&
@@ -42,7 +52,7 @@ function definition(name, declared, previous) {
     scope: settings.scope ?? previous?.scope ?? 'test',
     auto: settings.auto ?? previous?.auto ?? false,
     option: settings.option ?? previous?.option ?? false,
-    needs: typeof value === 'function' ? (name === 'context' && !previous ? ['browser', 'contextOptions', ...CONTEXT_OPTIONS] : parameterNames(value)) : [],
+    needs: typeof value === 'function' ? ((!previous && NEEDS[name]) || parameterNames(value)) : [],
   };
 }
 
@@ -75,6 +85,11 @@ export function resolveFixtures(layers, projectUse, suiteUses) {
   return suiteUses.reduce((below, uses) => extend(below, uses, declare), table);
 }
 
+/** The options of a test that `playwright.request.newContext()` starts from. */
+export function requestDefaults(table) {
+  return Object.fromEntries(REQUEST_OPTIONS.map((name) => [name, table.get(name).value]).filter(([, value]) => typeof value !== 'function'));
+}
+
 /** The names a function destructures from its first parameter. */
 export function parameterNames(fn) {
   const source = String(fn).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
@@ -101,7 +116,7 @@ export function parameterNames(fn) {
   return names;
 }
 
-/** Live fixtures of one scope: a test's, or a worker's. */
+/** Live fixtures of one scope: a test's, a beforeAll or afterAll hook's, or a worker's. */
 export class FixturePool {
   #live = new Map();
   #order = [];
@@ -118,23 +133,23 @@ export class FixturePool {
   }
 
   setUpAuto(table, info) {
-    const names = [...table.values()].filter((item) => item.auto && (item.scope === 'worker' || this.scope === 'test')).map((item) => item.name);
+    const names = [...table.values()].filter((item) => item.auto && (item.scope === 'worker' || this.scope !== 'worker')).map((item) => item.name);
     return this.values(names, table, info);
   }
 
   #lookup(name, table) {
     const found = table.get(name);
-    if (!found) throw new Error(`unknown fixture "${name}"${name === 'request' ? ': API requests are not supported by EveryTest yet' : ''}`);
+    if (!found) throw new Error(`unknown fixture "${name}"`);
     return found;
   }
 
   async #get(item, table, info) {
-    if (item.scope === 'worker' && this.scope === 'test') return this.parent.#get(item, table, info);
+    if (item.scope === 'worker' && this.scope !== 'worker') return this.parent.#get(item, table, info);
     if (typeof item.value !== 'function') return item.value;
     const sources = this.scope === 'worker' ? this.#sources(item, table) : [];
     const existing = this.#live.get(item)?.find((live) => live.sources.every((source, index) => source === sources[index]));
     if (existing) return existing.value;
-    if (item.scope === 'test' && this.scope === 'worker') throw new Error(`the "${item.name}" fixture belongs to a test and cannot be used here`);
+    if ((item.scope === 'test' && this.scope === 'worker') || (item.name === 'context' && this.scope === 'hook')) throw new Error(`the "${item.name}" fixture belongs to a test and cannot be used here`);
 
     const needs = {};
     // A fixture that asks for its own name gets the one it replaces.

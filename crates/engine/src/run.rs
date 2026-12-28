@@ -97,6 +97,7 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
+        self.crew.launcher.plugins.drop_outdated();
         self.crew.run =
             Some(Run { config: options.config.clone(), isolate: options.isolate, env: options.env.clone(), started: 0 });
         let outcome = run(&mut self.crew, &options).await;

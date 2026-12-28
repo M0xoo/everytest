@@ -91,7 +91,8 @@ jobs:
           mkdir -p "$EFFECTS"
           driver="/c/Program Files (x86)/Windows Application Driver/WinAppDriver.exe"
           ls "$driver"
-          "$driver" 127.0.0.1 4799 > "$RUNNER_TEMP/winappdriver.log" 2>&1 < /dev/zero &
+          # it ends with whatever it reads
+          tail -f /dev/null | "$driver" 127.0.0.1 4799 > "$RUNNER_TEMP/winappdriver.log" 2>&1 &
           sleep 5
           apps="$(cygpath -w "$PWD/examples/desktop/windows/build")"
           cd bench/desktop/windows

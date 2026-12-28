@@ -167,4 +167,6 @@ office:
 everytest check --on office
 ```
 
-EveryTest asks once whether it may run your plugin, and writes its version and checksum to `everytest.lock`. The checksum is that of this one file, so keep the plugin in one file. Everybody in the team is asked once too, and again when the file has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+EveryTest asks once whether it may run your plugin, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+
+The checksum is that of the file you name. For a plugin of several files, name its folder, `./tools/our-tunnel`, and call the program in it `plugin.mjs`, or `plugin` if it is no script. The checksum then covers every file in the folder, so one that was copied only in part does not run. Have the plugin write its own files somewhere else.

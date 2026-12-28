@@ -54,10 +54,12 @@ for (const folder of folders) {
     mkdirSync(dirname(project));
     cpSync(join(repository, folder), project, { recursive: true, filter: path => basename(path) !== 'node_modules' });
     await run('git', ['init', '-q'], project);
+    const began = performance.now();
     const { said, code } = await run(everytest, ['check', ...on, '--reporter=json'], project, { PLAYWRIGHT_JSON_OUTPUT_NAME: 'report.json' });
+    const seconds = ((performance.now() - began) / 1000).toFixed(1);
     const report = join(project, 'report.json');
     if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);
-    sides.push({ code, found: existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map() });
+    sides.push({ code, seconds, breaks: said.split('is lost').length - 1, found: existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map() });
   }
   const [here, there] = sides;
   const names = new Set([...here.found.keys(), ...there.found.keys()]);
@@ -73,7 +75,7 @@ for (const folder of folders) {
     }
   }
   const passed = [...here.found.values()].filter(({ status }) => status === 'passed').length;
-  console.log(`${folder}: ${names.size} runs, ${passed} passed here, ${different} differences, exit codes ${here.code} and ${there.code}`);
+  console.log(`${folder}: ${names.size} runs, ${passed} passed here, ${different} differences, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
   differences += different;
   rmSync(all, { recursive: true });
 }

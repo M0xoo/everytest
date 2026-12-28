@@ -7,7 +7,11 @@ permissions:
   contents: read
 jobs:
   over-ssh:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +55,26 @@ jobs:
         run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
         env:
           EVERYTEST_RUNTIME: native
+      # the same over a long way that loses packets, and with the cable out for 20 s in the middle of a run
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo modprobe sch_netem || { sudo apt-get update -q; sudo apt-get install -qy "linux-modules-extra-$(uname -r)"; sudo modprobe sch_netem; }
+          selftest/remote/cable.sh stretch "$(awk '$1 == "Port" { print $2; exit }' "$RUNNER_TEMP/machine/ssh_config")"
+          time ssh box true
+          node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box 5 again
+          node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          (until pgrep -f 'check --on ssh://bo[x]' > /dev/null; do sleep 0.2; done; sleep 8; selftest/remote/cable.sh cut; sleep 20; selftest/remote/cable.sh mend) &
+          node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance | tee "$RUNNER_TEMP/said"
+          wait
+          grep -E 'connection lost [1-9]' "$RUNNER_TEMP/said"
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: '"$RUNNER_TEMP/runner/everytest" check --no-session --workers=1 connections.spec.ts'
+        working-directory: selftest/remote
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
+          SELFTEST_SSH_CONFIG: ${{ runner.temp }}/machine/ssh_config
       - run: selftest/remote/machine.sh stop "$RUNNER_TEMP/machine"
         if: always()
   # from x86 to a machine with another processor, which gets the programs built for it

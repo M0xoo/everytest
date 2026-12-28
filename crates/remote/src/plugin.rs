@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    env,
+    env, fs, io, iter,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -18,6 +18,7 @@ use everytest_protocol::{
     to_json, write_frame,
 };
 use serde::Serialize;
+use serde_json::json;
 use tokio::{
     io::BufReader,
     process::{Child, ChildStdout, Command},
@@ -25,7 +26,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::stream::apart;
+use crate::{hash, stream::apart};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
@@ -49,14 +50,42 @@ pub struct Plugin {
     process: Mutex<Child>,
 }
 
-/// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`.
+/// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`. A folder has a program
+/// called `plugin` or `plugin.mjs`.
 pub fn locate(name: &str, directory: &Path) -> Option<PathBuf> {
     if name.contains(['/', '\\']) {
-        return Some(directory.join(name)).filter(|path| path.is_file());
+        let path = directory.join(name);
+        let inside = ["plugin.mjs".to_owned(), format!("plugin{}", env::consts::EXE_SUFFIX)].map(|file| path.join(file));
+        return iter::once(path).chain(inside).find(|path| path.is_file());
     }
     let file = format!("everytest-{name}{}", env::consts::EXE_SUFFIX);
     let folders = beside().into_iter().chain(env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>());
     folders.map(|folder| folder.join(&file)).find(|path| path.is_file())
+}
+
+/// All there is to a plugin that a file in `directory` names by its path: its content, or that of every file of its folder.
+pub fn content(name: &str, directory: &Path, program: &Path) -> io::Result<Vec<u8>> {
+    let folder = directory.join(name);
+    if !folder.is_dir() {
+        return fs::read(program);
+    }
+    let (mut files, mut folders) = (Vec::new(), vec![folder.clone()]);
+    while let Some(next) = folders.pop() {
+        for item in fs::read_dir(next)? {
+            let item = item?;
+            let path = item.path();
+            if item.file_type()?.is_dir() {
+                folders.push(path);
+            } else if path.is_dir() {
+                return Err(io::Error::other(format!("{} is a link to a folder, which no checksum covers", path.display())));
+            } else {
+                let name = path.strip_prefix(&folder).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                files.push(json!([name, hash(&fs::read(&path)?)]).to_string());
+            }
+        }
+    }
+    files.sort();
+    Ok(files.join("\n").into_bytes())
 }
 
 /// Where the programs are that came with this one.

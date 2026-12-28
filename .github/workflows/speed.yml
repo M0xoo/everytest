@@ -1,5 +1,7 @@
 name: Speed board
 on:
+  push:
+    branches: [speed-board-trial]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -63,7 +65,7 @@ jobs:
       - run: node bench/measure.mjs "$SUITE" target/release/everytest --rounds "$ROUNDS" ${TOOLS:+--tools "$TOOLS"} --out results
         env:
           SUITE: ${{ matrix.suite }}
-          ROUNDS: ${{ inputs.rounds || '7' }}
+          ROUNDS: ${{ inputs.rounds || '5' }}
           TOOLS: ${{ inputs.tools }}
           MACHINE: linux
       - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"

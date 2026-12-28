@@ -123,6 +123,7 @@ export async function prepare(called, choose) {
       const code = await new Promise((done, failed) => child.on('exit', done).on('error', failed));
       const seconds = (performance.now() - began) / 1000;
       clearTimeout(timer);
+      if (isSeen) await suite.look?.(effects);
       closeSync(written);
       return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null, browsers: browsersOf() };
     },

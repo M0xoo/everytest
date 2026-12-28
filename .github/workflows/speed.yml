@@ -45,7 +45,7 @@ jobs:
         suite: ${{ fromJSON(needs.build.outputs.suites) }}
     name: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.suite == 'android-long' && 240 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +58,7 @@ jobs:
           name: programs
       - run: tar -xzf programs.tar.gz
       - name: Start a virtual phone
-        if: matrix.suite == 'android'
+        if: startsWith(matrix.suite, 'android')
         run: |
           sudo chmod 666 /dev/kvm
           sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
@@ -80,8 +80,8 @@ jobs:
           node bench/measure.mjs "${SUITE%%@*}" target/release/everytest --rounds "$ROUNDS" ${tools:+--tools "$tools"} --out results
         env:
           SUITE: ${{ matrix.suite }}
-          ROUNDS: ${{ inputs.rounds || '7' }}
-          MACHINE: ${{ matrix.suite == 'android' && 'android-34' || 'linux' }}
+          ROUNDS: ${{ matrix.suite == 'android-long' && '5' || inputs.rounds || '7' }}
+          MACHINE: ${{ startsWith(matrix.suite, 'android') && 'android-34' || 'linux' }}
       - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

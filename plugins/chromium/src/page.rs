@@ -94,6 +94,8 @@ pub struct Page {
     pub state: watch::Sender<State>,
     reporter: Arc<Mutex<Option<Reporter>>>,
     held: Mutex<Held>,
+    /// What the test added to run in new documents.
+    init_scripts: Mutex<Vec<String>>,
 }
 
 /// What the injected script answers.
@@ -132,6 +134,7 @@ impl Page {
             state: watch::Sender::new(initial),
             reporter: Arc::default(),
             held: Mutex::default(),
+            init_scripts: Mutex::default(),
         };
         let events = cdp.subscribe(&page.session);
         tokio::spawn(track(Arc::clone(cdp), page.session.clone(), page.state.clone(), Arc::clone(&page.reporter), events));
@@ -199,6 +202,10 @@ impl Page {
             return Ok(false);
         }
 
+        let init_scripts = std::mem::take(&mut *self.init_scripts.lock().unwrap());
+        for identifier in init_scripts {
+            self.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": identifier })).await?;
+        }
         // Leaving first, so that nothing the page does on its way out survives.
         self.inject::<()>("leave", &(), deadline).await?;
         self.goto("about:blank", LoadState::Load, deadline).await?;
@@ -323,9 +330,101 @@ impl Page {
 
     /// Runs the caller's own function in the page. It is never repeated, as it may have effects.
     pub async fn evaluate(&self, function: &str, argument: &RawValue, deadline: Instant) -> Result<Json> {
-        self.run(World::Page, function, json!([{ "value": argument }]), deadline)
-            .await?
-            .ok_or_else(|| PluginError::internal("the page navigated away while the script was running"))
+        self.run(World::Page, function, json!([{ "value": argument }]), deadline).await?.ok_or_else(navigated_away)
+    }
+
+    /// Like [`Self::evaluate`], and passes what `target` finds after the argument: one element, or `all`.
+    pub async fn evaluate_on(
+        &self,
+        target: &RawValue,
+        all: bool,
+        function: &str,
+        argument: &RawValue,
+        deadline: Instant,
+    ) -> Result<Json> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Described {
+            node: Node,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Node {
+            backend_node_id: i64,
+        }
+        #[derive(Deserialize)]
+        struct Held {
+            #[serde(alias = "result")]
+            object: Object,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Object {
+            object_id: String,
+        }
+        let count: u32 = self.inject("find", &json!({ "target": target, "all": all }), deadline).await?;
+        let (Some(ours), Some(theirs)) = ({ self.state.borrow().injected }, { self.state.borrow().main }) else {
+            return Err(navigated_away());
+        };
+        // Our script found them in its own world; the page's world has its own objects for the same elements.
+        let group = "elements";
+        let found: Vec<_> = (0..count)
+            .map(|index| {
+                self.send(
+                    "Runtime.callFunctionOn",
+                    json!({
+                        "functionDeclaration": "(index) => __everytest.found[index]",
+                        "executionContextId": ours,
+                        "arguments": [{ "value": index }],
+                        "objectGroup": group,
+                    }),
+                )
+            })
+            .collect();
+        let mut described = Vec::new();
+        for reply in found {
+            let Held { object } = from_json(Some(&*reply.await?))?;
+            described.push(self.send("DOM.describeNode", json!({ "objectId": object.object_id })));
+        }
+        let mut resolved = Vec::new();
+        for reply in described {
+            let Described { node } = from_json(Some(&*reply.await?))?;
+            let node = json!({ "backendNodeId": node.backend_node_id, "executionContextId": theirs, "objectGroup": group });
+            resolved.push(self.send("DOM.resolveNode", node));
+        }
+        let mut arguments = vec![json!({ "value": argument })];
+        for reply in resolved {
+            let Held { object } = from_json(Some(&*reply.await?))?;
+            arguments.push(json!({ "objectId": object.object_id }));
+        }
+        let outcome = self.run(World::Page, function, json!(arguments), deadline).await;
+        drop(self.send("Runtime.releaseObjectGroup", json!({ "objectGroup": group })));
+        outcome?.ok_or_else(navigated_away)
+    }
+
+    /// Calls `function` with the milliseconds left as its second argument, until it answers something. It waits
+    /// inside the page, and starts over in the next document when the page navigates.
+    pub async fn wait_for_function(&self, function: &str, argument: &RawValue, deadline: Instant) -> Result<Json> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+            match self.run(World::Page, function, json!([{ "value": argument }, { "value": left }]), deadline).await? {
+                Some(answer) if answer.get() == "null" => return Err(PluginError::timeout("the condition did not come true")),
+                Some(answer) => return Ok(answer),
+                None => {}
+            }
+        }
+    }
+
+    /// Runs `source` in every document from here on, before the page's own scripts.
+    pub async fn add_init_script(&self, source: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Added {
+            identifier: String,
+        }
+        let added = self.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": source })).await?;
+        let Added { identifier } = from_json(Some(&*added))?;
+        self.init_scripts.lock().unwrap().push(identifier);
+        Ok(())
     }
 
     /// `None` when the document went away before the function answered.
@@ -394,6 +493,10 @@ impl Page {
     pub async fn screenshot(&self, full_page: bool) -> Result<Json> {
         self.send("Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": full_page })).await
     }
+}
+
+fn navigated_away() -> PluginError {
+    PluginError::internal("the page navigated away while the script was running")
 }
 
 fn document_gone(message: &str) -> bool {

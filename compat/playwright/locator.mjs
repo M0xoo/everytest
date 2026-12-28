@@ -1,4 +1,5 @@
 import { apiCall, strictApi, timeLeft, current } from './current.mjs';
+import { inPage, pack, unpack } from './values.mjs';
 
 export const pattern = (value) => (value instanceof RegExp ? { regex: value.source, flags: value.flags } : value);
 const show = (value) => (value instanceof RegExp ? String(value) : typeof value === 'string' ? `'${value}'` : JSON.stringify(value));
@@ -200,6 +201,14 @@ export class Locator extends Finders(Object) {
   }
   waitFor({ state = 'visible', timeout } = {}) {
     return this.#act('waitFor', 'wait_for', { state }, { timeout }, state);
+  }
+
+  async evaluate(fn, argument, options) {
+    return unpack(await this.#act('evaluate', 'evaluate', { function: inPage(fn, 'elements[0], argument'), argument: pack(argument) }, options));
+  }
+  async evaluateAll(fn, argument) {
+    const asked = { function: inPage(fn, 'elements, argument'), argument: pack(argument), all: true };
+    return unpack(await this.#act('evaluateAll', 'evaluate', asked));
   }
 
   #read(name, property, options, extra) {

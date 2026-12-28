@@ -228,7 +228,9 @@ const ACTIONS: &[(&str, &str)] = &[
     ("look", "The page as an outline, and what is similar when nothing matches `target`"),
     ("title", "The document title"),
     ("content", "The document's HTML"),
-    ("evaluate", "Run a JavaScript `function` in the page with `argument`"),
+    ("evaluate", "Run a JavaScript `function` in the page with `argument`, then the elements of `target`"),
+    ("wait_for_function", "Call a JavaScript `function` until it answers something other than null"),
+    ("add_init_script", "Run `source` in every new document"),
     ("set_viewport", "Resize the page to `width` by `height`"),
     ("screenshot", "A PNG of the page, base64 encoded"),
 ];
@@ -470,15 +472,31 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
             page.inject(action, &params, deadline).await
         }
-        "evaluate" => {
+        "evaluate" | "wait_for_function" => {
             #[derive(Deserialize)]
             struct Evaluate<'a> {
                 function: String,
                 #[serde(borrow)]
                 argument: Option<&'a RawValue>,
+                #[serde(borrow)]
+                target: Option<&'a RawValue>,
+                #[serde(default)]
+                all: bool,
             }
-            let Evaluate { function, argument } = from_borrowed(params)?;
-            page.evaluate(&function, argument.unwrap_or(RawValue::NULL), deadline).await
+            let Evaluate { function, argument, target, all } = from_borrowed(params)?;
+            let argument = argument.unwrap_or(RawValue::NULL);
+            match target {
+                _ if action == "wait_for_function" => page.wait_for_function(&function, argument, deadline).await,
+                Some(target) => page.evaluate_on(target, all, &function, argument, deadline).await,
+                None => page.evaluate(&function, argument, deadline).await,
+            }
+        }
+        "add_init_script" => {
+            #[derive(Deserialize)]
+            struct Script {
+                source: String,
+            }
+            to_json(&page.add_init_script(&from_json::<Script>(params)?.source).await?)
         }
         "set_viewport" => {
             let Viewport { width, height } = from_json(params)?;

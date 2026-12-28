@@ -1,8 +1,11 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
 import { isRead } from './journal.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
 import { APIRequestContext } from './request.mjs';
+import { inPage, pack, unpack, untilInPage } from './values.mjs';
 
 const PLUGIN = 'chromium';
 
@@ -201,9 +204,34 @@ export class Page extends Finders(Object) {
   content() {
     return apiCall('page.content()', () => this._call('content', {}));
   }
-  evaluate(fn, argument) {
-    const source = typeof fn === 'function' ? String(fn) : `() => (${fn}\n)`;
-    return apiCall('page.evaluate()', () => this._call('evaluate', { function: source, argument }));
+  async evaluate(fn, argument) {
+    return unpack(await apiCall('page.evaluate()', () => this._call('evaluate', { function: inPage(fn), argument: pack(argument) })));
+  }
+  $eval(selector, fn, argument) {
+    return this.locator(selector).first().evaluate(fn, argument);
+  }
+  $$eval(selector, fn, argument) {
+    return this.locator(selector).evaluateAll(fn, argument);
+  }
+  async waitForFunction(fn, argument, { timeout = this._defaults.action, polling } = {}) {
+    const asked = { function: untilInPage(fn, polling), argument: pack(argument) };
+    const value = unpack(await apiCall('page.waitForFunction()', () => this._call('wait_for_function', asked, timeout)));
+    return strictApi({ jsonValue: async () => value, dispose: async () => {}, toString: () => String(value) }, 'jsHandle');
+  }
+  async addInitScript(script, argument) {
+    const source = await initScript(script, argument);
+    return apiCall('page.addInitScript()', () => this._call('add_init_script', { source }));
+  }
+  addStyleTag(tag) {
+    return this.#addTag('addStyleTag', 'style', tag);
+  }
+  addScriptTag(tag) {
+    return this.#addTag('addScriptTag', 'script', tag);
+  }
+  async #addTag(name, kind, { url, path, content, type }) {
+    const text = path ? await readFile(path, 'utf8') : content;
+    const asked = { function: inPage(insertTag), argument: pack({ kind, url, text, type }) };
+    await apiCall(`page.${name}()`, () => this._call('evaluate', asked));
   }
   setViewportSize(size) {
     return apiCall('page.setViewportSize()', () => this._call('set_viewport', size));
@@ -212,8 +240,6 @@ export class Page extends Finders(Object) {
     const { data } = await apiCall('page.screenshot()', () => this._call('screenshot', { fullPage }));
     const image = Buffer.from(data, 'base64');
     if (path) {
-      const { mkdir, writeFile } = await import('node:fs/promises');
-      const { dirname } = await import('node:path');
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, image);
     }
@@ -239,7 +265,24 @@ for (const name of DELEGATED) {
   };
 }
 
+async function initScript(script, argument) {
+  if (typeof script === 'function') return `(${inPage(script)})(${JSON.stringify(pack(argument))})`;
+  if (typeof script === 'string') return script;
+  return script.path ? readFile(script.path, 'utf8') : script.content;
+}
+
 // These run in the page.
+const insertTag = ({ kind, url, text, type }) =>
+  new Promise((resolve, reject) => {
+    const tag = document.createElement(kind === 'style' && url ? 'link' : kind);
+    if (url) Object.assign(tag, kind === 'style' ? { rel: 'stylesheet', href: url } : { src: url });
+    else tag.append(text);
+    if (type) tag.type = type;
+    tag.onload = () => resolve();
+    tag.onerror = () => reject(new Error(`could not load ${url ?? 'it'}`));
+    document.head.append(tag);
+    if (!url) resolve();
+  });
 const readStorage = () => [{ ...localStorage }, { ...sessionStorage }];
 const writeStorage = (stored) => {
   for (const [index, storage] of [localStorage, sessionStorage].entries()) {
@@ -260,6 +303,7 @@ export class BrowserContext {
   #first = true;
   #pages = [];
   #request;
+  #initScripts = [];
   /** Kept by session: a test that is replayed makes this object again, but not the session. */
   static #urls = new Map();
   errors = [];
@@ -317,6 +361,11 @@ export class BrowserContext {
     });
     return this.#request;
   }
+  async addInitScript(script, argument) {
+    const source = await initScript(script, argument);
+    this.#initScripts.push(source);
+    await apiCall('context.addInitScript()', () => Promise.all(this.pages().map((page) => page._call('add_init_script', { source }))));
+  }
   pages() {
     return this.#pages.filter((page) => !page.isClosed());
   }
@@ -325,6 +374,7 @@ export class BrowserContext {
     const id = this.#first ? 0 : await this._request('call', 'new_page', {});
     this.#first = false;
     const page = new Page(this, id);
+    for (const source of this.#initScripts) await page._call('add_init_script', { source });
     this.#pages.push(page);
     return page;
   }

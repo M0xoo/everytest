@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { current, now } from './current.mjs';
 
 /** Calls that change nothing, so they are asked again rather than believed. */
-const READS = new Set(['content', 'cookies', 'expect', 'read', 'screenshot', 'title', 'url', 'wait_for', 'wait_for_load']);
+const READS = new Set(['content', 'cookies', 'expect', 'read', 'screenshot', 'title', 'url', 'wait_for', 'wait_for_function', 'wait_for_load']);
 export const isRead = (action) => READS.has(action);
 
 /** The test took another path than the one it is replaying. */

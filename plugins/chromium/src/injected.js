@@ -723,6 +723,17 @@
     },
     drag_started: async () => ({ ok: (await dragging?.()) ?? false }),
 
+    /** Leaves what `target` finds in `__everytest.found` and answers how many that are. */
+    find: ({ target, all }, timeout) => {
+      if (all) return { ok: (__everytest.found = query(target)).length };
+      return until(() => {
+        const element = one(target);
+        if (!element) return 'no element matches';
+        __everytest.found = [element];
+        return { value: 1 };
+      }, timeout);
+    },
+
     scroll_into_view: (target, timeout) =>
       until(() => {
         const element = one(target);

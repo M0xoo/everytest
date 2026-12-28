@@ -75,6 +75,14 @@
       "app": null
     },
     {
+      "id": "epic-stack", "place": "projects",
+      "tests": "epic-stack", "about": "26 tests of a full web app, with sign-in, uploads and a database",
+      "tool": "Playwright", "versions": { "tool": "1.58.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [26, 26], "planted": [5, 5],
+      "total": { "tool": { "rounds": 3, "median": 23.86, "low": 23.56, "high": 27.05 }, "everytest": { "rounds": 3, "median": 64.39, "low": 63.48, "high": 65.35 } },
+      "app": null
+    },
+    {
       "id": "never", "place": "close", "scope": "without starting and ending",
       "tests": "Waiting for something that never comes", "about": "One web flow that looks for a text that is not there. It has to fail, and does in both. Most of the time is the wait before they give up.",
       "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",

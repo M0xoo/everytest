@@ -128,7 +128,7 @@
   const referenced = (element, attribute) =>
     (element.getAttribute(attribute) ?? '').split(/\s+/).filter(Boolean).map((id) => element.getRootNode().getElementById?.(id)).filter(Boolean);
 
-  function contentName(element) {
+  function contentName(element, owner) {
     const parts = [];
     const pseudo = (which) => {
       const content = getComputedStyle(element, which).content;
@@ -139,7 +139,7 @@
       if (node.nodeType === Node.TEXT_NODE) parts.push(node.data);
       else if (node.nodeType === Node.ELEMENT_NODE && !hiddenFromAccessibility(node)) {
         const block = !getComputedStyle(node).display.startsWith('inline');
-        const text = nameOf(node, true);
+        const text = nameOf(node, true, owner);
         parts.push(block ? ` ${text} ` : text);
       }
     }
@@ -147,11 +147,15 @@
     return parts.join('');
   }
 
-  /** The accessible name, by the parts of the accname algorithm that pages rely on. */
-  function nameOf(element, nested = false) {
+  /**
+   * The accessible name, by the parts of the accname algorithm that pages rely on.
+   * `owner` is the element a label is read for: what it holds is not part of its own name.
+   */
+  function nameOf(element, nested = false, owner = element) {
+    if (nested && element === owner) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => nameOf(label, true)).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? normalize(element.getAttribute('aria-label')) : nameOf(label, true, element))).join(' '));
     }
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;
@@ -159,12 +163,12 @@
     const tag = element.nodeName.toUpperCase();
     if (nested && ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
       if (tag === 'SELECT') return [...element.selectedOptions].map((option) => option.text).join(' ');
-      return ['checkbox', 'radio'].includes(element.type) ? '' : element.value;
+      return ['checkbox', 'radio', 'password'].includes(element.type) ? '' : element.value;
     }
     if (tag === 'INPUT' && ['button', 'submit', 'reset'].includes(element.type)) {
       return element.value || { submit: 'Submit', reset: 'Reset' }[element.type] || element.title;
     }
-    if (element.labels?.length) return normalize([...element.labels].map((item) => nameOf(item, true)).join(' '));
+    if (element.labels?.length) return normalize([...element.labels].map((item) => nameOf(item, true, element)).join(' '));
     if (tag === 'IMG' || tag === 'AREA' || (tag === 'INPUT' && element.type === 'image')) return normalize(element.alt || element.title);
     const caption = { FIELDSET: 'legend', TABLE: 'caption', FIGURE: 'figcaption', SVG: 'title' }[tag];
     if (caption) {
@@ -172,7 +176,7 @@
       if (child) return normalize(child.textContent);
     }
     if (nested || NAMED_BY_CONTENT.has(roleOf(element))) {
-      const text = contentName(element);
+      const text = contentName(element, owner);
       if (normalize(text)) return nested ? text : normalize(text);
     }
     return normalize(element.title || element.getAttribute('placeholder'));
@@ -440,7 +444,7 @@
   const onText = (read, extra = {}) => (elements, { expected, options = {} }) => {
     const settings = { ...options, ...extra };
     if (Array.isArray(expected)) {
-      const received = elements.map(read);
+      const received = elements.map((element) => read(element));
       return { pass: listMatches(received, expected, settings), received };
     }
     return onOne((element) => {
@@ -571,6 +575,106 @@
     };
     const search = (items) => inOrder(items, expected) || items.some((item) => search(item.children));
     return search(received);
+  }
+
+  // --- explaining a failure ---
+
+  /** What a person would notice about an element, in one line. */
+  function outlineOf(element, role) {
+    const name = nameOf(element) || (role === 'text' ? normalize(textOf(element)) : '');
+    const notes = [];
+    if (isDisabled(element)) notes.push('disabled');
+    if (['checkbox', 'radio', 'switch'].includes(role) && isChecked(element)) notes.push('checked');
+    if (element.getAttribute('aria-expanded')) notes.push(element.getAttribute('aria-expanded') === 'true' ? 'expanded' : 'collapsed');
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName) && !['checkbox', 'radio', 'submit', 'button', 'reset'].includes(element.type) && element.value) {
+      notes.push(`value ${JSON.stringify(element.type === 'password' ? '•••' : element.value.slice(0, 80))}`);
+    }
+    return `${role}${name ? ` ${JSON.stringify(name.slice(0, 120))}` : ''}${notes.map((note) => ` [${note}]`).join('')}`;
+  }
+
+  /** The visible page as indented lines. Stops early on pages too large to describe quickly. */
+  function outline() {
+    const lines = [];
+    const enough = performance.now() + 300;
+    const visit = (node, depth) => {
+      if (lines.length >= 500 || performance.now() > enough) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = normalize(node.data);
+        // A field's label is in its name.
+        if (text && !node.parentElement?.closest('label')?.control) lines.push({ text: `${'  '.repeat(depth)}text ${JSON.stringify(text.slice(0, 200))}`, element: node.parentElement });
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || SILENT.has(node.nodeName)) return;
+      const style = getComputedStyle(node);
+      if (style.display === 'none') return;
+      const role = roleOf(node);
+      const shown = role && !['presentation', 'document', 'listitem'].includes(role) && style.visibility === 'visible';
+      if (shown) lines.push({ text: '  '.repeat(depth) + outlineOf(node, role), element: node });
+      if (shown && ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.nodeName)) return;
+      const children = [...(node.shadowRoot?.childNodes ?? []), ...node.childNodes];
+      // Its name already says what is inside.
+      if (shown && NAMED_BY_CONTENT.has(role) && children.every((child) => child.nodeType === Node.TEXT_NODE)) return;
+      if (style.visibility !== 'visible' && !node.children.length) return;
+      for (const child of children) visit(child, shown ? depth + 1 : depth);
+    };
+    if (document.body) visit(document.body, 0);
+    return lines;
+  }
+
+  /** How alike two texts are, from 0 to 1, by the pairs of letters they share. */
+  function likeness(one, other) {
+    const pairs = (text) => Array.from({ length: Math.max(0, text.length - 1) }, (_, i) => text.slice(i, i + 2));
+    const [left, right] = [pairs(one.toLowerCase()), pairs(other.toLowerCase())];
+    const total = left.length + right.length;
+    let shared = 0;
+    for (const pair of left) {
+      const at = right.indexOf(pair);
+      if (at >= 0) shared += right.splice(at, 1).length;
+    }
+    return total ? (2 * shared) / total : 0;
+  }
+
+  /** Elements that come close to what the first unmatched part of `target` asks for, best first. */
+  function similarTo(target) {
+    const missing = target.findIndex((_, i) => !query(target.slice(0, i + 1)).length);
+    if (missing < 0) return [];
+    const part = target[missing];
+    const scopes = missing ? query(target.slice(0, missing)) : [document];
+    const elements = scopes.flatMap((scope) => [...descendants(scope)]).slice(0, 5000).filter((element) => !SILENT.has(element.nodeName));
+    const wanted = (value) => normalize(isRegex(value) ? value.regex.replace(/\\.|[^\w\s]/g, ' ') : String(value ?? '')).slice(0, 200);
+    const rank = (candidates, text, least) =>
+      candidates
+        .map(([element, own, label]) => ({ element, label, score: likeness(text, normalize(own).slice(0, 200)) }))
+        .filter(({ score }) => score >= least)
+        .sort((a, b) => b.score - a.score);
+    const line = (element, extra = '') => `${roleOf(element) ? outlineOf(element, roleOf(element)) : describe(element)}${extra}`;
+    const hidden = (element) => (hiddenFromAccessibility(element) ? ' [hidden]' : '');
+
+    let found = [];
+    if (part.kind === 'role') {
+      const same = elements.filter((element) => roleOf(element) === part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
+      found = rank(same, wanted(part.name), 0);
+      if (part.name !== undefined) {
+        const others = elements.filter((element) => roleOf(element) && roleOf(element) !== part.role).map((element) => [element, nameOf(element), line(element, hidden(element))]);
+        found = [...found, ...rank(others, wanted(part.name), 0.6)].sort((a, b) => b.score - a.score);
+      }
+    } else if (part.kind === 'text' || part.kind === 'filter') {
+      const leaves = elements.filter((element) => !element.children.length && normalize(textOf(element)));
+      found = rank(leaves.map((element) => [element, textOf(element), line(element, hidden(element))]), wanted(part.value ?? part.hasText), 0.4);
+    } else if (part.kind === 'label') {
+      const fields = elements.filter((element) => element.labels?.length || element.hasAttribute('aria-label') || element.hasAttribute('placeholder'));
+      found = rank(fields.map((element) => [element, nameOf(element), line(element)]), wanted(part.value), 0);
+    } else if (part.kind === 'attribute') {
+      const having = elements.filter((element) => element.hasAttribute(part.name));
+      found = rank(having.map((element) => [element, element.getAttribute(part.name), describe(element)]), wanted(part.value), 0.3);
+    } else if (part.kind === 'css') {
+      const names = [...part.value.matchAll(/[#.]([\w-]+)/g)].map(([, name]) => name);
+      const own = elements.flatMap((element) => [element.id, ...element.classList].filter(Boolean).map((name) => [element, name]));
+      found = names.flatMap((name) => rank(own.map(([element, other]) => [element, other, describe(element)]), name, 0.5)).sort((a, b) => b.score - a.score);
+    }
+    // Next to a good match, poor ones only distract.
+    const close = found.filter(({ score }) => score >= found[0].score / 2);
+    return [...new Map(close.map((item) => [item.element, item])).values()].slice(0, 3);
   }
 
   // --- entry points ---
@@ -704,13 +808,27 @@
       window.name = '';
       return { ok: null };
     },
+    /** The page as it is, and what comes close when nothing matches `target`. */
+    look: ({ target }) => {
+      const similar = target ? similarTo(target) : [];
+      const lines = outline();
+      const centre = similar[0]?.element ?? (target && query(target)[0]);
+      const focus = centre ? lines.findIndex(({ element }) => element && (element === centre || centre.contains(element) || element.contains(centre) && !element.children.length)) : -1;
+      const missing = Boolean(target && !query(target).length);
+      return {
+        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus },
+      };
+    },
     title: () => ({ ok: document.title }),
     content: () => ({ ok: (document.doctype ? `<!DOCTYPE ${document.doctype.name}>` : '') + document.documentElement.outerHTML }),
   };
 
   // Registered before any script of the page, so it can keep them from storing something while the tab is reset.
   let leaving = false;
-  for (const type of ['beforeunload', 'pagehide', 'visibilitychange', 'unload']) {
+  const endings = ['beforeunload', 'pagehide', 'visibilitychange'];
+  // Where a page may not listen to it, the browser reports trying as an error.
+  if (document.featurePolicy?.allowsFeature('unload') ?? true) endings.push('unload');
+  for (const type of endings) {
     addEventListener(type, (event) => leaving && event.stopImmediatePropagation(), true);
   }
 

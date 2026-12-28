@@ -51,3 +51,9 @@ test('fails: disabled button', async ({ page }) => {
   await page.goto('/form');
   await page.getByRole('button', { name: 'Never' }).click({ timeout: 300 });
 });
+
+test('a field is not named after what it holds', async ({ page }) => {
+  await page.goto('data:text/html,<label>Name <input value=Ada></label><label>Age <input value=36></label>');
+  await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveAccessibleName('Name');
+  await expect(page.getByRole('textbox', { name: 'Age', exact: true })).toHaveValue('36');
+});

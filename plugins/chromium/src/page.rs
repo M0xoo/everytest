@@ -166,6 +166,7 @@ impl Page {
             page.send("Page.enable", json!({})),
             page.send("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
             page.send("Runtime.enable", json!({})),
+            page.send("Log.enable", json!({})),
             page.send("Page.addScriptToEvaluateOnNewDocument", script),
             page.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })),
         ];
@@ -556,7 +557,23 @@ fn describe_problem(event: &Event) -> Option<String> {
         value: Option<serde_json::Value>,
         description: Option<String>,
     }
+    #[derive(Deserialize)]
+    struct Logged {
+        entry: Entry,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        level: String,
+        text: String,
+        url: Option<String>,
+    }
     match event.method.as_str() {
+        // Requests that failed, and what the browser itself refused.
+        "Log.entryAdded" => {
+            let Entry { level, text, url } = event.parse::<Logged>().ok()?.entry;
+            let place = url.map(|url| format!(" ({url})")).unwrap_or_default();
+            (level == "error").then(|| format!("{text}{place}"))
+        }
         "Runtime.exceptionThrown" => Some(event.parse::<Thrown>().ok()?.exception_details.describe()),
         "Runtime.consoleAPICalled" => {
             let console: Console = event.parse().ok()?;

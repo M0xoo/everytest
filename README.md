@@ -21,6 +21,30 @@ whole test runs once from the start. That last run is the one that counts.
 - A kept test cleans up before the next run, after ten minutes, or on `everytest stop`. `--continue never` turns this off,
   and it is off in CI.
 
+## Failures
+
+A failure says what happened and what the page looked like at that moment, so the cause can often be read off without
+running anything again:
+
+```
+getByRole('button', { name: 'Save the order' }).click(): no element matches
+
+Nothing on the page matches. The closest:
+  button "Save order"
+
+Errors in the page:
+  Failed to load resource: the server responded with a status of 500 (Internal Server Error) (http://localhost/api/save)
+
+The page then: http://localhost/ "Shop"
+  main
+    heading "Checkout"
+    textbox "Email address" [value "a@b.c"]
+    button "Save order"
+    button "Pay now" [disabled]
+```
+
+The whole page and every step are in `.everytest/last-run.json`. What is typed into password fields is left out of the page.
+
 ## Speed
 
 Every test gets a fresh browser context. For more speed, let tests share one that is reset in between:

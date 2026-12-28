@@ -206,9 +206,27 @@ pub struct TestResult {
     pub errors: Vec<Failure>,
     pub steps: Vec<Step>,
     pub page_errors: Vec<String>,
+    /// The page the test used last, as it was when the test failed.
+    #[serde(default)]
+    pub page: Option<Box<PageView>>,
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,
+}
+
+/// What a page showed.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PageView {
+    pub url: String,
+    pub title: String,
+    /// Nothing matched what the test was looking for.
+    pub missing: bool,
+    /// Elements that come close to it, best first.
+    pub similar: Vec<String>,
+    /// The visible elements, indented by how they are nested.
+    pub outline: Vec<String>,
+    /// The line of `outline` that matters most.
+    pub focus: Option<usize>,
 }
 
 /// One entry of a test's timeline.

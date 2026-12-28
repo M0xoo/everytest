@@ -464,6 +464,7 @@ impl Assignment {
             errors: vec![failure],
             steps: Vec::new(),
             page_errors: Vec::new(),
+            page: None,
             kept: false,
         };
         let remaining = self.group.tests.iter().copied().skip_while(|test| *test != index).skip(1).collect();

@@ -7,11 +7,13 @@ use serde::Serialize;
 use crate::{
     Error, Result,
     output::Console,
-    worker::{Failure, LoadError, Project, Status, Step, Test, TestResult},
+    worker::{Failure, LoadError, PageView, Project, Status, Step, Test, TestResult},
 };
 
 /// Steps shown before a failure; the file has all of them.
 const SHOWN_STEPS: usize = 8;
+/// Lines of the page shown with a failure; the file has all of them.
+const SHOWN_LINES: usize = 20;
 
 pub struct Report<'a> {
     root: &'a Path,
@@ -125,6 +127,12 @@ impl<'a> Report<'a> {
         for error in &result.errors {
             text += &describe(error, self.root);
         }
+        if let Some(page) = result.page.as_ref().filter(|page| page.missing && !page.similar.is_empty()) {
+            text += "\n    Nothing on the page matches. The closest:\n";
+            for element in &page.similar {
+                let _ = writeln!(text, "      {element}");
+            }
+        }
         let mut steps = Vec::new();
         flatten(&result.steps, 0, &mut steps);
         if !steps.is_empty() {
@@ -144,6 +152,9 @@ impl<'a> Report<'a> {
             for error in &result.page_errors {
                 let _ = writeln!(text, "{}", indent(error, 6));
             }
+        }
+        if let Some(page) = &result.page {
+            text += &outline(page);
         }
         let file = test.file.strip_prefix(self.root).unwrap_or(&test.file);
         let _ = write!(text, "\n    Run it again: everytest check {}:{}", file.display(), test.line);
@@ -217,6 +228,25 @@ pub fn describe(failure: &Failure, root: &Path) -> String {
     }
     if let Some(snippet) = &failure.snippet {
         let _ = writeln!(text, "{}", indent(snippet, 4));
+    }
+    text
+}
+
+/// The part of the page around the line that matters most.
+fn outline(page: &PageView) -> String {
+    let title = if page.title.is_empty() { String::new() } else { format!(" {:?}", page.title) };
+    let mut text = format!("\n    The page then: {}{title}\n", page.url);
+    let total = page.outline.len();
+    let start = page.focus.unwrap_or(0).saturating_sub(SHOWN_LINES / 2).min(total.saturating_sub(SHOWN_LINES));
+    let end = (start + SHOWN_LINES).min(total);
+    if start > 0 {
+        let _ = writeln!(text, "      … {start} lines above");
+    }
+    for line in &page.outline[start..end] {
+        let _ = writeln!(text, "      {line}");
+    }
+    if end < total {
+        let _ = writeln!(text, "      … {} lines below; all are in .everytest/last-run.json", total - end);
     }
     text
 }

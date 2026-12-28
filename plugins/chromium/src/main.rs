@@ -213,6 +213,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("wait_for", "Wait until `target` is attached, detached, visible or hidden"),
     ("expect", "Wait until `matcher` holds for `target`, or for the page"),
     ("read", "Read a `property` of `target`"),
+    ("look", "The page as an outline, and what is similar when nothing matches `target`"),
     ("title", "The document title"),
     ("content", "The document's HTML"),
     ("evaluate", "Run a JavaScript `function` in the page with `argument`"),
@@ -403,7 +404,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             to_json(&page.press(&key, deadline).await?)
         }
         "focus" | "blur" => page.inject(action, &target()?, deadline).await,
-        "select" | "wait_for" | "expect" | "read" | "title" | "content" => page.inject(action, &params, deadline).await,
+        "select" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => page.inject(action, &params, deadline).await,
         "evaluate" => {
             #[derive(Deserialize)]
             struct Evaluate<'a> {

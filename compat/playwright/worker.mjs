@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
 import { basename, join, relative } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
@@ -220,6 +221,7 @@ class TestRun {
   #begin(test) {
     this.test = test;
     this.errors = [];
+    this.page = null;
     this.skipped = false;
     const pageErrors = this.running?.errorSources ?? [];
     for (const read of pageErrors) read().length = 0;
@@ -286,6 +288,14 @@ class TestRun {
     current.journal = null;
   }
 
+  /** Looks at the page while it still shows what went wrong. */
+  async examine() {
+    const failed = this.errors.length || this.running.softErrors.length;
+    if (!failed || this.skipped || !this.running.lastCall) return;
+    const { page, target } = this.running.lastCall;
+    this.page = await Promise.race([page._look(target), sleep(2000, null, { ref: false })]).catch(() => null);
+  }
+
   /** Milliseconds a new attempt would not have to spend again, or nothing when this one cannot be carried on. */
   saving(testChanged) {
     const resume = this.journal?.resumeAt(testChanged);
@@ -334,6 +344,7 @@ class TestRun {
     this.#chance.rewind();
     await this.runBody(journal);
     clearTimeout(timer);
+    if (ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
     if (this.errors.length && !ahead) return 'it stops at the same step';
     return undefined;
@@ -348,7 +359,7 @@ class TestRun {
   #describe(errors, status) {
     return {
       status, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
-      steps: this.running.steps, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
+      steps: this.running.steps, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
     };
   }
 
@@ -436,6 +447,7 @@ async function runGroup({ project: projectIndex, file, tests, attempt, serial, k
       }
     });
     if (run.ready) await run.runBody(keep ? new Journal() : null);
+    await run.examine();
     if (run.isWorthKeeping) {
       stopped = { run, index, leave: () => leave(0) };
       current.connection.send({ end: { index, kept: true, ...run.result } });

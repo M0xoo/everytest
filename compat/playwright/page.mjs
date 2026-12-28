@@ -79,7 +79,16 @@ export class Page extends Finders(Object) {
     return new Locator(this, parts, title);
   }
   _call(action, params, timeout) {
-    return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) });
+    const { test } = current;
+    if (test) test.lastCall = { page: this, target: undefined };
+    return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) }).catch((error) => {
+      if (test) test.lastCall = { page: this, target: params?.target };
+      throw error;
+    });
+  }
+  /** What the page shows, for the report of a failure. */
+  _look(target) {
+    return this.#context._look({ target, page: this.#id });
   }
 
   context() {
@@ -247,6 +256,9 @@ export class BrowserContext {
       },
     };
     return perform(JSON.stringify([this.#session, id, action, asked]), { read: isRead(action), page }, send);
+  }
+  _look(params) {
+    return current.connection.request(PLUGIN, 'call', { session: this.#session, action: 'look', params: { ...params, timeout: 1000 } });
   }
   get request() {
     this.#request ??= new APIRequestContext(this.options, {

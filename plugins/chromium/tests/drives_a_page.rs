@@ -264,3 +264,35 @@ fn a_page_cannot_refuse_to_be_reset() {
     plugin.open_shared();
     assert!(started.elapsed().as_millis() < 1500, "the reset ran into its time limit");
 }
+
+#[test]
+fn a_look_explains_why_nothing_matches() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<title>Shop</title><h1>Checkout</h1><label>Password <input type=password value=secret></label>\
+                <button id=save-order>Save order</button><button disabled>Pay now</button><button hidden>Remove</button>";
+    plugin.call(session, "goto", page(html)).unwrap();
+
+    let seen = plugin.call(session, "look", json!({ "target": role("button", "Save the order") })).unwrap();
+    assert_eq!(seen["title"], "Shop");
+    assert_eq!(seen["missing"], true);
+    assert_eq!(seen["similar"], json!(["button \"Save order\""]));
+    assert_eq!(
+        seen["outline"],
+        json!([
+            "heading \"Checkout\"",
+            "textbox \"Password\" [value \"•••\"]",
+            "button \"Save order\"",
+            "button \"Pay now\" [disabled]"
+        ])
+    );
+    assert_eq!(seen["focus"], 2);
+
+    let hidden = plugin.call(session, "look", json!({ "target": role("button", "Remove") })).unwrap();
+    assert_eq!(hidden["similar"], json!(["button \"Remove\" [hidden]"]));
+    let css = json!({ "target": [{ "kind": "css", "value": "#saveorder" }] });
+    let css = plugin.call(session, "look", css).unwrap();
+    assert!(css["similar"][0].as_str().unwrap().contains("save-order"), "{css}");
+    let found = plugin.call(session, "look", json!({ "target": role("button", "Pay now") })).unwrap();
+    assert_eq!((&found["missing"], &found["focus"]), (&json!(false), &json!(3)));
+}

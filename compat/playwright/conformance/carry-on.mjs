@@ -142,6 +142,10 @@ const CASES = {
     project.edit('a.spec.ts', "'beforeEach", "'before each");
     assert.match((await project.run()).output, /Starting over: more than the test itself changed/);
   },
+  'a failure shows the page': async (project) => {
+    const { output } = await project.run();
+    assert.match(output, /The page then: http:\/\/\S+\n {6}\S/);
+  },
   'stopping cleans up': async (project) => {
     await project.run();
     assert(!project.log().includes('afterEach'));

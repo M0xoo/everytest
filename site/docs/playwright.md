@@ -11,7 +11,7 @@ Where you ran `npx playwright test`, run this, in the folder of your `playwright
 everytest check
 ```
 
-It takes the same options, so a script or a CI job only changes its first words:
+26 of the 40 options of `playwright test` 1.66.1 are there, with the same names. With them, a script or a CI job only changes its first words:
 
 | Before | Now |
 |---|---|
@@ -69,7 +69,8 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 
 - **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - **Reports:** `html` and `blob` are not there yet. A config that names them still runs. See [what there is](/docs/reports/).
-- **Commands:** `codegen`, `show-report`, `--ui` and `--debug` are Playwright's own. EveryTest does not have them.
+- **Commands:** `codegen` and `show-report` are Playwright's own. EveryTest does not have them.
+- **Options:** these are an error: `--add-reporter`, `--browser`, `--debug`, `--last-failed-file`, `--run-agents`, `--shuffle`, `--test-list`, `--test-list-invert`, `--trace`, `--tsconfig`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`.
 
 ### When Node is still used
 

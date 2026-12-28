@@ -32,6 +32,14 @@
       "needs": "macOS with Xcode",
       "example": ["import { test, expect } from 'everytest';", "", "test.use({ iosOptions: { app: 'build/Shop.app', askPermissions: true } });", "", "test('asks before it looks where you are', async ({ ios }) => {", "  await ios.getByRole('button', { name: 'Shops nearby' }).tap();", "  await ios.getByRole('button', { name: 'Allow Once' }).tap();", "});"],
       "options": { "under": "iosOptions", "list": [["app", "An app built for the simulator, a folder that ends in <code>.app</code>"], ["bundleId", "An app that is there already"], ["device", "A model, such as <code>iPad mini</code>"], ["devices", "How many simulators may run, for as many tests at once"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["udid", "One of your own simulators"]] }
+    },
+    {
+      "id": "database", "picture": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "sql", "db", "storage"],
+      "summary": "What is in an SQLite database, and what your app writes to it.",
+      "about": "Fills an SQLite database, runs statements, and waits until your app has written a row.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('adds a customer', async ({ database }) => {", "  await database.run('CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)');", "  await database.insert('customers', { name: 'Ada' });", "  await expect(database.table('customers')).toContainRow({ name: 'Ada' });", "});"],
+      "options": { "under": "databaseOptions", "list": [["file", "The database; without it, every test has its own in memory"], ["setup", "Files with statements that run before each test, such as a schema"], ["fresh", "Deletes all that is in the file before each test"]] }
     }
   ],
   "ideas": [

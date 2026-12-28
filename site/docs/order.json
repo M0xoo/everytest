@@ -5,6 +5,7 @@
   { "title": "What to test", "pages": [
     "web",
     "api",
+    "database",
     "terminal",
     "android",
     "ios",

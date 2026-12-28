@@ -14,7 +14,7 @@ use sha1::{Digest, Sha1};
 use super::{Entry, Report, Run};
 use crate::{
     output::Output,
-    worker::{Step, SuitePlace},
+    worker::{Failure, Location, Step, SuitePlace},
     zip::Archive,
 };
 
@@ -130,7 +130,7 @@ impl Blob {
         let test = json!({ "testId": id, "expectedStatus": run.result.expected, "timeout": timeout, "annotations": [] });
         let end = json!({
             "id": result, "duration": run.result.duration, "status": run.status(),
-            "errors": run.errors().iter().map(super::json::error).collect::<Vec<_>>(),
+            "errors": run.errors().iter().map(error).collect::<Vec<_>>(),
             "annotations": annotations(report, &run.result.annotations),
         });
         self.say("onTestEnd", json!({ "test": test, "result": end }));
@@ -191,6 +191,15 @@ impl Blob {
         }
         told
     }
+}
+
+/// Reporters find the place of an error in its stack.
+fn error(failure: &Failure) -> Value {
+    let mut told = super::json::error(failure);
+    if let Some(Location { file, line, column }) = &failure.location {
+        told["stack"] = format!("Error: {}\n    at {}:{line}:{column}", failure.message, file.display()).into();
+    }
+    told
 }
 
 /// What each test is called, which no other one may be.

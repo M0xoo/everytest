@@ -78,7 +78,7 @@ function page(command) {
   return JSON.stringify({ is_there });
 }
 
-const told = (text) => text.split('\n').filter((line) => line.startsWith('told'));
+const told = (text) => text.replace(/\x1b\[\d+m/g, '').split('\n').filter((line) => line.startsWith('told'));
 
 let differences = 0;
 for (const [reporter, read, environment, make = (command) => run(command, reporter, environment)] of [

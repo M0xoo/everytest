@@ -117,6 +117,7 @@ pub fn target(machine: &Machine, directory: &Path) -> Target {
 fn through_command(way: &str, command: &str) -> Result<Stream> {
     let mut shell = shell(way, command);
     shell.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    apart(&mut shell);
     let failed = |source| Error::Io { context: format!("cannot run `{way}`"), source };
     let mut process = shell.spawn().map_err(failed)?;
     let (Some(input), Some(output), Some(errors)) = (process.stdin.take(), process.stdout.take(), process.stderr.take()) else {
@@ -131,6 +132,14 @@ fn through_command(way: &str, command: &str) -> Result<Stream> {
         }
     });
     Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { _process: process } })
+}
+
+/// Keeps Ctrl-C from a program that connects: the terminal would tell it as well, and the machine has yet to hear of it.
+pub fn apart(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
 }
 
 #[cfg(unix)]

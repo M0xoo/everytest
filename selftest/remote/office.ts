@@ -87,7 +87,8 @@ export const test = base.extend<{ office: Office; host: string }, { machine: { c
       there: command => sh(`"${bin}/ssh" ${host} 'cd ~/everytest/*/shop && ${command}'`),
       here: command => sh(command, { cwd: project }),
       async cut(signal = 'KILL') {
-        await sh(`pkill -${signal} -f "ssh -F ${config} -T" || true`);
+        // In brackets, as this shell has the pattern in its own command and is not meant.
+        await sh(`pkill -${signal} -f "[s]sh -F ${config} -T" || true`);
       },
     };
     office.write({
@@ -101,7 +102,7 @@ export const test = base.extend<{ office: Office; host: string }, { machine: { c
     await office.cut();
     // Its session, and what it kept, go before the folder does.
     if (machine.config) {
-      await sh(`"${bin}/ssh" ${host} 'pkill -u $(id -u) -f "everytest session" ; rm -rf ~/everytest' || true`);
+      await sh(`"${bin}/ssh" ${host} 'pkill -u $(id -u) -f "[e]verytest session" ; rm -rf ~/everytest' || true`);
     } else {
       await sh(`pkill -f "^${own}/my home/.*everytest session" ; "${folder}/machine.sh" stop "${own}" || true`);
     }

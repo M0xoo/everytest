@@ -156,7 +156,7 @@ test('leaves an older EveryTest on the machine alone', async ({ office }) => {
   await office.there('true').catch(() => '');
   const ssh = `"${office.folder}/bin/ssh" box`;
   await office.here(
-    `${ssh} 'b=~/.cache/everytest/builds/0123456789abcdef; mkdir -p $b; printf "#!/bin/sh\\necho old\\n" > $b/everytest; chmod +x $b/everytest'`,
+    `${ssh} 'b=~/.cache/everytest/builds/0123456789abcdef; mkdir -p "$b"; printf "#!/bin/sh\\necho old\\n" > "$b/everytest"; chmod +x "$b/everytest"'`,
   );
   const { exitCode, stderr } = await office.run(AFAR);
   expect(exitCode).toBe(0);

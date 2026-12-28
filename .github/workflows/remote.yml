@@ -36,17 +36,21 @@ jobs:
         env:
           EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
       # the same suites here and over SSH, compared, and then what the way there costs
-      - run: |
+      - if: ${{ !cancelled() }}
+        run: |
           selftest/remote/machine.sh start "$RUNNER_TEMP/machine"
           mkdir "$RUNNER_TEMP/bin"
           printf '#!/bin/sh\nexec /usr/bin/ssh -F "%s" "$@"\n' "$RUNNER_TEMP/machine/ssh_config" > "$RUNNER_TEMP/bin/ssh"
           chmod +x "$RUNNER_TEMP/bin/ssh"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
-      - run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
+      - if: ${{ !cancelled() }}
+        run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
+      - if: ${{ !cancelled() }}
+        run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
         env:
           EVERYTEST_RUNTIME: native
-      - run: node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box
+      - if: ${{ !cancelled() }}
+        run: node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box
       - run: selftest/remote/machine.sh stop "$RUNNER_TEMP/machine"
         if: always()
   # from x86 to a machine with another processor, which gets the programs built for it

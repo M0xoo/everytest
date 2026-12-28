@@ -25,6 +25,8 @@ use tokio::{
     time::timeout,
 };
 
+use crate::stream::apart;
+
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
 
@@ -74,6 +76,7 @@ impl Plugin {
         let is_script = program.extension().is_some_and(|extension| extension == "mjs" || extension == "js");
         let mut command = if is_script { Command::new("node") } else { Command::new(program) };
         command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        apart(&mut command);
         let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
         let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));

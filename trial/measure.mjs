@@ -67,14 +67,17 @@ if (mode === 'timeline') {
     for (let at = 0; at < variants.length; at++) ran.push(once(variants[(at + round) % variants.length]));
     writeFileSync(join(results, `${name}.rounds.json`), JSON.stringify(ran));
   }
-  const titles = Object.keys(ran[0].tests);
+  const steady = ({ tests }, title) => tests[title]?.ok;
+  const all = [...new Set(ran.flatMap(({ tests }) => Object.keys(tests)))];
+  const titles = all.filter((title) => ran.every((r) => steady(r, title)));
+  for (const title of all.filter((title) => !titles.includes(title))) console.log(`left out, not passed every time: ${title}: ${[...new Set(ran.filter((r) => !steady(r, title)).map((r) => r.variant))]}`);
   const per = (variant) => titles.map((title) => middle(ran.filter((r) => r.variant === variant).map((r) => r.tests[title]?.ms ?? NaN)));
   const base = per('playwright');
   console.log(`${name}: ${titles.length} tests, ${rounds} rounds\n`);
   console.log('| tool | test, median ms | against Playwright, median of tests | quarter to quarter over rounds | whole run s | failed |\n|---|---|---|---|---|---|');
   for (const variant of variants) {
     const mine = per(variant), runs = ran.filter((r) => r.variant === variant);
-    const sums = runs.map((r) => middle(Object.values(r.tests).map((t) => t.ms))).sort((a, b) => a - b);
+    const sums = runs.map((r) => middle(titles.map((title) => r.tests[title].ms))).sort((a, b) => a - b);
     const failed = runs.reduce((sum, r) => sum + Object.values(r.tests).filter((t) => !t.ok).length, 0);
     console.log(`| ${variant} | ${middle(mine).toFixed(0)} | ${middle(mine.map((ms, at) => ms - base[at])).toFixed(0)} | ${sums[Math.floor(sums.length / 4)].toFixed(0)} to ${sums[Math.floor((sums.length * 3) / 4)].toFixed(0)} | ${(middle(runs.map((r) => r.whole)) / 1000).toFixed(1)} | ${failed} |`);
   }

@@ -36,6 +36,8 @@ jobs:
       matrix:
         include:
           - { name: quill time line, node: 22, run: "quill 3 timeline history.spec.ts" }
+          - { name: quill epic, node: 22, run: "quill 1 timeline full.spec.ts" }
+          - { name: quill epic switches, node: 22, run: "quill 10 playwright,everytest,idle,drawn full.spec.ts" }
           - { name: tiptap time line, node: 24, run: "tiptap 3 timeline src/Examples/Default/index", grep: React }
           - { name: quill switches, node: 22, run: "quill 10 playwright,everytest,idle,idle_period,drawn,warm_up,fonts,all history.spec.ts replaceSelection.spec.ts" }
           - { name: tiptap waits, node: 24, run: "tiptap 10 playwright,everytest,idle,idle_period,drawn src/Examples/Default/index", grep: React }

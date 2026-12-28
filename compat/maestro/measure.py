@@ -6,7 +6,8 @@
 
 The tools take turns. The first round warms both up and does not count. A group of flows runs in one process, which is how
 Maestro is at its fastest, and "a start for every flow" is what somebody waits for who runs one flow at a time. All that was
-measured goes to --output, with the round it is from, after every round.
+measured goes to --output, with the round it is from, after every round. The time of a group is without the flows that the
+tools did not agree on, or that did not end as they have to.
 """
 
 import argparse
@@ -122,21 +123,22 @@ def told(known, runs):
     for group in dict.fromkeys(run["group"] for run in runs):
         of = {tool: [run for run in counted if (run["group"], run["tool"]) == (group, tool)] for tool in TOOLS}
         names = sorted({name for run in of["Maestro"] + of["EveryTest"] for name in run["flows"]})
-        wrong = 0
+        wrong = set()
         for name in names:
             verdicts = [verdict(of[tool], name) for tool in TOOLS]
             meant = "fails" if name.startswith("fails-") else "passes"
             note = "different" if verdicts[0] != verdicts[1] else f"has to be: {meant}" if verdicts[0] != meant else ""
-            wrong += bool(note)
+            if note:
+                wrong.add(name)
             shown = [f"{said} {times([run['flows'][name]['seconds'] for run in of[tool] if name in run['flows']])}" for tool, said in zip(TOOLS, verdicts)]
             if "a start for every flow" not in group:
                 details.append(f"| {name} | {shown[0]} | {shown[1]} | {note} |")
             for tool in TOOLS if note else []:
                 for why in sorted({run["flows"][name]["why"] for run in of[tool] if name in run["flows"] and run["flows"][name]["why"]}):
                     reasons.append(f"- {name}, {tool}: {' '.join(why.split())[:300]}")
-        whole = [[run["seconds"] for run in of[tool] if run["flows"]] for tool in TOOLS]
+        whole = [[run["seconds"] - sum(flow["seconds"] for name, flow in run["flows"].items() if name in wrong) for run in of[tool] if run["flows"]] for tool in TOOLS]
         faster = f"{statistics.median(whole[0]) / statistics.median(whole[1]):.1f}" if all(whole) else "-"
-        lines.append(f"| {group} ({len(names)}) | {times(whole[0])} | {times(whole[1])} | {faster} | {len(names) - wrong} of {len(names)} |")
+        lines.append(f"| {group} ({len(names)}) | {times(whole[0])} | {times(whole[1])} | {faster} | {len(names) - len(wrong)} of {len(names)} |")
     return "\n".join(lines + details + ([""] + list(dict.fromkeys(reasons)) if reasons else []))
 
 

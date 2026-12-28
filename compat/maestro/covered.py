@@ -45,9 +45,11 @@ KNOWN = [name for command, options in COMMANDS.items() for name in [command, *(f
 KNOWN += [f"{group}.{option}" for group, options in GROUPS.items() for option in options.split()]
 
 CLOUD = "missing: it asks Maestro's paid cloud, and is an error here"
+DOUBLE = "works; differs on the web, where it is a real double click and Maestro's two clicks are too far apart for one"
 NOTES = {
     "assertNoDefectsWithAI": CLOUD, "assertWithAI": CLOUD, "assertWithAI.assertion": CLOUD,
     "extractTextWithAI": CLOUD, "extractTextWithAI.query": CLOUD, "extractTextWithAI.outputVariable": CLOUD,
+    "doubleTapOn": DOUBLE,
 }
 ON_ELEMENTS = {"tapOn", "doubleTapOn", "longPressOn", "assertVisible", "assertNotVisible", "copyTextFrom"}
 HOLDS_SELECTOR = {"cropOn", "element", "from", "visible", "notVisible"}
@@ -135,11 +137,11 @@ def main():
     unknown = sorted(set(proofs) - set(KNOWN))
     if unknown:
         raise SystemExit(f"not in the list: {', '.join(unknown)}")
-    works = [name for name in KNOWN if name in proofs and name not in NOTES]
+    works = [name for name in KNOWN if name in proofs and NOTES.get(name) != CLOUD]
     print(f"{len(works)} of {len(KNOWN)} commands and options are proven ({len(works) / len(KNOWN):.0%})\n")
     print("| command or option | state | Android | iPhone | web |\n| --- | --- | --- | --- | --- |")
     for name in KNOWN:
-        state = NOTES.get(name) or ("works" if name in proofs else "not proven")
+        state = NOTES.get(name, "works") if name in proofs or NOTES.get(name) == CLOUD else "not proven"
         print(f"| `{name}` | {state} | {' | '.join(proofs.get(name, {}).get(platform, '') for platform in FOLDERS)} |")
 
 

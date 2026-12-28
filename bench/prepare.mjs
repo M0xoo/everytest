@@ -31,6 +31,10 @@ function verdictsOf(folder, tests, copies) {
   }));
 }
 
+/** Why tests failed, for tools that say so in their report only. */
+const failuresOf = (folder) => readdirSync(folder, { recursive: true }).filter((file) => file.endsWith('.xml'))
+  .flatMap((file) => readFileSync(join(folder, file), 'utf8').match(/<(failure|error)\b[\s\S]*?<\/\1>/g) ?? []).map((text) => `\n${text.slice(0, 1500)}`).join('');
+
 /** The long suite has the files of the short one many times, as a project has many files. */
 function repeat(folder, { files, items }, copies) {
   for (const file of readdirSync(folder, { recursive: true }).filter((file) => files.test(file) && !file.includes('node_modules'))) {
@@ -112,7 +116,7 @@ export async function prepare(called, choose) {
       const seconds = (performance.now() - began) / 1000;
       clearTimeout(timer);
       closeSync(written);
-      return { seconds, code, said: () => readFileSync(log, 'utf8'), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null };
+      return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null };
     },
     /** Breaks a test of a tool on purpose; `repair` leaves only that test to run, and `restore` all of them. */
     breakTest(tool) {

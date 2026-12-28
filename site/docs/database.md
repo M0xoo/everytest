@@ -53,7 +53,7 @@ test('keeps a new customer', async ({ terminal, database }) => {
 });
 ```
 
-If your app says `database is locked`, it wrote while a check was reading and did not wait. Give its connection a busy timeout, as `.timeout` does here.
+If your app says `database is locked`, it wrote while a check was reading and did not wait. A check reads the file only when it may have changed, and right after a write where it can, so this is rare. To rule it out, give the connection of your app a busy timeout, as `.timeout` does here.
 
 > `fresh: true` deletes all that is in the file before every test. Use it only with a database made for tests. Keep the tests that share a database in one spec file, so that they do not run at the same time.
 

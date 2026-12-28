@@ -1,0 +1,10 @@
+appId: com.android.settings
+onFlowStart:
+  - evalScript: ${output.order = 'start'}
+  - launchApp
+onFlowComplete:
+  - assertTrue: ${output.order == 'start body part-start part part-complete'}
+---
+- evalScript: ${output.order += ' body'}
+- runFlow: parts/hooks.yaml
+- assertVisible: "Network & internet"

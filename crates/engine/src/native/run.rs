@@ -174,7 +174,10 @@ fn files(directory: &Path) -> Vec<PathBuf> {
 
 fn is_script(path: &Path) -> bool {
     let extension = path.extension().and_then(OsStr::to_str);
-    matches!(extension, Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts" | "jsx" | "tsx" | "mjsx" | "mtsx" | "cjsx" | "ctsx"))
+    matches!(
+        extension,
+        Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts" | "jsx" | "tsx" | "mjsx" | "mtsx" | "cjsx" | "ctsx" | "yaml" | "yml")
+    )
 }
 
 struct Worker {

@@ -5,7 +5,7 @@ use std::{future::poll_fn, rc::Rc, task::Poll};
 use super::{
     World,
     builtins::{argument, error, iterate},
-    interpret::{call, start, wait},
+    interpret::{call, call_and_wait, start, wait},
     value::{Fields, Flow, Promise, Stop, Value},
 };
 
@@ -134,4 +134,19 @@ pub fn members() -> Vec<(&'static str, Value)> {
             }),
         ),
     ]
+}
+
+/// The same functions, but whoever calls one has to wait for its answer.
+pub fn waiting(functions: &Value) -> Value {
+    let Value::Object(object) = functions else { return Value::Undefined };
+    let functions = object.fields.borrow();
+    let waiting = functions.iter().map(|(name, function)| {
+        let function = function.clone();
+        let native = Value::native("waiting", move |world, arguments| {
+            let function = function.clone();
+            async move { call_and_wait(&world, &function, arguments).await }
+        });
+        (name.clone(), native)
+    });
+    Value::object(waiting.collect())
 }

@@ -1,3 +1,5 @@
+mod flows;
+
 use std::{
     collections::HashMap,
     env,
@@ -8,6 +10,7 @@ use std::{
 
 use clap::{Args, Parser, Subcommand};
 use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
@@ -125,6 +128,8 @@ struct CheckArgs {
     /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
+    #[command(flatten)]
+    flows: FlowArgs,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -233,7 +238,7 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
 }
 
 fn options(args: CheckArgs, directory: &Path) -> Options {
-    Options {
+    let mut options = Options {
         overrides: overrides(&args, directory),
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
@@ -248,7 +253,9 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         keep_after: args.carry_on.keep_after(),
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
-    }
+    };
+    args.flows.apply(&mut options, directory);
+    options
 }
 
 /// Variables that are not valid text cannot be sent to a worker, and Node could not show them either.

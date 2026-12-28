@@ -8,9 +8,9 @@ mod pool;
 use std::{path::PathBuf, sync::Arc};
 
 use device::Device;
-use everytest_app_sdk::{Driver, actions, answer, view};
+use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, END_FILM, Events, FILM, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
 };
 use pool::{Pool, Wanted};
 use serde::Deserialize;
@@ -19,8 +19,6 @@ use tokio::sync::Mutex;
 
 /// What only Android has.
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
-    (ActionKind::Act, FILM, "Film the screen"),
-    (ActionKind::Act, END_FILM, "Stop filming, and write the video if there is a path for it"),
     (
         ActionKind::Act,
         "launch",
@@ -103,7 +101,7 @@ impl Plugin for Android {
             description: (*about).into(),
             kind: *kind,
         };
-        actions().into_iter().chain(ACTIONS.iter().map(action)).collect()
+        actions().into_iter().chain(film_actions()).chain(ACTIONS.iter().map(action)).collect()
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Phone> {

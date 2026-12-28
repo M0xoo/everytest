@@ -45,7 +45,7 @@ pub trait Driver: Send + Sync {
     }
     /// The screen as a PNG.
     fn picture(&self) -> impl Future<Output = Result<Vec<u8>>> + Send;
-    /// Films the screen until [`end_film`](Self::end_film). A platform that can lists [`FILM`] and [`END_FILM`].
+    /// Films the screen until [`end_film`](Self::end_film). A platform that can has the [`film_actions`].
     fn film(&self, _: Shot) -> impl Future<Output = Result<()>> + Send {
         async { Err(PluginError::invalid("this platform cannot film")) }
     }
@@ -55,7 +55,13 @@ pub trait Driver: Send + Sync {
     }
 }
 
-/// The actions that [`answer`] knows.
+/// The actions that [`answer`] knows for a platform that can film.
+pub fn film_actions() -> [Action; 2] {
+    [(FILM, "Film the screen"), (END_FILM, "Stop filming, and write the video if there is a path for it")]
+        .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
+}
+
+/// The actions that [`answer`] knows for every platform.
 pub fn actions() -> Vec<Action> {
     const ACTIONS: &[(ActionKind, &str, &str)] = &[
         (ActionKind::Act, "tap", "Tap what was selected, once it can be; { position: { x, y } }"),

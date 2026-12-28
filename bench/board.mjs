@@ -41,8 +41,8 @@ export function judge({ same, effect, app, isProject, total: { tool, everytest }
   return { word: [word, ...open].join(', '), isSpeed: true, bar };
 }
 
-const seconds = (value) => `${value.toFixed(value < 10 ? 2 : 1)} s`;
-const total = ({ median, low, high, rounds }) => `${seconds(median)}${low === undefined ? '' : ` (${low.toFixed(2)}–${high.toFixed(2)})`}, ${rounds}×`;
+const seconds = (value) => (value < 1 ? `${(value * 1000).toFixed(0)} ms` : `${value.toFixed(value < 10 ? 2 : 1)} s`);
+const total = ({ median, low, high, rounds }) => `${seconds(median)}${low === undefined ? '' : ` (${seconds(low)} to ${seconds(high)})`}, ${rounds}×`;
 
 export function table(rows, machines) {
   const lines = [];

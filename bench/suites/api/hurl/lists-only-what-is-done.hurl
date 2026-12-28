@@ -15,4 +15,4 @@ Authorization: Bearer test-token
 HTTP 200
 [Asserts]
 jsonpath "$[*].id" contains {{id}}
-jsonpath "$[?(@.done == false)]" isEmpty
+jsonpath "$[?(@.done == false)]" not exists

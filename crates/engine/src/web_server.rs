@@ -24,28 +24,42 @@ pub struct WebServer {
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
     process: Child,
+    address: Option<String>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.signal(libc::SIGTERM);
+        signal(self.process.id(), libc::SIGTERM);
+    }
+}
+
+fn signal(group: Option<u32>, signal: i32) {
+    if let Some(group) = group.and_then(|id| i32::try_from(id).ok()) {
+        // SAFETY: signals the group a server leads, which we created for it.
+        unsafe { libc::killpg(group, signal) };
     }
 }
 
 impl Running {
     /// Stops the server and waits until its port is free again.
     pub async fn stop(mut self) {
-        self.signal(libc::SIGTERM);
-        if timeout(Duration::from_secs(5), self.process.wait()).await.is_err() {
-            self.signal(libc::SIGKILL);
-            let _ = self.process.wait().await;
+        const PATIENCE: Duration = Duration::from_secs(5);
+        // Once the leader has ended it no longer has an id, but others of its group may go on.
+        let group = self.process.id();
+        signal(group, libc::SIGTERM);
+        if timeout(PATIENCE, self.ended()).await.is_err() {
+            signal(group, libc::SIGKILL);
+            let _ = timeout(PATIENCE, self.ended()).await;
         }
     }
 
-    fn signal(&self, signal: i32) {
-        if let Some(group) = self.process.id().and_then(|id| i32::try_from(id).ok()) {
-            // SAFETY: signals the group this process leads, which we created for it.
-            unsafe { libc::killpg(group, signal) };
+    /// The command runs in a shell, which may end before the server it started.
+    async fn ended(&mut self) {
+        let _ = self.process.wait().await;
+        if let Some(address) = &self.address {
+            while accepts(address).await {
+                sleep(Duration::from_millis(5)).await;
+            }
         }
     }
 }
@@ -71,7 +85,7 @@ impl WebServer {
             .process_group(0)
             .spawn()
             .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
-        let mut running = Running { process };
+        let mut running = Running { process, address: address.clone() };
         let Some(address) = address else { return Ok(Some(running)) };
         let deadline = Instant::now() + Duration::from_millis(self.timeout);
         while !accepts(&address).await {
@@ -106,7 +120,31 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::address_of;
+    use std::collections::HashMap;
+
+    use super::{WebServer, accepts, address_of};
+
+    #[tokio::test]
+    async fn waits_for_what_the_shell_started() {
+        // The shell ends at once; the server takes its time.
+        let server = "import os, signal, socket, time
+def leave(*_):
+    time.sleep(0.3)
+    os._exit(0)
+signal.signal(signal.SIGTERM, leave)
+listener = socket.create_server(('127.0.0.1', 47319))
+while True: listener.accept()";
+        let server = WebServer {
+            command: format!("python3 -c \"{server}\" & wait"),
+            cwd: std::env::temp_dir(),
+            url: Some("http://127.0.0.1:47319".to_owned()),
+            reuse: false,
+            timeout: 10_000,
+            env: HashMap::new(),
+        };
+        server.start().await.unwrap().unwrap().stop().await;
+        assert!(!accepts("127.0.0.1:47319").await);
+    }
 
     #[test]
     fn reads_addresses() {

@@ -6,6 +6,7 @@ import type { ElectronApplication, Page } from '@playwright/test';
 const test = base.extend<{ app: ElectronApplication; window: Page }>({
   app: async ({}, use) => {
     const app = await electron.launch({ args: [join(__dirname, 'app'), '--fast'] });
+    await app.firstWindow();
     await use(app);
     await app.close();
   },

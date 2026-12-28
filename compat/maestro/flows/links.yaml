@@ -1,6 +1,7 @@
 appId: com.android.settings
 ---
 - launchApp
+- pressKey: home
 - killApp:
     appId: com.android.settings
 - assertNotVisible: "Network & internet"

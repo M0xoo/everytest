@@ -600,6 +600,8 @@ impl Plugin for Chromium {
             let film = film.ok_or_else(|| PluginError::invalid("this page is not filmed"))?;
             if let Some(page) = page {
                 page.complete(&film).await;
+                // The page may close meanwhile, and its film is there all the same.
+                let _ = page.end_film().await;
             }
             return to_json(&film.save(&session.cdp, &path).await?);
         }

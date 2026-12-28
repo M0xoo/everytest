@@ -45,6 +45,7 @@ jobs:
           path: |
             web.json
             web
+            ~/.maestro/tests
   android:
     if: contains(inputs.platforms || 'web android ios', 'android')
     runs-on: ubuntu-24.04

@@ -388,6 +388,10 @@ impl Tab {
     }
 
     /// Tells the test about `data` of this tab.
+    pub fn is_pictured(&self) -> bool {
+        self.is_pictured.load(Ordering::Relaxed)
+    }
+
     pub fn set_pictured(&self, is_pictured: bool) {
         self.is_pictured.store(is_pictured, Ordering::Relaxed);
     }
@@ -493,7 +497,7 @@ impl Tab {
     fn take_picture(&self, event: &Event, reporter: Option<&Reporter>) -> Option<(&'static str, Value)> {
         let film = self.film.lock().unwrap().clone();
         let mut next = film.as_ref().and_then(|film| film.take(event));
-        if self.is_pictured.load(Ordering::Relaxed)
+        if self.is_pictured()
             && let Some(reporter) = reporter
             && let Some((data, received)) = trace::picture(event)
         {

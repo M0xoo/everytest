@@ -11,15 +11,15 @@ onFlowComplete:
 - assertVisible:
     text: "Airplane mode"
     leftOf:
-      id: "android:id/switch_widget"
+      id: ".*/switch_?[wW]idget"
 - assertVisible:
-    id: "android:id/switch_widget"
+    id: ".*/switch_?[wW]idget"
     checked: false
 - tapOn: "Airplane mode"
 - assertVisible:
-    id: "android:id/switch_widget"
+    id: ".*/switch_?[wW]idget"
     checked: true
 - setAirplaneMode: disabled
 - assertNotVisible:
-    id: "android:id/switch_widget"
+    id: ".*/switch_?[wW]idget"
     checked: true

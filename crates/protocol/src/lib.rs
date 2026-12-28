@@ -161,6 +161,27 @@ pub struct View {
 /// An action by this name is called when a test fails.
 pub const VIEW: &str = "view";
 
+/// An action by this name answers a PNG in base64. It is also called for the option `screenshot`.
+pub const SCREENSHOT: &str = "screenshot";
+
+/// An action by this name begins to film for the option `video`, with a [`Shot`] as its argument.
+pub const FILM: &str = "film";
+
+/// Ends that. With a path that lacks an extension it writes the video there, and answers the path with one.
+pub const END_FILM: &str = "endFilm";
+
+/// Only EveryTest calls these, and not a test.
+pub fn is_internal(action: &str) -> bool {
+    [VIEW, FILM, END_FILM].contains(&action)
+}
+
+/// How to film: the size of the video, unless the plugin knows best.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Shot {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {

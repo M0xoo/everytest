@@ -1,16 +1,24 @@
 //! Fixtures that plugins provide. A plugin says what it can do, and that becomes what a test can call.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use everytest_language::Name;
 use everytest_protocol::{
-    Action, ActionKind, Hello, Json, Manifest, Method, PROTOCOL_VERSION, Selected, SessionId, Setup, Usage, VIEW,
+    Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
+    SessionId, Setup, Shot, Usage, VIEW, is_internal,
 };
 use serde_json::json;
 use tokio::time::Instant;
 
 use super::{
-    World,
+    World, artifacts,
     browser::{diverged, failed, parsed},
     journal::perform,
     steps::record,
@@ -53,6 +61,9 @@ pub struct Connection {
     manifest: Rc<Manifest>,
     /// Sessions the test opened besides the first.
     others: RefCell<Vec<Rc<Connection>>>,
+    is_filmed: Cell<bool>,
+    /// Whether it needs no other picture.
+    pub is_pictured: Cell<bool>,
 }
 
 /// The method that opens another session of the same plugin.
@@ -84,10 +95,28 @@ impl Connection {
         extend(LONGEST_OPENING);
         let began = Instant::now();
         let opened = world.line.request(name, Method::Open, None, None, &setup).await;
-        extend(began.elapsed());
         let session = opened.and_then(|session| parsed(session.as_ref()));
-        let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error))?;
-        let connection = Rc::new(Self { name: Arc::clone(name), session, manifest, others: RefCell::default() });
+        let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error));
+        let connection = session.map(|session| {
+            Rc::new(Self {
+                name: Arc::clone(name),
+                session,
+                manifest,
+                others: RefCell::default(),
+                is_filmed: Cell::default(),
+                is_pictured: Cell::default(),
+            })
+        });
+        let filmed = match &connection {
+            Ok(connection) => artifacts::film_fixture(world, connection).await,
+            Err(_) => Ok(()),
+        };
+        extend(began.elapsed());
+        let connection = connection?;
+        if let Err(error) = filmed {
+            let _ = connection.close(world).await;
+            return Err(error);
+        }
         if let Some(test) = world.test() {
             test.connections.borrow_mut().push(Rc::clone(&connection));
         }
@@ -105,8 +134,9 @@ impl Connection {
     }
 
     async fn close_session(&self, world: &World) -> Flow<()> {
+        let kept = artifacts::before_close_fixture(world, self).await;
         let closed = world.line.request(&self.name, Method::Close, Some(self.session), None, &json!({})).await;
-        closed.map(drop).map_err(|error| failed(&format!("closing the \"{}\" fixture", self.name), &error))
+        kept.and(closed.map(drop).map_err(|error| failed(&format!("closing the \"{}\" fixture", self.name), &error)))
     }
 
     fn action(&self, name: &str) -> Option<&Action> {
@@ -116,14 +146,13 @@ impl Connection {
     /// What there is to see, for the report of a failure.
     pub async fn look(&self, world: &World) -> Option<SubjectView> {
         self.action(VIEW)?;
-        let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(VIEW), &json!(Usage::default())).await;
-        let view = parsed(answer.ok()?.as_ref()).ok()?;
+        let view = parsed(self.request(world, VIEW, Vec::new()).await.ok()?.as_ref()).ok()?;
         Some(SubjectView { name: self.name.to_string(), view })
     }
 
     /// How its screen looks, for those who watch.
     pub async fn glance(&self, world: &World) -> Option<Shown> {
-        let (action, shown): (_, fn(String) -> Shown) = match self.action("screenshot") {
+        let (action, shown): (_, fn(String) -> Shown) = match self.action(SCREENSHOT) {
             Some(action) => (action, Shown::Picture),
             None => (self.action("text").filter(|action| action.kind == ActionKind::Read)?, Shown::Text),
         };
@@ -132,8 +161,42 @@ impl Connection {
         parsed(answer.ok()?.as_ref()).ok().map(shown)
     }
 
+    async fn request(&self, world: &World, action: &str, args: Vec<serde_json::Value>) -> Result<Option<Json>, PluginError> {
+        let usage = Usage { args, ..Usage::default() };
+        world.line.request(&self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
+    }
+
+    /// A PNG of it, in base64, if it can be seen.
+    pub async fn picture(&self, world: &World) -> Option<String> {
+        self.action(SCREENSHOT)?;
+        parsed(self.request(world, SCREENSHOT, Vec::new()).await.ok()?.as_ref()).ok()
+    }
+
+    /// Begins to film it, if that is possible.
+    pub async fn film(&self, world: &World, shot: Shot) -> Flow<()> {
+        if self.action(FILM).is_none() {
+            return Ok(());
+        }
+        let begun = self.request(world, FILM, vec![json!(shot)]).await;
+        begun.map_err(|error| failed(&format!("filming the \"{}\" fixture", self.name), &error))?;
+        self.is_filmed.set(true);
+        Ok(())
+    }
+
+    pub fn is_filmed(&self) -> bool {
+        self.is_filmed.get()
+    }
+
+    /// Ends that, and answers the video that was written to `to`, which lacks an extension.
+    pub async fn end_film(&self, world: &World, to: Option<&Path>) -> Flow<Option<PathBuf>> {
+        self.is_filmed.set(false);
+        let ended = self.request(world, END_FILM, to.map(|to| json!(to)).into_iter().collect()).await;
+        let path = ended.and_then(|path| parsed(path.as_ref()));
+        path.map_err(|error| failed(&format!("filming the \"{}\" fixture", self.name), &error))
+    }
+
     fn known(&self, wanted: impl Fn(ActionKind) -> bool) -> String {
-        let names = self.manifest.actions.iter().filter(|action| wanted(action.kind) && action.name != VIEW);
+        let names = self.manifest.actions.iter().filter(|action| wanted(action.kind) && !is_internal(&action.name));
         names.map(|action| action.name.as_str()).collect::<Vec<_>>().join(", ")
     }
 }
@@ -225,7 +288,7 @@ impl Host for Subject {
                 return Ok(subject);
             }
             let action =
-                self.connection.action(&method).filter(|action| action.kind != ActionKind::Expect && action.name != VIEW);
+                self.connection.action(&method).filter(|action| action.kind != ActionKind::Expect && !is_internal(&action.name));
             let Some(action) = action else {
                 let known = self.connection.known(|kind| kind != ActionKind::Expect);
                 return Err(Stop::type_error(format!("{}.{method} is not a function. There is: {known}", self.title)));

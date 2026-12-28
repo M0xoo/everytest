@@ -56,9 +56,9 @@ Run it:
 ```out
 $ everytest check
   ✓ tests/hello.spec.ts:3 › says hello 15ms
-  ✓ tests/hello.spec.ts:9 › has a button 2.1s
+  ✓ tests/hello.spec.ts:9 › has a button 40ms
 
-  2 passed (2.11s)
+  2 passed (0.06s)
 ```
 
 Tests of web pages use Google Chrome, or the browser that Playwright downloaded. If you have neither, the test fails and names the command that downloads one:

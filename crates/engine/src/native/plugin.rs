@@ -14,6 +14,7 @@ use everytest_protocol::{
     Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
     SessionId, Setup, Shot, Usage, VIEW, is_internal,
 };
+use indexmap::IndexMap;
 use serde_json::json;
 use tokio::time::Instant;
 
@@ -39,6 +40,12 @@ impl Manifests {
         let answer = world.line.request(name, Method::Hello, None, None, &hello).await;
         let manifest = answer.and_then(|answer| parsed(answer.as_ref()));
         let manifest: Rc<Manifest> = Rc::new(manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?);
+        if manifest.protocol != PROTOCOL_VERSION {
+            let theirs = manifest.protocol;
+            return Err(Stop::error(format!(
+                "starting the {name} plugin: it speaks version {theirs} of the protocol, and this EveryTest speaks {PROTOCOL_VERSION}"
+            )));
+        }
         self.0.borrow_mut().insert(Arc::clone(name), Rc::clone(&manifest));
         Ok(manifest)
     }
@@ -220,10 +227,26 @@ fn own_limit(arguments: &[Value]) -> Option<f64> {
     arguments.last().map(|options| options.field("timeout")).and_then(|limit| limit.as_number())
 }
 
+/// The options of a call that a report leaves out, as they can hold secrets and reports get shared.
+const PRIVATE: [&str; 2] = ["env", "input"];
+
+fn show_arguments(arguments: &[Value]) -> String {
+    let shown = arguments.iter().filter_map(|argument| {
+        let Value::Object(object) = argument else { return Some(argument.show()) };
+        let fields = object.fields.borrow();
+        if !PRIVATE.iter().any(|name| fields.contains_key(*name)) {
+            return Some(argument.show());
+        }
+        let fields = fields.iter().filter(|(name, _)| !PRIVATE.contains(&&***name));
+        let fields: IndexMap<_, _> = fields.map(|(name, value)| (name.clone(), value.clone())).collect();
+        (!fields.is_empty()).then(|| Value::object(fields).show())
+    });
+    shown.collect::<Vec<_>>().join(", ")
+}
+
 impl Subject {
     fn show_call(&self, method: &str, arguments: &[Value]) -> String {
-        let arguments: Vec<_> = arguments.iter().map(Value::show).collect();
-        format!("{}.{method}({})", self.title, arguments.join(", "))
+        format!("{}.{method}({})", self.title, show_arguments(arguments))
     }
 
     async fn ask(
@@ -302,5 +325,23 @@ impl Host for Subject {
             target.push((Arc::clone(&method), to_args(&arguments)));
             Ok(Value::Host(Rc::new(Self { connection: Rc::clone(&self.connection), target, title: title() })))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_shows_neither_the_environment_nor_the_input_of_a_command() {
+        let object = |fields: &[(&str, Value)]| {
+            Value::object(fields.iter().map(|(name, value)| ((*name).into(), value.clone())).collect())
+        };
+        let env = object(&[("TOKEN", "secret".into())]);
+        let command = Value::from("deploy");
+        let shown = |options: Value| show_arguments(&[command.clone(), options]);
+        assert_eq!(shown(object(&[("env", env.clone())])), "'deploy'");
+        assert_eq!(shown(object(&[("input", "secret".into()), ("cwd", "app".into()), ("env", env)])), "'deploy', { cwd: 'app' }");
+        assert_eq!(shown(object(&[("timeout", 5.0.into())])), "'deploy', { timeout: 5 }");
     }
 }

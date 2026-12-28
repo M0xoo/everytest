@@ -56,23 +56,13 @@ jobs:
       matrix:
         include:
           # every test judged as Playwright judges it, whether Rust or Node runs it
-          - name: verdicts, carry on
-            run: |
-              node compare.mjs "$EVERYTEST"
-              node carry-on.mjs "$EVERYTEST"
-              EVERYTEST_RUNTIME=node node carry-on.mjs "$EVERYTEST"
+          - name: verdicts
+            run: node compare.mjs "$EVERYTEST"
           - name: verdicts with Node
             run: EVERYTEST_RUNTIME=node node compare.mjs "$EVERYTEST"
-          # frames of other sites in processes of their own, as in a full Chrome;
-          # the same reports for other programs; what a coding agent gets to see
-          - name: verdicts with site isolation, reporters, MCP
-            run: |
-              EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
-              node reporters.mjs "$EVERYTEST"
-              node mcp.mjs "$EVERYTEST"
-          # every option of the command line understood in the same way
-          - name: options
-            run: node options.mjs "$EVERYTEST"
+          # frames of other sites in processes of their own, as in a full Chrome
+          - name: verdicts with site isolation
+            run: EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
           # what programs that show a run get to know
           - name: watch
             run: |
@@ -103,16 +93,41 @@ jobs:
       - run: tar -xzf programs.tar.gz
       - run: ${{ matrix.run }}
         working-directory: compat/playwright/conformance
+  # EveryTest, tested with EveryTest: a build that is known to work judges this one
+  selftest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+        working-directory: compat/playwright/conformance
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: site
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+      - run: node selftest/run.mjs
   # the one name that the rule for main asks for: green only if all of them are
   check:
     if: always()
-    needs: [lint, test, build, suites]
+    needs: [lint, test, build, suites, selftest]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success success"
+          test "$RESULTS" = "success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
   android:

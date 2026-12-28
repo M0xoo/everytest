@@ -77,7 +77,8 @@ test('refuses what no command sends', async ({ server, request }) => {
     [`/v1/sign-in/other?port=9&challenge=${hash('a')}`, 404],
     ['/v1/signed-in/stand-in?code=a&state=b', 400],
     ['/v1/me', 401],
-    ['/nothing', 404],
+    ['/v1/nothing', 404],
+    ['/-/nothing', 404],
   ];
   for (const [path, status] of refused) {
     expect((await request.get(server.address + path, { maxRedirects: 0 })).status(), path).toBe(status);

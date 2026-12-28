@@ -22,6 +22,7 @@ use crate::{
     api::{ABOUT, About, Leaving, ME, Refusal, SIGN_IN, SIGNED_IN, TOKENS},
     config,
     store::{Opened, Store},
+    web,
 };
 
 /// How large a request may be.
@@ -136,7 +137,7 @@ async fn answer(accounts: &Accounts, request: Request<Incoming>) -> Answer {
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
-    answer.headers_mut().insert(CACHE_CONTROL, "no-store".parse().expect("is a header"));
+    answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
 }
@@ -149,6 +150,12 @@ async fn route(accounts: &Accounts, request: Request<Incoming>) -> std::result::
         }
         if let Some(way) = path.strip_prefix(SIGNED_IN) {
             return sent_to(&accounts.come_back(way, query(&request)).await?);
+        }
+        if path != ABOUT
+            && !path.starts_with("/v1/")
+            && let Some(page) = web::answer(&path)
+        {
+            return Ok(page);
         }
     }
     match (request.method().as_str(), path.as_str()) {

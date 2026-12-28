@@ -15,7 +15,9 @@ use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
 use everytest_playwright::{Obstacle, Translation, translate};
 
 use super::{
-    World, artifacts, bridge, browser, builtins, clock,
+    World,
+    aliases::Aliases,
+    artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
     expect::{self, Expect},
     history,
@@ -136,6 +138,7 @@ enum State {
 #[derive(Default)]
 pub struct Modules {
     files: RefCell<HashMap<PathBuf, Rc<File>>>,
+    aliases: Aliases,
     evaluated: RefCell<HashMap<PathBuf, State>>,
     suites: RefCell<HashMap<PathBuf, Rc<Suite>>>,
     /// The time and random values that test files used while they loaded.
@@ -275,12 +278,20 @@ pub fn find(path: &Path) -> PathBuf {
     complete(path.to_owned()).unwrap_or_else(|| path.to_owned())
 }
 
-fn complete(path: PathBuf) -> Option<PathBuf> {
-    let ending = |ending: &str| PathBuf::from(format!("{}{ending}", path.display()));
+pub fn complete(path: PathBuf) -> Option<PathBuf> {
+    const ENDINGS: [&str; 9] = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".json"];
+    let ending = |ending: String| PathBuf::from(format!("{}{ending}", path.display()));
     // TypeScript files may be imported by the name of the JavaScript they would become.
-    let source = path.extension().filter(|extension| *extension == "js").map(|_| path.with_extension("ts"));
-    let candidates = [path.clone()].into_iter().chain(source);
-    let candidates = candidates.chain([".ts", ".tsx", ".js", ".mjs", ".json", "/index.ts", "/index.js"].map(ending));
+    let sources: &[&str] = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("js") => &["ts", "tsx"],
+        Some("jsx") => &["tsx"],
+        Some("mjs") => &["mts"],
+        Some("cjs") => &["cts"],
+        _ => &[],
+    };
+    let candidates = [path.clone()].into_iter().chain(sources.iter().map(|source| path.with_extension(source)));
+    let candidates = candidates.chain(ENDINGS.map(|name| ending(name.to_owned())));
+    let candidates = candidates.chain(ENDINGS.map(|name| ending(format!("/index{name}"))));
     let found = candidates.into_iter().find(|candidate| candidate.is_file())?;
     // The same file must not be loaded twice under different names.
     fs::canonicalize(found).ok()
@@ -299,7 +310,7 @@ impl Modules {
             let known = self.files.borrow().get(&path).cloned();
             let file = match known {
                 Some(file) => file,
-                None => Rc::new(self::read(&path, scripts.contains(&path))?),
+                None => Rc::new(self::read(&path, scripts.contains(&path), &self.aliases)?),
             };
             scripts.extend(file.imports.values().filter_map(|found| match found {
                 Found::Script(path) => Some(path.clone()),
@@ -550,12 +561,16 @@ async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<Exports>>
     }
 }
 
-fn read(path: &Path, is_script: bool) -> Flow<File> {
+fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
     let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
     if path.extension().is_some_and(|extension| extension == "json") {
         let json =
             serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
         return Ok(File { json: Some(json), source, ..File::default() });
+    }
+    // Styles are for the page, and nothing for the test.
+    if path.extension().is_some_and(|extension| ["css", "less", "scss"].iter().any(|style| extension == *style)) {
+        return Ok(File { source, ..File::default() });
     }
     let known: HashSet<_> =
         builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
@@ -616,6 +631,8 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
                     );
                 }
             }
+        } else if let Some(found) = aliases.find(path, from) {
+            imports.insert(Arc::clone(from), Found::File(found));
         } else {
             imports.insert(Arc::clone(from), Found::Remote);
         }

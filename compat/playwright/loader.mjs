@@ -37,9 +37,9 @@ const aliasCache = new Map();
 /** `compilerOptions.paths` of the nearest tsconfig. */
 function aliasesFor(directory) {
   if (aliasCache.has(directory)) return aliasCache.get(directory);
-  const file = join(directory, 'tsconfig.json');
+  const file = ['tsconfig.json', 'jsconfig.json'].map((name) => join(directory, name)).find(existsSync);
   const parent = dirname(directory);
-  const aliases = existsSync(file) ? readAliases(file) : parent === directory ? [] : aliasesFor(parent);
+  const aliases = file ? readAliases(file) : parent === directory ? [] : aliasesFor(parent);
   aliasCache.set(directory, aliases);
   return aliases;
 }
@@ -58,18 +58,47 @@ function readConfig(file) {
 const baseOf = (file, config) =>
   typeof config.extends === 'string' && config.extends.startsWith('.') ? findFile(resolvePath(dirname(file), config.extends)) : null;
 
-function readAliases(file) {
+/** What a tsconfig and those it builds on say about names. The configs it refers to are added to `references`. */
+function readNames(file, references, depth) {
+  // configs may lead in circles
+  if (depth > 10) return {};
   const config = readConfig(file);
-  const { paths, baseUrl } = config.compilerOptions ?? {};
-  if (!paths) {
-    const base = baseOf(file, config);
-    return base ? readAliases(base) : [];
+  const folder = dirname(file);
+  let names = {};
+  for (const name of [config.extends ?? []].flat()) {
+    const base = extended(folder, name);
+    if (base) names = { ...names, ...readNames(base, references, depth + 1) };
   }
-  const root = resolvePath(dirname(file), baseUrl ?? '.');
-  return Object.entries(paths).map(([alias, targets]) => {
+  const { paths, baseUrl } = config.compilerOptions ?? {};
+  if (baseUrl) names.base = resolvePath(folder, baseUrl);
+  if (paths) Object.assign(names, { paths, from: folder });
+  for (const { path } of config.references ?? []) {
+    const reference = resolvePath(folder, path);
+    references.push(...readAliases(isFile(reference) ? reference : join(reference, 'tsconfig.json'), depth + 1));
+  }
+  return names;
+}
+
+function extended(folder, name) {
+  const existing = (path) => [path, `${path}.json`, join(path, 'tsconfig.json')].find(isFile);
+  if (/^[./]/.test(name)) return existing(resolvePath(folder, name));
+  for (let at = folder; ; at = dirname(at)) {
+    const found = existing(join(at, 'node_modules', name));
+    if (found || at === dirname(at)) return found;
+  }
+}
+
+/** The aliases of a config, and then of each one it refers to; the most exact ones come first. */
+function readAliases(file, depth = 0) {
+  if (!isFile(file)) return [];
+  const references = [];
+  const { paths = {}, from, base } = readNames(file, references, depth);
+  const aliases = Object.entries(paths).map(([alias, targets]) => {
     const [prefix, suffix] = alias.split('*');
-    return { prefix, suffix, targets: targets.map((target) => resolvePath(root, target)) };
+    return { prefix, suffix, targets: targets.map((target) => resolvePath(base ?? from, target)) };
   });
+  if (base) aliases.push({ prefix: '', suffix: '', targets: [join(base, '*')] });
+  return [...aliases.sort((a, b) => b.prefix.length - a.prefix.length), ...references];
 }
 
 function resolveAlias(specifier, directory) {
@@ -168,6 +197,8 @@ function commonJsNames(code, url) {
 }
 
 function load(url, context, next) {
+  // styles are for the page, and nothing for the test
+  if (/\.(?:css|less|scss)$/.test(url)) return { format: 'module', source: '', shortCircuit: true };
   if (!url.startsWith('file:') || url.includes('/node_modules/')) return next(url, context);
   const path = fileURLToPath(url);
   const source = readFileSync(path, 'utf8');

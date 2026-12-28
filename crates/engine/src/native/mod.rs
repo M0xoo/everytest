@@ -3,12 +3,14 @@
 mod bridge;
 mod browser;
 mod builtins;
+mod cdp;
 mod config;
 mod declare;
 mod events;
 mod expect;
 mod fixtures;
 mod frames;
+mod handles;
 mod interpret;
 mod journal;
 mod line;
@@ -35,7 +37,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_language::Name;
+use everytest_language::{Expr, Name};
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -80,6 +82,9 @@ struct World {
     project: RefCell<Option<Rc<config::Project>>>,
     /// What the running test did, if that is worth knowing.
     journal: RefCell<Option<Rc<Journal>>>,
+    /// The call whose answer the statement it is in does not use.
+    unused: Cell<*const Expr>,
+    is_answer_used: Cell<bool>,
 }
 
 impl World {
@@ -113,11 +118,18 @@ impl World {
             table: RefCell::default(),
             project: RefCell::default(),
             journal: RefCell::default(),
+            unused: Cell::new(std::ptr::null()),
+            is_answer_used: Cell::new(true),
         })
     }
 
     fn test(&self) -> Option<Rc<RunningTest>> {
         self.test.borrow().clone()
+    }
+
+    /// Whether the test does something with what the call that is just beginning answers.
+    fn is_answer_used(&self) -> bool {
+        self.is_answer_used.get()
     }
 
     /// The test did something that a later attempt could not have again by remembering its steps.

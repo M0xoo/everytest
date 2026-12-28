@@ -16,16 +16,19 @@ use tokio::{sync::Notify, time::sleep};
 use url::Url;
 
 use super::{
-    World, events,
+    World,
+    cdp::CdpSession,
+    events,
     events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners},
     frames::{self, Frame, FrameLocator, Frames},
+    handles::{self, JsHandle, PageCall},
     journal::{is_read, perform},
     network::{self, Routes, Traffic},
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     steps::{LastCall, record},
     value::{Fields, Flow, Host, Local, Stop, Value},
-    values::{pack, unpack},
+    values::unpack,
 };
 use crate::worker::PageView;
 
@@ -39,7 +42,7 @@ pub fn failed(title: &str, error: &PluginError) -> Stop {
     Stop::named(name, format!("{title}: {}", error.message))
 }
 
-fn parsed<T: serde::de::DeserializeOwned>(json: Option<&Json>) -> Result<T, PluginError> {
+pub fn parsed<T: serde::de::DeserializeOwned>(json: Option<&Json>) -> Result<T, PluginError> {
     from_json(json.map(AsRef::as_ref))
 }
 
@@ -305,6 +308,7 @@ impl Context {
             preparing: Cell::new(0),
             prepared: Notify::new(),
             traffic: Traffic::default(),
+            sessions: RefCell::default(),
             routes: Routes::default(),
             frames: Frames::default(),
             media: RefCell::default(),
@@ -490,6 +494,10 @@ impl Host for Context {
         Box::pin(async move {
             Ok(match &*method {
                 "newPage" => Value::Host(self.new_page(&world).await?),
+                "newCDPSession" => match argument(&arguments, 0).as_host::<Page>() {
+                    Some(page) => CdpSession::open(&page, &world).await?,
+                    None => return Err(Stop::gap("newCDPSession() for a frame")),
+                },
                 "pages" => Value::list(self.open_pages().into_iter().map(|page| Value::Host(page))),
                 "setExtraHTTPHeaders" => {
                     *self.headers.borrow_mut() = options(arguments.first());
@@ -663,6 +671,7 @@ pub struct Page {
     preparing: Cell<usize>,
     prepared: Notify,
     traffic: Traffic,
+    pub sessions: RefCell<Vec<Weak<CdpSession>>>,
     routes: Routes,
     pub frames: Frames,
     /// What `emulateMedia` was asked for.
@@ -721,17 +730,6 @@ pub fn argument(arguments: &[Value], at: usize) -> Value {
     arguments.get(at).cloned().unwrap_or_default()
 }
 
-/// JavaScript that calls what the test passed, with `given` as its arguments.
-pub fn in_page(function: &Value, given: &str) -> Flow<String> {
-    let code = match function {
-        Value::InPage(source) => format!("({source}\n)({given})"),
-        Value::Text(expression) => format!("({expression}\n)"),
-        _ => return Err(Stop::gap("giving the page a function that is not written right there")),
-    };
-    let values = include_str!("values.js");
-    Ok(format!("async (packed, ...elements) => {{ {values}\nconst argument = unpack(packed); return pack(await {code}); }}"))
-}
-
 impl Page {
     /// Straight to the plugin, as no step of the test.
     pub async fn tell_plugin(&self, world: &World, action: &str, mut asked: serde_json::Value) -> Flow<Option<Json>> {
@@ -783,6 +781,10 @@ impl Page {
         let page = Rc::downgrade(self);
         match event {
             "route" => network::handle(world, self, &data),
+            "cdp" => {
+                let sessions = self.sessions.borrow().clone();
+                sessions.iter().filter_map(Weak::upgrade).for_each(|session| session.hear(world, &data));
+            }
             "console" => drop(self.emit(world, event, Value::Host(Rc::new(ConsoleMessage { page, sent: data })))),
             "exception" => drop(self.emit(world, "pageerror", events::thrown(&data))),
             "file_chooser" => drop(self.emit(world, "filechooser", Value::Host(Rc::new(FileChooser { page, sent: data })))),
@@ -878,6 +880,26 @@ impl Page {
         record(world, &title, "call", work).await
     }
 
+    /// Brings another document into `frame`, and answers with the response it came with if the test wants to know.
+    pub async fn navigate(
+        self: &Rc<Self>,
+        world: &Rc<World>,
+        frame: Option<&String>,
+        title: impl Fn() -> String,
+        action: &str,
+        params: Params,
+        timeout: Option<f64>,
+    ) -> Flow<Value> {
+        let is_wanted = world.is_answer_used();
+        if is_wanted {
+            world.cannot_repeat();
+            self.expect(world, "response")?;
+            self.traffic.forget_document(frame);
+        }
+        self.step(world, title, action, params, timeout).await?;
+        if is_wanted { self.traffic.document(frame).await } else { Ok(Value::Null) }
+    }
+
     async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
         let mut headers = self.context.headers.borrow().clone();
         headers.extend(self.headers.borrow().clone());
@@ -942,14 +964,13 @@ impl Host for Page {
             Ok(match &*method {
                 "reload" => {
                     let asked = params([("until", until.unwrap_or_default())]);
-                    plain(self.step(&world, || "page.reload()".into(), "reload", asked, limit).await?)
+                    self.navigate(&world, None, || "page.reload()".into(), "reload", asked, limit).await?
                 }
-                "goBack" => plain(
-                    self.step(&world, || "page.goBack()".into(), "traverse", params([("delta", (-1).into())]), limit).await?,
-                ),
-                "goForward" => plain(
-                    self.step(&world, || "page.goForward()".into(), "traverse", params([("delta", 1.into())]), limit).await?,
-                ),
+                "goBack" | "goForward" => {
+                    let delta = if &*method == "goBack" { -1 } else { 1 };
+                    let asked = params([("delta", delta.into())]);
+                    self.navigate(&world, None, || format!("page.{method}()"), "traverse", asked, limit).await?
+                }
                 "waitForTimeout" => {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
@@ -964,6 +985,8 @@ impl Host for Page {
                     .await?;
                     Value::Undefined
                 }
+                // Only a person watching could go on.
+                "pause" => Value::Undefined,
                 "viewportSize" => self.viewport.borrow().clone(),
                 "setViewportSize" => {
                     *self.viewport.borrow_mut() = Value::object(options(Some(&first)));
@@ -1219,6 +1242,16 @@ pub const METHODS: &[&str] = &[
     "setGeolocation",
     "setOffline",
     "tap",
+    "$",
+    "$$",
+    "asElement",
+    "dispose",
+    "elementHandle",
+    "elementHandles",
+    "evaluateHandle",
+    "getProperty",
+    "ownerFrame",
+    "waitForElementState",
     "childFrames",
     "clearPermissions",
     "isDetached",
@@ -1226,26 +1259,23 @@ pub const METHODS: &[&str] = &[
     "owner",
     "parentFrame",
     "waitForResponse",
+    "detach",
+    "newCDPSession",
+    "pause",
+    "send",
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
 pub const MISSING_METHODS: &[&str] = &[
-    "$",
-    "$$",
     "addLocatorHandler",
     "ariaSnapshot",
     "bringToFront",
-    "elementHandle",
-    "elementHandles",
-    "evaluateHandle",
     "exposeBinding",
     "exposeFunction",
     "highlight",
     "launch",
     "launchPersistentContext",
-    "newCDPSession",
     "opener",
-    "pause",
     "pdf",
     "routeFromHAR",
     "routeWebSocket",
@@ -1294,7 +1324,7 @@ impl Locator {
     }
 
     /// Does something with the element as one step of the test.
-    async fn act(
+    pub async fn act(
         &self,
         world: &World,
         name: &str,
@@ -1429,13 +1459,22 @@ impl Host for Locator {
                 }
                 "evaluate" | "evaluateAll" => {
                     let is_all = &*method == "evaluateAll";
-                    let function = in_page(&first, if is_all { "elements, argument" } else { "elements[0], argument" })?;
-                    let asked = params([
-                        ("function", function.into()),
-                        ("argument", pack(&argument(&arguments, 1))),
-                        ("all", is_all.into()),
-                    ]);
+                    let given = if is_all { "elements, argument" } else { "elements[0], argument" };
+                    let mut asked = PageCall::new(&first, given, argument(&arguments, 1)).params()?;
+                    asked.insert("all".to_owned(), is_all.into());
                     unpack(self.act(&world, &method, "evaluate", asked, &options(arguments.get(2)), "").await?.as_ref())
+                }
+                "evaluateHandle" | "elementHandle" => {
+                    let itself = Value::InPage("(element) => element".into());
+                    let is_itself = &*method == "elementHandle";
+                    let (function, given) = if is_itself { (&itself, arguments.first()) } else { (&first, arguments.get(2)) };
+                    let value = if is_itself { Value::Undefined } else { argument(&arguments, 1) };
+                    let call = PageCall { keep: true, ..PageCall::new(function, "elements[0], argument", value) };
+                    let kept = self.act(&world, &method, "evaluate", call.params()?, &options(given), "").await?;
+                    Value::Host(JsHandle::read(&world, &self.page, kept.as_ref())?)
+                }
+                "elementHandles" => {
+                    Value::list(handles::hold_all(&world, &self).await?.into_iter().map(|held| Value::Host(held as _)))
                 }
                 "getAttribute" => self.read(&world, &method, &second, params([("name", first.to_text().into())])).await?,
                 name if PROPERTIES.iter().any(|(method, _)| *method == name) => {

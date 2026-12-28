@@ -13,12 +13,13 @@ use serde_json::{Value as Json, json};
 
 use super::{
     World,
-    browser::{DELEGATED, Locator, Page, Params, argument, failed, in_page, options, params, plain},
+    browser::{DELEGATED, Locator, Page, Params, argument, failed, options, params, plain},
+    handles::{self, JsHandle, PageCall},
     network, scripts,
     selector::{self, Part},
     steps::record,
     value::{Flow, Host, Local, Stop, Value},
-    values::{pack, unpack},
+    values::unpack,
 };
 
 /// What the plugin told about a frame.
@@ -140,8 +141,7 @@ impl Frame {
             "goto" => {
                 let url = page.context.resolve(&shown);
                 let asked = params([("url", url.into()), ("until", until.unwrap_or_default())]);
-                page.step(world, about, "goto", self.within(asked), limit).await?;
-                Value::Null
+                page.navigate(world, self.id.as_ref(), about, "goto", self.within(asked), limit).await?
             }
             "waitForLoadState" => {
                 let until = if first.is_nothing() { "load" } else { &shown };
@@ -166,13 +166,22 @@ impl Frame {
                 record(world, about, "call", async { work.await.map_err(|error| failed(&about(), &error)) }).await?;
                 Value::Undefined
             }
-            "waitForSelector" => Rc::new(self.first_of(&shown)?).call(Rc::clone(world), "waitFor".into(), rest()).await?,
+            "waitForSelector" => handles::wait_for(world, self.first_of(&shown)?, rest()).await?,
             "url" => self.url().into(),
             "title" | "content" => plain(page.step(world, title, method, self.within(Params::new()), None).await?),
             "evaluate" => {
-                let function = in_page(&first, "argument")?;
-                let asked = params([("function", function.into()), ("argument", pack(&argument(arguments, 1)))]);
+                let asked = PageCall::new(&first, "argument", argument(arguments, 1)).params()?;
                 unpack(page.step(world, title, "evaluate", self.within(asked), None).await?.as_ref())
+            }
+            "evaluateHandle" => {
+                let call = PageCall { keep: true, ..PageCall::new(&first, "argument", argument(arguments, 1)) };
+                let kept = page.step(world, title, "evaluate", self.within(call.params()?), None).await?;
+                Value::Host(JsHandle::read(world, page, kept.as_ref())?)
+            }
+            "$" => handles::hold_first(world, &self.find(&shown)?).await?,
+            "$$" => {
+                let held = handles::hold_all(world, &self.find(&shown)?).await?;
+                Value::list(held.into_iter().map(|held| Value::Host(held as _)))
             }
             "$eval" => Rc::new(self.first_of(&shown)?).call(Rc::clone(world), "evaluate".into(), rest()).await?,
             "$$eval" => Rc::new(self.find(&shown)?).call(Rc::clone(world), "evaluateAll".into(), rest()).await?,

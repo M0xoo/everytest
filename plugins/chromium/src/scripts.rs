@@ -23,7 +23,7 @@ const PAUSE: Duration = Duration::from_millis(20);
 const NOTHING: &str = r#"[{"kind":"nothing"}]"#;
 
 /// Elements to run something on.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
 pub struct Elements<'a> {
     #[serde(borrow)]
     pub target: Option<&'a RawValue>,
@@ -38,6 +38,37 @@ pub struct Elements<'a> {
     pub node: Option<i64>,
     #[serde(borrow, skip_serializing)]
     frame: Option<&'a str>,
+}
+
+/// A function of the caller, and what to give it after its elements.
+#[derive(Deserialize)]
+pub struct Call<'a> {
+    pub function: String,
+    #[serde(borrow, default = "null")]
+    pub argument: &'a RawValue,
+    /// Objects of the page that earlier calls kept.
+    #[serde(default)]
+    pub handles: Vec<String>,
+    /// Leaves what it answers in the page, and answers where it is.
+    #[serde(default)]
+    pub keep: bool,
+}
+
+fn null() -> &'static RawValue {
+    RawValue::NULL
+}
+
+/// What a call that kept its answer left in the page. Only objects have an `object`; the rest is its `value`.
+#[derive(Serialize)]
+struct Kept {
+    object: Option<String>,
+    value: Option<Json>,
+    unserializable: Option<String>,
+    is_undefined: bool,
+    is_element: bool,
+    shown: Option<String>,
+    /// Nothing for the main one.
+    frame: Option<String>,
 }
 
 /// Where a target leads: a frame, and what to find in it.
@@ -62,6 +93,18 @@ struct Node {
     backend_node_id: i64,
     /// The frame that an element such as an `<iframe>` shows.
     frame_id: Option<String>,
+}
+
+/// What a script answered.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Remote {
+    r#type: String,
+    subtype: Option<String>,
+    object_id: Option<String>,
+    value: Option<Json>,
+    unserializable_value: Option<String>,
+    description: Option<String>,
 }
 
 /// What the injected script answers.
@@ -151,40 +194,96 @@ impl Page {
         struct Part<'a> {
             kind: &'a str,
             id: Option<&'a str>,
+            object: Option<&'a str>,
+            frame: Option<&'a str>,
         }
         let mut frame = self.root();
+        let text = target.get();
         // Most targets stay in the main frame.
-        if !target.get().contains(r#""kind":"frame""#) {
+        if !text.contains(r#""kind":"frame""#) && !text.contains(r#""kind":"node""#) {
             return Ok(Place::Here { frame, target: target.to_owned() });
         }
-        let parts: Vec<&RawValue> = parse(target)?;
-        let mut rest = parts.as_slice();
-        for (at, part) in parts.iter().enumerate() {
-            // A selector may contain parts of its own that say `frame`.
-            let Ok(Part { kind: "frame", id }) = serde_json::from_str(part.get()) else { continue };
-            let owner = to_json(&rest[..at - (parts.len() - rest.len())])?;
-            rest = &parts[at + 1..];
-            if let Some(id) = id {
-                id.clone_into(&mut frame);
-                if !self.tab.state.borrow().frames.contains_key(&frame) {
-                    return Err(PluginError::closed("the frame was detached"));
+        let mut rest: Vec<Box<RawValue>> = Vec::new();
+        for part in parse::<Vec<&RawValue>>(target)? {
+            match serde_json::from_str(part.get()) {
+                Ok(Part { kind: "node", object: Some(object), frame: inside, .. }) => {
+                    inside.unwrap_or(&self.tab.root).clone_into(&mut frame);
+                    rest = vec![self.introduce(&frame, object).await?];
                 }
-                continue;
-            }
-            let scope = Elements { target: Some(&owner), all: false, control: false, node: None, frame: None };
-            let found = match self.nodes_in(&frame, &scope, Instant::now()).await {
-                Err(error) if error.code == ErrorCode::Timeout => return Ok(Place::Missing("no frame matches".to_owned())),
-                found => found?,
-            };
-            let Some(Node { frame_id, .. }) = found.into_iter().flatten().next() else {
-                return Ok(Place::Missing("no frame matches".to_owned()));
-            };
-            frame = frame_id.ok_or_else(|| PluginError::invalid("the element is not a frame"))?;
-            if !self.tab.state.borrow().frames.contains_key(&frame) {
-                return Ok(Place::Missing("the frame has not loaded".to_owned()));
+                Ok(Part { kind: "frame", id: Some(id), .. }) => {
+                    id.clone_into(&mut frame);
+                    if !self.tab.state.borrow().frames.contains_key(&frame) {
+                        return Err(PluginError::closed("the frame was detached"));
+                    }
+                }
+                Ok(Part { kind: "frame", id: None, .. }) => {
+                    let owner = to_json(&std::mem::take(&mut rest))?;
+                    let scope = Elements { target: Some(&owner), ..Elements::default() };
+                    let found = match self.nodes_in(&frame, &scope, Instant::now()).await {
+                        Err(error) if error.code == ErrorCode::Timeout => {
+                            return Ok(Place::Missing("no frame matches".to_owned()));
+                        }
+                        found => found?,
+                    };
+                    let Some(Node { frame_id, .. }) = found.into_iter().flatten().next() else {
+                        return Ok(Place::Missing("no frame matches".to_owned()));
+                    };
+                    frame = frame_id.ok_or_else(|| PluginError::invalid("the element is not a frame"))?;
+                    if !self.tab.state.borrow().frames.contains_key(&frame) {
+                        return Ok(Place::Missing("the frame has not loaded".to_owned()));
+                    }
+                }
+                _ => rest.push(part.to_owned()),
             }
         }
-        Ok(Place::Here { frame, target: to_json(rest)? })
+        Ok(Place::Here { frame, target: to_json(&rest)? })
+    }
+
+    /// Tells our script about an element that a test holds. Answers the part of a target that finds it.
+    async fn introduce(&self, frame: &str, object: &str) -> Result<Box<RawValue>> {
+        #[derive(Deserialize)]
+        struct Returned {
+            result: Known,
+        }
+        #[derive(Deserialize)]
+        struct Known {
+            value: Json,
+        }
+        let node = self.describe(frame, object).await?.backend_node_id;
+        let world = self.context(frame, World::Injected).ok_or_else(navigated_away)?;
+        let object = self.resolve(frame, node, world).await?;
+        let call = json!({
+            "functionDeclaration": "function () { return __everytest.introduce(this); }",
+            "objectId": object.object_id,
+            "returnByValue": true,
+        });
+        let returned: Returned = from_json(Some(&*self.tab.send_to(frame, "Runtime.callFunctionOn", call).await?))?;
+        Ok(returned.result.value)
+    }
+
+    async fn describe(&self, frame: &str, object: &str) -> Result<Node> {
+        #[derive(Deserialize)]
+        struct Described {
+            node: Node,
+        }
+        let described = self.tab.send_to(frame, "DOM.describeNode", json!({ "objectId": object })).await?;
+        Ok(from_json::<Described>(Some(&*described))?.node)
+    }
+
+    /// The object that an element is in the world with the script context `world`.
+    fn resolve(&self, frame: &str, node: i64, world: i64) -> impl Future<Output = Result<Object>> + use<> {
+        #[derive(Deserialize)]
+        struct Resolved {
+            object: Object,
+        }
+        let node = json!({ "backendNodeId": node, "executionContextId": world, "objectGroup": GROUP });
+        let asked = self.tab.send_to(frame, "DOM.resolveNode", node);
+        async { Ok(from_json::<Resolved>(Some(&*asked.await?))?.object) }
+    }
+
+    /// The frame that a held element shows, if it is one that does. The main frame is never one.
+    pub async fn content_frame(&self, frame: Option<&str>, object: &str) -> Result<Option<String>> {
+        Ok(self.describe(frame.unwrap_or(&self.tab.root), object).await?.frame_id)
     }
 
     /// The frame that `within` leads to, or the main one.
@@ -207,15 +306,11 @@ impl Page {
             backend_node_id: i64,
         }
         #[derive(Deserialize)]
-        struct Resolved {
-            object: Object,
-        }
-        #[derive(Deserialize)]
         struct Returned {
-            result: Remote,
+            result: Aimed,
         }
         #[derive(Deserialize)]
-        struct Remote {
+        struct Aimed {
             value: std::result::Result<Point, String>,
         }
         let (mut frame, mut point) = (frame.to_owned(), point);
@@ -234,11 +329,11 @@ impl Page {
             let owner = async {
                 let owner = self.tab.send_to(&parent, "DOM.getFrameOwner", json!({ "frameId": frame })).await?;
                 let Owner { backend_node_id: node } = from_json(Some(&*owner))?;
-                let node = json!({ "backendNodeId": node, "executionContextId": context, "objectGroup": GROUP });
-                let resolved: Resolved = from_json(Some(&*self.tab.send_to(&parent, "DOM.resolveNode", node).await?))?;
+                let context = context.ok_or_else(navigated_away)?;
+                let owner = self.resolve(&parent, node, context).await?;
                 let call = json!({
                     "functionDeclaration": "function (...given) { return __everytest.outwards(this, ...given); }",
-                    "objectId": resolved.object.object_id,
+                    "objectId": owner.object_id,
                     "arguments": [{ "value": point }, { "value": force }, { "value": is_foreign }],
                     "awaitPromise": true,
                     "returnByValue": true,
@@ -260,60 +355,50 @@ impl Page {
     // --- the caller's own functions ---
 
     /// Runs the caller's own function in a frame. It is never repeated, as it may have effects.
-    pub async fn evaluate(&self, frame: &str, function: &str, argument: &RawValue, deadline: Instant) -> Result<Json> {
-        self.run(World::Page, frame, function, json!([{ "value": argument }]), deadline).await?.ok_or_else(navigated_away)
+    pub async fn evaluate(&self, frame: &str, call: &Call<'_>, deadline: Instant) -> Result<Json> {
+        self.evaluate_with(frame, call, Vec::new(), deadline).await
+    }
+
+    async fn evaluate_with(&self, frame: &str, call: &Call<'_>, objects: Vec<String>, deadline: Instant) -> Result<Json> {
+        let objects = objects.iter().chain(&call.handles).map(|object| json!({ "objectId": object }));
+        let arguments = std::iter::once(json!({ "value": call.argument })).chain(objects).collect();
+        self.run_kept(frame, call, arguments, deadline).await?.ok_or_else(navigated_away)
     }
 
     /// Like [`Self::evaluate`], and passes the elements of `scope` after the argument.
-    pub async fn evaluate_on(
-        &self,
-        scope: &Elements<'_>,
-        function: &str,
-        argument: &RawValue,
-        deadline: Instant,
-    ) -> Result<Json> {
-        #[derive(Deserialize)]
-        struct Resolved {
-            object: Object,
-        }
+    pub async fn evaluate_on(&self, scope: &Elements<'_>, call: &Call<'_>, deadline: Instant) -> Result<Json> {
         let (frame, nodes) = self.nodes(scope, deadline).await?;
         let world = self.context(&frame, World::Page).ok_or_else(navigated_away)?;
-        let resolved: Vec<_> = nodes
-            .iter()
-            .map(|node| {
-                let node = json!({ "backendNodeId": node, "executionContextId": world, "objectGroup": GROUP });
-                self.tab.send_to(&frame, "DOM.resolveNode", node)
-            })
-            .collect();
-        let mut arguments = vec![json!({ "value": argument })];
-        for reply in resolved {
-            let Resolved { object } = from_json(Some(&*reply.await?))?;
-            arguments.push(json!({ "objectId": object.object_id }));
+        // All are asked for before the first answer comes.
+        let resolved: Vec<_> = nodes.iter().map(|node| self.resolve(&frame, *node, world)).collect();
+        let mut objects = Vec::new();
+        for object in resolved {
+            objects.push(object.await?.object_id);
         }
-        let outcome = self.run(World::Page, &frame, function, json!(arguments), deadline).await;
+        let outcome = self.evaluate_with(&frame, call, objects, deadline).await;
         drop(self.tab.send_to(&frame, "Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })));
-        outcome?.ok_or_else(navigated_away)
+        outcome
     }
 
-    /// Calls `function` with the milliseconds left as its second argument, until it answers something. It waits
+    /// Calls the function with the milliseconds left as its second argument, until it answers something. It waits
     /// inside the page, and starts over in the next document when the page navigates.
-    pub async fn wait_for_function(
-        &self,
-        within: Option<&RawValue>,
-        function: &str,
-        argument: &RawValue,
-        deadline: Instant,
-    ) -> Result<Json> {
+    pub async fn wait_for_function(&self, within: Option<&RawValue>, call: &Call<'_>, deadline: Instant) -> Result<Json> {
         loop {
             let frame = self.frame(within, deadline).await?;
             let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
-            let arguments = json!([{ "value": argument }, { "value": left }]);
-            match self.run(World::Page, &frame, function, arguments, deadline).await? {
+            let handles = call.handles.iter().map(|object| json!({ "objectId": object }));
+            let arguments = [json!({ "value": call.argument }), json!({ "value": left })].into_iter().chain(handles).collect();
+            match self.run_kept(&frame, call, arguments, deadline).await? {
                 Some(answer) if answer.get() == "null" => return Err(PluginError::timeout("the condition did not come true")),
                 Some(answer) => return Ok(answer),
                 None => {}
             }
         }
+    }
+
+    /// Lets the page forget an object that a call kept.
+    pub fn release(&self, frame: Option<&str>, object: &str) {
+        drop(self.tab.send_to(frame.unwrap_or(&self.tab.root), "Runtime.releaseObject", json!({ "objectId": object })));
     }
 
     /// Chooses the files at `paths` in a file input.
@@ -399,15 +484,54 @@ impl Page {
         arguments: serde_json::Value,
         deadline: Instant,
     ) -> Result<Option<Json>> {
+        let returned = self.start(world, frame, declaration, &arguments, true, deadline).await?;
+        Ok(returned.map(|remote| remote.value.unwrap_or_else(|| RawValue::NULL.to_owned())))
+    }
+
+    /// Runs the caller's function, whose answer may stay in the page. That it is `null` is said plainly.
+    async fn run_kept(
+        &self,
+        frame: &str,
+        call: &Call<'_>,
+        arguments: Vec<serde_json::Value>,
+        deadline: Instant,
+    ) -> Result<Option<Json>> {
+        let arguments = arguments.into();
+        if !call.keep {
+            return self.run(World::Page, frame, &call.function, arguments, deadline).await;
+        }
+        let Some(kept) = self.start(World::Page, frame, &call.function, &arguments, false, deadline).await? else {
+            return Ok(None);
+        };
+        if kept.subtype.as_deref() == Some("null") {
+            return Ok(Some(RawValue::NULL.to_owned()));
+        }
+        let kept = Kept {
+            is_undefined: kept.r#type == "undefined",
+            is_element: kept.subtype.as_deref() == Some("node"),
+            object: kept.object_id,
+            value: kept.value,
+            unserializable: kept.unserializable_value,
+            shown: kept.description,
+            frame: Some(frame.to_owned()).filter(|frame| *frame != self.tab.root),
+        };
+        to_json(&kept).map(Some)
+    }
+
+    async fn start(
+        &self,
+        world: World,
+        frame: &str,
+        declaration: &str,
+        arguments: &serde_json::Value,
+        by_value: bool,
+        deadline: Instant,
+    ) -> Result<Option<Remote>> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Returned {
             result: Remote,
             exception_details: Option<ExceptionDetails>,
-        }
-        #[derive(Deserialize)]
-        struct Remote {
-            value: Option<Json>,
         }
         let is_ready = |state: &State| state.frames.get(frame).is_none_or(|frame| frame.context(world).is_some());
         self.wait(deadline + GRACE, || "the page has no document to run in".into(), is_ready).await?;
@@ -421,7 +545,7 @@ impl Page {
                 "executionContextId": context,
                 "arguments": arguments,
                 "awaitPromise": true,
-                "returnByValue": true,
+                "returnByValue": by_value,
                 "userGesture": true,
             }),
         );
@@ -431,7 +555,7 @@ impl Page {
                 let returned: Returned = from_json(Some(&*reply))?;
                 match returned.exception_details {
                     Some(exception) => Err(PluginError::internal(exception.describe())),
-                    None => Ok(Some(returned.result.value.unwrap_or_else(|| RawValue::NULL.to_owned()))),
+                    None => Ok(Some(returned.result)),
                 }
             }
             Err(error) if error.code == ErrorCode::Internal && document_gone(&error.message) => {

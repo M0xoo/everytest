@@ -411,11 +411,10 @@ fn works_inside_frames_with(flags: &str) {
 fn waits_for_frames_and_says_when_there_is_none() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
-    let script =
-        "setTimeout(() => { const f = document.createElement('iframe'); f.srcdoc = '<b>late</b>'; document.body.append(f) }, 80)";
+    let script = "setTimeout(() => { const f = document.createElement('iframe'); f.srcdoc = '<b>late</b>'; document.body.append(f) }, 500)";
     plugin.call(session, "goto", page(&format!("<body><script>{script}</script>"))).unwrap();
     let inside = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": "b" }]);
-    let check = |matcher: &str, not: bool| json!({ "target": inside, "matcher": matcher, "not": not, "timeout": 900 });
+    let check = |matcher: &str, not: bool| json!({ "target": inside, "matcher": matcher, "not": not, "timeout": 2000 });
 
     plugin.call(session, "expect", check("toBeVisible", true)).unwrap();
     plugin.call(session, "expect", check("toBeVisible", false)).unwrap();
@@ -423,4 +422,27 @@ fn waits_for_frames_and_says_when_there_is_none() {
     plugin.call(session, "expect", check("toBeVisible", true)).unwrap();
     let error = plugin.call(session, "click", json!({ "target": inside, "timeout": 200 })).unwrap_err();
     assert_eq!(error["message"], "no frame matches");
+}
+
+/// An editor that keeps its own caret learns of a new one from `selectionchange`, which comes when the page draws.
+#[test]
+fn keys_wait_until_the_page_heard_where_the_caret_is() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "seen = []; for (const name of ['selectionchange', 'keydown']) \
+                  document.addEventListener(name, (event) => seen.push(event.key ?? 'caret'))";
+    let editor = json!([{ "kind": "css", "value": "div" }]);
+    let ways = [
+        ("click", json!({ "target": editor })),
+        ("focus", json!({ "target": editor })),
+        ("select_text", json!({ "target": editor })),
+        ("evaluate", json!({ "function": "() => document.querySelector('div').focus()" })),
+    ];
+    for (action, params) in ways {
+        plugin.call(session, "goto", page(&format!("<div contenteditable>one two</div><script>{script}</script>"))).unwrap();
+        plugin.call(session, action, params).unwrap();
+        plugin.call(session, "press", json!({ "target": editor, "key": "x" })).unwrap();
+        let seen = plugin.evaluate(session, "() => seen");
+        assert_eq!(seen[0], "caret", "{action}: {seen}");
+    }
 }

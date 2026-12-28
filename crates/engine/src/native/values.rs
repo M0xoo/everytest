@@ -1,15 +1,30 @@
 //! The test's side of `values.js`: values on their way to a page and back.
 
+use std::rc::Rc;
+
 use everytest_protocol::Json;
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::{
     builtins,
+    handles::JsHandle,
     value::{Fields, Flow, Stop, Value},
     web::{self, Address, Bytes},
 };
 
 pub fn pack(value: &Value) -> JsonValue {
+    pack_with(value, &mut Vec::new())
+}
+
+/// Like [`pack`], and collects the handles in it, which the page gets as they are.
+pub fn pack_with(value: &Value, handles: &mut Vec<Rc<JsHandle>>) -> JsonValue {
+    if let Some(handle) = value.as_host::<JsHandle>() {
+        if handle.object.is_none() {
+            return pack(&handle.value);
+        }
+        handles.push(handle);
+        return json!({ "$": "handle", "index": handles.len() - 1 });
+    }
     match value {
         Value::Null | Value::Bool(_) | Value::Text(_) => value.to_json().unwrap_or_default(),
         Value::Number(number) if number.is_finite() && !(*number == 0.0 && number.is_sign_negative()) => {
@@ -20,9 +35,12 @@ pub fn pack(value: &Value) -> JsonValue {
         }
         Value::Regex(regex) => json!({ "$": "regexp", "source": &*regex.source, "flags": &*regex.flags }),
         Value::Error(error) => json!({ "$": "error", "name": &*error.name, "message": error.message, "stack": value.to_text() }),
-        Value::List(items) => json!({ "$": "array", "id": 0, "items": items.borrow().iter().map(pack).collect::<Vec<_>>() }),
+        Value::List(items) => {
+            json!({ "$": "array", "id": 0, "items": items.borrow().iter().map(|item| pack_with(item, handles)).collect::<Vec<_>>() })
+        }
         Value::Object(object) => {
-            let entries: Vec<_> = object.fields.borrow().iter().map(|(name, value)| json!([&**name, pack(value)])).collect();
+            let entries: Vec<_> =
+                object.fields.borrow().iter().map(|(name, value)| json!([&**name, pack_with(value, handles)])).collect();
             json!({ "$": "object", "id": 0, "entries": entries })
         }
         Value::Host(_) if value.as_host::<Address>().is_some() => json!({ "$": "url", "value": value.to_text() }),
@@ -31,8 +49,20 @@ pub fn pack(value: &Value) -> JsonValue {
 }
 
 pub fn unpack(packed: Option<&Json>) -> Value {
-    let packed = packed.and_then(|json| serde_json::from_str::<JsonValue>(json.get()).ok());
-    packed.map(|packed| visit(&packed, &mut Vec::new(), &|_| Ok(Value::Undefined)).unwrap_or_default()).unwrap_or_default()
+    // A reply without a value stands for `null`; `undefined` says so.
+    let Some(packed) = packed else { return Value::Null };
+    let packed = serde_json::from_str::<JsonValue>(packed.get()).unwrap_or_default();
+    visit(&packed, &mut Vec::new(), &|_| Ok(Value::Undefined)).unwrap_or_default()
+}
+
+/// A number that JSON cannot say.
+pub fn number(text: &str) -> Value {
+    match text {
+        "-0" => (-0.0).into(),
+        "Infinity" => f64::INFINITY.into(),
+        "-Infinity" => f64::NEG_INFINITY.into(),
+        _ => f64::NAN.into(),
+    }
 }
 
 /// `seen` are lists and objects in the order they came, for those that appear again.
@@ -42,12 +72,7 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
     let text = |name: &str| fields.get(name).and_then(JsonValue::as_str).unwrap_or_default();
     let list = |name: &str| fields.get(name).and_then(JsonValue::as_array).map(Vec::as_slice).unwrap_or_default();
     Ok(match text("$") {
-        "number" => match text("value") {
-            "-0" => (-0.0).into(),
-            "Infinity" => f64::INFINITY.into(),
-            "-Infinity" => f64::NEG_INFINITY.into(),
-            _ => f64::NAN.into(),
-        },
+        "number" => number(text("value")),
         "ref" | "shared" => foreign(fields)?,
         "bigint" => return Err(Stop::gap("a whole number without limits")),
         "seen" => {

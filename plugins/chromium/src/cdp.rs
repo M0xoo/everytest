@@ -34,6 +34,17 @@ impl Event {
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
         from_json(self.params.as_deref())
     }
+
+    /// The event as the browser told it.
+    pub fn describe(&self) -> impl Serialize {
+        #[derive(Serialize)]
+        struct Told<'a> {
+            session: &'a str,
+            method: &'a str,
+            params: Option<&'a RawValue>,
+        }
+        Told { session: &self.session, method: &self.method, params: self.params.as_deref() }
+    }
 }
 
 #[derive(Deserialize)]

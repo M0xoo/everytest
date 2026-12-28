@@ -6,8 +6,8 @@ use serde_json::json;
 
 use super::{
     World,
-    browser::{Page, Params, argument, failed, in_page, params},
-    events::Handle,
+    browser::{Page, Params, argument, failed, params},
+    handles::{JsHandle, PageCall, in_page},
     request::read_file,
     steps::record,
     value::{Flow, Stop, Value},
@@ -51,40 +51,14 @@ const CHOOSE_FILES: &str = "(input, files) => {
 }";
 
 /// JavaScript of ours that runs in the page with the test's `argument`.
-fn own(code: &str, given: &str) -> Flow<serde_json::Value> {
-    Ok(in_page(&Value::InPage(code.into()), given)?.into())
-}
-
-/// JavaScript that calls `function` until it answers with something, or `null` when the time is over.
-fn until(function: &Value, polling: &Value) -> Flow<String> {
-    let code = match function {
-        Value::InPage(source) => format!("({source}\n)(argument)"),
-        Value::Text(expression) => format!("({expression}\n)"),
-        _ => return Err(Stop::gap("giving the page a function that is not written right there")),
-    };
-    let pause = match polling.as_number() {
-        Some(pause) => format!("setTimeout(resolve, {pause})"),
-        None => "{ requestAnimationFrame(resolve); setTimeout(resolve, 100); }".to_owned(),
-    };
-    let values = include_str!("values.js");
-    Ok(format!(
-        "async (packed, left) => {{ {values}
-            const argument = unpack(packed);
-            const end = performance.now() + left;
-            for (;;) {{
-                const value = await {code};
-                if (value) return pack(value);
-                if (performance.now() >= end) return null;
-                await new Promise((resolve) => {pause});
-            }}
-        }}"
-    ))
+fn own(code: &str, given: &str, argument: Value) -> Flow<Params> {
+    PageCall::new(&Value::InPage(code.into()), given, argument).params()
 }
 
 /// The source of a script that is to run in every new document.
 pub fn init_script(world: &World, script: &Value, given: &Value) -> Flow<String> {
     match script {
-        Value::InPage(_) => Ok(format!("({})({})", in_page(script, "argument")?, pack(given))),
+        Value::InPage(_) => Ok(format!("({})({})", in_page(script)?, pack(given))),
         Value::Text(source) => Ok(source.to_string()),
         Value::Object(_) => match (script.field("path"), script.field("content")) {
             (Value::Text(path), _) => Ok(String::from_utf8_lossy(&read_file(world, &path)?).into_owned()),
@@ -147,14 +121,14 @@ pub async fn call_in_frame(
             let tag = if method == "addStyleTag" { "style" } else { "script" };
             let fields = [("kind", tag.into()), ("url", url), ("text", text), ("type", kind)];
             let tag = Value::object(fields.into_iter().map(|(name, value)| (name.into(), value)).collect());
-            let asked = params([("function", own(INSERT_TAG, "argument")?), ("argument", pack(&tag))]);
+            let asked = own(INSERT_TAG, "argument", tag)?;
             page.step(world, title, "evaluate", within(asked), None).await?;
         }
         "setContent" => {
             let limit = second.field("timeout").as_number().or(page.navigation_timeout.get());
             let until = second.field("waitUntil").to_json().unwrap_or_else(|| "load".into());
             let work = async {
-                let asked = params([("function", own(REPLACE_CONTENT, "argument")?), ("argument", pack(&first))]);
+                let asked = own(REPLACE_CONTENT, "argument", first)?;
                 page.ask(world, "evaluate", within(asked), limit).await.map_err(|error| failed(&title(), &error))?;
                 if until != "commit" {
                     let loaded = page.ask(world, "wait_for_load", within(params([("until", until)])), limit).await;
@@ -167,10 +141,13 @@ pub async fn call_in_frame(
         _ => {
             let options = argument(arguments, 2);
             let limit = options.field("timeout").as_number().or(page.action_timeout.get());
-            let function = until(&first, &options.field("polling"))?;
-            let asked = params([("function", function.into()), ("argument", pack(&second))]);
-            let value = unpack(page.step(world, title, "wait_for_function", within(asked), limit).await?.as_ref());
-            return Ok(Value::Host(Rc::new(Handle(value))));
+            let keep = world.is_answer_used();
+            let polling = Some(options.field("polling").as_number());
+            let call = PageCall { keep, polling, ..PageCall::new(&first, "argument", second) };
+            let kept = page.step(world, title, "wait_for_function", within(call.params()?), limit).await?;
+            if keep {
+                return Ok(Value::Host(JsHandle::read(world, page, kept.as_ref())?));
+            }
         }
     }
     Ok(Value::Undefined)
@@ -202,7 +179,7 @@ impl Page {
                 reply.map(drop).map_err(|error| failed(title, &error))
             };
             if files.len() > 1 {
-                ask("evaluate", params([("function", own(EXPECT_MULTIPLE, "elements[0]")?)])).await?;
+                ask("evaluate", own(EXPECT_MULTIPLE, "elements[0]", Value::Undefined)?).await?;
             }
             if !paths.is_empty() {
                 let paths: Vec<_> = paths.iter().map(|path| world.directory.join(&***path)).collect();
@@ -219,8 +196,8 @@ impl Page {
                 None => Err(Stop::error(format!("{title}: a file needs a path, or a name, a mimeType and a buffer"))),
             };
             let content = files.iter().map(content).collect::<Flow<Vec<_>>>()?;
-            let given = pack(&Value::from_json(&content.into()));
-            ask("evaluate", params([("function", own(CHOOSE_FILES, "elements[0], argument")?), ("argument", given)])).await
+            let given = Value::from_json(&content.into());
+            ask("evaluate", own(CHOOSE_FILES, "elements[0], argument", given)?).await
         };
         record(world, || title.to_owned(), "call", work).await
     }

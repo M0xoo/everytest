@@ -76,7 +76,9 @@ function resolve(specifier, context, next) {
   if (importer && !importer.includes('/node_modules/') && !specifier.startsWith('node:')) {
     const directory = dirname(importer);
     const found = /^\.{0,2}\//.test(specifier) ? findFile(resolvePath(directory, specifier)) : resolveAlias(specifier, directory);
-    if (found) return { ...next(pathToFileURL(found).href, context), shortCircuit: true };
+    // `require` knows files by their path, `import` by their address.
+    const isRequired = context.conditions?.includes('require');
+    if (found) return { ...next(isRequired ? found : pathToFileURL(found).href, context), shortCircuit: true };
   }
   return next(specifier, context);
 }

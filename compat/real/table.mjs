@@ -66,8 +66,11 @@ for (const found of all.filter(({ workers, time }) => !workers && !time)) {
   const missed = found.flipped?.missed ?? [];
   const problems = [...(found.problems ?? []), ...(found.list?.error ? [found.list.error] : []), ...(found.list?.differ ?? []), ...(found.list?.notes ?? [])];
   const left = found.left?.everytest ?? [];
-  if (!found.unstopped && !found.differences?.length && !missed.length && !problems.length && !left.length && !found.node?.files) continue;
+  const browsers = (tool) => found.browsers?.[tool].map((path) => path?.split('/').slice(-3).join('/') ?? 'unknown').join(', ');
+  const isSameBrowser = browsers('playwright') === browsers('everytest');
+  if (isSameBrowser && !found.unstopped && !found.differences?.length && !missed.length && !problems.length && !left.length && !found.node?.files) continue;
   console.log(`\n### ${found.name}\n`);
+  if (!isSameBrowser) console.log(`- not the same browser file: Playwright ran ${browsers('playwright')}, EveryTest ${browsers('everytest')}`);
   if (found.unstopped) {
     const { counts, differences } = found.unstopped;
     console.log(`- once without its own limit of failures: ${counts.same} of ${counts.tests} the same, ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped`);

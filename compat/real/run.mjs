@@ -50,12 +50,17 @@ function watch() {
   const free = () => Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))[1]) / 1024;
   const [before, most] = [times(), free()];
   let least = most;
-  const timer = setInterval(() => (least = Math.min(least, free())), 250);
+  // the tools may choose different builds of the same browser, and these differ in speed
+  let browser;
+  const timer = setInterval(() => {
+    least = Math.min(least, free());
+    browser ??= [...processes().values()].find((args) => args.includes('--remote-debugging-pipe') && !args.includes('--type='))?.match(/^(?:\/bin\/sh )?(\S+)/)[1];
+  }, 250);
   return () => {
     clearInterval(timer);
     const spent = times().map((time, at) => time - before[at]);
     const all = spent.reduce((sum, time) => sum + time, 0);
-    return { busy: Math.round((100 * (all - spent[3] - spent[4])) / all), memory: Math.round(most - least) };
+    return { busy: Math.round((100 * (all - spent[3] - spent[4])) / all), memory: Math.round(most - least), browser };
   };
 }
 
@@ -243,6 +248,8 @@ const seconds = (tool) => ran[tool].map((round) => Number(round.seconds.toFixed(
 found.seconds = { playwright: seconds('playwright'), everytest: seconds('everytest') };
 const passed = (tool) => ran[tool].map((round) => [...round.tests.values()].filter(({ verdict }) => verdict === 'passed').length);
 found.passed = { playwright: passed('playwright'), everytest: passed('everytest') };
+const browsers = (tool) => [...new Set(ran[tool].map(({ browser }) => browser))];
+found.browsers = { playwright: browsers('playwright'), everytest: browsers('everytest') };
 found.load = [...ran.playwright, ...ran.everytest].map((round) => Number(round.load.toFixed(1)));
 found.left = { playwright: ran.playwright.flatMap((round) => round.left), everytest: ran.everytest.flatMap((round) => round.left) };
 found.problems = Object.entries(ran).flatMap(([tool, all]) => all.flatMap((round, at) => (round.problem ? [`${tool} ${at + 1}: ${round.problem}`] : [])));

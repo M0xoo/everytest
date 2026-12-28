@@ -478,6 +478,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-ios"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "everytest-app-sdk",
+ "everytest-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-language"
 version = "0.0.1"
 

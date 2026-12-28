@@ -1,0 +1,359 @@
+//! What is on the screen of a simulator and how to touch it, through a helper that runs there.
+
+use std::{
+    collections::HashMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, SystemTime},
+};
+
+use everytest_app_sdk::{Driver, Finger, Lock, Point, Screen};
+use everytest_plugin_sdk::{PluginError, Result};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Mutex,
+    time::{Instant, sleep, timeout},
+};
+
+use crate::{keys, screen, simctl};
+
+/// Built from `device/` by `device/build.sh`.
+const HELPER: &[u8] = include_bytes!("../device/helper");
+
+/// What would change the text that a test types, or make it wait.
+const SETTINGS: &[(&str, &str, bool)] = &[
+    ("com.apple.keyboard.preferences", "KeyboardAutocorrection", false),
+    ("com.apple.keyboard.preferences", "KeyboardAutocapitalization", false),
+    ("com.apple.keyboard.preferences", "KeyboardPrediction", false),
+    ("com.apple.keyboard.preferences", "KeyboardCheckSpelling", false),
+    ("com.apple.keyboard.preferences", "SmartQuotesEnabled", false),
+    ("com.apple.keyboard.preferences", "SmartDashesEnabled", false),
+    ("com.apple.keyboard.preferences", "KeyboardPeriodShortcut", false),
+    ("com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", true),
+    ("com.apple.Accessibility", "ReduceMotionEnabled", true),
+];
+
+/// A swipe or a long text takes a while.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
+/// So that nobody agrees to what they did not read.
+const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
+const STARTS_WITHIN: Duration = Duration::from_secs(20);
+
+pub struct Device {
+    pub udid: String,
+    pub model: String,
+    pub is_ours: bool,
+    /// Whether it is shut down in the end.
+    ends: bool,
+    helper: Mutex<Option<Helper>>,
+    installed: Mutex<HashMap<PathBuf, App>>,
+    /// Since when the system asks something.
+    asked_since: Mutex<Option<Instant>>,
+    _lock: Option<Lock>,
+}
+
+/// How a question of the system is answered.
+#[derive(Clone, Copy)]
+pub enum Answer {
+    Yes,
+    No,
+}
+
+struct App {
+    bundle: String,
+    built: SystemTime,
+    /// Whether it did not run since it was installed.
+    is_untouched: bool,
+}
+
+struct Helper {
+    process: Child,
+    requests: ChildStdin,
+    answers: BufReader<ChildStdout>,
+}
+
+impl Helper {
+    async fn start(udid: &str) -> Result<Self> {
+        let path = directory()?.join("helper");
+        if !path.exists() {
+            write_program(&path).map_err(PluginError::internal)?;
+        }
+        let platform = simctl::xcode().await?.join("Platforms/iPhoneSimulator.platform/Developer");
+        let (frameworks, private) = (platform.join("Library/Frameworks"), platform.join("Library/PrivateFrameworks"));
+        let automation = frameworks.join("XCUIAutomation.framework/XCUIAutomation");
+        let mut command = simctl::command(&["spawn", udid]).await?;
+        command.arg(&path).arg(automation).stdin(Stdio::piped());
+        command.env("SIMCTL_CHILD_DYLD_FRAMEWORK_PATH", format!("{}:{}", frameworks.display(), private.display()));
+        command.env("SIMCTL_CHILD_DYLD_LIBRARY_PATH", platform.join("usr/lib"));
+        command.stderr(Stdio::null());
+        let mut process = command.spawn().map_err(PluginError::internal)?;
+        let (Some(requests), Some(answers)) = (process.stdin.take(), process.stdout.take()) else {
+            return Err(PluginError::internal("the helper has no pipes"));
+        };
+        let mut helper = Self { process, requests, answers: BufReader::new(answers) };
+        let said = helper.answer().await.map_err(|error| PluginError::internal(format!("the helper did not start: {error}")))?;
+        match said["error"].as_str() {
+            Some(error) => Err(PluginError::internal(format!("the helper did not start: {error}"))),
+            None => Ok(helper),
+        }
+    }
+
+    async fn ask(&mut self, message: &Value) -> std::io::Result<Value> {
+        self.requests.write_all(format!("{message}\n").as_bytes()).await?;
+        self.answer().await
+    }
+
+    async fn answer(&mut self) -> std::io::Result<Value> {
+        let mut line = String::new();
+        if self.answers.read_line(&mut line).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(serde_json::from_str(&line)?)
+    }
+}
+
+/// Where this process keeps its files.
+fn directory() -> Result<PathBuf> {
+    let directory = env::temp_dir().join(format!("everytest-ios-{}", std::process::id()));
+    fs::create_dir_all(&directory).map_err(PluginError::internal)?;
+    Ok(directory)
+}
+
+/// The path without the points on the way from one to the next. The system adds those itself, and loses some that come
+/// faster than the screen is drawn.
+fn corners(path: &[(Point, Duration)]) -> impl Iterator<Item = &(Point, Duration)> {
+    let is_on_the_way = |index: usize| {
+        let [(before, start), (point, at), (after, end)] = &path[index - 1..=index + 1] else { return false };
+        let part = (*at - *start).as_secs_f64() / (*end - *start).as_secs_f64();
+        let is_there = |from: f64, to: f64, is: f64| (from + (to - from) * part - is).abs() < 0.5;
+        is_there(before.x, after.x, point.x) && is_there(before.y, after.y, point.y)
+    };
+    let last = path.len().saturating_sub(1);
+    path.iter()
+        .enumerate()
+        .filter(move |(index, _)| *index == 0 || *index == last || !is_on_the_way(*index))
+        .map(|(_, step)| step)
+}
+
+/// Deletes them.
+pub fn forget() {
+    if let Ok(directory) = directory() {
+        let _ = fs::remove_dir_all(directory);
+    }
+}
+
+fn write_program(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let draft = path.with_extension("draft");
+    fs::write(&draft, HELPER)?;
+    fs::set_permissions(&draft, fs::Permissions::from_mode(0o755))?;
+    fs::rename(draft, path)
+}
+
+/// When something in there was changed last.
+fn newest(path: &Path) -> std::io::Result<SystemTime> {
+    let about = fs::symlink_metadata(path)?;
+    let mut newest = about.modified()?;
+    if about.is_dir() {
+        for entry in fs::read_dir(path)? {
+            newest = newest.max(self::newest(&entry?.path())?);
+        }
+    }
+    Ok(newest)
+}
+
+impl Device {
+    /// Starts it if it does not run yet, and answers once it is ready. One with a lock is only there for tests.
+    pub async fn start(udid: String, model: String, lock: Option<Lock>, ends: bool) -> Result<Self> {
+        simctl::run(&["bootstatus", &udid, "-b"]).await?;
+        let is_ours = lock.is_some();
+        let device = Self {
+            udid,
+            model,
+            is_ours,
+            ends,
+            helper: Mutex::default(),
+            installed: Mutex::default(),
+            asked_since: Mutex::default(),
+            _lock: lock,
+        };
+        if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
+            device.stop().await;
+            return Err(error);
+        }
+        Ok(device)
+    }
+
+    pub async fn stop(&self) {
+        if let Some(mut helper) = self.helper.lock().await.take() {
+            let _ = helper.process.kill().await;
+        }
+        if self.ends {
+            let _ = simctl::run(&["shutdown", &self.udid]).await;
+        }
+    }
+
+    /// Asks the helper, which is started when there is none.
+    pub async fn ask(&self, message: Value) -> Result<Value> {
+        let mut helper = self.helper.lock().await;
+        let mut running = match helper.take() {
+            Some(running) => running,
+            None => Helper::start(&self.udid).await?,
+        };
+        // One that was given up on in the middle of an answer is not put back.
+        let answer = timeout(ANSWERS_WITHIN, running.ask(&message)).await;
+        let answer = answer.map_err(|_| PluginError::internal("the simulator does not answer any more"))?;
+        let mut answer = answer.map_err(|error| PluginError::closed(format!("the helper in the simulator is gone: {error}")))?;
+        *helper = Some(running);
+        match answer["error"].as_str() {
+            Some(error) => Err(PluginError::internal(error)),
+            None => Ok(answer["ok"].take()),
+        }
+    }
+
+    async fn see(&self) -> Result<Value> {
+        let seen = self.ask(json!({ "do": "look" })).await?;
+        let mut since = self.asked_since.lock().await;
+        *since = if screen::buttons_of_alert(&seen["root"]).is_empty() { None } else { since.or_else(|| Some(Instant::now())) };
+        Ok(seen)
+    }
+
+    /// Installs the app at `path`, without anything it stored if `clean`, and answers its bundle identifier.
+    pub async fn install(&self, path: &Path, clean: bool, grants: bool) -> Result<String> {
+        let built =
+            newest(path).map_err(|error| PluginError::invalid(format!("cannot read the app {}: {error}", path.display())))?;
+        let mut installed = self.installed.lock().await;
+        let known = installed.get(path).filter(|app| app.built == built);
+        if let Some(app) = known.filter(|app| app.is_untouched || !clean) {
+            return Ok(app.bundle.clone());
+        }
+        let bundle = match known {
+            Some(app) => app.bundle.clone(),
+            None => bundle_of(path).await?,
+        };
+        if clean {
+            // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
+            simctl::run(&["uninstall", &self.udid, &bundle]).await?;
+        }
+        simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
+        if grants {
+            simctl::run(&["privacy", &self.udid, "grant", "all", &bundle]).await?;
+        }
+        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, is_untouched: true });
+        Ok(bundle)
+    }
+
+    /// Answers a question of the system with two buttons, if it asks one within `limit`.
+    pub async fn answer_prompt(&self, answer: Answer, limit: Duration) -> Result<()> {
+        let end = Instant::now() + limit;
+        loop {
+            let seen = self.see().await?;
+            let buttons = screen::buttons_of_alert(&seen["root"]);
+            let button = match answer {
+                Answer::Yes => buttons.last(),
+                Answer::No => buttons.first(),
+            };
+            if let Some(button) = button {
+                self.touch(&Finger::tap(*button)).await?;
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Ok(());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Starts the app, and answers its process once it is in front.
+    pub async fn launch(&self, bundle: &str) -> Result<u64> {
+        if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
+            app.is_untouched = false;
+        }
+        let said = simctl::run(&["launch", "--terminate-running-process", &self.udid, bundle]).await?;
+        let said = String::from_utf8_lossy(&said).into_owned();
+        let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
+        let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
+        let end = Instant::now() + STARTS_WITHIN;
+        while Instant::now() < end {
+            let seen = self.see().await?;
+            // It may begin by asking for a permission.
+            if seen["pid"].as_u64() == Some(pid) || !screen::buttons_of_alert(&seen["root"]).is_empty() {
+                return Ok(pid);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        Err(PluginError::timeout(format!("{bundle} did not come to the front; it may have crashed")))
+    }
+}
+
+async fn bundle_of(app: &Path) -> Result<String> {
+    let info = app.join("Info.plist");
+    let mut command = Command::new("/usr/bin/plutil");
+    let said = command.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(&info).output().await;
+    let said = said.map_err(PluginError::internal)?;
+    if said.status.success() {
+        return Ok(String::from_utf8_lossy(&said.stdout).trim().to_owned());
+    }
+    Err(PluginError::invalid(format!("{} is not an app for the simulator; it has no Info.plist", app.display())))
+}
+
+impl Driver for Device {
+    async fn look(&self) -> Result<Screen> {
+        Ok(screen::screen(&self.see().await?))
+    }
+
+    async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
+        self.ask(json!({ "do": "wait", "since": changes, "limit": limit.as_millis() })).await.map(drop)
+    }
+
+    async fn touch(&self, finger: &Finger) -> Result<()> {
+        let asked = *self.asked_since.lock().await;
+        if let Some(since) = asked {
+            sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
+        }
+        let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
+        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(drop)
+    }
+
+    async fn hide_keyboard(&self) -> Result<bool> {
+        // There is no key for it.
+        Ok(false)
+    }
+
+    async fn type_text(&self, text: &str) -> Result<()> {
+        self.ask(json!({ "do": "type", "text": text })).await.map(drop)
+    }
+
+    async fn set_text(&self, text: &str) -> Result<()> {
+        self.press("Meta+a").await?;
+        if text.is_empty() { self.press("Backspace").await } else { self.type_text(text).await }
+    }
+
+    async fn press(&self, key: &str) -> Result<()> {
+        let (key, modifiers) = keys::parse(key)?;
+        self.ask(json!({ "do": "key", "key": key, "modifiers": modifiers })).await.map(drop)
+    }
+
+    async fn picture(&self) -> Result<Vec<u8>> {
+        let path = directory()?.join(format!("{}.png", self.udid));
+        simctl::run(&["io", &self.udid, "screenshot", "--type=png", &path.to_string_lossy()]).await?;
+        let picture = fs::read(&path).map_err(PluginError::internal)?;
+        let _ = fs::remove_file(&path);
+        Ok(picture)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sends_only_the_corners_of_a_gesture() {
+        let step = |y: f64, at: u64| (Point { x: 5.0, y }, Duration::from_millis(at));
+        let path = [step(400.0, 0), step(300.0, 10), step(200.0, 20), step(100.0, 30), step(100.0, 90)];
+        assert_eq!(corners(&path).copied().collect::<Vec<_>>(), [path[0], path[3], path[4]]);
+    }
+}

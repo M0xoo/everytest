@@ -56,7 +56,21 @@ test('keeps the address', async ({ android }) => {
 Every test gets a freshly installed state of the app. `devices: 3` lets three emulators run tests at once, and `ports: [3000]`
 makes a server on this computer `localhost` for the app. A real phone is only used when `serial` names it.
 
-More in `examples/terminal` and `examples/android`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
+`ios` does the same for iPhones and iPads, in simulators, on a Mac with Xcode:
+
+```ts
+test.use({ iosOptions: { app: 'build/Shop.app' } });
+
+test('asks before it looks where you are', async ({ ios }) => {
+  await ios.getByRole('button', { name: 'Shops nearby' }).tap();
+  await ios.getByRole('button', { name: 'Allow Once' }).tap();
+});
+```
+
+The simulators are its own, named `EveryTest 1` and so on; yours are left alone unless `udid` names one. `device: 'iPad mini'`
+chooses another model. Tests need no Xcode project and no test bundle.
+
+More in `examples/terminal`, `examples/android` and `examples/ios`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
 
 ## Fix and carry on
 
@@ -106,7 +120,7 @@ use: { isolate: false } // or for one run: everytest check --isolate false
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
 - `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
 - `crates/language`, `crates/playwright`: what tests are translated into, and the translation
-- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`: apps on Android
+- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`, `plugins/ios`: apps on phones
 - `crates/app-sdk`: finding, touching and checking elements, for plugins that drive apps
 - `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
 - `bench`: the same suite timed under Playwright, Flashwright and EveryTest

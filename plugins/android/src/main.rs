@@ -105,7 +105,7 @@ impl Plugin for Android {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
         if action == VIEW {
             let mut seen = view(&*phone.device, "The phone").await?;
-            seen.lines.extend(phone.crashes().await);
+            seen.lines.splice(..0, phone.crashes().await);
             return to_json(&seen);
         }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {

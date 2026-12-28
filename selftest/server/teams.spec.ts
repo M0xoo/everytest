@@ -1,31 +1,5 @@
 // Accounts and teams: who is in them, who may do what, and what is left when somebody or a team goes.
-import { type Person, type Server, expect, test } from './team';
-
-interface Somebody {
-  id: string;
-  /** Asks the server as this person, and answers the status and what it said. */
-  ask(method: string, path: string, data?: object): Promise<{ status: number; body: any }>;
-}
-
-/** Signs somebody in with the command, and goes on with their token. */
-async function enter(server: Server, person: (name: string) => Person, request: any, name: string): Promise<Somebody> {
-  const somebody = person(name);
-  const { exitCode, stderr } = await somebody.run(['login']);
-  expect(exitCode, stderr).toBe(0);
-  const authorization = `Bearer ${somebody.token()}`;
-  const ask = async (method: string, path: string, data?: object) => {
-    const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });
-    return { status: answer.status(), body: await answer.json() };
-  };
-  return { id: (await ask('GET', '/me')).body.id, ask };
-}
-
-/** Brings somebody into a team, as its owner and they would. */
-async function join(owner: Somebody, team: string, somebody: Somebody, name: string, role: string) {
-  const invited = await owner.ask('POST', `/accounts/${team}/invitations`, { who: name, how: 'stand-in', role });
-  expect(invited.status).toBe(200);
-  expect(await somebody.ask('POST', new URL(invited.body.link).pathname.replace('/join/', '/invitations/'))).toMatchObject({ status: 200 });
-}
+import { bring, enter, expect, test } from './team';
 
 const secretOf = (link: string) => new URL(link).pathname.split('/').at(-1);
 
@@ -80,7 +54,7 @@ test('only an owner decides who is in a team', async ({ server, person, request 
   await owner.ask('POST', '/accounts', { id: 'rights' });
   for (const [name, role] of [['mia', 'member'], ['vic', 'viewer']]) {
     const somebody = await enter(server, person, request, name);
-    await join(owner, 'rights', somebody, name, role);
+    await bring(owner, 'rights', somebody, name, role);
     const asked: [string, string, object?][] = [
       ['DELETE', ''],
       ['PATCH', `/members/${somebody.id}`, { role: 'owner' }],
@@ -132,8 +106,8 @@ test('who is taken out is out at once, and a team always has an owner', async ({
   const lee = await enter(server, person, request, 'lee');
   const max = await enter(server, person, request, 'max');
   await kim.ask('POST', '/accounts', { id: 'crew' });
-  await join(kim, 'crew', lee, 'lee', 'member');
-  await join(kim, 'crew', max, 'max', 'viewer');
+  await bring(kim, 'crew', lee, 'lee', 'member');
+  await bring(kim, 'crew', max, 'max', 'viewer');
   expect((await kim.ask('DELETE', `/accounts/crew/members/${kim.id}`)).status).toBe(409);
   expect((await kim.ask('PATCH', `/accounts/crew/members/${kim.id}`, { role: 'member' })).status).toBe(409);
   expect((await kim.ask('DELETE', `/accounts/crew/members/${lee.id}`)).status).toBe(200);
@@ -142,7 +116,7 @@ test('who is taken out is out at once, and a team always has an owner', async ({
   // Everybody can leave.
   expect((await max.ask('DELETE', `/accounts/crew/members/${max.id}`)).status).toBe(200);
 
-  await join(kim, 'crew', lee, 'lee', 'owner');
+  await bring(kim, 'crew', lee, 'lee', 'owner');
   for (let round = 0; round < 10; round += 1) {
     const left = await Promise.all([kim, lee].map((owner) => owner.ask('PATCH', `/accounts/crew/members/${owner.id}`, { role: 'member' })));
     expect(left.map(({ status }) => status).sort()).toEqual([200, 409]);
@@ -156,7 +130,7 @@ test('nothing of a deleted team opens the next one with its name', async ({ serv
   const pia = await enter(server, person, request, 'pia');
   const next = await enter(server, person, request, 'nora');
   await old.ask('POST', '/accounts', { id: 'phoenix' });
-  await join(old, 'phoenix', pia, 'pia', 'owner');
+  await bring(old, 'phoenix', pia, 'pia', 'owner');
   const { link } = (await old.ask('POST', '/accounts/phoenix/invitations', { who: 'otto@example.com', how: 'mail', role: 'owner' })).body;
   expect((await pia.ask('DELETE', '/accounts/phoenix')).status).toBe(200);
   for (const somebody of [old, pia]) expect((await somebody.ask('GET', '/me')).body.accounts).toHaveLength(1);

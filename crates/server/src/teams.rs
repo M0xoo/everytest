@@ -18,12 +18,12 @@ use everytest_protocol::{PluginError, store::Change};
 const INVITED_FOR: u64 = 7 * 24 * 60 * 60;
 /// How an invitation is made for somebody whose name nowhere is known. Whoever has the link can accept it.
 const MAIL: &str = "mail";
-const LONGEST: usize = 39;
+pub const LONGEST: usize = 39;
 /// Addresses of the server's own pages.
 const RESERVED: &[&str] = &["account", "join", "new-team", "runs", "sign-in", "v1"];
 
 #[derive(Serialize, Deserialize)]
-struct Account {
+pub struct Account {
     name: String,
     /// Who it belongs to, or who made the team.
     by: String,
@@ -51,7 +51,7 @@ struct Invitee {
     made: u64,
 }
 
-fn account_key(account: &str) -> String {
+pub fn account_key(account: &str) -> String {
     format!("account/{account}")
 }
 
@@ -76,10 +76,16 @@ fn no_invitation() -> Refused {
     Refused::not_found("this invitation is over, was used or was taken back")
 }
 
+/// Whether an account can be called that.
 fn is_good(id: &str) -> bool {
+    is_short(id) && !RESERVED.contains(&id)
+}
+
+/// Whether something can be called that in an address.
+pub fn is_short(id: &str) -> bool {
     let is_known = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     let is_long = !id.is_empty() && id.len() <= LONGEST;
-    is_long && id.chars().all(is_known) && !id.starts_with('-') && !id.ends_with('-') && !RESERVED.contains(&id)
+    is_long && id.chars().all(is_known) && !id.starts_with('-') && !id.ends_with('-')
 }
 
 /// The name of an account that is close to the name of a person.
@@ -92,7 +98,7 @@ fn close_to(name: &str) -> String {
     if id.is_empty() { "somebody".into() } else { id.into() }
 }
 
-fn milliseconds(seconds: u64) -> u64 {
+pub fn milliseconds(seconds: u64) -> u64 {
     seconds * 1000
 }
 
@@ -130,7 +136,7 @@ impl Accounts {
     }
 
     /// The account and what `me` is in it, if they are at least `needed`.
-    async fn enter(&self, me: &str, account: &str, needed: Role) -> Result<Found<Account>, Refused> {
+    pub async fn enter(&self, me: &str, account: &str, needed: Role) -> Result<Found<Account>, Refused> {
         let member = self.store.read::<Membership>(member_key(account, me)).await?.ok_or_else(|| unknown(account))?;
         if member.value.role < needed {
             let needed = if needed == Role::Owner { "an owner" } else { "a member" };
@@ -190,6 +196,7 @@ impl Accounts {
             for (id, invitation) in self.store.list::<Invitee>(&invitation_key(account, "")).await? {
                 changes.push(removed(invitation_key(account, &id), invitation.version));
             }
+            changes.extend(self.without_projects(account).await?);
             // Whoever made it can make another one.
             let maker = format!("person/{}", found.value.by);
             if let Some(Found { value: mut somebody, version }) = self.store.read::<Somebody>(maker.clone()).await? {
@@ -208,15 +215,23 @@ impl Accounts {
         for (id, member) in self.store.list::<Membership>(&member_key(account, "")).await? {
             let Some(somebody) = self.store.read::<Somebody>(format!("person/{id}")).await? else { continue };
             let Membership { role, since } = member.value;
-            members.push(Member { id, name: somebody.value.name, role, since: milliseconds(since) });
+            members.push(Member { id, name: somebody.value.name, role, since: milliseconds(since), keys: Vec::new() });
         }
         members.sort_by_key(|member| member.since);
         let is_owner = members.iter().any(|member| member.id == me && member.role == Role::Owner);
+        if is_owner {
+            for (by, key) in self.keys_of(account).await? {
+                if let Some(member) = members.iter_mut().find(|member| member.id == by) {
+                    member.keys.push(key);
+                }
+            }
+        }
         let invitations = if is_owner { self.store.list::<Invitee>(&invitation_key(account, "")).await? } else { Vec::new() };
         let invitations = invitations.into_iter().map(|(id, invitee)| shown(id, invitee.value, None)).collect();
         Ok(People { members, invitations })
     }
 
+    /// Changes what somebody may do. The keys of somebody who may no longer make any end.
     pub async fn set_role(&self, me: &str, account: &str, person: &str, role: Role) -> Result<(), Refused> {
         loop {
             let Found { value: mut entry, version } = self.enter_team(me, account).await?;
@@ -226,17 +241,17 @@ impl Accounts {
             entry.owners = entry.owners + usize::from(role == Role::Owner) - usize::from(member.value.role == Role::Owner);
             has_owner(&entry, account)?;
             let becomes = Membership { role, ..member.value };
-            if self
-                .store
-                .write(vec![changed(key, member.version, &becomes), changed(account_key(account), version, &entry)])
-                .await?
-            {
+            let mut changes = vec![changed(key, member.version, &becomes), changed(account_key(account), version, &entry)];
+            if role < Role::Member {
+                changes.extend(self.without_keys(account, |key| key.by == person).await?);
+            }
+            if self.store.write(changes).await? {
                 return Ok(());
             }
         }
     }
 
-    /// Takes somebody out of a team. Everybody can take out themselves.
+    /// Takes somebody out of a team, and ends the keys they made. Everybody can take out themselves.
     pub async fn remove(&self, me: &str, account: &str, person: &str) -> Result<(), Refused> {
         loop {
             let needed = if me == person { Role::Viewer } else { Role::Owner };
@@ -251,6 +266,7 @@ impl Accounts {
             if let Some(is_in) = self.store.read::<In>(in_key(person, account)).await? {
                 changes.push(removed(in_key(person, account), is_in.version));
             }
+            changes.extend(self.without_keys(account, |key| key.by == person).await?);
             if self.store.write(changes).await? {
                 return Ok(());
             }

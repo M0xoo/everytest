@@ -22,11 +22,13 @@ brotli = "9"
 core-foundation = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
+gif = "0.14"
 httpdate = "1"
 hyper = "1"
 indexmap = "2"
 jiff = "1"
 libc = "0.2"
+memmap2 = "0.9"
 num-bigint = "0.5"
 png = "0.18"
 regress = "0.12"
@@ -35,6 +37,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rmcp = { version = "3", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"
+swash = "0.2"
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "time", "fs"] }

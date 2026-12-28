@@ -24,7 +24,7 @@ use super::{
     scripts::picture_in,
     snapshots,
     steps::{RunningTest, record},
-    tracing::{self, Files, Tracing, Wanted},
+    tracing::{self, Files, Outcome, Tracing, Wanted},
     value::{Fields, Flow, Host, Local, Stop, Value},
     windows::downloads_of,
 };
@@ -95,7 +95,6 @@ pub struct Artifacts {
 impl Artifacts {
     /// Goes on with what there is of an earlier run of the test.
     pub fn take_over(&self, before: &Self) {
-        self.pictured.swap(&before.pictured);
         self.waiting.swap(&before.waiting);
         self.videos.swap(&before.videos);
         self.trace.swap(&before.trace);
@@ -165,7 +164,7 @@ async fn end_trace_of(world: &Rc<World>, test: &RunningTest, context: &Context) 
     if test.artifacts.trace.borrow().is_some() && context.tracing.is_on() {
         let count = test.artifacts.traced.get();
         test.artifacts.traced.set(count + 1);
-        let files = context.tracing.finish(world, &format!("{count}-trace"), true).await;
+        let files = context.tracing.finish(world, &format!("{count}-trace"), Some(&Outcome::default())).await;
         test.artifacts.traces.borrow_mut().extend(files);
     }
 }
@@ -181,20 +180,70 @@ pub async fn settle_trace(world: &Rc<World>, test: &RunningTest) {
     let Some(trace) = test.artifacts.trace.take() else { return };
     let mut files = test.artifacts.traces.take();
     let is_kept = Mode::of(&world.option("trace")).keeps(retry(test), has_failed(test));
-    if is_kept {
-        let told = |name| match test.info.field(name) {
-            Value::List(list) => list.borrow().clone(),
-            _ => Vec::new(),
-        };
-        let errors: Vec<_> = told("errors").iter().map(|error| error.field("message").to_text().into()).collect();
-        let attachments: Vec<_> = told("attachments").iter().filter_map(Value::to_json).collect();
-        trace.conclude(&errors, &attachments);
-    }
-    files.extend(trace.finish(world, "test", is_kept).await);
+    let outcome = is_kept.then(|| outcome(test));
+    files.extend(trace.finish(world, "test", outcome.as_ref()).await);
     let path = output(test).join("trace.zip");
     if is_kept && tracing::write(&path, &files).is_ok() {
         attach(test, "trace", "application/zip", &path);
     }
+}
+
+fn outcome(test: &RunningTest) -> Outcome {
+    let told = |name| match test.info.field(name) {
+        Value::List(list) => list.borrow().clone(),
+        _ => Vec::new(),
+    };
+    Outcome {
+        errors: told("errors").iter().map(|error| error.field("message").to_text().into()).collect(),
+        attachments: told("attachments").iter().filter_map(Value::to_json).collect(),
+    }
+}
+
+/// Leaves what is wanted of a test that waits to be carried on, as it may never come to its end.
+pub async fn leave_so_far(world: &Rc<World>, test: &RunningTest) -> Flow<()> {
+    take_pictures(world, test).await;
+    if Mode::of(&world.option("video")).keeps(retry(test), has_failed(test)) {
+        for context in open_contexts(world).iter().filter(|context| context.is_filmed_for_test()) {
+            let videos = context.videos.borrow().clone();
+            for video in videos {
+                let path = video.place(test);
+                if video.save_so_far(world, &path).await.is_ok() {
+                    video.attach(test, path);
+                }
+            }
+        }
+        let connections = test.connections.borrow().clone();
+        for connection in connections.iter().filter(|connection| connection.is_filmed()) {
+            keep_film(world, test, connection).await?;
+        }
+    }
+    let trace = test.artifacts.trace.borrow().clone();
+    let Some(trace) = trace.filter(|_| Mode::of(&world.option("trace")).keeps(retry(test), has_failed(test))) else {
+        return Ok(());
+    };
+    let mut files = test.artifacts.traces.borrow().clone();
+    for (index, context) in open_contexts(world).iter().enumerate() {
+        let name = format!("{}-trace", test.artifacts.traced.get() + index);
+        files.extend(context.tracing.so_far(world, &name, &Outcome::default()).await);
+    }
+    files.extend(trace.so_far(world, "test", &outcome(test)).await);
+    let path = output(test).join("trace.zip");
+    if tracing::write(&path, &files).is_ok() {
+        attach(test, "trace", "application/zip", &path);
+    }
+    Ok(())
+}
+
+/// Goes on with what [`leave_so_far`] brought to an end.
+pub async fn go_on(world: &World, test: &RunningTest) -> Flow<()> {
+    let connections = test.connections.borrow().clone();
+    for connection in connections {
+        connection.is_pictured.set(false);
+        if !connection.is_filmed() {
+            film_fixture(world, &connection).await?;
+        }
+    }
+    Ok(())
 }
 
 fn open_contexts(world: &World) -> Vec<Rc<Context>> {
@@ -230,11 +279,10 @@ pub async fn close(world: &Rc<World>, context: &Rc<Context>) -> Flow<()> {
     }
     let Some(test) = test else { return Ok(()) };
     for video in context.videos.take() {
-        let path = next_video(&test).with_extension("webm");
+        let path = video.place(&test);
         // A page that never showed anything has no video.
         if video.copy(&path).is_ok() {
-            test.artifacts.videos.set(test.artifacts.videos.get() + 1);
-            attach(&test, "video", "video/webm", &path);
+            video.attach(&test, path);
         }
         video.forget();
     }
@@ -268,17 +316,23 @@ pub async fn before_close_fixture(world: &World, connection: &Connection) -> Flo
     if !Mode::of(&world.option("video")).keeps(retry(&test), has_failed(&test)) {
         return connection.end_film(world, None).await.map(drop);
     }
-    let path = next_video(&test);
-    fs::create_dir_all(output(&test)).map_err(|error| Stop::error(format!("cannot write {}: {error}", path.display())))?;
+    keep_film(world, &test, connection).await
+}
+
+/// Ends the film of the fixture of a plugin, and keeps it.
+async fn keep_film(world: &World, test: &RunningTest, connection: &Connection) -> Flow<()> {
+    let path = next_video(test);
+    fs::create_dir_all(output(test)).map_err(|error| Stop::error(format!("cannot write {}: {error}", path.display())))?;
     if let Some(path) = connection.end_film(world, Some(&path)).await? {
         test.artifacts.videos.set(test.artifacts.videos.get() + 1);
-        attach(&test, "video", video_type(&path), &path);
+        attach(test, "video", video_type(&path), &path);
     }
     Ok(())
 }
 
 fn video_type(path: &Path) -> &'static str {
     match path.extension().and_then(|extension| extension.to_str()) {
+        Some("gif") => "image/gif",
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
         _ => "application/octet-stream",
@@ -412,6 +466,7 @@ impl Filming {
             is_over: Cell::default(),
             ended: Notify::new(),
             saved: OnceCell::new(),
+            place: std::cell::OnceCell::new(),
         })
     }
 }
@@ -425,6 +480,8 @@ pub struct Video {
     is_over: Cell<bool>,
     ended: Notify,
     saved: OnceCell<Result<(), String>>,
+    /// Where it belongs among what the test leaves behind.
+    place: std::cell::OnceCell<PathBuf>,
 }
 
 impl Video {
@@ -445,6 +502,27 @@ impl Video {
             context.ask(world, "save_film", &asked).await.map(drop).map_err(|error| error.message)
         };
         self.saved.get_or_init(save).await.clone()
+    }
+
+    fn place(&self, test: &RunningTest) -> PathBuf {
+        self.place.get().cloned().unwrap_or_else(|| next_video(test).with_extension("webm"))
+    }
+
+    fn attach(&self, test: &RunningTest, path: PathBuf) {
+        attach(test, "video", "video/webm", &path);
+        if self.place.set(path).is_ok() {
+            test.artifacts.videos.set(test.artifacts.videos.get() + 1);
+        }
+    }
+
+    /// Writes what there is of it to `to`, and goes on.
+    async fn save_so_far(&self, world: &World, to: &Path) -> Result<(), String> {
+        if self.saved.initialized() {
+            return self.copy(to).map_err(|error| error.to_string());
+        }
+        let Some(context) = self.context.upgrade() else { return Err("the browser context is gone".to_owned()) };
+        let asked = json!({ "page": self.page, "path": to, "stays": true });
+        context.ask(world, "save_film", &asked).await.map(drop).map_err(|error| error.message)
     }
 
     /// Its file, once there is one.

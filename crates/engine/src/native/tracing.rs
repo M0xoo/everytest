@@ -131,13 +131,22 @@ struct State {
     chunk: Option<Chunk>,
 }
 
+#[derive(Clone)]
 struct Event {
     /// The call it is about, if it is about one.
     call: Option<u64>,
     said: Json,
 }
 
+/// What a whole test came to.
+#[derive(Default)]
+pub struct Outcome {
+    pub errors: Vec<Json>,
+    pub attachments: Vec<Json>,
+}
+
 /// What a trace file is made from.
+#[derive(Clone)]
 struct Chunk {
     title: Option<String>,
     recording: u64,
@@ -207,6 +216,38 @@ impl Chunk {
     }
 
     /// The calls that belong in the file.
+    /// Adds what the whole test came to.
+    fn conclude(&mut self, Outcome { errors, attachments }: &Outcome) {
+        for error in errors {
+            self.say(None, json!({ "type": "error", "message": error, "stack": [] }));
+        }
+        for attachment in attachments {
+            let call = u64::MAX - self.events.len() as u64;
+            self.parents.insert(call, 0);
+            let title = format!("Attach \"{}\"", attachment["name"].as_str().unwrap_or_default());
+            self.say(
+                Some(call),
+                json!({
+                    "type": "before", "callId": call_name(call), "startTime": wall(), "class": "Test", "method": "test.attach",
+                    "title": title, "params": {}, "stack": [],
+                }),
+            );
+            let mut kept = json!({ "name": attachment["name"], "contentType": attachment["contentType"] });
+            let body = match (attachment["path"].as_str(), attachment["body"].as_str()) {
+                (Some(path), _) => fs::read(path).ok(),
+                (_, Some(body)) => Some(from_base64(body)),
+                _ => None,
+            };
+            if let Some(body) = body {
+                let file = format!("attachments/{}", hash(&call_name(call)));
+                kept["file"] = file.as_str().into();
+                self.files.insert(file, body);
+            }
+            let done = json!({ "type": "after", "callId": call_name(call), "endTime": wall(), "attachments": [kept] });
+            self.say(Some(call), done);
+        }
+    }
+
     fn calls(&self) -> BTreeSet<u64> {
         if self.is_whole {
             return self.parents.keys().copied().collect();
@@ -468,6 +509,12 @@ impl Tracing {
         if !is_wanted {
             return Ok(Files::new());
         }
+        Ok(self.files(world, chunk, &recorder, wanted).await)
+    }
+
+    /// What the files of a trace say about `chunk`.
+    async fn files(&self, world: &Rc<World>, chunk: Chunk, recorder: &Recorder, wanted: Wanted) -> Files {
+        let context = self.context();
         let (entries, bodies) = recorder.entries(world).await;
         let resources = entries.into_iter().map(|mut entry| {
             entry["_monotonicTime"] = entry["_at"].take();
@@ -510,7 +557,7 @@ impl Tracing {
                 }
             }
         }
-        Ok(files)
+        files
     }
 
     fn end(&self) {
@@ -518,46 +565,31 @@ impl Tracing {
     }
 
     /// Ends it, and answers its files with names that are its own among those of a test.
-    pub async fn finish(self: &Rc<Self>, world: &Rc<World>, name: &str, is_wanted: bool) -> Files {
-        let files = self.stop_chunk(world, is_wanted).await.unwrap_or_default();
+    pub async fn finish(self: &Rc<Self>, world: &Rc<World>, name: &str, outcome: Option<&Outcome>) -> Files {
+        if let Some(outcome) = outcome {
+            self.with_chunk(|chunk| chunk.conclude(outcome));
+        }
+        let files = self.stop_chunk(world, outcome.is_some()).await.unwrap_or_default();
         self.end();
-        let rename = |file: String| match file.strip_prefix("trace.") {
-            Some(kind) => format!("{name}.{kind}"),
-            None => file,
-        };
-        files.into_iter().map(|(file, content)| (rename(file), content)).collect()
+        renamed(files, name)
     }
 
-    /// Adds what the whole test came to.
-    pub fn conclude(&self, errors: &[Json], attachments: &[Json]) {
-        self.with_chunk(|chunk| {
-            for error in errors {
-                chunk.say(None, json!({ "type": "error", "message": error, "stack": [] }));
-            }
-            for attachment in attachments {
-                let call = u64::MAX - chunk.events.len() as u64;
-                chunk.parents.insert(call, 0);
-                let title = format!("Attach \"{}\"", attachment["name"].as_str().unwrap_or_default());
-                chunk.say(Some(call), json!({
-                    "type": "before", "callId": call_name(call), "startTime": wall(), "class": "Test", "method": "test.attach",
-                    "title": title, "params": {}, "stack": [],
-                }));
-                let mut kept = json!({ "name": attachment["name"], "contentType": attachment["contentType"] });
-                let body = match (attachment["path"].as_str(), attachment["body"].as_str()) {
-                    (Some(path), _) => fs::read(path).ok(),
-                    (_, Some(body)) => Some(from_base64(body)),
-                    _ => None,
-                };
-                if let Some(body) = body {
-                    let file = format!("attachments/{}", hash(&call_name(call)));
-                    kept["file"] = file.as_str().into();
-                    chunk.files.insert(file, body);
-                }
-                let done = json!({ "type": "after", "callId": call_name(call), "endTime": wall(), "attachments": [kept] });
-                chunk.say(Some(call), done);
-            }
-        });
+    /// The files that [`finish`](Self::finish) would answer now, while it goes on.
+    pub async fn so_far(&self, world: &Rc<World>, name: &str, outcome: &Outcome) -> Files {
+        let now =
+            self.state.borrow().as_ref().and_then(|state| Some((state.chunk.clone()?, Rc::clone(&state.recorder), state.wanted)));
+        let Some((mut chunk, recorder, wanted)) = now else { return Files::new() };
+        chunk.conclude(outcome);
+        renamed(self.files(world, chunk, &recorder, wanted).await, name)
     }
+}
+
+fn renamed(files: Files, name: &str) -> Files {
+    let rename = |file: String| match file.strip_prefix("trace.") {
+        Some(kind) => format!("{name}.{kind}"),
+        None => file,
+    };
+    files.into_iter().map(|(file, content)| (rename(file), content)).collect()
 }
 
 /// Writes the files of a trace into an archive.

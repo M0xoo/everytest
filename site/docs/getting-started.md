@@ -15,7 +15,7 @@ The [skill](https://github.com/M0xoo/everytest/blob/main/skills/everytest/SKILL.
 
 ## Install
 
-On a Mac or on Linux, with an Intel, AMD or Arm processor:
+EveryTest runs on macOS and Linux, on Intel, AMD and Arm processors:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/M0xoo/everytest/main/install.sh | sh
@@ -31,6 +31,8 @@ npx everytest check
 ```
 
 pnpm, yarn and bun work as well.
+
+Tests run without Node. Only the parts of a Playwright suite that cannot run in Rust yet need it, in version 22.15 or newer.
 
 ## Write a first test
 

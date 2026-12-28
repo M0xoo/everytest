@@ -58,6 +58,8 @@ fn terminal(paint: Paint, said: &str, wide: f32, high: f32) -> El {
     let h = (lines as f32 * 18.0 + 36.0).clamp(160.0, 480.0).min((high - 48.0).max(40.0));
     col()
         .key("screen")
+        .role("group")
+        .label("The terminal")
         .size(w, h)
         .shrink()
         .padding(18.0)
@@ -65,7 +67,7 @@ fn terminal(paint: Paint, said: &str, wide: f32, high: f32) -> El {
         .fill(paint.panel)
         .border(1.0, paint.line)
         .shadow(16.0, 48.0, paint.shade)
-        .child(text(said.to_owned()).font(MONO.lh(18.0)).color(paint.ink).selectable(true).label("The terminal"))
+        .child(text(said.to_owned()).font(MONO.lh(18.0)).color(paint.ink).selectable(true))
         .scroll(ScrollSpec::default())
 }
 

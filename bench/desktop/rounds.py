@@ -11,8 +11,8 @@ seen = []
 for number in range(rounds):
     # Whoever is first in one round is last in the next.
     for name, command in commands if number % 2 == 0 else commands[::-1]:
-        load, start = os.getloadavg()[0], time.time()
-        said = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=300)
+        load, start = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0, time.time()
+        said = subprocess.run(command, shell=True, capture_output=True, encoding="utf-8", timeout=300)
         took, verdicts = time.time() - start, {}
         for line in said.stdout.splitlines():
             if found := LINE.match(line):
@@ -28,4 +28,6 @@ for name, _ in commands:
     times = [run["seconds"] for run in runs]
     wrong = sum((title.startswith("must fail")) == (verdict == "pass") for run in runs for title, verdict in run["verdicts"].items())
     count = sum(len(run["verdicts"]) for run in runs)
+    if not count:
+        sys.exit(f"{name} ran nothing")
     print(f"{name}: median {statistics.median(times):.2f} s ({min(times):.2f} to {max(times):.2f}), {wrong} of {count} verdicts wrong")

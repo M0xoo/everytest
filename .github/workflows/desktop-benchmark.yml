@@ -1,0 +1,77 @@
+name: Desktop benchmark
+# Next to the fastest tools for the same apps, by turns, on one machine. It holds a Mac for long: only when somebody asks
+on:
+  workflow_dispatch:
+  push:
+    branches: [desktop-bench]
+permissions:
+  contents: read
+concurrency:
+  group: desktop-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: 1
+jobs:
+  mac:
+    if: ${{ !contains(github.event.head_commit.message, 'Windows first') }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - run: app/build.sh
+        working-directory: examples/desktop
+      - name: Appium's Mac2 driver, built and started once before anything is timed
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir rival && cd rival && npm init -y > /dev/null
+          npm install --no-audit --no-fund appium@4 appium-mac2-driver@5 webdriverio@10
+          npx appium --port 4799 --log-level error --log appium.log > /dev/null 2>&1 &
+          cd "$GITHUB_WORKSPACE/bench/desktop"
+          curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:4799/status
+          node mac2.mjs "$RUNNER_TEMP/rival" "$GITHUB_WORKSPACE/examples/desktop/app/build/Notes.app" 4799 || { tail -50 "$RUNNER_TEMP/rival/appium.log"; exit 1; }
+      - working-directory: bench/desktop
+        run: |
+          e="$GITHUB_WORKSPACE/target/release/everytest"
+          env -u CI "$e" check --reporter=list > /dev/null || true
+          python3 rounds.py 10 "$RUNNER_TEMP/rounds.json" \
+            "everytest=env -u CI $e check --reporter=list" \
+            "everytest, no session=$e check --no-session --reporter=list" \
+            "everytest, one worker=$e check --no-session --workers=1 --reporter=list" \
+            "appium=node mac2.mjs $RUNNER_TEMP/rival $GITHUB_WORKSPACE/examples/desktop/app/build/Notes.app 4799"
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - run: powershell -File examples/desktop/windows/build.ps1
+      - name: WinAppDriver, which comes with the machine
+        run: |
+          driver="/c/Program Files (x86)/Windows Application Driver/WinAppDriver.exe"
+          ls "$driver"
+          "$driver" 127.0.0.1 4799 > "$RUNNER_TEMP/winappdriver.log" 2>&1 < /dev/zero &
+          sleep 5
+          node bench/desktop/windows/winappdriver.mjs "$(cygpath -w "$PWD/examples/desktop/windows/build/Notes.exe")" 4799 || { tail -50 "$RUNNER_TEMP/winappdriver.log"; exit 1; }
+          cd bench/desktop/windows
+          e="$(cygpath -m "$GITHUB_WORKSPACE/target/release/everytest.exe")"
+          app="$(cygpath -m "$GITHUB_WORKSPACE/examples/desktop/windows/build/Notes.exe")"
+          python ../rounds.py 10 "$RUNNER_TEMP/rounds.json" \
+            "everytest=$e check --no-session --reporter=list" \
+            "everytest, one worker=$e check --no-session --workers=1 --reporter=list" \
+            "winappdriver=node winappdriver.mjs $app 4799"

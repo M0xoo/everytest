@@ -194,9 +194,15 @@ impl Terminal {
         let mut changes = self.shared.changed.subscribe();
         let end = pressed + LONGEST_REACTION;
         let mut quiet = pressed + QUIET;
+        let began = Instant::now();
+        let mut changed = began;
         while timeout_at(quiet.min(end), changes.changed()).await.is_ok() && Instant::now() < end {
-            quiet = Instant::now() + QUIET;
+            changed = Instant::now();
+            quiet = changed + QUIET;
         }
+        phases::note(phases::HANDLE, None, began, changed - began);
+        // That it was the last change is only known now.
+        phases::note(phases::NOTICE, None, changed, changed.elapsed());
     }
 
     /// Types something, made by `bytes` from what the program asked of its terminal.
@@ -205,7 +211,7 @@ impl Terminal {
         let bytes = bytes(&self.state().screen)?;
         let mut turn = program.turn.lock().await;
         if let Some(pressed) = turn.take() {
-            phases::spend(phases::HANDLE, self.react(pressed)).await;
+            self.react(pressed).await;
         }
         program.pty.write(&bytes).await.map_err(PluginError::internal)?;
         *turn = bytes.iter().any(u8::is_ascii_control).then(Instant::now);

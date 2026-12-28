@@ -101,12 +101,12 @@ An answer can have `phases`, which say why an action took as long as it did. Lea
 | | `request` | A server has not answered yet |
 | | `handle` | The app reacts to input, or runs something for the test |
 | The test's | `sleep` | A pause of a fixed length |
-| | `limit` | A wait that ran out. `detail` says what it waited for |
 | Yours | `start`, `close` | Starting something and ending it |
 | | `input` | Touching, clicking, typing |
 | | `evidence` | Pictures and videos |
-| | `notice` | The app was ready, and you had not seen it yet |
+| | `notice` | The app was ready, and you had not seen it yet, or waited longer to be sure |
 | | `engine` | Anything else that you know is yours |
+| Open | `limit` | A wait that ran out. `detail` says what it waited for. It is the test's if the test passed all the same; otherwise the app may be broken, and nobody owns it |
 
 `detail` is shown and kept in files. Never put into it what a test typed, nor anything else that can be a secret.
 

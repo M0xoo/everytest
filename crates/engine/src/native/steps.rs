@@ -115,6 +115,41 @@ pub async fn spend<T>(world: &World, kind: &str, detail: Option<&str>, work: imp
     work.await
 }
 
+/// The pauses between the tries of a check. What they went on is known when it is over.
+pub struct Pauses {
+    timeline: Option<Rc<Timeline>>,
+    taken: Vec<(Instant, Duration)>,
+    pub came_true: bool,
+}
+
+impl Pauses {
+    pub fn new(world: &World) -> Self {
+        Self { timeline: here(world), taken: Vec::new(), came_true: false }
+    }
+
+    pub fn begin(&mut self, pause: Duration) {
+        self.taken.push((Instant::now(), pause));
+    }
+}
+
+impl Drop for Pauses {
+    fn drop(&mut self) {
+        let Some(timeline) = &self.timeline else { return };
+        let last = self.taken.len().saturating_sub(1);
+        for (at, (began, pause)) in self.taken.iter().enumerate() {
+            let (kind, detail) = if !self.came_true {
+                (phase::LIMIT, Some(phase::CONDITION.to_owned()))
+            } else if at == last {
+                // It came true at some time during this one.
+                (phase::NOTICE, None)
+            } else {
+                (phase::CONDITION, None)
+            };
+            timeline.note(kind, detail, *began, (*pause).min(began.elapsed()));
+        }
+    }
+}
+
 /// Notes what a time that is over went on.
 pub fn note(world: &World, kind: &str, began: Instant) {
     if let Some(timeline) = here(world) {

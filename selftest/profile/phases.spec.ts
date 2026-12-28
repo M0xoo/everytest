@@ -13,9 +13,13 @@ const page = (body, script = '') => \`<!doctype html><title>app</title>\${body}<
 const pages = {
   '/plain': page('<button>Go</button>'),
   '/answers': page('<p>-</p>', "fetch('/late').then(() => (document.querySelector('p').textContent = 'done'))"),
-  '/covered': page('<button>Go</button><div id="veil" class="busy" style="position:fixed;inset:0">typed-secret</div>',
+  '/covered': page('<button>Go</button><div id="veil" class="busy" title="typed-secret" style="position:fixed;inset:0">typed-secret</div>',
     "setTimeout(() => document.querySelector('#veil').remove(), 400)"),
   '/disabled': page('<button disabled>Go</button>', "setTimeout(() => (document.querySelector('button').disabled = false), 400)"),
+  '/fonts': page('<p>-</p>', \`setTimeout(() => {
+    document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: late; src: url(/late) } p { font-family: late }</style>');
+    document.querySelector('p').textContent = 'styled';
+  }, 300)\`),
   '/missing': page('<main></main>', "setTimeout(() => (document.querySelector('main').innerHTML = '<button>Go</button>'), 400)"),
 };
 createServer((request, response) => {
@@ -90,6 +94,26 @@ for (const [name, sleep] of [
     check(await run(project, `test('sleeps', async ({ page }) => { await page.goto('/plain'); ${sleep}; });`), 'sleep', 1000);
   });
 }
+
+test('a font that EveryTest waits for is its own time', async ({ project }) => {
+  const body = `test('measures', async ({ page }) => {
+    await page.goto('/fonts');
+    await page.getByText('styled').waitFor();
+    await page.evaluate(() => document.title);
+  });`;
+  const ran = await run(project, body);
+  check(ran, 'notice', 400);
+  expect(phasesOf(ran).some(({ kind, detail }) => kind === 'notice' && detail === 'fonts')).toBe(true);
+  expect(spent(ran).handle ?? 0).toBeLessThan(100);
+});
+
+test('a pause between two tries is not the time of the app', async ({ project }) => {
+  const body = `test('polls', async () => {
+    const ready = Date.now() + 100;
+    await expect.poll(() => Date.now() > ready, { intervals: [800] }).toBe(true);
+  });`;
+  check(await run(project, body), 'notice', 800);
+});
 
 test('a slow fixture', async ({ project }) => {
   const before = `const slow = test.extend({ account: async ({ terminal }, use) => {

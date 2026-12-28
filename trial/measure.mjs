@@ -31,7 +31,9 @@ for (let tries = 0; spawnSync('curl', ['-sk', '-o', '/dev/null', url]).status !=
   await new Promise((resume) => setTimeout(resume, 200));
 }
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+const FLAG = { shm: 1, shm_later: 1, shm_before: 1,  };
 const VARIANTS = {
+  shm: '', shm_later: 'spare_early,dispose_early', shm_before: 'owner_spares,batch',
   playwright: null, everytest: '', all_names: 'names', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', owner_spares: 'owner_spares', batch: 'batch', spare_later: 'spare_early', dispose_later: 'dispose_early', both_later: 'spare_early,dispose_early', no_warm_up_later: 'spare_early,dispose_early,warm_up', before: 'owner_spares,batch', all: 'idle,drawn,warm_up,fonts,observer',
 };
 const calls = (log) => {
@@ -52,7 +54,7 @@ const once = (variant, more = {}, only = files, workers = name === 'tiptap' ? '2
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_BRIDGE_LOG: bridge, EVERYTEST_WITHOUT: off ?? '', ...(off === null || mode === 'timeline' ? {} : { EVERYTEST_PROTOCOL_LOG: log }), ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_BRIDGE_LOG: bridge, EVERYTEST_WITHOUT: off ?? '', EVERYTEST_CHROMIUM_FLAGS: FLAG[variant] ? '--disable-dev-shm-usage' : '', ...(off === null || mode === 'timeline' ? {} : { EVERYTEST_PROTOCOL_LOG: log }), ...more },
   });
   const whole = performance.now() - began, tests = {};
   const visit = (suite, path) => {

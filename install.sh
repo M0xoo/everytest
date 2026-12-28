@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs EveryTest, or updates it:
 #
-#   curl -fsSL https://raw.githubusercontent.com/M0xoo/everytest/main/install.sh | sh
+#   curl -fsSL https://everytest.dev/install.sh | sh
 #
 # These variables change what it does:
 #

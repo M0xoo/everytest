@@ -18,7 +18,7 @@ The [skill](https://github.com/M0xoo/everytest/blob/main/skills/everytest/SKILL.
 EveryTest runs on macOS and Linux, on Intel, AMD and Arm processors:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M0xoo/everytest/main/install.sh | sh
+curl -fsSL https://everytest.dev/install.sh | sh
 ```
 
 This puts `everytest` and its plugins into `~/.everytest/bin`, without `sudo`, and adds that folder to your `PATH`. Open a new terminal, or run the line it shows you. Run it again to update.

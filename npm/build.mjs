@@ -42,10 +42,10 @@ for (const [system, { os, cpu }] of Object.entries(systems)) {
     console.error(`without ${system}: there is no ${archive}`);
     continue;
   }
-  const { name, description, license, repository, bugs } = main;
+  const { name, description, homepage, license, repository, bugs } = main;
   const own = `${release}-${os}-${cpu}`;
   optionalDependencies[`everytest-${os}-${cpu}`] = `npm:everytest@${own}`;
-  const manifest = { name, version: own, description: `${description} The program for ${system}.`, license, repository, bugs };
+  const manifest = { name, version: own, description: `${description} The program for ${system}.`, homepage, license, repository, bugs };
   pack(`${os}-${cpu}`, { ...manifest, os: [os], cpu: [cpu], preferUnplugged: true }, (folder) => {
     mkdirSync(join(folder, 'bin'));
     execFileSync('tar', ['-xzf', archive, '--strip-components=1', '-C', join(folder, 'bin')]);

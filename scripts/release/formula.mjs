@@ -22,7 +22,7 @@ writeFileSync(
   join(dist, 'everytest.rb'),
   `class Everytest < Formula
   desc "Test runner for browsers, phones and terminals that runs Playwright suites"
-  homepage "https://github.com/M0xoo/everytest"
+  homepage "https://everytest.dev"
   version "${release}"
   license "Apache-2.0"
 

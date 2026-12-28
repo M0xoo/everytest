@@ -18,7 +18,7 @@ npm i -D everytest        # or pnpm, yarn, bun; then call it with `npx everytest
 Everywhere else, on macOS or Linux. This also adds a line to the file of the user's shell:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/M0xoo/everytest/main/install.sh | sh
+curl -fsSL https://everytest.dev/install.sh | sh
 ~/.everytest/bin/everytest --version
 ```
 

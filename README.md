@@ -4,9 +4,12 @@ A test runner for people and agents, written in Rust. It drives browsers through
 suites unchanged:
 
 ```sh
-cargo build --release
-cd your-project && /path/to/everytest/target/release/everytest check
+curl -fsSL https://everytest.dev/install.sh | sh
+cd your-project && everytest check
 ```
+
+In a project with a `package.json`, `npm i -D everytest` adds it, and `npx everytest check` runs it even without that. It runs on
+macOS and Linux. `cargo build --release` builds it from source.
 
 Or paste this into your coding agent, in the project you want to test:
 
@@ -18,7 +21,7 @@ Your agent can also use it as an [MCP server](site/docs/mcp.md), to run tests an
 stays open:
 
 ```sh
-claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+claude mcp add everytest -- everytest mcp
 ```
 
 ## How Playwright tests run

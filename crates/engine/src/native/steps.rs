@@ -32,7 +32,8 @@ struct Entry {
     title: String,
     kind: &'static str,
     start: f64,
-    duration: Cell<f64>,
+    /// Unknown for one that was given up on.
+    duration: Cell<Option<f64>>,
     error: RefCell<Option<String>>,
     is_kept: Cell<bool>,
     steps: Rc<Timeline>,
@@ -45,7 +46,8 @@ impl Timeline {
             title: entry.title.clone(),
             kind: entry.kind.to_owned(),
             start: entry.start,
-            duration: entry.duration.get(),
+            duration: entry.duration.get().unwrap_or_default(),
+            unfinished: entry.duration.get().is_none(),
             error: entry.error.borrow().clone(),
             kept: entry.is_kept.get(),
             steps: entry.steps.steps(),
@@ -85,7 +87,7 @@ pub async fn record<T>(
     let was_replaying = is_replaying();
     let began = Instant::now();
     let outcome = STEPS.scope(Rc::clone(&entry.steps), work).await;
-    entry.duration.set(tenths(began.elapsed()));
+    entry.duration.set(Some(tenths(began.elapsed())));
     entry.is_kept.set(was_replaying && is_replaying());
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
@@ -143,6 +145,20 @@ impl RunningTest {
         })
     }
 
+    /// Changes what `test.info()` says.
+    pub fn tell(&self, name: &str, value: Value) {
+        if let Value::Object(info) = &self.info {
+            info.fields.borrow_mut().insert(name.into(), value);
+        }
+    }
+
+    /// Adds to a list of `test.info()`.
+    pub fn add(&self, name: &str, item: Value) {
+        if let Value::List(items) = self.info.field(name) {
+            items.borrow_mut().push(item);
+        }
+    }
+
     /// Milliseconds since the test began.
     pub fn elapsed(&self) -> f64 {
         self.started.elapsed().as_secs_f64() * 1000.0
@@ -155,6 +171,7 @@ impl RunningTest {
     /// Counts from the beginning of the test. Zero is no limit.
     pub fn set_limit(&self, limit: Duration) {
         self.limit.set(limit);
+        self.tell("timeout", (limit.as_secs_f64() * 1000.0).into());
         self.changed.notify_waiters();
     }
 

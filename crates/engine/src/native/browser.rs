@@ -88,6 +88,9 @@ impl Context {
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
         let settings = settings::from_options(&options);
         let mut config = json!({ "isolate": is_isolated, "settings": settings, "downloads": downloads, "holds_windows": true });
+        if let Some(launch) = settings::launch(|name| world.option(name))? {
+            config["launch"] = launch;
+        }
         let about = config.clone();
         if world.modules.uses_clipboard.get() {
             config["owner"] = world.line.worker.to_string().into();

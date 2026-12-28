@@ -1,14 +1,19 @@
 //! Finding, launching and stopping Chromium.
 
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     os::fd::{AsRawFd, OwnedFd, RawFd},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
+use serde::Deserialize;
 use tokio::{
     net::unix::pipe,
     process::{Child, Command},
@@ -17,11 +22,9 @@ use tokio::{
 
 use crate::cdp::Cdp;
 
+const PIPE: &str = "--remote-debugging-pipe";
+
 const FLAGS: &[&str] = &[
-    "--remote-debugging-pipe",
-    "--headless",
-    "--hide-scrollbars",
-    "--mute-audio",
     "--no-first-run",
     "--no-default-browser-check",
     "--no-startup-window",
@@ -41,8 +44,67 @@ const FLAGS: &[&str] = &[
     "--disable-renderer-backgrounding",
     "--disable-sync",
     "--disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding",
+];
+
+const HEADLESS_FLAGS: &[&str] = &[
+    "--headless",
+    "--hide-scrollbars",
+    "--mute-audio",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 ];
+
+/// Which browser it is and how it is started.
+#[derive(Clone, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Launch {
+    /// A browser as its maker calls it, such as `chrome` or `msedge-beta`; `chromium` for the one with all its features.
+    channel: Option<String>,
+    executable: Option<PathBuf>,
+    headed: bool,
+    args: Vec<String>,
+    /// Which of our own flags to leave out.
+    ignored: Ignored,
+    /// Replaces our own environment.
+    env: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(untagged)]
+enum Ignored {
+    All(bool),
+    Some(Vec<String>),
+}
+
+impl Default for Ignored {
+    fn default() -> Self {
+        Self::All(false)
+    }
+}
+
+impl Launch {
+    fn flags(&self) -> Vec<String> {
+        let is_kept = |flag: &str| match &self.ignored {
+            Ignored::All(all) => !all || flag == PIPE,
+            Ignored::Some(flags) => !flags.iter().any(|ignored| ignored == flag),
+        };
+        let headless = if self.headed { &[] } else { HEADLESS_FLAGS };
+        let own = [&[PIPE], FLAGS, headless, PLATFORM_FLAGS].concat();
+        let own = own.into_iter().filter(|flag| is_kept(flag)).map(ToOwned::to_owned);
+        let more = env::var(MORE_FLAGS).unwrap_or_default();
+        let mut flags: Vec<_> = own.chain(more.split_whitespace().map(ToOwned::to_owned)).collect();
+        for flag in &self.args {
+            // Chromium only heeds the last list of features.
+            let lists = ["--disable-features=", "--enable-features=", "--blink-settings="];
+            let list = lists.into_iter().find_map(|name| Some((name, flag.strip_prefix(name)?)));
+            let known = list.and_then(|(name, more)| Some((flags.iter_mut().find(|flag| flag.starts_with(name))?, more)));
+            match known {
+                Some((known, more)) => *known = format!("{known},{more}"),
+                None => flags.push(flag.clone()),
+            }
+        }
+        flags
+    }
+}
 
 /// Many Linux systems, containers above all, do not let Chromium build its sandbox. Other test tools leave it out too.
 #[cfg(target_os = "linux")]
@@ -60,12 +122,14 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn launch() -> Result<Self> {
-        let executable = find_executable()?;
-        let profile = env::temp_dir().join(format!("everytest-chromium-{}", std::process::id()));
+    pub fn launch(launch: &Launch) -> Result<Self> {
+        static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
+        let executable = launch.executable()?;
+        let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
+        let profile = env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
         fs::create_dir_all(&profile).map_err(PluginError::internal)?;
         let (cdp, process) =
-            spawn(&executable, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+            spawn(&executable, launch, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
         Ok(Self { cdp, process: Mutex::new(process), profile })
     }
 
@@ -76,21 +140,22 @@ impl Browser {
     }
 }
 
-fn spawn(executable: &Path, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {
+fn spawn(executable: &Path, launch: &Launch, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {
     let (browser_reads, we_write) = io::pipe()?;
     let (we_read, browser_writes) = io::pipe()?;
     let (reads, writes) = (browser_reads.as_raw_fd(), browser_writes.as_raw_fd());
 
     let mut command = Command::new(executable);
     command
-        .args(FLAGS)
-        .args(PLATFORM_FLAGS)
-        .args(env::var(MORE_FLAGS).unwrap_or_default().split_whitespace())
+        .args(launch.flags())
         .arg(format!("--user-data-dir={}", profile.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if let Some(env) = &launch.env {
+        command.env_clear().envs(env);
+    }
     // SAFETY: the closure runs between fork and exec and only calls `fcntl` and `dup2`, which are
     // async-signal-safe. Both descriptors outlive the spawn below.
     unsafe {
@@ -117,39 +182,76 @@ fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-fn find_executable() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("EVERYTEST_CHROMIUM") {
-        return Ok(path.into());
+impl Launch {
+    fn executable(&self) -> Result<PathBuf> {
+        let missing = |what: String| PluginError::invalid(format!("{what}; set EVERYTEST_CHROMIUM to the browser to use"));
+        if let Some(executable) = &self.executable {
+            return Ok(executable.clone());
+        }
+        if let Some(channel) = self.channel.as_deref().filter(|channel| *channel != "chromium") {
+            let known = places(channel).ok_or_else(|| missing(format!("there is no browser called \"{channel}\"")))?;
+            let found = known.iter().map(PathBuf::from).find(|path| path.is_file());
+            return found.ok_or_else(|| missing(format!("\"{channel}\" is not installed at {}", known.join(" or "))));
+        }
+        if let Some(path) = env::var_os("EVERYTEST_CHROMIUM") {
+            return Ok(path.into());
+        }
+        let needs_all = self.headed || self.channel.is_some();
+        let shell = if needs_all { None } else { downloaded("chromium_headless_shell-", &["chrome-headless-shell"]) };
+        let whole = || downloaded("chromium-", &["Google Chrome for Testing", "Chromium", "chrome"]);
+        let installed = ["chrome", "chromium"].into_iter().flat_map(|name| places(name).unwrap_or_default());
+        let found = shell.or_else(whole).or_else(|| installed.map(PathBuf::from).find(|path| path.is_file()));
+        found.ok_or_else(|| missing("no Chromium found".to_owned()))
     }
-    downloaded_shell()
-        .into_iter()
-        .chain(SYSTEM.iter().map(PathBuf::from))
-        .find(|path| path.is_file())
-        .ok_or_else(|| PluginError::invalid("no Chromium found; set EVERYTEST_CHROMIUM to its executable"))
 }
 
-const SYSTEM: &[&str] = &[
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-];
+/// Where the system keeps a browser.
+fn places(channel: &str) -> Option<Vec<String>> {
+    let (name, variant) = channel.split_once('-').unwrap_or((channel, ""));
+    let title = match variant {
+        "" => "",
+        "beta" => " Beta",
+        "dev" => " Dev",
+        "canary" => " Canary",
+        _ => return None,
+    };
+    let (mac, linux): (_, &[&str]) = match name {
+        "chrome" => ("Google Chrome", &["/opt/google/chrome", "/usr/bin/google-chrome"]),
+        "msedge" => ("Microsoft Edge", &["/opt/microsoft/msedge", "/usr/bin/microsoft-edge"]),
+        "chromium" => ("Chromium", &["/usr/lib/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser"]),
+        _ => return None,
+    };
+    if cfg!(target_os = "macos") {
+        return Some(vec![format!("/Applications/{mac}{title}.app/Contents/MacOS/{mac}{title}")]);
+    }
+    let suffix = if variant.is_empty() { String::new() } else { format!("-{variant}") };
+    let folder = format!("{}{suffix}/{name}", linux[0]);
+    Some([folder].into_iter().chain(linux[1..].iter().map(|path| format!("{path}{suffix}"))).collect())
+}
 
-/// The newest headless shell Playwright users already have on disk.
-fn downloaded_shell() -> Option<PathBuf> {
+/// The newest build of a kind that Playwright users already have on disk.
+fn downloaded(kind: &str, names: &[&str]) -> Option<PathBuf> {
     let home = PathBuf::from(env::var_os("HOME")?);
     let cache = if cfg!(target_os = "macos") { "Library/Caches/ms-playwright" } else { ".cache/ms-playwright" };
-    let mut builds: Vec<(u32, PathBuf)> = fs::read_dir(home.join(cache))
+    let cache = env::var_os("PLAYWRIGHT_BROWSERS_PATH").map_or_else(|| home.join(cache), PathBuf::from);
+    let mut builds: Vec<(u32, PathBuf)> = fs::read_dir(cache)
         .ok()?
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let build = name.strip_prefix("chromium_headless_shell-")?.parse().ok()?;
-            Some((build, entry.path()))
+            Some((name.strip_prefix(kind)?.parse().ok()?, entry.path()))
         })
         .collect();
     builds.sort_unstable();
-    let (_, directory) = builds.pop()?;
-    fs::read_dir(directory).ok()?.flatten().map(|e| e.path().join("chrome-headless-shell")).find(|p| p.is_file())
+    builds.into_iter().rev().find_map(|(_, folder)| {
+        let folders = fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());
+        folders
+            .flat_map(|folder| {
+                names.iter().flat_map(move |name| {
+                    let app = folder.join(format!("{name}.app/Contents/MacOS/{name}"));
+                    [folder.join(name), app]
+                })
+            })
+            .find(|path| path.is_file())
+    })
 }

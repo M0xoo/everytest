@@ -128,6 +128,7 @@ mod tests {
             file: file.into(),
             index,
             titles: vec![],
+            tags: vec![],
             line: 1,
             group: group.into(),
             serial: false,

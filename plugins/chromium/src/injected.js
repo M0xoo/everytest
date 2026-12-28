@@ -607,9 +607,14 @@
     return hit;
   }
 
+  /** Apps that draw themselves lay elements over a canvas that say what is there, and leave the pointer to the canvas. */
+  function isDrawnBy(hit, element) {
+    return hit instanceof HTMLCanvasElement && getComputedStyle(element).pointerEvents === 'none';
+  }
+
   function accepts(element, hit) {
     for (let node = hit; node; node = parentOf(node)) if (node === element) return true;
-    return hit?.closest('label')?.control === element;
+    return hit?.closest('label')?.control === element || isDrawnBy(hit, element);
   }
 
   function reachablePoint(element, position) {

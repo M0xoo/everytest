@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use browser::Browser;
+use browser::{Browser, Launch};
 use cdp::Cdp;
 use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use input::{Button, ClickOptions, Point, one};
@@ -73,7 +73,7 @@ struct Spares {
 
 impl Default for Spares {
     fn default() -> Self {
-        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0 } }
+        Self { ready: VecDeque::new(), forecast: Forecast { sessions: 0, at_once: 0, config: None } }
     }
 }
 
@@ -88,8 +88,8 @@ impl Spares {
 
 #[derive(Default)]
 struct Chromium {
-    /// The browser of all sessions that do not ask for one of their own.
-    shared: Arc<Desk>,
+    /// The browsers of all sessions that do not ask for one of their own, by how they are started.
+    shared: Mutex<HashMap<Launch, Arc<Desk>>>,
     owned: Mutex<Vec<Owned>>,
 }
 
@@ -102,6 +102,7 @@ struct Owned {
 /// A browser with what is ready for its next sessions.
 #[derive(Default)]
 struct Desk {
+    launch: Launch,
     /// How many sessions it has right now.
     sessions: AtomicUsize,
     browser: AsyncMutex<Option<Browser>>,
@@ -128,11 +129,20 @@ struct Config {
     /// Who the session belongs to, if it must not share a browser with those of anyone else. Contexts of one browser
     /// have one clipboard.
     owner: Option<String>,
+    /// Which browser it is and how it is started.
+    launch: Launch,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { isolate: true, settings: Settings::default(), holds_windows: false, downloads: None, owner: None }
+        Self {
+            isolate: true,
+            settings: Settings::default(),
+            holds_windows: false,
+            downloads: None,
+            owner: None,
+            launch: Launch::default(),
+        }
     }
 }
 
@@ -148,25 +158,38 @@ impl Chromium {
     }
 
     /// The browser for a new session, which counts from now on.
-    fn desk(&self, owner: Option<&str>) -> Arc<Desk> {
+    fn desk(&self, owner: Option<&str>, launch: &Launch) -> Arc<Desk> {
         let Some(owner) = owner else {
-            self.shared.sessions.fetch_add(1, Ordering::Relaxed);
-            return Arc::clone(&self.shared);
+            let desk = self.shared(launch);
+            desk.sessions.fetch_add(1, Ordering::Relaxed);
+            return desk;
         };
         let mut owned = self.owned.lock().unwrap();
-        let is_free = |known: &Owned| known.desk.sessions.load(Ordering::Relaxed) == 0;
-        let known = owned.iter().position(|known| known.owner == owner).or_else(|| owned.iter().position(is_free));
+        let is_free = |known: &Owned| known.desk.launch == *launch && known.desk.sessions.load(Ordering::Relaxed) == 0;
+        let known = owned
+            .iter()
+            .position(|known| known.owner == owner && known.desk.launch == *launch)
+            .or_else(|| owned.iter().position(is_free));
         let at = known.unwrap_or_else(|| {
-            owned.push(Owned { owner: String::new(), desk: Arc::default() });
+            owned.push(Owned { owner: String::new(), desk: Desk::new(launch) });
             owned.len() - 1
         });
         owner.clone_into(&mut owned[at].owner);
         owned[at].desk.sessions.fetch_add(1, Ordering::Relaxed);
         Arc::clone(&owned[at].desk)
     }
+
+    fn shared(&self, launch: &Launch) -> Arc<Desk> {
+        let mut shared = self.shared.lock().unwrap();
+        Arc::clone(shared.entry(launch.clone()).or_insert_with(|| Desk::new(launch)))
+    }
 }
 
 impl Desk {
+    fn new(launch: &Launch) -> Arc<Self> {
+        Arc::new(Self { launch: launch.clone(), ..Self::default() })
+    }
+
     /// A reset tab that was set up the same way.
     async fn reuse(&self, config: &Config) -> Option<Prepared> {
         loop {
@@ -211,7 +234,7 @@ impl Desk {
         }
         self.spares.lock().unwrap().ready.clear();
         self.used.lock().unwrap().clear();
-        let launched = Browser::launch()?;
+        let launched = Browser::launch(&self.launch)?;
         let cdp = Arc::clone(&launched.cdp);
         // Windows that pages open wait for us before they load anything.
         let windows = json!({
@@ -396,8 +419,10 @@ impl Plugin for Chromium {
 
     async fn prepare(&self, forecast: Forecast) {
         // A browser that cannot start is reported by the first session that needs it.
-        if let Ok(cdp) = self.shared.connection().await {
-            let mut spares = self.shared.spares.lock().unwrap();
+        let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
+        let desk = self.shared(&config.launch);
+        if let Ok(cdp) = desk.connection().await {
+            let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
             spares.stock(&cdp);
         }
@@ -405,7 +430,7 @@ impl Plugin for Chromium {
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
         let config: Config = if config.is_some() { from_json(config)? } else { Config::default() };
-        let desk = self.desk(config.owner.as_deref());
+        let desk = self.desk(config.owner.as_deref(), &config.launch);
         let session = desk.open(config, events).await;
         if session.is_err() {
             desk.sessions.fetch_sub(1, Ordering::Relaxed);
@@ -504,7 +529,8 @@ impl Plugin for Chromium {
 
     async fn shutdown(&self) {
         let owned = std::mem::take(&mut *self.owned.lock().unwrap()).into_iter().map(|owned| owned.desk);
-        for desk in owned.chain([Arc::clone(&self.shared)]) {
+        let shared = std::mem::take(&mut *self.shared.lock().unwrap()).into_values();
+        for desk in owned.chain(shared) {
             if let Some(browser) = &*desk.browser.lock().await {
                 browser.stop().await;
             }

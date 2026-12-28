@@ -28,6 +28,7 @@ mod selector;
 mod settings;
 mod snapshots;
 mod steps;
+mod timers;
 mod value;
 mod values;
 mod web;

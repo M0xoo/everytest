@@ -8,14 +8,14 @@ use std::{
     time::Instant,
 };
 
-use everytest_protocol::{Forecast, Json};
+use everytest_protocol::Json;
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet};
 
 use crate::{
     Error, Result,
     output::{Console, Output},
-    plugins::Plugins,
+    plugins::{Need, Plugins},
     report::{Report, describe, load_error},
     schedule::{Group, Schedule},
     web_server::{Running, WebServer},
@@ -121,7 +121,7 @@ impl Engine {
     pub fn prepare(&mut self, workers: usize) -> Result<()> {
         if let Some(run) = &self.crew.run {
             for plugin in &run.plugins {
-                self.crew.launcher.plugins.prepare(plugin, Forecast { sessions: workers, at_once: workers });
+                self.crew.launcher.plugins.prepare(plugin, workers, workers);
             }
         }
         // Our own workers are there at once; only those in Node are worth starting early.
@@ -460,15 +460,15 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let count = worker_count(options.workers.as_deref().or(config.workers.as_deref()))?.min(schedule.width());
     let retries: HashMap<_, _> = tests.iter().map(|t| ((t.project, t.file.as_path(), t.index), t.retries)).collect();
 
-    let mut plugins: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut plugins: BTreeMap<&Need, usize> = BTreeMap::new();
     for plugin in tests.iter().flat_map(|test| &test.plugins) {
         *plugins.entry(plugin).or_default() += 1;
     }
     for (plugin, sessions) in &plugins {
-        crew.launcher.plugins.prepare(plugin, Forecast { sessions: *sessions, at_once: count.min(*sessions) });
+        crew.launcher.plugins.prepare(plugin, *sessions, count.min(*sessions));
     }
     if let Some(run) = &mut crew.run {
-        run.plugins = plugins.into_keys().map(ToOwned::to_owned).collect();
+        run.plugins = plugins.into_keys().cloned().collect();
     }
     let mut busy: HashMap<WorkerId, Assignment> = HashMap::new();
     let mut starting: HashSet<WorkerId> = HashSet::new();
@@ -667,7 +667,7 @@ struct Run {
     started: usize,
     most_at_once: usize,
     /// What the tests need.
-    plugins: Vec<String>,
+    plugins: Vec<Need>,
     most_in_node: usize,
     /// The config as Node read it, for workers that cannot read it.
     settled: Option<Json>,

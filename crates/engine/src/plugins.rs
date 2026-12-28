@@ -13,6 +13,7 @@ use everytest_protocol::{
     Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame, to_json,
     write_frame,
 };
+use serde::Deserialize;
 use tokio::{
     io::{BufReader, BufWriter},
     process::{ChildStdin, ChildStdout, Command},
@@ -59,6 +60,15 @@ pub struct Plugins {
     running: Mutex<HashMap<String, Arc<Plugin>>>,
 }
 
+/// A plugin that tests ask for, and what they open its sessions with.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub struct Need {
+    pub plugin: String,
+    /// As JSON.
+    #[serde(default)]
+    pub config: Option<String>,
+}
+
 impl Plugins {
     /// Has to be called where the plugins are to live.
     pub fn new() -> Self {
@@ -66,15 +76,17 @@ impl Plugins {
     }
 
     /// Starts a plugin, unless it runs, so that it is there when a test needs it.
-    pub fn warm_up(&self, name: &str) {
-        if !self.running.lock().unwrap().contains_key(name) {
-            self.prepare(name, Forecast { sessions: 1, at_once: 1 });
+    pub fn warm_up(&self, need: &Need) {
+        if !self.running.lock().unwrap().contains_key(&need.plugin) {
+            self.prepare(need, 1, 1);
         }
     }
 
     /// Tells a plugin what is coming, starting it if needed. A failure is reported by the first call.
-    pub fn prepare(&self, name: &str, forecast: Forecast) {
-        if let (Ok(plugin), Ok(forecast)) = (self.get(name), to_json(&forecast)) {
+    pub fn prepare(&self, need: &Need, sessions: usize, at_once: usize) {
+        let config = need.config.as_ref().and_then(|config| serde_json::value::RawValue::from_string(config.clone()).ok());
+        let forecast = Forecast { sessions, at_once, config };
+        if let (Ok(plugin), Ok(forecast)) = (self.get(&need.plugin), to_json(&forecast)) {
             plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Prepare, None, None, Some(forecast));
         }
     }

@@ -12,6 +12,7 @@ use std::{
 };
 
 use everytest_language::{Imported, Name};
+use sha1::{Digest, Sha1};
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep, timeout},
@@ -20,7 +21,7 @@ use tokio::{
 use super::{
     World,
     config::{self, Config, Patterns, Project},
-    declare::{Hook, Order, Suite, Test, apply, info_members},
+    declare::{Hook, Order, Reason, Suite, Test, apply, info_members},
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
@@ -30,7 +31,9 @@ use super::{
     values::unpack,
 };
 use crate::{
-    Filter, worker,
+    Filter,
+    plugins::Need,
+    worker,
     worker::{
         CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
         TestIndex, TestResult, ToWorker,
@@ -300,8 +303,8 @@ impl Worker {
                 };
                 let lines: Vec<_> = wanted.iter().filter_map(|filter| filter.line).collect();
                 for (at, (test, plugins)) in tests.into_iter().enumerate() {
-                    let titles = test.titles();
-                    let full = format!("{} {local} {}", project.name, titles.join(" "));
+                    let (titles, tags) = (test.titles(), test.untold_tags());
+                    let full = format!("{} {local} {} {}", project.name, titles.join(" "), tags.join(" "));
                     let is_left_out = |only: &Patterns, never: &Patterns| {
                         (!only.is_empty() && !only.match_any(&full)) || never.match_any(&full)
                     };
@@ -318,6 +321,7 @@ impl Worker {
                         file: path.clone(),
                         index: at,
                         titles,
+                        tags,
                         line: test.place.position.line,
                         group: format!("{index}:{}:{key}", path.display()),
                         serial,
@@ -337,7 +341,7 @@ impl Worker {
 
     /// Whether a test asks for something this worker cannot give it.
     /// The plugins a test needs, unless there is a gap that keeps it from running.
-    fn needs(&self, test: &Test, project: &Project) -> Flow<BTreeSet<String>> {
+    fn needs(&self, test: &Test, project: &Project) -> Flow<BTreeSet<Need>> {
         let table = self.table(&test.layers, &test.suites, project)?;
         for name in UNSUPPORTED_OPTIONS {
             if !Pool::option(&table, name).is_nothing() {
@@ -353,7 +357,7 @@ impl Worker {
                 }
             }
         }
-        Ok(fixtures::plugins(&table, &wanted))
+        fixtures::plugins(&table, &wanted)
     }
 
     fn config(&self) -> Rc<Config> {
@@ -502,6 +506,7 @@ impl Worker {
     fn common_info(&self, project: &Project) -> Fields {
         let mut fields = Fields::from_iter([
             (Name::from("project"), config::describe(project)),
+            ("config".into(), self.config().describe()),
             ("workerIndex".into(), self.place.0.into()),
             ("parallelIndex".into(), self.place.1.into()),
             ("annotations".into(), Value::list([])),
@@ -525,6 +530,15 @@ impl Worker {
                 folder.push('-')
             }
         }
+        let hash = |text: &str| {
+            let digits: String = Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect();
+            digits[..20].to_owned()
+        };
+        let path: Vec<_> = [file.clone()].into_iter().chain(titles.iter().cloned()).collect();
+        let id = format!("{}-{}", hash(&file), hash(&format!("[project={}]{}", project.name, path.join("\u{1e}"))));
+        let annotations = test.suites.iter().map(|suite| &suite.details).chain([&test.details]);
+        let annotations: Vec<_> = annotations.flat_map(|details| details.annotations.iter().cloned()).collect();
+        let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
         let output = project.output_dir.join(folder);
         let folder = output.clone();
         let output_path = Value::pure("outputPath", move |parts| {
@@ -534,6 +548,14 @@ impl Worker {
         let mut fields = self.common_info(project);
         fields.extend([
             (Name::from("title"), test.title.as_str().into()),
+            ("testId".into(), id.into()),
+            ("tags".into(), Value::list(test.tags().into_iter().map(Value::from))),
+            ("annotations".into(), Value::list(annotations)),
+            ("repeatEachIndex".into(), 0.0.into()),
+            ("snapshotDir".into(), snapshots.display().to_string().into()),
+            ("snapshotSuffix".into(), super::platform().into()),
+            ("status".into(), "passed".into()),
+            ("duration".into(), 0.0.into()),
             ("titlePath".into(), Value::list([file].into_iter().chain(titles).map(Value::from))),
             ("file".into(), test.place.file.display().to_string().into()),
             ("line".into(), f64::from(test.place.position.line).into()),
@@ -653,8 +675,9 @@ impl Attempt<'_> {
 
     fn annotate(&self) -> Flow<()> {
         let marks = self.test.suites.iter().flat_map(|suite| suite.marks.borrow().clone());
-        for mark in marks.chain(self.test.mark) {
-            apply(mark, &self.running)?;
+        let own = self.test.mark.map(|mark| Reason { mark, text: Value::Undefined, place: Some(self.test.place.clone()) });
+        for reason in marks.chain(own) {
+            apply(&reason, &self.running)?;
         }
         Ok(())
     }
@@ -667,7 +690,7 @@ impl Attempt<'_> {
             for condition in conditions {
                 let table = self.worker.table(&condition.layers, &self.test.suites, project)?;
                 if self.pool.call(self.world(), &condition.holds, &table, info).await?.is_true() {
-                    apply(condition.mark, &self.running)?;
+                    apply(&condition.reason, &self.running)?;
                 }
             }
         }
@@ -899,6 +922,7 @@ impl Attempt<'_> {
     async fn finish(&mut self, project: &Project) {
         *self.world().test.borrow_mut() = Some(Rc::clone(&self.running));
         if let Value::Object(info) = &self.running.info {
+            info.fields.borrow_mut().insert("duration".into(), self.running.elapsed().into());
             let status = if self.is_skipped {
                 "skipped"
             } else if self.has_failed() {
@@ -911,6 +935,12 @@ impl Attempt<'_> {
             if let Some(Stop::Thrown(error)) = self.errors.first() {
                 info.insert("error".into(), error.clone());
             }
+            let soft = self.running.soft_errors.borrow();
+            let errors = self.errors.iter().chain(&*soft).filter_map(|stop| match stop {
+                Stop::Thrown(error) => Some(error.clone()),
+                _ => None,
+            });
+            info.insert("errors".into(), Value::list(errors.collect::<Vec<_>>()));
         }
         // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
         self.running.set_limit(self.running.started.elapsed() + project.timeout);

@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
     sync::Arc,
     thread::available_parallelism,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use everytest_language::Name;
@@ -1142,16 +1142,6 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let float = Value::pure("parseFloat", |arguments| Ok(leading_number(&to_text(&argument(arguments, 0)), "+-.eE").into()));
     let whole =
         Value::pure("parseInt", |arguments| Ok(whole_number(&to_text(&argument(arguments, 0)), &argument(arguments, 1)).into()));
-    let wait = Value::native("setTimeout", |world, arguments| async move {
-        let delay = Duration::from_secs_f64(to_number(&argument(&arguments, 1)).max(0.0) / 1000.0);
-        super::steps::spawn(async move {
-            tokio::time::sleep(delay).await;
-            if let Err(stop) = call_and_wait(&world, &argument(&arguments, 0), Vec::new()).await {
-                world.blame(stop);
-            }
-        });
-        Ok(Value::Undefined)
-    });
     let time = vec![
         ("now", Value::pure("now", |_| Ok(now().into()))),
         ("UTC", Value::pure("UTC", |arguments| Ok(date::utc(arguments).into()))),
@@ -1189,7 +1179,6 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("navigator", Value::object(navigator().into_iter().map(|(name, value)| (Name::from(name), value)).collect())),
-        ("setTimeout", wait),
         ("parseFloat", float),
         ("parseInt", whole),
         ("decodeURIComponent", decoder("decodeURIComponent", "")),
@@ -1210,6 +1199,9 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         empty("Map"),
         empty("RegExp"),
     ]
+    .into_iter()
+    .chain(super::timers::members())
+    .collect()
 }
 
 #[cfg(test)]

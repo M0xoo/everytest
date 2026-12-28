@@ -414,7 +414,7 @@ const ABORT_REASONS: &[(&str, &str)] = &[
 ];
 
 /// The type of a file, going by its name.
-fn type_of(path: &Path) -> &'static str {
+pub fn type_of(path: &Path) -> &'static str {
     let extension = path.extension().map(|extension| extension.to_ascii_lowercase());
     match extension.as_ref().and_then(|extension| extension.to_str()).unwrap_or_default() {
         "css" => "text/css",

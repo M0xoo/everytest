@@ -51,11 +51,14 @@ pub struct Hello {
 }
 
 /// What the engine expects to open soon, so slow preparation can happen before anyone waits for it.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Forecast {
     pub sessions: usize,
     /// How many of them are open at the same time.
     pub at_once: usize,
+    /// What all of them are opened with, as far as it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Json>,
 }
 
 /// What a plugin sends: a reply when `id` is set, otherwise an event.

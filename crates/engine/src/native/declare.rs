@@ -13,8 +13,8 @@ use super::{
     World,
     interpret::{call, call_and_wait},
     snapshots,
-    steps::record,
-    value::{Flow, Host, Local, Place, Stop, Value},
+    steps::{RunningTest, record},
+    value::{Fields, Flow, Host, Local, Place, Stop, Value},
 };
 
 /// Every method below, for telling whether a file can run before it does.
@@ -61,6 +61,62 @@ impl Mark {
             _ => return None,
         })
     }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Fixme => "fixme",
+            Self::Fail => "fail",
+            Self::Slow => "slow",
+        }
+    }
+}
+
+/// A mark and why it is there.
+#[derive(Clone)]
+pub struct Reason {
+    pub mark: Mark,
+    pub text: Value,
+    pub place: Option<Place>,
+}
+
+/// What `{ tag, annotation }` says about a test or a suite.
+#[derive(Default)]
+pub struct Details {
+    pub tags: Vec<String>,
+    pub annotations: Vec<Value>,
+}
+
+impl Details {
+    fn new(given: &Value, place: Option<&Place>) -> Self {
+        let every = |name: &str| match given.field(name) {
+            Value::List(items) => items.borrow().clone(),
+            Value::Undefined => Vec::new(),
+            item => vec![item],
+        };
+        let annotated = |item: Value| annotation(&item.field("type"), &item.field("description"), place);
+        Self {
+            tags: every("tag").iter().map(Value::to_text).collect(),
+            annotations: every("annotation").into_iter().map(annotated).collect(),
+        }
+    }
+}
+
+fn annotation(kind: &Value, description: &Value, place: Option<&Place>) -> Value {
+    let mut fields = Fields::from_iter([(Name::from("type"), kind.clone())]);
+    if !description.is_nothing() {
+        fields.insert("description".into(), description.clone());
+    }
+    if let Some(place) = place {
+        let location = [
+            ("file", place.file.display().to_string().into()),
+            ("line", f64::from(place.position.line).into()),
+            ("column", f64::from(place.position.column).into()),
+        ];
+        let location = location.into_iter().map(|(name, value): (&str, Value)| (Name::from(name), value)).collect();
+        fields.insert("location".into(), Value::object(location));
+    }
+    Value::object(fields)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,7 +133,7 @@ pub struct Hook {
 
 /// A mark that depends on what the test gets.
 pub struct Condition {
-    pub mark: Mark,
+    pub reason: Reason,
     pub holds: Value,
     pub layers: Layers,
 }
@@ -97,7 +153,8 @@ pub struct Suite {
     pub children: RefCell<Vec<Child>>,
     pub hooks: Hooks,
     pub uses: RefCell<Vec<Value>>,
-    pub marks: RefCell<Vec<Mark>>,
+    pub marks: RefCell<Vec<Reason>>,
+    pub details: Details,
     pub conditions: RefCell<Vec<Rc<Condition>>>,
     pub order: Cell<Option<Order>>,
     pub timeout: Cell<Option<Duration>>,
@@ -119,6 +176,7 @@ pub struct Test {
     pub place: Place,
     pub is_only: bool,
     pub mark: Option<Mark>,
+    pub details: Details,
 }
 
 impl Suite {
@@ -147,6 +205,21 @@ impl Test {
     pub fn titles(&self) -> Vec<String> {
         let suites = self.suites.iter().map(|suite| suite.title.clone());
         suites.chain([self.title.clone()]).filter(|title| !title.is_empty()).collect()
+    }
+
+    /// Every tag of it, whether given apart or written in a title.
+    pub fn tags(&self) -> Vec<String> {
+        let titles = self.titles();
+        let written =
+            titles.iter().flat_map(|title| title.split_whitespace()).filter_map(|word| word.find('@').map(|at| &word[at..]));
+        let given = self.suites.iter().flat_map(|suite| &suite.details.tags).chain(&self.details.tags);
+        written.map(ToOwned::to_owned).chain(given.cloned()).collect()
+    }
+
+    /// The tags that its titles do not say.
+    pub fn untold_tags(&self) -> Vec<String> {
+        let titles = self.titles().join(" ");
+        self.tags().into_iter().filter(|tag| !titles.contains(tag.as_str())).collect()
     }
 
     /// The innermost setting of the suites around this test.
@@ -256,8 +329,7 @@ impl Host for TestFunction {
                 "extend" => return Ok(Self::value(self.layers.iter().cloned().chain([first]).collect())),
                 "step" => {
                     let body = arguments.last().cloned().unwrap_or_default();
-                    return record(&world, || first.to_text(), "step", call_and_wait(&world, &body, vec![Value::Undefined]))
-                        .await;
+                    return step(&world, &first.to_text(), &body).await;
                 }
                 "step.skip" => {}
                 "setTimeout" => match world.test() {
@@ -281,17 +353,10 @@ impl Host for TestFunction {
 impl TestFunction {
     fn declare(&self, world: &World, arguments: &[Value], mark: Option<Mark>, is_only: bool) -> Flow<()> {
         let suite = suite_being_declared(world, "test()")?;
-        let (mut title, details, body) = parts(arguments);
-        let tags = match details.field("tag") {
-            Value::List(tags) => tags.borrow().iter().map(Value::to_text).collect(),
-            Value::Undefined => Vec::new(),
-            tag => vec![tag.to_text()],
-        };
-        for tag in tags.iter().filter(|tag| !arguments[0].to_text().contains(tag.as_str())) {
-            title = format!("{title} {tag}");
-        }
+        let (title, details, body) = parts(arguments);
         let place = world.calling.borrow().clone().ok_or_else(|| Stop::error("test() was called from nowhere"))?;
-        let test = Test { title, body, suites: suite.path(), layers: Rc::clone(&self.layers), place, is_only, mark };
+        let details = Details::new(&details, Some(&place));
+        let test = Test { title, body, suites: suite.path(), layers: Rc::clone(&self.layers), place, is_only, mark, details };
         suite.children.borrow_mut().push(Child::Test(Rc::new(test)));
         Ok(())
     }
@@ -304,15 +369,19 @@ impl TestFunction {
                 ("only", _) => suite.is_only = true,
                 ("serial", _) => suite.order.set(Some(Order::Serial)),
                 ("parallel", _) => suite.order.set(Some(Order::Parallel)),
-                (_, Some(mark)) => suite.marks.borrow_mut().push(mark),
+                (_, Some(mark)) => {
+                    let place = world.calling.borrow().clone();
+                    suite.marks.borrow_mut().push(Reason { mark, text: Value::Undefined, place });
+                }
                 _ => return Err(Stop::gap(format_args!("test.describe.{modifier}()"))),
             }
         }
         let body = if arguments.first().is_some_and(Value::is_function) {
             arguments[0].clone()
         } else {
-            let (title, _, body) = parts(arguments);
+            let (title, details, body) = parts(arguments);
             suite.title = title;
+            suite.details = Details::new(&details, world.calling.borrow().as_ref());
             body
         };
         let suite = Rc::new(suite);
@@ -326,25 +395,35 @@ impl TestFunction {
     /// `test.skip()` and friends without a body: about the running test, or the suite being declared.
     fn mark(&self, world: &World, mark: Mark, arguments: &[Value]) -> Flow<()> {
         let condition = arguments.first().cloned().unwrap_or(Value::Bool(true));
+        let place = world.calling.borrow().clone();
+        let reason = Reason { mark, text: arguments.get(1).cloned().unwrap_or_default(), place };
         if let Some(test) = world.test() {
-            return if condition.is_true() { apply(mark, &test) } else { Ok(()) };
+            return if condition.is_true() { apply(&reason, &test) } else { Ok(()) };
         }
         let suite = suite_being_declared(world, "test.skip()")?;
         if condition.is_function() {
-            let condition = Condition { mark, holds: condition, layers: Rc::clone(&self.layers) };
+            let condition = Condition { reason, holds: condition, layers: Rc::clone(&self.layers) };
             suite.conditions.borrow_mut().push(Rc::new(condition));
         } else if condition.is_true() {
-            suite.marks.borrow_mut().push(mark);
+            suite.marks.borrow_mut().push(reason);
         }
         Ok(())
     }
 }
 
 /// Lets a mark have its effect on the running test.
-pub fn apply(mark: Mark, test: &super::steps::RunningTest) -> Flow<()> {
-    match mark {
-        Mark::Skip | Mark::Fixme => return Err(Stop::Skipped),
-        Mark::Fail => test.should_fail.set(true),
+pub fn apply(reason: &Reason, test: &RunningTest) -> Flow<()> {
+    let expect = |status: &str| test.tell("expectedStatus", status.into());
+    test.add("annotations", annotation(&reason.mark.name().into(), &reason.text, reason.place.as_ref()));
+    match reason.mark {
+        Mark::Skip | Mark::Fixme => {
+            expect("skipped");
+            return Err(Stop::Skipped);
+        }
+        Mark::Fail => {
+            expect("failed");
+            test.should_fail.set(true);
+        }
         Mark::Slow => test.set_limit(test.limit() * 3),
     }
     Ok(())
@@ -370,7 +449,9 @@ pub fn info_members() -> Vec<(Name, Value)> {
         let mark = Mark::from_name(name).unwrap_or(Mark::Skip);
         let body = move |world: Rc<World>, arguments: Vec<Value>| {
             let applies = arguments.first().is_none_or(Value::is_true);
-            let outcome = world.test().filter(|_| applies).map_or(Ok(()), |test| apply(mark, &test));
+            let place = world.calling.borrow().clone();
+            let reason = Reason { mark, text: arguments.get(1).cloned().unwrap_or_default(), place };
+            let outcome = world.test().filter(|_| applies).map_or(Ok(()), |test| apply(&reason, &test));
             std::future::ready(outcome.map(|()| Value::Undefined))
         };
         (Arc::from(name), Value::native(name, body))
@@ -382,5 +463,64 @@ pub fn info_members() -> Vec<(Name, Value)> {
         std::future::ready(Ok(Value::Undefined))
     });
     let snapshot = Value::native("snapshotPath", |world, arguments| std::future::ready(snapshots::path(&world, &arguments)));
-    marks.into_iter().chain([(Arc::from("setTimeout"), limit), (Arc::from("snapshotPath"), snapshot)]).collect()
+    let others = [("setTimeout", limit), ("snapshotPath", snapshot), ("attach", Value::native("attach", attach))];
+    marks.into_iter().chain(others.map(|(name, value)| (Arc::from(name), value))).collect()
+}
+
+/// `testInfo.attach(name, { path, body, contentType })`
+async fn attach(world: Rc<World>, arguments: Vec<Value>) -> Flow<Value> {
+    let Some(test) = world.test() else { return Err(Stop::error("attach() needs a running test")) };
+    let name = arguments.first().map(Value::to_text).unwrap_or_default();
+    let options = arguments.get(1).cloned().unwrap_or_default();
+    let (path, body) = (options.field("path"), options.field("body"));
+    if !path.is_nothing() && !body.is_nothing() {
+        return Err(Stop::error("Exactly one of \"path\" and \"body\" must be specified"));
+    }
+    let mut fields = Fields::from_iter([(Name::from("name"), Value::from(&*name))]);
+    let mut kind = options.field("contentType");
+    if path.is_nothing() {
+        if kind.is_nothing() {
+            kind = if body.is_nothing() || body.as_text().is_some() { "text/plain" } else { "application/octet-stream" }.into();
+        }
+        let body = if body.as_text().is_some() { super::web::Bytes::value(body.to_text().into_bytes()) } else { body };
+        fields.insert("body".into(), body);
+    } else {
+        let source = std::path::PathBuf::from(path.to_text());
+        if kind.is_nothing() {
+            kind = super::network::type_of(&source).into();
+        }
+        let folder = std::path::PathBuf::from(test.info.field("outputDir").to_text()).join("attachments");
+        let count = test.info.field("attachments").field("length").as_number().unwrap_or_default();
+        let kept = folder.join(format!("{count}-{}", source.file_name().unwrap_or_default().to_string_lossy()));
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::copy(&source, &kept))
+            .map_err(|error| Stop::error(format!("cannot attach {}: {error}", source.display())))?;
+        fields.insert("path".into(), kept.display().to_string().into());
+    }
+    fields.insert("contentType".into(), kind);
+    test.add("attachments", Value::object(fields));
+    Ok(Value::Undefined)
+}
+
+/// `test.step(title, body)`, whose body can skip what is left of the step.
+async fn step(world: &Rc<World>, title: &str, body: &Value) -> Flow<Value> {
+    let is_skipped = Rc::new(Cell::new(false));
+    let skipping = Rc::clone(&is_skipped);
+    let skip = Value::native("skip", move |_, arguments| {
+        let applies = arguments.first().is_none_or(Value::is_true);
+        skipping.set(applies);
+        std::future::ready(if applies { Err(Stop::Skipped) } else { Ok(Value::Undefined) })
+    });
+    let info = Value::object(Fields::from_iter([
+        (Name::from("skip"), skip),
+        ("attach".into(), Value::native("attach", attach)),
+        ("titlePath".into(), Value::list([title.into()])),
+    ]));
+    let work = async {
+        match call_and_wait(world, body, vec![info]).await {
+            Err(Stop::Skipped) if is_skipped.get() => Ok(Value::Undefined),
+            outcome => outcome,
+        }
+    };
+    record(world, || title.to_owned(), "step", work).await
 }

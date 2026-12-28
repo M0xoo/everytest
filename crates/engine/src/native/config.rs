@@ -253,6 +253,25 @@ pub fn devices() -> Value {
         .map_or(Value::Undefined, |known: serde_json::Value| Value::from_json(&known))
 }
 
+impl Config {
+    /// The config as tests see it.
+    pub fn describe(&self) -> Value {
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).div_ceil(2);
+        let folder = self.value.field("testDir").as_text().map_or_else(|| self.root.clone(), |folder| self.root.join(&**folder));
+        let fields: [(&str, Value); 8] = [
+            ("rootDir", super::snapshots::normal(&folder).display().to_string().into()),
+            ("projects", Value::list(self.projects.iter().map(|project| describe(project)))),
+            ("workers", self.workers.as_ref().and_then(|count| count.parse().ok()).unwrap_or(workers as f64).into()),
+            ("forbidOnly", self.forbid_only.into()),
+            ("maxFailures", (self.max_failures as f64).into()),
+            ("fullyParallel", self.value.field("fullyParallel").is_true().into()),
+            ("metadata", self.value.field("metadata")),
+            ("version", env!("CARGO_PKG_VERSION").into()),
+        ];
+        Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+    }
+}
+
 /// The project as tests see it.
 pub fn describe(project: &Project) -> Value {
     let fields: [(&str, Value); 6] = [

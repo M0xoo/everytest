@@ -577,6 +577,8 @@ export class BrowserContext extends Emitter(Object) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
     if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
     const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
+    const launch = launchFrom(options);
+    if (launch) config.launch = launch;
     const open = () => current.connection.request(PLUGIN, 'open', { params: config });
     const session = await perform(JSON.stringify(['open', config]), {}, open);
     const context = new BrowserContext(session, options);
@@ -796,4 +798,14 @@ export class Browser {
   async newPage(options) {
     return (await this.newContext(options)).newPage();
   }
+}
+
+/** Which browser the options ask for, as the plugin takes it. Nothing if it is the usual one. */
+function launchFrom({ channel, headless, launchOptions = {} }) {
+  const { args, env, executablePath: executable, ignoreDefaultArgs: ignored } = launchOptions;
+  const launch = { channel: launchOptions.channel ?? channel, executable, env, ignored };
+  if (args?.length) launch.args = args;
+  if ((launchOptions.headless ?? headless) === false) launch.headed = true;
+  const given = Object.entries(launch).filter(([, value]) => value !== undefined && value !== null);
+  return given.length > 0 ? Object.fromEntries(given) : undefined;
 }

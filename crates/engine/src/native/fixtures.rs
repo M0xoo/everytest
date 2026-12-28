@@ -17,10 +17,10 @@ use super::{
     interpret::{call_and_wait, wanted_fixtures},
     plugin::{self, Connection},
     request::{self, RequestFactory, Requests},
-    steps,
+    settings, steps,
     value::{Fields, Flow, Local, Stop, Value},
 };
-use crate::worker::BROWSER;
+use crate::{plugins::Need, worker::BROWSER};
 
 /// Options that change how tests run or what a page sees.
 pub const OPTIONS: &[&str] = &[
@@ -56,7 +56,10 @@ pub const OPTIONS: &[&str] = &[
 ];
 
 /// Options that change nothing a test can see: our own timeline is always recorded, and there is one browser.
-pub const HARMLESS_OPTIONS: &[&str] = &["channel", "contextOptions", "headless", "launchOptions", "screenshot", "trace", "video"];
+/// Options that say which browser it is.
+const LAUNCH_OPTIONS: &[&str] = &["channel", "headless", "launchOptions"];
+
+pub const HARMLESS_OPTIONS: &[&str] = &["contextOptions", "screenshot", "trace", "video"];
 
 /// Options that change what a page sees, which are not built yet. Ignoring one would test something else.
 pub const UNSUPPORTED_OPTIONS: &[&str] = &["clientCertificates", "proxy"];
@@ -109,7 +112,7 @@ fn built_in() -> Table {
         let name = Name::from(name);
         (Arc::clone(&name), Rc::new(Definition { name, source, previous: None, scope, is_auto: false, is_option, needs }))
     };
-    let options = OPTIONS.iter().chain(HARMLESS_OPTIONS).map(|name| {
+    let options = OPTIONS.iter().chain(LAUNCH_OPTIONS).chain(HARMLESS_OPTIONS).map(|name| {
         let value = match *name {
             "isolate" => true.into(),
             "browserName" | "defaultBrowserType" => "chromium".into(),
@@ -385,15 +388,15 @@ impl Pool {
 type Local2<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// The plugins that fixtures cannot be set up without.
-pub fn plugins(table: &Table, names: &[Name]) -> BTreeSet<String> {
-    fn add(definition: &Rc<Definition>, table: &Table, seen: &mut HashSet<usize>, plugins: &mut BTreeSet<String>) {
+pub fn plugins(table: &Table, names: &[Name]) -> Flow<BTreeSet<Need>> {
+    fn add(definition: &Rc<Definition>, table: &Table, seen: &mut HashSet<usize>, plugins: &mut BTreeSet<Name>) {
         if !seen.insert(address(definition)) {
             return;
         }
         match definition.source {
-            Source::Context | Source::Page | Source::Browser => drop(plugins.insert(BROWSER.to_owned())),
+            Source::Context | Source::Page | Source::Browser => drop(plugins.insert(BROWSER.into())),
             Source::Plugin => {
-                plugins.insert(definition.name.to_string());
+                plugins.insert(definition.name.clone());
                 table.get(&plugin::option_of(&definition.name)).iter().for_each(|options| add(options, table, seen, plugins));
             }
             Source::Value(_) | Source::Request | Source::Playwright => {}
@@ -411,7 +414,13 @@ pub fn plugins(table: &Table, names: &[Name]) -> BTreeSet<String> {
     for definition in names.iter().filter_map(|name| find(table, name).ok()).chain(automatic) {
         add(&definition, table, &mut seen, &mut plugins);
     }
-    plugins
+    let need = |plugin: Name| {
+        let is_browser = &*plugin == BROWSER;
+        let launch = if is_browser { settings::launch(|name| Pool::option(table, name))? } else { None };
+        let config = launch.map(|launch| serde_json::json!({ "launch": launch }).to_string());
+        Ok(Need { plugin: plugin.to_string(), config })
+    };
+    plugins.into_iter().map(need).collect()
 }
 
 fn find(table: &Table, name: &str) -> Flow<Rc<Definition>> {

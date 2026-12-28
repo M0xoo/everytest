@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::value::{Fields, Value};
+use super::value::{Fields, Flow, Stop, Value};
 
 /// Options the plugin takes as they are.
 const SETTINGS: &[&str] = &[
@@ -30,6 +30,56 @@ const MEDIA_FEATURES: &[(&str, &str)] = &[
     ("forcedColors", "forced-colors"),
     ("contrast", "prefers-contrast"),
 ];
+
+/// Which browser the options ask for, and how it is started. Nothing if it is the usual one.
+pub fn launch(option: impl Fn(&str) -> Value) -> Flow<Option<Json>> {
+    /// What changes nothing about the browser, or is seen to elsewhere.
+    const HARMLESS: &[&str] = &[
+        "args",
+        "artifactsDir",
+        "channel",
+        "devtools",
+        "downloadsPath",
+        "env",
+        "executablePath",
+        "firefoxUserPrefs",
+        "handleSIGHUP",
+        "handleSIGINT",
+        "handleSIGTERM",
+        "headless",
+        "ignoreDefaultArgs",
+        "logger",
+        "slowMo",
+        "timeout",
+        "tracesDir",
+    ];
+    let options = option("launchOptions");
+    if let Value::Object(given) = &options {
+        let given = given.fields.borrow();
+        if let Some((name, _)) = given.iter().find(|(name, value)| !HARMLESS.contains(&&***name) && !value.is_nothing()) {
+            return Err(Stop::gap(format_args!("the option \"launchOptions.{name}\"")));
+        }
+    }
+    let either = |name: &str| Some(options.field(name)).filter(|value| !value.is_nothing()).unwrap_or_else(|| option(name));
+    let mut launch = Map::new();
+    for (name, value) in [
+        ("channel", either("channel")),
+        ("executable", options.field("executablePath")),
+        ("args", options.field("args")),
+        ("env", options.field("env")),
+        ("ignored", options.field("ignoreDefaultArgs")),
+    ] {
+        let is_empty = matches!(&value, Value::List(items) if items.borrow().is_empty());
+        if let Some(value) = value.to_json().filter(|_| !value.is_nothing() && !is_empty) {
+            launch.insert(name.to_owned(), value);
+        }
+    }
+    let headless = either("headless");
+    if !headless.is_nothing() && !headless.is_true() {
+        launch.insert("headed".to_owned(), true.into());
+    }
+    Ok((!launch.is_empty()).then(|| launch.into()))
+}
 
 pub fn from_options(options: &Fields) -> Json {
     let given = |name: &&str| Some(((*name).to_owned(), options.get(*name).filter(|value| !value.is_nothing())?.to_json()?));

@@ -72,7 +72,7 @@ impl<'a> Report<'a> {
             self.entries.iter().position(|e| e.test.project == project && e.test.index == result.index && e.test.file == file);
         let Some(position) = found else { return };
         self.entries[position].attempts += 1;
-        let title = self.title(self.entries[position].test);
+        let title = self.name(self.entries[position].test);
         let (mark, style) = match result.status {
             Status::Passed => ("✓", "32"),
             Status::Failed => ("✗", "31"),
@@ -123,7 +123,7 @@ impl<'a> Report<'a> {
     }
 
     fn failure(&self, test: &Test, result: &TestResult) -> String {
-        let mut text = format!("\n  {} {}\n", self.paint("31", "✗"), self.title(test));
+        let mut text = format!("\n  {} {}\n", self.paint("31", "✗"), self.name(test));
         for error in &result.errors {
             text += &describe(error, self.root);
         }
@@ -142,8 +142,16 @@ impl<'a> Report<'a> {
                 let _ = writeln!(text, "      … {hidden} earlier steps");
             }
             for (depth, step) in &steps[hidden..] {
-                let mark = if step.error.is_some() { "✗" } else { "✓" };
-                let time = if step.kept { "kept".to_owned() } else { milliseconds(step.duration) };
+                let mark = match step {
+                    Step { unfinished: true, .. } => "…",
+                    Step { error: Some(_), .. } => "✗",
+                    _ => "✓",
+                };
+                let time = match step {
+                    Step { unfinished: true, .. } => "still going".to_owned(),
+                    Step { kept: true, .. } => "kept".to_owned(),
+                    _ => milliseconds(step.duration),
+                };
                 let _ = writeln!(text, "      {}{mark} {} {time}", "  ".repeat(*depth), step.title);
             }
         }
@@ -163,6 +171,12 @@ impl<'a> Report<'a> {
             text += "\n    It is kept where it stopped: the same command again carries on from there.";
         }
         text
+    }
+
+    /// How the test is called on the screen.
+    fn name(&self, test: &Test) -> String {
+        let tags: String = test.tags.iter().map(|tag| format!(" {tag}")).collect();
+        self.title(test) + &tags
     }
 
     fn title(&self, test: &Test) -> String {
@@ -189,6 +203,8 @@ impl<'a> Report<'a> {
         #[derive(Serialize)]
         struct Line<'a> {
             title: String,
+            #[serde(skip_serializing_if = "<[_]>::is_empty")]
+            tags: &'a [String],
             verdict: Verdict,
             attempts: u32,
             #[serde(flatten)]
@@ -199,6 +215,7 @@ impl<'a> Report<'a> {
             .iter()
             .map(|entry| Line {
                 title: self.title(entry.test),
+                tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.attempts,
                 result: entry.result.as_ref(),

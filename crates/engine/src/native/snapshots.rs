@@ -100,7 +100,7 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
 }
 
 /// Without `.` and `..`.
-fn normal(path: &Path) -> PathBuf {
+pub fn normal(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for part in path.components() {
         match part {

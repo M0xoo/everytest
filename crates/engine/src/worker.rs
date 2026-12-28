@@ -23,7 +23,7 @@ use tokio::{
 use crate::{
     Error, Filter, Result, native,
     output::{Console, Output},
-    plugins::Plugins,
+    plugins::{Need, Plugins},
     runtime,
     web_server::WebServer,
 };
@@ -218,19 +218,22 @@ pub struct Test {
     pub file: PathBuf,
     pub index: TestIndex,
     pub titles: Vec<String>,
+    /// Those its titles do not say.
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub line: u32,
     pub group: String,
     pub serial: bool,
     pub retries: u32,
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
-    pub plugins: BTreeSet<String>,
+    pub plugins: BTreeSet<Need>,
 }
 
 pub const BROWSER: &str = "chromium";
 
-fn only_browser() -> BTreeSet<String> {
-    BTreeSet::from([BROWSER.to_owned()])
+fn only_browser() -> BTreeSet<Need> {
+    BTreeSet::from([Need { plugin: BROWSER.to_owned(), config: None }])
 }
 
 #[derive(Debug, Deserialize)]
@@ -329,6 +332,9 @@ pub struct Step {
     /// Done by an earlier attempt, and not again.
     #[serde(default)]
     pub kept: bool,
+    /// Still going when the test was given up on.
+    #[serde(default)]
+    pub unfinished: bool,
     pub steps: Vec<Step>,
 }
 

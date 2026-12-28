@@ -26,7 +26,7 @@ function pack(value) {
   return visit(value);
 }
 
-function unpack(packed) {
+function unpack(packed, handles = []) {
   const seen = [];
   const visit = (item) => {
     if (typeof item !== 'object' || item === null) return item;
@@ -38,6 +38,7 @@ function unpack(packed) {
       case 'date': return new Date(item.value);
       case 'regexp': return new RegExp(item.source, item.flags);
       case 'url': return new URL(item.value);
+      case 'handle': return handles[item.index];
       case 'error': return Object.assign(new Error(item.message), { name: item.name, stack: item.stack });
       case 'typed': return globalThis[item.kind].from(item.items, visit);
       case 'array': {

@@ -244,7 +244,12 @@ async fn turn(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<bool>
 
 pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -> Flow<()> {
     match &statement.kind {
-        StmtKind::Expr(value) => evaluate(world, value, scope).await.map(drop),
+        StmtKind::Expr(value) => {
+            if let ExprKind::Call { callee, .. } = &value.kind {
+                world.unused.set(std::ptr::from_ref::<Expr>(callee.as_ref()));
+            }
+            evaluate(world, value, scope).await.map(drop)
+        }
         StmtKind::Let { pattern, value } => {
             let value = match value {
                 Some(value) => evaluate(world, value, scope).await?,
@@ -820,6 +825,7 @@ async fn evaluate_call(
         return Ok(bridge::as_promise(world, found).await);
     }
     if matches!(object, Value::Host(_)) && !awaited {
+        world.is_answer_used.set(true);
         // What takes time goes on while the test does something else.
         let (world, object) = (Rc::clone(world), object.clone());
         let begun = Rc::clone(&world);
@@ -829,6 +835,7 @@ async fn evaluate_call(
         promise.is_awaited.set(outcome.is_some());
         return outcome.unwrap_or(Ok(Value::Promise(promise)));
     }
+    world.is_answer_used.set(!std::ptr::eq(world.unused.get(), callee));
     call_member(world, &object, &name, arguments).await
 }
 

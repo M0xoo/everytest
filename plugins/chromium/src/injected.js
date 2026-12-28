@@ -218,8 +218,25 @@
 
   // --- locators: a list of parts, each narrowing the last ---
 
+  /** Elements that the test holds on to, by number. */
+  const held = new Map();
+  const numbers = new WeakMap();
+
+  function introduce(element) {
+    if (!numbers.has(element)) {
+      numbers.set(element, held.size);
+      held.set(held.size, new WeakRef(element));
+    }
+    return { kind: 'known', number: numbers.get(element) };
+  }
+
   const FINDERS = {
     nothing: () => [],
+    known: (root, part) => {
+      const element = held.get(part.number)?.deref();
+      if (!element?.isConnected) throw new Invalid('the element is not attached to the document any more');
+      return [element];
+    },
     frame: () => {
       throw new Invalid('a filter cannot look into another frame');
     },
@@ -946,6 +963,7 @@
   }
 
   globalThis.__everytest = {
+    introduce,
     outwards,
     run: async (name, argument, timeout) => {
       try {

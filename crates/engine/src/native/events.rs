@@ -364,28 +364,6 @@ pub fn thrown(sent: &Json) -> Value {
     builtins::error(name, &message.join("\n"))
 }
 
-/// What `waitForFunction` answers: a value of the page that was already fetched.
-pub struct Handle(pub Value);
-
-impl Host for Handle {
-    fn kind(&self) -> &'static str {
-        "jsHandle"
-    }
-
-    fn describe(&self) -> String {
-        self.0.to_text()
-    }
-
-    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
-        let outcome = match &*method {
-            "jsonValue" => Ok(self.0.clone()),
-            "dispose" => Ok(Value::Undefined),
-            _ => Err(Stop::gap(format_args!("jsHandle.{method}()"))),
-        };
-        Box::pin(std::future::ready(outcome))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

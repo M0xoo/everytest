@@ -63,7 +63,8 @@ fn bytes(span: Span) -> everytest_language::Span {
 const NOTHING: ExprKind = ExprKind::Undefined;
 
 /// Methods that hand their function to the page.
-const IN_PAGE_METHODS: &[&str] = &["evaluate", "evaluateAll", "$eval", "$$eval", "waitForFunction", "addInitScript"];
+const IN_PAGE_METHODS: &[&str] =
+    &["evaluate", "evaluateAll", "evaluateHandle", "$eval", "$$eval", "waitForFunction", "addInitScript"];
 
 /// Methods of a promise, which a call must have become before they mean anything.
 const PROMISE_METHODS: &[&str] = &["then", "catch", "finally"];

@@ -19,13 +19,14 @@ use super::{
     World, events,
     events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners},
     frames::{self, Frame, FrameLocator, Frames},
+    handles::{self, JsHandle, PageCall},
     journal::{is_read, perform},
     network::{self, Routes, Traffic},
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     steps::{LastCall, record},
     value::{Fields, Flow, Host, Local, Stop, Value},
-    values::{pack, unpack},
+    values::unpack,
 };
 use crate::worker::PageView;
 
@@ -39,7 +40,7 @@ pub fn failed(title: &str, error: &PluginError) -> Stop {
     Stop::named(name, format!("{title}: {}", error.message))
 }
 
-fn parsed<T: serde::de::DeserializeOwned>(json: Option<&Json>) -> Result<T, PluginError> {
+pub fn parsed<T: serde::de::DeserializeOwned>(json: Option<&Json>) -> Result<T, PluginError> {
     from_json(json.map(AsRef::as_ref))
 }
 
@@ -721,17 +722,6 @@ pub fn argument(arguments: &[Value], at: usize) -> Value {
     arguments.get(at).cloned().unwrap_or_default()
 }
 
-/// JavaScript that calls what the test passed, with `given` as its arguments.
-pub fn in_page(function: &Value, given: &str) -> Flow<String> {
-    let code = match function {
-        Value::InPage(source) => format!("({source}\n)({given})"),
-        Value::Text(expression) => format!("({expression}\n)"),
-        _ => return Err(Stop::gap("giving the page a function that is not written right there")),
-    };
-    let values = include_str!("values.js");
-    Ok(format!("async (packed, ...elements) => {{ {values}\nconst argument = unpack(packed); return pack(await {code}); }}"))
-}
-
 impl Page {
     /// Straight to the plugin, as no step of the test.
     pub async fn tell_plugin(&self, world: &World, action: &str, mut asked: serde_json::Value) -> Flow<Option<Json>> {
@@ -1219,6 +1209,16 @@ pub const METHODS: &[&str] = &[
     "setGeolocation",
     "setOffline",
     "tap",
+    "$",
+    "$$",
+    "asElement",
+    "dispose",
+    "elementHandle",
+    "elementHandles",
+    "evaluateHandle",
+    "getProperty",
+    "ownerFrame",
+    "waitForElementState",
     "childFrames",
     "clearPermissions",
     "isDetached",
@@ -1230,14 +1230,9 @@ pub const METHODS: &[&str] = &[
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
 pub const MISSING_METHODS: &[&str] = &[
-    "$",
-    "$$",
     "addLocatorHandler",
     "ariaSnapshot",
     "bringToFront",
-    "elementHandle",
-    "elementHandles",
-    "evaluateHandle",
     "exposeBinding",
     "exposeFunction",
     "highlight",
@@ -1294,7 +1289,7 @@ impl Locator {
     }
 
     /// Does something with the element as one step of the test.
-    async fn act(
+    pub async fn act(
         &self,
         world: &World,
         name: &str,
@@ -1429,13 +1424,22 @@ impl Host for Locator {
                 }
                 "evaluate" | "evaluateAll" => {
                     let is_all = &*method == "evaluateAll";
-                    let function = in_page(&first, if is_all { "elements, argument" } else { "elements[0], argument" })?;
-                    let asked = params([
-                        ("function", function.into()),
-                        ("argument", pack(&argument(&arguments, 1))),
-                        ("all", is_all.into()),
-                    ]);
+                    let given = if is_all { "elements, argument" } else { "elements[0], argument" };
+                    let mut asked = PageCall::new(&first, given, argument(&arguments, 1)).params()?;
+                    asked.insert("all".to_owned(), is_all.into());
                     unpack(self.act(&world, &method, "evaluate", asked, &options(arguments.get(2)), "").await?.as_ref())
+                }
+                "evaluateHandle" | "elementHandle" => {
+                    let itself = Value::InPage("(element) => element".into());
+                    let is_itself = &*method == "elementHandle";
+                    let (function, given) = if is_itself { (&itself, arguments.first()) } else { (&first, arguments.get(2)) };
+                    let value = if is_itself { Value::Undefined } else { argument(&arguments, 1) };
+                    let call = PageCall { keep: true, ..PageCall::new(function, "elements[0], argument", value) };
+                    let kept = self.act(&world, &method, "evaluate", call.params()?, &options(given), "").await?;
+                    Value::Host(JsHandle::read(&world, &self.page, kept.as_ref())?)
+                }
+                "elementHandles" => {
+                    Value::list(handles::hold_all(&world, &self).await?.into_iter().map(|held| Value::Host(held as _)))
                 }
                 "getAttribute" => self.read(&world, &method, &second, params([("name", first.to_text().into())])).await?,
                 name if PROPERTIES.iter().any(|(method, _)| *method == name) => {

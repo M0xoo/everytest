@@ -1,6 +1,6 @@
 // usage: node measure.mjs <project> <work> <everytest> <results> <rounds> <variants|timeline> <test files...>
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, renameSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 const [name, work_, everytest_, results_, rounds, mode, ...files] = process.argv.slice(2);
 const [work, everytest, results] = [work_, everytest_, results_].map((path) => resolve(path));
@@ -32,10 +32,9 @@ for (let tries = 0; spawnSync('curl', ['-sk', '-o', '/dev/null', url]).status !=
 const VARIANTS = {
   playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', all: 'idle,drawn,warm_up,fonts,observer',
 };
-const FLAGS = {
-  trials: '--disable-field-trial-config', shm: '--disable-dev-shm-usage', input: '--allow-pre-commit-input', cache: '--disable-back-forward-cache',
-};
-FLAGS.flags = `${Object.values(FLAGS).join(' ')} --disable-ipc-flooding-protection --metrics-recording-only --enable-unsafe-swiftshader`;
+const FLAGS = {};
+const STAND_IN = { playwright_without: 'without', everytest_with: 'with', everytest_moved: 'moved' };
+Object.assign(VARIANTS, { playwright_without: null, everytest_with: '', everytest_moved: '' });
 for (const name of Object.keys(FLAGS)) VARIANTS[name] = '';
 const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
   const report = join(results, 'report.json');
@@ -44,7 +43,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
   const visit = (suite, path) => {
@@ -59,7 +58,16 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   return { variant, whole, tests };
 };
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
-once('playwright'); once('everytest'); // warm up
+for (const at of readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true })) {
+  const program = join(process.env.HOME, '.cache/ms-playwright', at);
+  if (!/\/(chrome-headless-shell|headless_shell|chrome)$/.test(program) || existsSync(`${program}.real`)) continue;
+  renameSync(program, `${program}.real`);
+  copyFileSync(join(import.meta.dirname, 'stand-in.sh'), program);
+  chmodSync(program, 0o755);
+  console.error('stand-in for', program);
+}
+once('playwright', {}, files.length ? files : ['src/Examples/Default/index']); once('everytest', {}, files.length ? files : ['src/Examples/Default/index']); // warm up
+if (process.env.TRACE) for (const variant of ['everytest', 'everytest_with']) once(variant, { STAND_IN_TRACE: join(results, `${variant}.strace`) }, files, '1');
 if (mode === 'time') {
   // Rounds without the relay first: they show what recording costs.
   const plain = [];
@@ -104,6 +112,15 @@ if (mode === 'timeline') {
     const sums = runs.map((r) => middle(titles.map((title) => r.tests[title].ms))).sort((a, b) => a - b);
     const failed = runs.reduce((sum, r) => sum + Object.values(r.tests).filter((t) => !t.ok).length, 0);
     console.log(`| ${variant} | ${middle(mine).toFixed(0)} | ${middle(mine.map((ms, at) => ms - base[at])).toFixed(0)} | ${sums[Math.floor(sums.length / 4)].toFixed(0)} to ${sums[Math.floor((sums.length * 3) / 4)].toFixed(0)} | ${(middle(runs.map((r) => r.whole)) / 1000).toFixed(1)} | ${failed} |`);
+  }
+}
+if (existsSync(join(results, `${name}.rounds.json`))) {
+  const ran = JSON.parse(readFileSync(join(results, `${name}.rounds.json`), 'utf8'));
+  const titles = Object.keys(ran[0].tests).filter((title) => ran.every((r) => r.tests[title]?.ok));
+  console.log('\n| sum of the tests, s | median | lowest | highest |\n|---|---|---|---|');
+  for (const variant of mode.split(',')) {
+    const sums = ran.filter((r) => r.variant === variant).map((r) => titles.reduce((sum, title) => sum + r.tests[title].ms / 1000, 0)).sort((x, y) => x - y);
+    console.log(`| ${variant} | ${middle(sums).toFixed(2)} | ${sums[0].toFixed(2)} | ${sums.at(-1).toFixed(2)} |`);
   }
 }
 process.kill(-server.pid);

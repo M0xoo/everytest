@@ -19,8 +19,9 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, Leaving, NewRole, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
+    api::{ABOUT, About, Leaving, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
     config,
+    projects::KEY,
     store::{Opened, Store},
     web,
 };
@@ -196,10 +197,18 @@ async fn route(accounts: &Accounts, request: Request<Incoming>) -> std::result::
 async fn for_somebody(accounts: &Accounts, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
     let parts: Vec<_> = path.strip_prefix("/v1/").unwrap_or_default().split('/').collect();
-    if !matches!(parts[0], "me" | "accounts" | "invitations") {
+    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations") {
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
-    let me = accounts.who(token(accounts, &request)?).await?;
+    let token = token(accounts, &request)?;
+    if token.starts_with(KEY) {
+        let key = accounts.key(token).await?;
+        return match (method.as_str(), parts.as_slice()) {
+            ("GET", ["key"]) => Ok(ok(&key)),
+            _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+        };
+    }
+    let me = accounts.who(token).await?;
     match (method.as_str(), parts.as_slice()) {
         ("GET", ["me"]) => Ok(ok(&accounts.me(me).await?)),
         ("POST", ["accounts"]) => Ok(ok(&accounts.make_team(&me, body(request).await?).await?)),
@@ -211,6 +220,16 @@ async fn for_somebody(accounts: &Accounts, request: Request<Incoming>, path: &st
         ("DELETE", ["accounts", account, "members", person]) => Ok(ok(&accounts.remove(&me, account, person).await?)),
         ("POST", ["accounts", account, "invitations"]) => Ok(ok(&accounts.invite(&me, account, body(request).await?).await?)),
         ("DELETE", ["accounts", account, "invitations", id]) => Ok(ok(&accounts.uninvite(&me, account, id).await?)),
+        ("GET", ["accounts", account, "projects"]) => Ok(ok(&accounts.projects(&me, account).await?)),
+        ("POST", ["accounts", account, "projects"]) => Ok(ok(&accounts.make_project(&me, account, body(request).await?).await?)),
+        ("PATCH", ["accounts", account, "projects", project]) => {
+            let ProjectLimit { minutes } = body(request).await?;
+            Ok(ok(&accounts.limit_project(&me, account, project, minutes).await?))
+        }
+        ("DELETE", ["accounts", account, "projects", project]) => Ok(ok(&accounts.end_project(&me, account, project).await?)),
+        ("GET", ["accounts", account, "keys"]) => Ok(ok(&accounts.keys(&me, account).await?)),
+        ("POST", ["accounts", account, "keys"]) => Ok(ok(&accounts.make_key(&me, account, body(request).await?).await?)),
+        ("DELETE", ["accounts", account, "keys", id]) => Ok(ok(&accounts.withdraw(&me, account, id).await?)),
         ("GET", ["invitations", account, secret]) => Ok(ok(&accounts.invited(account, secret).await?)),
         ("POST", ["invitations", account, secret]) => Ok(ok(&accounts.join(&me, account, secret).await?)),
         (method, _) => Err(Refused::not_found(format!("there is no {method} {path}"))),

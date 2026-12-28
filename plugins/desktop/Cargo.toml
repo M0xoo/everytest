@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Mac apps, for EveryTest"
 
+[package.metadata.everytest]
+systems = ["macos"]
+
 [dependencies]
 everytest-app-sdk.workspace = true
 everytest-plugin-sdk.workspace = true

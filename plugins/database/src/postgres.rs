@@ -5,7 +5,7 @@ use std::{
     error::Error as _,
     future::poll_fn,
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -215,7 +215,7 @@ fn unreachable(address: &Url, error: &Error) -> PluginError {
 }
 
 /// Runs all of a file, and says in which line it went wrong.
-async fn run_file(client: &Client, file: &PathBuf, statements: &str) -> Result<()> {
+async fn run_file(client: &Client, file: &Path, statements: &str) -> Result<()> {
     let failed = |error: Error| {
         let at = match error.as_db_error().and_then(|error| error.position()) {
             Some(ErrorPosition::Original(at)) => statements.chars().take(*at as usize).filter(|c| *c == '\n').count() + 1,
@@ -301,7 +301,7 @@ impl Host {
             None
         } else if wanted == "postgres" {
             let data = std::env::temp_dir().join(format!("everytest-postgres-{}", server::random()));
-            let settings = SETTINGS.map(std::path::Path::new);
+            let settings = SETTINGS.map(Path::new);
             let programs = programs()?;
             let arguments: Vec<_> = [&*programs, &*data].into_iter().chain(settings).collect();
             Some(Server::from_script(INSTALLED, &arguments, &environment)?)
@@ -472,7 +472,7 @@ impl Database {
         self.client.batch_execute(CLEAR).await.map_err(|error| told(&error))
     }
 
-    pub async fn run_file(&self, file: &PathBuf, statements: &str) -> Result<()> {
+    pub async fn run_file(&self, file: &Path, statements: &str) -> Result<()> {
         run_file(&self.client, file, statements).await
     }
 

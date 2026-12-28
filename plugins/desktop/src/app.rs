@@ -538,12 +538,22 @@ impl Driver for App {
     async fn set_text(&self, text: &str) -> Result<()> {
         let node = self.focused().await?.ok_or_else(|| PluginError::invalid("nothing has the focus"))?;
         let text = text.to_owned();
-        let set = move || match node.know().and_then(|known| known.number) {
-            Some(_) => text.parse().is_ok_and(|number| node.set_number(number)),
-            None => node.set_text(&text),
+        let set = move || {
+            let refused = || PluginError::invalid("this does not take a text");
+            if node.know().and_then(|known| known.number).is_none() {
+                return node.set_text(&text).then_some(()).ok_or_else(refused);
+            }
+            let goal = text.parse().ok().filter(|goal: &f64| goal.is_finite()).ok_or_else(refused)?;
+            if node.set_number(goal) {
+                return Ok(());
+            }
+            match node.step_to(goal) {
+                Some(end) if (end - goal).abs() < 1e-9 => Ok(()),
+                Some(end) => Err(PluginError::invalid(format!("this moves in steps, and came to {end} instead of {goal}"))),
+                None => Err(refused()),
+            }
         };
-        let is_set = spawn_blocking(set).await.map_err(PluginError::internal)?;
-        is_set.then_some(()).ok_or_else(|| PluginError::invalid("this does not take a text"))
+        spawn_blocking(set).await.map_err(PluginError::internal)?
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {

@@ -35,6 +35,9 @@ export function judge(theirs, mine) {
   return { counts, differences, unsteady, alsoFail, steady, root, dependencies, errors: { playwright: errors, everytest: mine[0]?.tests.errors ?? [] } };
 }
 
+/** Whether no test failed in this round that passes in others: such a failure takes time, or saves it. */
+export const isClean = ({ unsteady, differences }, round) => [...unsteady, ...differences].every(({ name }) => round.tests.get(name)?.verdict === 'passed');
+
 /** The tests both find, and which files need Node and why. */
 export function listed(theirs, mine, native, folder) {
   const count = (places) => {

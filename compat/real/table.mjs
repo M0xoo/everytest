@@ -14,15 +14,16 @@ row(['Project', 'Listed (both)', 'Run', 'Passed (Playwright)', 'Passed (EveryTes
 row(Array(16).fill('---'));
 const totals = { tests: 0, same: 0, different: 0, unsteady: 0, rust: 0, node: 0 };
 for (const found of all.filter(({ workers }) => !workers)) {
-  const { name, counts, list, node, seconds, flipped, problem } = found;
+  const { name, counts, list, node, flipped, problem } = found;
   if (!counts) {
     row([name, list ? `${list.playwright} / ${list.everytest}` : '-', cell(problem ?? 'stopped early'), ...Array(13).fill('-')]);
     continue;
   }
   const inNode = Math.min(list.files, node.files + node.during.length);
-  const [theirs, mine] = [middle(seconds.playwright), middle(seconds.everytest)];
+  const clean = (tool) => found.usage[tool].filter((round) => round.clean).map((round) => round.seconds);
+  const [theirs, mine] = [clean('playwright'), clean('everytest')];
   // times mean nothing when they are not for the same results
-  const times = counts.different ? ['-', '-', '-'] : [`${theirs.toFixed(1)} s`, `${mine.toFixed(1)} s`, `${(theirs / mine).toFixed(1)}x`];
+  const times = counts.different || !theirs.length || !mine.length ? ['-', '-', '-'] : [`${middle(theirs).toFixed(1)} s (${theirs.length})`, `${middle(mine).toFixed(1)} s (${mine.length})`, `${(middle(theirs) / middle(mine)).toFixed(2)}x`];
   for (const key of ['tests', 'same', 'different', 'unsteady']) totals[key] += counts[key];
   totals.rust += list.files - inNode;
   totals.node += inNode;
@@ -30,7 +31,7 @@ for (const found of all.filter(({ workers }) => !workers)) {
     flipped ? `${flipped.seen} of ${flipped.failed}` : '-', list.files - inNode, inNode, `${most(found, 'playwright')} / ${most(found, 'everytest')}`, ...times]);
 }
 row(['**All**', '', totals.tests, '', '', totals.same, totals.different, totals.unsteady, '', '', totals.rust, totals.node, '', '', '', '']);
-console.log(`\nMedians of whole runs, with the start of the project's own server, on ${all[0]?.processors} processors of GitHub.`);
+console.log(`\nMedians of the rounds without a failure that comes and goes, their number in brackets, with the start of the project's own server, on ${all[0]?.processors} processors of GitHub.`);
 
 const compared = all.filter(({ workers }) => workers);
 if (compared.length) {
@@ -40,8 +41,9 @@ if (compared.length) {
   for (const { name, workers } of compared) {
     for (const { workers: count, counts, usage } of workers) {
       for (const [tool, title] of [['playwright', 'Playwright'], ['everytest', 'EveryTest']]) {
+        const clean = usage[tool].filter((round) => round.clean);
         const value = (key) => middle(usage[tool].map((round) => round[key]));
-        row([name, count, title, value('together'), counts.same, counts.different, counts.unsteady, counts.different ? '-' : `${value('seconds').toFixed(1)} s`, `${value('busy')} %`, `${value('memory')} MB`]);
+        row([name, count, title, value('together'), counts.same, counts.different, counts.unsteady, counts.different || !clean.length ? '-' : `${middle(clean.map((round) => round.seconds)).toFixed(1)} s (${clean.length})`, `${value('busy')} %`, `${value('memory')} MB`]);
       }
     }
   }
@@ -51,8 +53,13 @@ for (const found of all.filter(({ workers }) => !workers)) {
   const missed = found.flipped?.missed ?? [];
   const problems = [...(found.problems ?? []), ...(found.list?.error ? [found.list.error] : []), ...(found.list?.differ ?? []), ...(found.list?.notes ?? [])];
   const left = found.left?.everytest ?? [];
-  if (!found.differences?.length && !missed.length && !problems.length && !left.length && !found.node?.files) continue;
+  if (!found.unstopped && !found.differences?.length && !missed.length && !problems.length && !left.length && !found.node?.files) continue;
   console.log(`\n### ${found.name}\n`);
+  if (found.unstopped) {
+    const { counts, differences } = found.unstopped;
+    console.log(`- once without its own limit of failures: ${counts.same} of ${counts.tests} the same, ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped`);
+    for (const { name, playwright, everytest, reasons } of differences.slice(0, 15)) console.log(`- without the limit, ${cell(name)}: Playwright ${playwright}; EveryTest ${everytest}. ${cell([...reasons.everytest, ...reasons.playwright].join(' '))}`);
+  }
   for (const { name, playwright, everytest, reasons } of (found.differences ?? []).slice(0, 15)) {
     console.log(`- ${cell(name)}: Playwright ${playwright.join(', ')}; EveryTest ${everytest.join(', ')}. ${cell([...reasons.everytest, ...reasons.playwright].join(' '))}`);
   }

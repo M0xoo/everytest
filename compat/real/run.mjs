@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { cpus, loadavg } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { read } from '../playwright/conformance/report.mjs';
-import { failures, flip, judge, listed } from './judge.mjs';
+import { failures, flip, isClean, judge, listed } from './judge.mjs';
 
 const [recipeFile, work, everytest, results] = process.argv.slice(2, 6).map((path) => resolve(path));
 const workerCounts = process.argv[6]?.split(',') ?? [];
@@ -166,7 +166,8 @@ if (found.list.differ.length) stop(`Playwright lists ${found.list.playwright} te
 
 const rounds = recipe.rounds ?? 3;
 const tests = steps(recipe.tests);
-const usage = (rounds) => rounds.map(({ seconds, busy, memory, tests }) => ({ seconds: Number(seconds.toFixed(2)), busy, memory, together: tests.together ?? 0 }));
+const usage = (rounds, judged) => rounds.map((round) => ({ ...measured(round), clean: isClean(judged, round) }));
+const measured = ({ seconds, busy, memory, tests }) => ({ seconds: Number(seconds.toFixed(2)), busy, memory, together: tests.together ?? 0 });
 
 if (workerCounts.length) {
   const all = workerCounts.map((workers) => ({ workers, playwright: [], everytest: [] }));
@@ -177,8 +178,9 @@ if (workerCounts.length) {
       }
     }
     found.workers = all.map(({ workers, playwright, everytest }) => {
-      const { counts, differences, unsteady } = judge(playwright, everytest);
-      return { workers, counts, differences, unsteady, usage: { playwright: usage(playwright), everytest: usage(everytest) } };
+      const judged = judge(playwright, everytest);
+      const { counts, differences, unsteady } = judged;
+      return { workers, counts, differences, unsteady, usage: { playwright: usage(playwright, judged), everytest: usage(everytest, judged) } };
     });
     save();
   }
@@ -195,16 +197,25 @@ const seconds = (tool) => ran[tool].map((round) => Number(round.seconds.toFixed(
 found.seconds = { playwright: seconds('playwright'), everytest: seconds('everytest') };
 const passed = (tool) => ran[tool].map((round) => [...round.tests.values()].filter(({ verdict }) => verdict === 'passed').length);
 found.passed = { playwright: passed('playwright'), everytest: passed('everytest') };
-found.usage = { playwright: usage(ran.playwright), everytest: usage(ran.everytest) };
 found.load = [...ran.playwright, ...ran.everytest].map((round) => Number(round.load.toFixed(1)));
 found.left = { playwright: ran.playwright.flatMap((round) => round.left), everytest: ran.everytest.flatMap((round) => round.left) };
 found.problems = Object.entries(ran).flatMap(([tool, all]) => all.flatMap((round, at) => (round.problem ? [`${tool} ${at + 1}: ${round.problem}`] : [])));
-Object.assign(found, judge(ran.playwright, ran.everytest));
+const judged = judge(ran.playwright, ran.everytest);
+Object.assign(found, judged);
+found.usage = { playwright: usage(ran.playwright, judged), everytest: usage(ran.everytest, judged) };
 found.node = {
   ...found.list.node,
   during: [...new Set(ran.everytest.flatMap((round) => [...round.output.matchAll(/Node goes on with a test file.*\n((?: {4}.*\n)+)/g)].map((match) => match[1].trim())))],
 };
 save();
+
+// A suite that stops after some failures leaves the others unseen.
+if (ran.playwright[0].tests.maxFailures) {
+  const [theirs, mine] = [await once('playwright', tests, 'unstopped-playwright', ['--max-failures', '0']), await once('everytest', tests, 'unstopped-everytest', ['--max-failures', '0'])];
+  const { counts, differences } = judge([theirs], [mine]);
+  found.unstopped = { counts, differences };
+  save();
+}
 
 // Tests that pass are turned around in one place each: both have to see that they fail now.
 const planted = flip(found.steady, found.dependencies, (file) => join(found.root ?? folder, file), recipe.flips ?? 5);

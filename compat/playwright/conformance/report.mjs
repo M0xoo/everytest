@@ -44,6 +44,7 @@ export function read(report) {
   for (const file of report.suites ?? []) visit(file, []);
   tests.together = together(ran);
   tests.root = report.config?.rootDir;
+  tests.maxFailures = report.config?.maxFailures ?? 0;
   tests.dependencies = (report.config?.projects ?? []).flatMap(({ dependencies = [], teardown }) => [...dependencies, teardown ?? []].flat());
   tests.errors = (report.errors ?? []).map(({ message }) => lines(message));
   return tests;

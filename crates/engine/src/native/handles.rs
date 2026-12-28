@@ -99,7 +99,7 @@ pub fn in_page(world: &World, function: &Value) -> Flow<String> {
 }
 
 /// The JavaScript of a function for the page.
-fn code_of(world: &World, function: &Value) -> Flow<Name> {
+pub fn code_of(world: &World, function: &Value) -> Flow<Name> {
     match function {
         Value::InPage(source) => Ok(Arc::clone(source)),
         Value::Function(closure) => {
@@ -311,7 +311,7 @@ impl Host for JsHandle {
                 }
                 "$" | "$$" | "$eval" | "$$eval" | "waitForSelector" => {
                     let shown = first.to_text();
-                    let mut parts: Vec<Part> = selector::parse(&shown)?;
+                    let mut parts: Vec<Part> = selector::parse(&shown, &world.selectors)?;
                     if &*method == "$eval" || &*method == "waitForSelector" {
                         parts.push(json!({ "kind": "nth", "index": 0 }));
                     }

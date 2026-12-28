@@ -278,6 +278,11 @@ impl Host for TestFunction {
         "test"
     }
 
+    /// The next test or file must not be declared before a group is, whatever that waits for.
+    fn takes_time(&self, method: &str) -> bool {
+        method == "step" || self.path.starts_with("step")
+    }
+
     fn get(&self, name: &str) -> Option<Value> {
         if name == "expect" {
             return Some(super::expect::Expect::base());

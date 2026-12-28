@@ -22,7 +22,7 @@ const SETTINGS: &[&str] = &[
 ];
 
 /// Options nothing here can do yet.
-pub const MISSING: &[&str] = &["clientCertificates", "proxy"];
+pub const MISSING: &[&str] = &["clientCertificates"];
 
 const MEDIA_FEATURES: &[(&str, &str)] = &[
     ("colorScheme", "prefers-color-scheme"),
@@ -49,6 +49,7 @@ pub fn launch(option: impl Fn(&str) -> Value) -> Flow<Option<Json>> {
         "headless",
         "ignoreDefaultArgs",
         "logger",
+        "proxy",
         "slowMo",
         "timeout",
         "tracesDir",
@@ -66,6 +67,7 @@ pub fn launch(option: impl Fn(&str) -> Value) -> Flow<Option<Json>> {
         ("channel", either("channel")),
         ("executable", options.field("executablePath")),
         ("args", options.field("args")),
+        ("proxy", proxy(&options.field("proxy"))),
         ("env", options.field("env")),
         ("ignored", options.field("ignoreDefaultArgs")),
     ] {
@@ -79,6 +81,22 @@ pub fn launch(option: impl Fn(&str) -> Value) -> Flow<Option<Json>> {
         launch.insert("headed".to_owned(), true.into());
     }
     Ok((!launch.is_empty()).then(|| launch.into()))
+}
+
+/// The server that requests go through, or nothing.
+pub fn proxy(given: &Value) -> Value {
+    let server = given.field("server").to_text();
+    if given.is_nothing() || server.is_empty() || server == "per-context" {
+        return Value::Undefined;
+    }
+    let server = if server.contains("://") { server } else { format!("http://{server}") };
+    let given = ["bypass", "username", "password"].map(|name| (name.into(), given.field(name)));
+    Value::object(
+        [("server".into(), server.into())]
+            .into_iter()
+            .chain(given.into_iter().filter(|(_, value)| !value.is_nothing()))
+            .collect(),
+    )
 }
 
 pub fn from_options(options: &Fields) -> Json {

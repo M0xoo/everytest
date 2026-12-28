@@ -419,6 +419,7 @@ fn thrown(error: &Json) -> Stop {
         message: format!("{}{place}", text("message")),
         at: None,
         is_gap: false,
+        object: None,
         members: RefCell::default(),
     })))
 }

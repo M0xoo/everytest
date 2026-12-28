@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use browser::{Browser, Launch};
+use browser::{Browser, Launch, Proxy};
 use cdp::Cdp;
 use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use film::Film;
@@ -38,7 +38,7 @@ use picture::Area;
 use scripts::{Call, Elements};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
-use settings::Settings;
+use settings::{Credentials, Settings};
 use tab::LoadState;
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
 use trace::Wanted;
@@ -57,13 +57,18 @@ struct Prepared {
     page: Page,
 }
 
-async fn prepare(cdp: Arc<Cdp>) -> Result<Prepared> {
+async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Created {
         browser_context_id: String,
     }
-    let created: Created = cdp.request(None, "Target.createBrowserContext", json!({ "disposeOnDetach": true })).await?;
+    let mut asked = json!({ "disposeOnDetach": true });
+    if let Some(proxy) = proxy {
+        asked["proxyBypassList"] = proxy.bypassed().into();
+        asked["proxyServer"] = proxy.server.into();
+    }
+    let created: Created = cdp.request(None, "Target.createBrowserContext", asked).await?;
     let page = Page::open(&cdp, &created.browser_context_id).await?;
     let warm_up = Call { function: WARM_UP.to_owned(), argument: RawValue::NULL, handles: Vec::new(), keep: false };
     page.evaluate(&page.root(), &warm_up, Instant::now() + Duration::from_secs(5)).await?;
@@ -86,7 +91,7 @@ impl Spares {
     fn stock(&mut self, cdp: &Arc<Cdp>) {
         // A quick test can end before the next session is ready, so there is one more behind it.
         while self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
-            self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp))));
+            self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp), None)));
         }
     }
 }
@@ -134,6 +139,8 @@ struct Config {
     /// Who the session belongs to, if it must not share a browser with those of anyone else. Contexts of one browser
     /// have one clipboard.
     owner: Option<String>,
+    /// What its requests go through, instead of what the browser as a whole uses.
+    proxy: Option<Proxy>,
     /// Which browser it is and how it is started.
     launch: Launch,
 }
@@ -146,6 +153,7 @@ impl Default for Config {
             holds_windows: false,
             downloads: None,
             owner: None,
+            proxy: None,
             launch: Launch::default(),
         }
     }
@@ -216,6 +224,10 @@ impl Desk {
         {
             return Session::begin(self, cdp, prepared, config, events).await;
         }
+        if config.proxy.is_some() {
+            let prepared = prepare(Arc::clone(&cdp), config.proxy.clone()).await?;
+            return Session::begin(self, cdp, prepared, config, events).await;
+        }
         let spare = {
             let mut spares = self.spares.lock().unwrap();
             let spare = spares.ready.pop_front();
@@ -226,7 +238,7 @@ impl Desk {
         };
         let prepared = match spare {
             Some(task) => task.await.map_err(PluginError::internal)??,
-            None => prepare(Arc::clone(&cdp)).await?,
+            None => prepare(Arc::clone(&cdp), None).await?,
         };
         Session::begin(self, cdp, prepared, config, events).await
     }
@@ -308,8 +320,19 @@ impl Session {
         Ok(session)
     }
 
+    async fn set_up(&self, page: &Page) -> Result<()> {
+        if let Some(proxy) = self.config.proxy.as_ref().or(self.config.launch.proxy.as_ref())
+            && let Some(username) = &proxy.username
+        {
+            let password = proxy.password.clone();
+            page.sign_in_at_proxy(Credentials { username: username.clone(), password, origin: None }).await?;
+        }
+        self.config.settings.apply(page, &self.context).await?;
+        Ok(())
+    }
+
     async fn add(&self, page: Page) -> Result<PageId> {
-        self.config.settings.apply(&page, &self.context).await?;
+        self.set_up(&page).await?;
         Ok(self.pages.lock().unwrap().add(page, &self.events))
     }
 
@@ -536,7 +559,7 @@ impl Plugin for Chromium {
                 #[serde(borrow)]
                 calls: Vec<(&'a str, &'a RawValue)>,
             }
-            session.config.settings.apply(&page, &session.context).await?;
+            session.set_up(&page).await?;
             for (action, params) in from_borrowed::<Begin>(params)?.calls {
                 self.call_within(session, action, params).await?;
             }

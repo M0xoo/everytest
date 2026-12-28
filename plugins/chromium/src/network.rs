@@ -69,10 +69,12 @@ impl Request {
 #[derive(Default)]
 pub struct Gate {
     credentials: Option<Credentials>,
+    /// For the proxy on the way.
+    at_proxy: Option<Credentials>,
     /// The test decides about requests; otherwise they only stop here to be able to sign in.
     is_held: bool,
     /// Requests that were given the credentials; asking again means they are wrong.
-    signed_in: BTreeSet<String>,
+    signed_in: BTreeSet<(String, bool)>,
 }
 
 impl Gate {
@@ -97,12 +99,13 @@ impl Gate {
             "Fetch.authRequired" => {
                 let Stopped { request_id, auth_challenge } = event.parse().ok()?;
                 let challenge = auth_challenge?;
-                let known = self.credentials.as_ref().filter(|known| {
-                    let is_proxy = challenge.source.as_deref() == Some("Proxy");
-                    !is_proxy && known.origin.as_ref().is_none_or(|origin| origin.eq_ignore_ascii_case(&challenge.origin))
-                });
+                let is_proxy = challenge.source.as_deref() == Some("Proxy");
+                let known = if is_proxy { &self.at_proxy } else { &self.credentials };
+                let known = known
+                    .as_ref()
+                    .filter(|known| known.origin.as_ref().is_none_or(|origin| origin.eq_ignore_ascii_case(&challenge.origin)));
                 let response = match known {
-                    Some(Credentials { username, password, .. }) if self.signed_in.insert(request_id.clone()) => {
+                    Some(Credentials { username, password, .. }) if self.signed_in.insert((request_id.clone(), is_proxy)) => {
                         json!({ "response": "ProvideCredentials", "username": username, "password": password })
                     }
                     Some(_) => json!({ "response": "CancelAuth" }),
@@ -249,6 +252,11 @@ impl Page {
         self.hold_requests(&[]).await
     }
 
+    pub async fn sign_in_at_proxy(&self, credentials: Credentials) -> Result<()> {
+        self.tab.gate.lock().unwrap().at_proxy = Some(credentials);
+        self.hold_requests(&[]).await
+    }
+
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
         // They only last while the network is watched.
         self.watch(Topic::Network).await?;
@@ -262,7 +270,7 @@ impl Page {
         let signs_in = {
             let mut gate = self.tab.gate.lock().unwrap();
             gate.is_held = !patterns.is_empty();
-            gate.credentials.is_some()
+            gate.credentials.is_some() || gate.at_proxy.is_some()
         };
         let hold = if signs_in {
             // Only requests that pass here are asked to sign in.

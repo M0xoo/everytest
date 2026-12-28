@@ -47,6 +47,7 @@ pub const OPTIONS: &[&str] = &[
     "navigationTimeout",
     "offline",
     "permissions",
+    "proxy",
     "reducedMotion",
     "screen",
     "storageState",
@@ -66,7 +67,7 @@ const ARTIFACT_OPTIONS: &[&str] = &["screenshot", "trace", "video"];
 const CONTEXT_OPTIONS: &str = "contextOptions";
 
 /// Options that change what a page sees, which are not built yet. Ignoring one would test something else.
-pub const UNSUPPORTED_OPTIONS: &[&str] = &["clientCertificates", "proxy"];
+pub const UNSUPPORTED_OPTIONS: &[&str] = &["clientCertificates"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {

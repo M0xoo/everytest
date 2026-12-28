@@ -107,6 +107,9 @@ impl Context {
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
         let settings = settings::from_options(&options);
         let mut config = json!({ "isolate": is_isolated, "settings": settings, "downloads": downloads, "holds_windows": true });
+        if let Some(proxy) = options.get("proxy").map(settings::proxy).filter(|proxy| !proxy.is_nothing()) {
+            config["proxy"] = proxy.to_json().unwrap_or_default();
+        }
         if let Some(launch) = settings::launch(|name| browser.option(world, name))? {
             config["launch"] = launch;
         }
@@ -1306,6 +1309,10 @@ impl Host for Page {
             let limit = given.get("timeout").and_then(Value::as_number).or(self.navigation_timeout.get());
             let until = given.get("waitUntil").and_then(Value::to_json);
             Ok(match &*method {
+                "ariaSnapshot" => {
+                    let body = Locator { page: Rc::clone(&self), parts: vec![selector::css("body")], title: "page".to_owned() };
+                    return Rc::new(body).call(world, method, arguments).await;
+                }
                 "reload" => {
                     let asked = params([("until", until.unwrap_or_default())]);
                     self.navigate(&world, None, || "page.reload()".into(), "reload", asked, limit).await?
@@ -1493,6 +1500,7 @@ pub const METHODS: &[&str] = &[
     "click",
     "close",
     "content",
+    "highlight",
     "context",
     "count",
     "dblclick",
@@ -1659,7 +1667,7 @@ pub const METHODS: &[&str] = &[
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
-pub const MISSING_METHODS: &[&str] = &["highlight", "launchPersistentContext", "toHaveScreenshot", "toMatchSnapshot", "workers"];
+pub const MISSING_METHODS: &[&str] = &["launchPersistentContext", "toHaveScreenshot", "toMatchSnapshot", "workers"];
 
 /// How to find elements on a page.
 #[derive(Clone)]
@@ -1668,6 +1676,15 @@ pub struct Locator {
     pub parts: Vec<serde_json::Value>,
     pub title: String,
 }
+
+/// Lays a colored box over the element, which lets clicks through.
+const HIGHLIGHT: &str = "(element) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const box = document.createElement('x-everytest-highlight');
+    box.style.cssText = `all: initial; position: fixed; left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px;
+        z-index: 2147483647; pointer-events: none; background: #6fa8dc7f; outline: 1px solid #1c5fd0`;
+    document.documentElement.append(box);
+}";
 
 /// What the plugin calls the things a locator can tell about its element.
 const PROPERTIES: &[(&str, &str)] = &[
@@ -1784,7 +1801,8 @@ impl Host for Locator {
                 }
                 "contentFrame" => Value::Host(Rc::new(FrameLocator::of(&self))),
                 "frameLocator" => {
-                    let Value::Host(owner) = self.then(selector::parse(&first.to_text())?, &format!("frameLocator({shown})"))?
+                    let Value::Host(owner) =
+                        self.then(selector::parse(&first.to_text(), &world.selectors)?, &format!("frameLocator({shown})"))?
                     else {
                         return Ok(Value::Undefined);
                     };
@@ -1797,6 +1815,10 @@ impl Host for Locator {
                 "focus" => done(self.act(&world, "focus", "focus", none(), &own, "").await?),
                 "blur" => done(self.act(&world, "blur", "blur", none(), &own, "").await?),
                 "scrollIntoViewIfNeeded" => done(self.act(&world, &method, "scroll_into_view", none(), &own, "").await?),
+                "highlight" => {
+                    self.run_script(&world, HIGHLIGHT, Value::Undefined, None).await?;
+                    Value::Undefined
+                }
                 "selectText" => done(self.act(&world, &method, "select_text", none(), &own, "").await?),
                 "clear" => done(self.act(&world, "clear", "fill", params([("text", "".into())]), &own, "").await?),
                 "fill" => {
@@ -2059,7 +2081,9 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     let title = format!("expect({shown}){}.{}()", if check.not { ".not" } else { "" }, check.matcher);
     let mut asked = params([("matcher", (&*check.matcher).into()), ("not", check.not.into())]);
     asked.insert("options".to_owned(), sent(&check.options).into());
-    asked.extend(locator.map(|locator| ("target".to_owned(), locator.parts.clone().into())));
+    let target = locator.map(|locator| locator.parts.clone());
+    let target = target.or_else(|| (&*check.matcher == "toMatchAriaSnapshot").then(|| vec![selector::css("body")]));
+    asked.extend(target.map(|target| ("target".to_owned(), target.into())));
     asked.extend(check.expected.as_ref().and_then(Value::to_json).map(|expected| ("expected".to_owned(), expected)));
     asked.extend(check.name.as_ref().and_then(Value::to_json).map(|name| ("name".to_owned(), name)));
     let error = match page.ask(world, "expect", asked, timeout).await {

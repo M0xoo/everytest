@@ -75,7 +75,7 @@ const NOTHING: ExprKind = ExprKind::Undefined;
 
 /// Methods that hand their function to the page.
 const IN_PAGE_METHODS: &[&str] =
-    &["evaluate", "evaluateAll", "evaluateHandle", "$eval", "$$eval", "waitForFunction", "addInitScript"];
+    &["evaluate", "evaluateAll", "evaluateHandle", "$eval", "$$eval", "waitForFunction", "addInitScript", "register"];
 
 /// Global names that only pages have. A function that uses one is meant to be given to a page.
 const OF_PAGES: &[&str] = &[
@@ -729,12 +729,11 @@ impl Translator<'_> {
                     None => self.obstacle(unary.span, "deleting something that is no member"),
                 },
             },
-            ast::Expression::BinaryExpression(binary) => match binary_operator(binary.operator) {
-                Some(operator) => {
-                    ExprKind::Binary(operator, Box::new(self.expression(&binary.left)), Box::new(self.expression(&binary.right)))
-                }
-                None => self.obstacle(binary.span, format_args!("the operator `{}`", binary.operator.as_str())),
-            },
+            ast::Expression::BinaryExpression(binary) => ExprKind::Binary(
+                binary_operator(binary.operator),
+                Box::new(self.expression(&binary.left)),
+                Box::new(self.expression(&binary.right)),
+            ),
             ast::Expression::LogicalExpression(logical) => {
                 let operator = match logical.operator {
                     LogicalOperator::And => Logical::And,
@@ -917,7 +916,7 @@ impl Translator<'_> {
             AssignmentOperator::LogicalOr => return logical(Logical::Or),
             AssignmentOperator::LogicalAnd => return logical(Logical::And),
             AssignmentOperator::LogicalNullish => return logical(Logical::Default),
-            other => other.to_binary_operator().and_then(binary_operator),
+            other => other.to_binary_operator().map(binary_operator),
         };
         match operator {
             Some(operator) => ExprKind::Update { target: Box::new(target), operator, value: Box::new(value), answers_old: false },
@@ -1242,9 +1241,10 @@ fn names_in(pattern: &Pattern, names: &mut Vec<Name>) {
     }
 }
 
-fn binary_operator(operator: BinaryOperator) -> Option<Binary> {
-    Some(match operator {
+fn binary_operator(operator: BinaryOperator) -> Binary {
+    match operator {
         BinaryOperator::Addition => Binary::Add,
+        BinaryOperator::Instanceof => Binary::InstanceOf,
         BinaryOperator::Subtraction => Binary::Subtract,
         BinaryOperator::Multiplication => Binary::Multiply,
         BinaryOperator::Division => Binary::Divide,
@@ -1265,8 +1265,7 @@ fn binary_operator(operator: BinaryOperator) -> Option<Binary> {
         BinaryOperator::ShiftLeft => Binary::ShiftLeft,
         BinaryOperator::ShiftRight => Binary::ShiftRight,
         BinaryOperator::ShiftRightZeroFill => Binary::ShiftRightUnsigned,
-        _ => return None,
-    })
+    }
 }
 
 fn field(at: Position, name: &str, value: ExprKind) -> Entry {

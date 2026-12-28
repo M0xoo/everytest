@@ -1,14 +1,68 @@
 //! What tests write to say which elements they mean.
 
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use everytest_language::Name;
 use serde_json::json;
 
 use super::{
     World,
-    browser::Locator,
-    value::{Fields, Flow, Stop, Value},
+    browser::{Locator, argument},
+    handles::code_of,
+    scripts::init_script,
+    value::{Fields, Flow, Host, Local, Stop, Value},
 };
+
+pub const METHODS: &[&str] = &["register", "setTestIdAttribute"];
+
+/// `selectors`, and what the tests of a worker told it.
+#[derive(Default)]
+pub struct Selectors {
+    test_id: RefCell<Option<Value>>,
+    /// The source of each engine that a test brought, by its name.
+    engines: RefCell<HashMap<String, String>>,
+}
+
+/// JavaScript that makes an engine.
+fn script_of(world: &World, script: &Value) -> Flow<String> {
+    match script {
+        Value::InPage(_) | Value::Function(_) => Ok(format!("({})()", code_of(world, script)?)),
+        other => init_script(world, other, &Value::Undefined),
+    }
+}
+
+impl Host for Selectors {
+    fn kind(&self) -> &'static str {
+        "Selectors"
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            let first = argument(&arguments, 0);
+            match &*method {
+                "setTestIdAttribute" => *self.test_id.borrow_mut() = Some(first),
+                "register" => {
+                    let (name, source) = (first.to_text(), script_of(&world, &argument(&arguments, 1))?);
+                    if !name.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-')) {
+                        return Err(Stop::error("Selector engine name may only contain [a-zA-Z0-9_] characters"));
+                    }
+                    if ENGINES.contains(&&*name) {
+                        return Err(Stop::error(format!("\"{name}\" is a predefined selector engine")));
+                    }
+                    if self.engines.borrow().contains_key(&name) {
+                        return Err(Stop::error(format!("\"{name}\" selector engine has been already registered")));
+                    }
+                    self.engines.borrow_mut().insert(name, source);
+                }
+                _ => return Err(Stop::gap(format_args!("selectors.{method}()"))),
+            }
+            Ok(Value::Undefined)
+        })
+    }
+}
+
+/// Those that are there without being registered.
+const ENGINES: &[&str] = &["css", "xpath", "text", "id", "data-testid", "nth", "visible", "data-test", "data-test-id", "role"];
 
 /// One part of a target, as the browser plugin takes it.
 pub type Part = serde_json::Value;
@@ -56,7 +110,7 @@ pub fn glob(glob: &str) -> String {
     out
 }
 
-fn css(value: &str) -> Part {
+pub fn css(value: &str) -> Part {
     json!({ "kind": "css", "value": value })
 }
 
@@ -64,7 +118,7 @@ fn unquoted(text: &str) -> Option<&str> {
     ['"', '\''].iter().find_map(|quote| text.strip_prefix(*quote)?.strip_suffix(*quote))
 }
 
-fn engine(name: &str, value: &str) -> Flow<Vec<Part>> {
+fn engine(name: &str, value: &str, own: &Selectors) -> Flow<Vec<Part>> {
     Ok(vec![match name {
         "css" => css(value),
         "xpath" => json!({ "kind": "xpath", "value": value }),
@@ -81,7 +135,10 @@ fn engine(name: &str, value: &str) -> Flow<Vec<Part>> {
         "visible" => json!({ "kind": "filter", "visible": value == "true" }),
         "data-test" | "data-test-id" => json!({ "kind": "attribute", "name": name, "value": value, "exact": true }),
         "role" => role(value)?,
-        _ => return Err(Stop::gap(format_args!("the selector engine \"{name}\""))),
+        _ => match own.engines.borrow().get(name) {
+            Some(source) => json!({ "kind": "custom", "name": name, "source": source, "value": value }),
+            None => return Err(Stop::error(format!("Unknown engine \"{name}\" while parsing selector {name}={value}"))),
+        },
     }])
 }
 
@@ -180,7 +237,7 @@ fn pieces(selector: &str) -> Vec<&str> {
     pieces
 }
 
-pub fn parse(selector: &str) -> Flow<Vec<Part>> {
+pub fn parse(selector: &str, own: &Selectors) -> Flow<Vec<Part>> {
     let mut parts = Vec::new();
     for piece in pieces(selector) {
         let is_name = |name: &str| {
@@ -189,7 +246,7 @@ pub fn parse(selector: &str) -> Flow<Vec<Part>> {
         if piece.starts_with("//") || piece.starts_with("..") || piece.starts_with("(//") {
             parts.push(json!({ "kind": "xpath", "value": piece }));
         } else if let Some((name, value)) = piece.split_once('=').filter(|(name, _)| is_name(name)) {
-            parts.extend(engine(name, value)?);
+            parts.extend(engine(name, value, own)?);
         } else {
             parts.push(css(piece));
         }
@@ -272,7 +329,7 @@ pub fn find(world: &World, method: &str, arguments: &[Value]) -> Flow<Option<(Ve
                 return Ok(Some((vec![part], format!("locator({})", locator.title))));
             }
             (Value::Text(selector), _) => {
-                let mut parts = parse(selector)?;
+                let mut parts = parse(selector, &world.selectors)?;
                 if !options.is_empty() {
                     parts.push(filter(&options));
                 }
@@ -290,7 +347,11 @@ pub fn find(world: &World, method: &str, arguments: &[Value]) -> Flow<Option<(Ve
         "getByText" => vec![json!({ "kind": "text", "value": value, "exact": exact })],
         "getByLabel" => vec![json!({ "kind": "label", "value": value, "exact": exact })],
         "getByTestId" => {
-            let name = world.option("testIdAttribute").as_text().map_or("data-testid".to_owned(), ToString::to_string);
+            let told = world.selectors.test_id.borrow().clone();
+            let name = told
+                .unwrap_or_else(|| world.option("testIdAttribute"))
+                .as_text()
+                .map_or("data-testid".to_owned(), ToString::to_string);
             vec![json!({ "kind": "attribute", "name": name, "value": value, "exact": true })]
         }
         "getByPlaceholder" => vec![attribute("placeholder")],
@@ -308,7 +369,7 @@ mod tests {
     use super::*;
 
     fn parts(selector: &str) -> String {
-        serde_json::Value::from(parse(selector).unwrap_or_default()).to_string()
+        serde_json::Value::from(parse(selector, &Selectors::default()).unwrap_or_default()).to_string()
     }
 
     #[test]

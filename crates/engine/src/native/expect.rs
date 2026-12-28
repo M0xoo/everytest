@@ -178,7 +178,11 @@ fn fits(name: &str, not: bool, arguments: Vec<Value>) -> Option<Value> {
 // --- comparing ---
 
 fn is_instance(value: &Value, class: &Rc<super::value::ClassValue>) -> bool {
-    let Value::Object(object) = value else { return false };
+    let object = match value {
+        Value::Object(object) => object,
+        Value::Error(error) if let Some(object) = &error.object => object,
+        _ => return false,
+    };
     let mut own = object.class.as_ref();
     while let Some(here) = own {
         if Rc::ptr_eq(here, class) {
@@ -272,6 +276,26 @@ fn at_path(value: &Value, path: &Value) -> Option<Value> {
         Value::Object(object) => object.fields.borrow().get(step.as_str()).cloned(),
         Value::List(list) if step != "length" => list.borrow().get(step.parse::<usize>().ok()?).cloned(),
         other => builtins::member(other, step).ok().filter(|found| !matches!(found, Value::Undefined)),
+    })
+}
+
+/// `value instanceof maker`
+pub fn is_made_by(value: &Value, maker: &Value) -> Flow<bool> {
+    Ok(match (maker, value) {
+        (Value::Class(class), value) => is_instance(value, class),
+        (Value::Native(maker), Value::Error(error)) => {
+            let kind = error.object.as_ref().and_then(|object| object.class.as_ref()?.error).unwrap_or(&error.name);
+            matches!(maker.name, "Error" | "Object") || kind == maker.name
+        }
+        (Value::Native(maker), Value::List(_)) => matches!(maker.name, "Array" | "Object"),
+        (Value::Native(maker), Value::Regex(_)) => matches!(maker.name, "RegExp" | "Object"),
+        (Value::Native(maker), Value::Promise(_)) => matches!(maker.name, "Promise" | "Object"),
+        (Value::Native(maker), Value::Host(host)) => host.kind() == maker.name || maker.name == "Object",
+        (Value::Native(maker), value) if value.is_function() => matches!(maker.name, "Function" | "Object"),
+        (Value::Native(maker), Value::Object(_)) => maker.name == "Object",
+        (Value::Native(_), _) => false,
+        (maker, _) if maker.is_function() => return Err(Stop::gap("`instanceof` with a function")),
+        _ => return Err(Stop::type_error("Right-hand side of 'instanceof' is not callable")),
     })
 }
 
@@ -839,7 +863,7 @@ fn page_check(name: &Name, not: bool, arguments: &[Value], is_locator: bool, is_
     };
     let mut check = Check { matcher: Arc::clone(name), not, expected: None, name: None, options: options(0) };
     match &**name {
-        "toHaveTitle" | "toHaveURL" if is_page => {}
+        "toHaveTitle" | "toHaveURL" | "toMatchAriaSnapshot" if is_page => {}
         _ if !is_locator => return None,
         "toBeAttached" | "toBeChecked" | "toBeEditable" | "toBeEnabled" | "toBeVisible" => {
             // `{ visible: false }` and friends ask for the opposite.

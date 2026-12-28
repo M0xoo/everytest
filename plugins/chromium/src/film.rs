@@ -113,7 +113,7 @@ impl Film {
         }
         let argument = to_json(&json!({ "width": self.width, "height": self.height, "frames": frames }))?;
 
-        let desk = prepare(Arc::clone(cdp)).await?;
+        let desk = prepare(Arc::clone(cdp), None).await?;
         let encoded = encode(&desk.page, &argument).await;
         drop(cdp.send(None, "Target.disposeBrowserContext", json!({ "browserContextId": desk.context })));
         let parts = encoded?.into_iter().map(|Encoded { at, key, data }| {

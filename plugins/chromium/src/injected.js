@@ -415,6 +415,9 @@
     return { kind: 'known', number: numbers.get(element) };
   }
 
+  /** Ways to find elements that tests brought. */
+  const engines = {};
+
   const FINDERS = {
     nothing: () => [],
     known: (root, part) => {
@@ -426,6 +429,10 @@
       throw new Invalid('a filter cannot look into another frame');
     },
     css: (root, part) => queryCss(root, part.value),
+    custom: (root, part) => {
+      engines[part.name] ??= (0, eval)(part.source);
+      return [...engines[part.name].queryAll(root, part.value)];
+    },
     xpath: (root, part) => {
       const result = document.evaluate(part.value, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
       return Array.from({ length: result.snapshotLength }, (_, i) => result.snapshotItem(i)).filter((node) => node.nodeType === Node.ELEMENT_NODE);

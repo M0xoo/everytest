@@ -538,7 +538,7 @@ impl Tracing {
         });
         let is_kept = |event: &Event| event.call.is_none_or(|call| calls.contains(&call));
         let events = chunk.events.iter().filter(|event| is_kept(event)).map(|event| event.said.clone());
-        let mask = world.console.mask();
+        let mask = world.console.mask().clone();
         let mut files = chunk.files;
         files.insert("trace.trace".into(), lines([first].into_iter().chain(events), &mask));
         files.insert("trace.network".into(), lines(resources, &mask));

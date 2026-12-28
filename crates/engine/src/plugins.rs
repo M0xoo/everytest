@@ -40,6 +40,9 @@ struct Typing {
     /// The title without what is typed.
     hidden: String,
     text: String,
+    /// Whether more of the title is typed after this.
+    #[serde(default)]
+    goes_on: bool,
     #[serde(skip)]
     console: Console,
 }
@@ -57,6 +60,10 @@ impl Typing {
         let Params { typing } = from_json(call.params.as_deref()).ok()?;
         let typing = Self { console: console.clone(), ..typing? };
         console.mask().hide(&typing.title, &typing.hidden);
+        if call.action.as_deref() == Some("key_up") {
+            // Nobody is going to say where that was typed.
+            console.mask().know(&typing.title, true);
+        }
         Some(typing)
     }
 
@@ -65,6 +72,8 @@ impl Typing {
         let Ok(Typed { is_secret }) = from_json(answer) else { return };
         if is_secret {
             self.console.mask().add(&self.text);
+        } else if self.goes_on {
+            return;
         }
         self.console.mask().know(&self.title, is_secret);
     }
@@ -196,6 +205,7 @@ impl Plugin {
     }
 
     fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: Option<&Console>) {
+        let typing = console.and_then(|console| Typing::of(&call, console));
         let mut routes = self.routes.lock().unwrap();
         if let Some(failure) = &routes.failure {
             return reply(outbox, call.id, Err(failure.clone()));
@@ -205,7 +215,6 @@ impl Plugin {
         {
             routes.sessions.remove(&session);
         }
-        let typing = console.and_then(|console| Typing::of(&call, console));
         let caller = Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method, typing };
         self.request(&mut routes, caller, call.method, call.session, call.action, call.params);
     }

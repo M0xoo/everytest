@@ -125,8 +125,6 @@ impl Console {
         self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
         self.shared.is_pictured.store(options.watch || is_kept && options.pictures, Ordering::Relaxed);
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
-        self.mask().begin(goes_on);
-        self.mask().read_env(&options.env);
         if !goes_on {
             *self.shared.record.lock().unwrap() = None;
         }

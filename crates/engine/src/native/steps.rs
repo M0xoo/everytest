@@ -93,6 +93,21 @@ impl Typing {
         Self { text: text.to_owned(), title, console: world.console.clone(), is_secret: Cell::default() }
     }
 
+    /// Hides `title`, which has the text in it. The step may never end, and a report still says it.
+    fn hide(&self, title: &str) {
+        self.console.mask().hide(title, &self.title);
+    }
+
+    /// Settles that once the step has ended. Where the text was to go stays unknown when that failed.
+    fn settle(&self, title: &str, is_done: bool) {
+        if self.is_secret.get().is_none() && is_done {
+            self.went(&self.text, &Typed { is_secret: true });
+        }
+        if let Some(is_secret) = self.is_secret.get() {
+            self.console.mask().know(title, is_secret);
+        }
+    }
+
     /// Takes in what the plugin said about where `text`, all of it or a part, went.
     pub fn went(&self, text: &str, typed: &Typed) {
         if typed.is_secret {
@@ -120,7 +135,14 @@ pub async fn record_typing<T>(
     typing: Option<&Typing>,
     work: impl Future<Output = Flow<T>>,
 ) -> Flow<T> {
-    let Some(test) = world.test() else { return work.await };
+    let Some(test) = world.test() else {
+        let Some(typing) = typing else { return work.await };
+        let title = title();
+        typing.hide(&title);
+        let outcome = work.await;
+        typing.settle(&title, outcome.is_ok());
+        return outcome;
+    };
     let call = world.tracers.next_call();
     let entry = Rc::new(Entry {
         title: title(),
@@ -135,8 +157,7 @@ pub async fn record_typing<T>(
     above.entries.borrow_mut().push(Rc::clone(&entry));
     let place = world.calling.borrow().clone();
     if let Some(typing) = typing {
-        // The step may never end, and a report still says its title.
-        world.console.mask().hide(&entry.title, &typing.title);
+        typing.hide(&entry.title);
     }
     world.console.happened(|| Event::StepBegan {
         test: test.id.clone(),
@@ -163,13 +184,7 @@ pub async fn record_typing<T>(
     }
     let is_plain = typing.is_some_and(|typing| typing.is_secret.get() == Some(false));
     if let Some(typing) = typing {
-        if typing.is_secret.get().is_none() && outcome.is_ok() {
-            typing.went(&typing.text, &Typed { is_secret: true });
-        }
-        // Where it was to go stays unknown when that failed.
-        if let Some(is_secret) = typing.is_secret.get() {
-            world.console.mask().know(&entry.title, is_secret);
-        }
+        typing.settle(&entry.title, outcome.is_ok());
     }
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),

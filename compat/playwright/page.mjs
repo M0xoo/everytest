@@ -50,8 +50,8 @@ class Keyboard {
     this.#page = page;
   }
   /** Tells the engine what is typed next, and has it find out whether that is a password. */
-  #types(method, title, text) {
-    const typing = { title: `keyboard.${method}('${title}')`, hidden: `keyboard.${method}('•••')`, text };
+  #types(method, title, text, goes_on = false) {
+    const typing = { title: `keyboard.${method}('${title}')`, hidden: `keyboard.${method}('•••')`, text, goes_on };
     // What this cannot say stays out of what is kept of the run.
     return this.#page._call('types_secret', { typing }).catch(() => {});
   }
@@ -85,8 +85,9 @@ class Keyboard {
   type(text, { delay = 0 } = {}) {
     return apiCall(`keyboard.type('${text}')`, async () => {
       // A tab or a new line may go on to another field.
-      for (const part of String(text).split(/(?<=[\t\n])/)) {
-        await this.#types('type', text, part);
+      const parts = String(text).split(/(?<=[\t\n])/);
+      for (const [index, part] of parts.entries()) {
+        await this.#types('type', text, part, index + 1 < parts.length);
         for (const character of part) {
           if (character === '\n') await this.#page._call('press', { key: 'Enter' });
           else if (character === '\t') await this.#page._call('press', { key: 'Tab' });

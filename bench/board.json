@@ -261,6 +261,7 @@
       "atOnce": 1,
       "how": "as the project sets it",
       "count": 3,
+      "isProject": true,
       "versions": {
         "tool": "1.59.1",
         "everytest": "0.0.1"
@@ -303,6 +304,7 @@
       "atOnce": 1,
       "how": "as the project sets it",
       "count": 29,
+      "isProject": true,
       "versions": {
         "tool": "1.54.1",
         "everytest": "0.0.1"
@@ -345,6 +347,7 @@
       "atOnce": 1,
       "how": "one flow",
       "count": 1,
+      "scope": "without starting and ending",
       "versions": {
         "tool": "2.14.0",
         "everytest": "0.0.1"

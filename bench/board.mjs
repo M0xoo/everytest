@@ -25,16 +25,16 @@ export function range(seconds) {
 /**
  * What a row says. It is no speed result unless every test ended the same and did the same to the app, seen from outside
  * both tools. A difference is one when the median of neither tool is among the rounds of the other. The bar: faster, and
- * our own time at most half. Being about as fast fails it.
+ * our own time at most half. Being about as fast fails it. It takes five rounds, or three of a whole project.
  */
-export function judge({ same, effect, app, total: { tool, everytest } }) {
+export function judge({ same, effect, app, isProject, total: { tool, everytest } }) {
   if (same[0] !== same[1]) return { word: 'results differ, does not count', isSpeed: false, bar: 'none' };
   if (effect === false) return { word: 'effects differ, does not count', isSpeed: false, bar: 'none' };
   const isAmong = (value, { low, high }) => value >= low && value <= high;
   const isEven = isAmong(tool.median, everytest) || isAmong(everytest.median, tool);
   const isFaster = !isEven && everytest.median < tool.median;
   const word = isEven ? 'ABOUT THE SAME' : !isFaster ? 'LOSS' : effect ? 'faster' : 'no win yet';
-  const open = [...(effect ? [] : ['effect not checked']), ...(Math.min(tool.rounds, everytest.rounds) < 5 ? ['too few rounds'] : [])];
+  const open = [...(effect ? [] : ['effect not checked']), ...(Math.min(tool.rounds, everytest.rounds) < (isProject ? 3 : 5) ? ['too few rounds'] : [])];
   const isHalf = everytest.median - (app ?? 0) <= (tool.median - (app ?? 0)) / 2;
   // Without the app's time our own may be half of theirs even if the total is not.
   const bar = !isFaster || (!isHalf && app !== null) ? 'FAILED' : open.length ? 'open' : isHalf ? 'met' : 'open, app time not measured';
@@ -54,7 +54,7 @@ export function table(rows, machines) {
       const times = row.total.tool.median / row.total.everytest.median;
       const where = `${machines[row.machine] ?? row.machine}, ${row.commit}${row.run ? `, [${row.date}](https://github.com/M0xoo/everytest/actions/runs/${row.run})` : ''}`;
       lines.push(`| ${[
-        `${row.suite}, ${row.count}`, MODES[row.mode], row.atOnce ?? 'not known', `${row.tool} ${row.versions.tool}${row.how ? `, ${row.how}` : ''}`,
+        `${row.suite}, ${row.count}${row.scope ? `, ${row.scope}` : ''}`, MODES[row.mode], row.atOnce ?? 'not known', `${row.tool} ${row.versions.tool}${row.how ? `, ${row.how}` : ''}`,
         ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), row.app === null ? 'not measured' : seconds(row.app), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
         row.planted ? row.planted.join(' of ') : 'not tried', isSpeed ? `${word}, ${times.toFixed(times < 10 ? 2 : 0)}x` : word, bar, where,
       ].join(' | ')} |`);

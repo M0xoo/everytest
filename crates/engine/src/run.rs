@@ -1167,6 +1167,7 @@ mod tests {
         Assignment {
             group: Group { project: 0, file: "a".into(), tests },
             running: None,
+            has_ended: false,
             began: SystemTime::now(),
             failed: Some(turn(failed, 0)),
         }

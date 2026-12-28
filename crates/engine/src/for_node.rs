@@ -38,6 +38,20 @@ pub fn write(file: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `file` with everything of the project that it imports, however far away.
+pub fn with_imports(file: &Path) -> HashSet<PathBuf> {
+    let mut known = HashSet::from([file.to_owned()]);
+    let mut files = vec![file.to_owned()];
+    while let Some(file) = files.pop() {
+        let source = fs::read_to_string(&file).unwrap_or_default();
+        let Some(written) = everytest_playwright::for_node(&source, &file) else { continue };
+        let is_theirs = |found: &PathBuf| found.components().any(|part| part.as_os_str() == "node_modules");
+        let imported = written.imports.iter().filter_map(|name| resolve(&file, name)).filter(|found| !is_theirs(found));
+        files.extend(imported.filter(|found| known.insert(found.clone())));
+    }
+    known
+}
+
 /// Answers the files it imports. One that cannot be read or written stays out, and is reported by who asks for it.
 fn write_one(file: &Path, output: &Path) -> Option<Vec<PathBuf>> {
     let source = fs::read_to_string(file).ok()?;

@@ -837,11 +837,8 @@ fn print(name: &'static str, is_error: bool) -> (&'static str, Value) {
     let body = move |world: Rc<World>, arguments: Vec<Value>| {
         let shown = arguments.iter().map(|value| value.as_text().map_or_else(|| value.show(), ToString::to_string));
         let line = shown.collect::<Vec<_>>().join(" ");
-        if is_error {
-            world.console.error_line(line)
-        } else {
-            world.console.line(line)
-        }
+        let kind = if is_error { crate::Output::Err } else { crate::Output::Out };
+        world.console.told(kind(line + "\n"));
         std::future::ready(Ok(Value::Undefined))
     };
     (name, Value::native(name, body))

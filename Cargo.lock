@@ -414,6 +414,7 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "everytest-engine",
+ "serde_json",
  "tokio",
 ]
 

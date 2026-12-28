@@ -109,6 +109,11 @@ The page then: http://localhost/ "Shop"
 
 The whole page and every step are in `.everytest/last-run.json`. What is typed into password fields is left out of the page.
 
+## Command line
+
+`everytest check` takes what `playwright test` does: `--last-failed`, `--only-changed`, `--shard=2/5`, `--repeat-each`,
+`--forbid-only`, `--timeout` and the rest; `everytest check --help` lists them.
+
 ## Speed
 
 Every test gets a fresh browser context. For more speed, let tests share one that is reset in between:

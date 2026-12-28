@@ -1,13 +1,13 @@
 //! Which tests run next.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     path::PathBuf,
 };
 
 use crate::{
     Error, Result,
-    worker::{Project, Test, TestIndex},
+    worker::{Project, Test, Turn},
 };
 
 /// Tests that run in order in one worker.
@@ -15,35 +15,48 @@ use crate::{
 pub struct Group {
     pub project: usize,
     pub file: PathBuf,
-    pub tests: Vec<TestIndex>,
-    pub attempt: u32,
-    /// A failure stops the rest, and a retry starts over from the first test.
-    pub serial: bool,
+    pub tests: Vec<Turn>,
 }
 
 /// Groups in phases; a phase starts once everything its projects depend on has passed.
 pub struct Schedule {
     phases: VecDeque<VecDeque<Group>>,
+    /// The projects that wait for each project, however indirectly.
+    dependents: Vec<BTreeSet<usize>>,
+    /// The projects that clean up after others.
+    teardowns: BTreeSet<usize>,
     running: usize,
 }
 
 impl Schedule {
     pub fn new(tests: &[Test], projects: &[Project]) -> Result<Self> {
-        let levels = levels(projects)?;
+        let mut levels = levels(projects)?;
+        let dependents: Vec<_> = (0..projects.len()).map(|index| dependents(index, projects)).collect();
+        let mut teardowns = BTreeSet::new();
+        for (index, project) in projects.iter().enumerate() {
+            let Some(name) = &project.teardown else { continue };
+            let teardown = projects
+                .iter()
+                .position(|project| project.name == *name)
+                .ok_or_else(|| Error::Setup(format!("the project \"{}\" has an unknown teardown \"{name}\"", project.name)))?;
+            let last =
+                dependents[index].iter().chain([&index]).filter(|other| **other != teardown).map(|other| levels[*other]).max();
+            teardowns.insert(teardown);
+            levels[teardown] = levels[teardown].max(last.unwrap_or(0) + 1);
+        }
         let mut phases = vec![VecDeque::new(); levels.iter().max().map_or(0, |level| level + 1)];
         let mut places: HashMap<&str, (usize, usize)> = HashMap::new();
         for test in tests {
             let phase = levels[test.project];
             let (phase, position) = *places.entry(&test.group).or_insert_with(|| {
-                let group =
-                    Group { project: test.project, file: test.file.clone(), tests: Vec::new(), attempt: 0, serial: test.serial };
+                let group = Group { project: test.project, file: test.file.clone(), tests: Vec::new() };
                 phases[phase].push_back(group);
                 (phase, phases[phase].len() - 1)
             });
-            phases[phase][position].tests.push(test.index);
+            phases[phase][position].tests.push(Turn { index: test.index, attempt: 0 });
         }
         phases.retain(|phase| !phase.is_empty());
-        Ok(Self { phases: phases.into(), running: 0 })
+        Ok(Self { phases: phases.into(), dependents, teardowns, running: 0 })
     }
 
     /// The most groups that could ever run at once.
@@ -53,9 +66,6 @@ impl Schedule {
 
     /// Takes the first group that `fits`; `None` when none can start now.
     pub fn next(&mut self, fits: impl Fn(&Group) -> bool) -> Option<Group> {
-        while self.running == 0 && self.phases.front().is_some_and(VecDeque::is_empty) {
-            self.phases.pop_front();
-        }
         let phase = self.phases.front_mut()?;
         let group = phase.remove(phase.iter().position(fits)?)?;
         self.running += 1;
@@ -68,20 +78,35 @@ impl Schedule {
     }
 
     /// Reports a taken group as over, with what still has to run because of it.
-    pub fn finish(&mut self, again: impl IntoIterator<Item = Group>) {
+    pub fn finish(&mut self, again: Option<Group>) {
         self.running -= 1;
         if let Some(phase) = self.phases.front_mut() {
-            phase.extend(again);
+            again.into_iter().for_each(|group| phase.push_front(group));
+        }
+        self.advance();
+    }
+
+    /// Goes on to the next phase that has something to do once the current one is over.
+    fn advance(&mut self) {
+        while self.running == 0 && self.phases.front().is_some_and(VecDeque::is_empty) {
+            self.phases.pop_front();
         }
     }
 
-    /// Gives up on phases that wait for the current one, and answers what they held.
-    pub fn abandon_dependents(&mut self) -> Vec<Group> {
-        self.phases.drain(1.min(self.phases.len())..).flatten().collect()
+    /// Gives up on what waits for a project that failed.
+    pub fn abandon_dependents(&mut self, failed: usize) {
+        for phase in &mut self.phases {
+            phase.retain(|group| !self.dependents[failed].contains(&group.project));
+        }
+        self.advance();
     }
 
-    pub fn abandon_all(&mut self) -> Vec<Group> {
-        self.phases.drain(..).flatten().collect()
+    /// Gives up on everything but what cleans up.
+    pub fn abandon_all(&mut self) {
+        for phase in &mut self.phases {
+            phase.retain(|group| self.teardowns.contains(&group.project));
+        }
+        self.advance();
     }
 
     /// Whether nothing is left to hand out.
@@ -92,6 +117,16 @@ impl Schedule {
     pub fn is_done(&self) -> bool {
         self.running == 0 && self.is_last()
     }
+}
+
+fn dependents(index: usize, projects: &[Project]) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    let mut waiting = vec![index];
+    while let Some(index) = waiting.pop() {
+        let next = (0..projects.len()).filter(|other| projects[*other].dependencies.contains(&projects[index].name));
+        waiting.extend(next.filter(|other| found.insert(*other)));
+    }
+    found
 }
 
 /// How many projects each project waits for, one after the other.
@@ -119,7 +154,12 @@ mod tests {
     use super::*;
 
     fn project(name: &str, dependencies: &[&str]) -> Project {
-        Project { name: name.into(), dependencies: dependencies.iter().map(|&d| d.into()).collect(), browser: "chromium".into() }
+        Project {
+            name: name.into(),
+            dependencies: dependencies.iter().map(|&d| d.into()).collect(),
+            teardown: None,
+            browser: "chromium".into(),
+        }
     }
 
     fn test(project: usize, file: &str, index: usize, group: &str) -> Test {
@@ -131,8 +171,10 @@ mod tests {
             tags: vec![],
             line: 1,
             group: group.into(),
-            serial: false,
+            is_divisible: false,
+            serial: None,
             retries: 0,
+            round: 0,
             plugins: std::collections::BTreeSet::new(),
         }
     }
@@ -142,11 +184,11 @@ mod tests {
         let tests = [test(0, "a", 0, "a"), test(0, "b", 0, "b"), test(0, "a", 1, "a")];
         let mut schedule = Schedule::new(&tests, &[project("", &[])]).unwrap();
         assert_eq!(schedule.width(), 2);
-        assert_eq!(schedule.next(|_| true).unwrap().tests, [0, 1]);
+        assert_eq!(schedule.next(|_| true).unwrap().tests, [0, 1].map(|index| Turn { index, attempt: 0 }));
         assert_eq!(schedule.next(|_| true).unwrap().file, PathBuf::from("b"));
         assert!(schedule.next(|_| true).is_none() && !schedule.is_done());
-        schedule.finish([]);
-        schedule.finish([]);
+        schedule.finish(None);
+        schedule.finish(None);
         assert!(schedule.is_done());
     }
 
@@ -158,10 +200,26 @@ mod tests {
         let setup = schedule.next(|_| true).unwrap();
         assert_eq!(setup.project, 1);
         assert!(schedule.next(|_| true).is_none());
-        schedule.finish([Group { attempt: 1, ..setup }]);
-        assert_eq!(schedule.next(|_| true).unwrap().attempt, 1);
-        schedule.finish([]);
+        schedule.finish(Some(Group { tests: vec![Turn { index: 0, attempt: 1 }], ..setup }));
+        assert_eq!(schedule.next(|_| true).unwrap().tests[0].attempt, 1);
+        schedule.finish(None);
         assert_eq!(schedule.next(|_| true).unwrap().project, 0);
+    }
+
+    #[test]
+    fn cleans_up_last_and_whatever_happened() {
+        let setup = Project { teardown: Some("cleanup".into()), ..project("setup", &[]) };
+        let projects = [setup, project("cleanup", &[]), project("app", &["setup"]), project("other", &[])];
+        let tests: Vec<_> = (0..4).map(|index| test(index, &index.to_string(), 0, &index.to_string())).collect();
+        let mut schedule = Schedule::new(&tests, &projects).unwrap();
+        let first = [schedule.next(|_| true).unwrap().project, schedule.next(|_| true).unwrap().project];
+        assert_eq!(first, [0, 3]);
+        schedule.finish(None);
+        schedule.finish(None);
+        schedule.abandon_dependents(0);
+        assert_eq!(schedule.next(|_| true).unwrap().project, 1);
+        schedule.finish(None);
+        assert!(schedule.next(|_| true).is_none() && schedule.is_done());
     }
 
     #[test]

@@ -15,6 +15,16 @@ const SHOWN_STEPS: usize = 8;
 /// Lines of the page shown with a failure; the file has all of them.
 const SHOWN_LINES: usize = 20;
 
+/// Where the file for agents is, from the root of the project.
+pub const LAST_RUN: &str = ".everytest/last-run.json";
+
+/// What a test is called wherever it is in its file.
+pub fn identity(test: &Test, projects: &[Project], root: &Path) -> String {
+    let file = test.file.strip_prefix(root).unwrap_or(&test.file).display().to_string();
+    let project = projects[test.project].name.clone();
+    [project, file].into_iter().chain(test.titles.iter().cloned()).collect::<Vec<_>>().join(" › ")
+}
+
 pub struct Report<'a> {
     root: &'a Path,
     projects: &'a [Project],
@@ -89,7 +99,7 @@ impl<'a> Report<'a> {
     }
 
     /// Prints the outcome, writes the file, and answers whether everything passed.
-    pub fn finish(self, elapsed: Duration) -> Result<bool> {
+    pub fn finish(self, elapsed: Duration, fails_on_flaky: bool) -> Result<bool> {
         for entry in self.entries.iter().filter(|entry| entry.verdict() == Verdict::Failed) {
             if let Some(result) = &entry.result {
                 self.console.line(self.failure(entry.test, result));
@@ -119,7 +129,7 @@ impl<'a> Report<'a> {
             .collect();
         self.console.line(format_args!("\n  {} {}", shown.join(", "), self.paint("2", &format!("({})", seconds(elapsed)))));
         self.write_file(&totals, elapsed)?;
-        Ok(totals.failed == 0 && totals.did_not_run == 0)
+        Ok(totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0))
     }
 
     fn failure(&self, test: &Test, result: &TestResult) -> String {
@@ -186,7 +196,8 @@ impl<'a> Report<'a> {
             "" => String::new(),
             name => format!("[{name}] › "),
         };
-        format!("{project}{place} › {}", test.titles.join(" › "))
+        let round = if test.round > 0 { format!(" (round {})", test.round + 1) } else { String::new() };
+        format!("{project}{place} › {}{round}", test.titles.join(" › "))
     }
 
     fn paint(&self, style: &str, text: &str) -> String {
@@ -203,6 +214,8 @@ impl<'a> Report<'a> {
         #[derive(Serialize)]
         struct Line<'a> {
             title: String,
+            /// The same after lines were added above it.
+            id: String,
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             tags: &'a [String],
             verdict: Verdict,
@@ -215,17 +228,18 @@ impl<'a> Report<'a> {
             .iter()
             .map(|entry| Line {
                 title: self.title(entry.test),
+                id: identity(entry.test, self.projects, self.root),
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.attempts,
                 result: entry.result.as_ref(),
             })
             .collect();
-        let directory = self.root.join(".everytest");
-        let path = directory.join("last-run.json");
+        let path = self.root.join(LAST_RUN);
+        let directory = path.parent().unwrap_or(self.root);
         let content =
             serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), tests }).map_err(std::io::Error::other);
-        fs::create_dir_all(&directory)
+        fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))
             .map_err(Error::io(format!("cannot write {}", path.display())))

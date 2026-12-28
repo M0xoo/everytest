@@ -8,13 +8,14 @@ mod report;
 mod run;
 mod runtime;
 mod schedule;
+mod selection;
 pub mod session;
 mod web_server;
 mod worker;
 
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
-pub use worker::Snapshots;
+pub use worker::Shard;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

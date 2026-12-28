@@ -36,7 +36,7 @@ use crate::{
     worker,
     worker::{
         CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
-        TestIndex, TestResult, ToWorker,
+        TestIndex, TestResult, ToWorker, Turn,
     },
 };
 
@@ -60,13 +60,13 @@ pub async fn work(
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
             ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(config))),
-            ToWorker::Collect { filters, grep, grep_invert } => worker
-                .collect(&filters, grep.as_deref(), grep_invert.as_deref())
+            ToWorker::Collect { projects, filters, grep, grep_invert } => worker
+                .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref())
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
-            ToWorker::Run { project, file, tests, attempt, keep, .. } => {
-                if worker.run(project, &file, &tests, attempt, keep, &send, &mut jobs).await.is_break() {
+            ToWorker::Run { project, file, tests, keep } => {
+                if worker.run(project, &file, &tests, keep, &send, &mut jobs).await.is_break() {
                     break;
                 }
                 Ok(())
@@ -213,7 +213,7 @@ impl Worker {
             None => Value::object(Fields::new()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
-        let config = config::settle(&value, root, start.isolate, start.snapshots)?;
+        let config = config::settle(&config::replaced(&value, &start.overrides), root)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));
         Ok(announced)
@@ -262,21 +262,27 @@ impl Worker {
         Ok(self.tests(file).await?)
     }
 
-    async fn collect(&self, filters: &[Filter], grep: Option<&str>, grep_invert: Option<&str>) -> Result<Collected, Refusal> {
+    async fn collect(
+        &self,
+        projects: &BTreeSet<usize>,
+        filters: &[Filter],
+        grep: Option<&str>,
+        grep_invert: Option<&str>,
+    ) -> Result<Collected, Refusal> {
         let config = self.config();
         let pattern = |text: Option<&str>| Patterns::from_text(text);
         let (grep, grep_invert) = (pattern(grep)?, pattern(grep_invert)?);
         let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
-        for (index, project) in config.projects.iter().enumerate() {
+        for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
             for path in files(&project.test_dir) {
                 let shown = path.to_string_lossy();
                 if !project.matches.match_any(&shown) || project.ignores.match_any(&shown) {
                     continue;
                 }
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
-                let wanted: Vec<_> = filters.iter().filter(|filter| shown.contains(&filter.file)).collect();
+                let wanted: Vec<_> = filters.iter().filter(|filter| filter.matches(&shown)).collect();
                 if !filters.is_empty() && wanted.is_empty()
                     || errors.iter().any(|error| error.file == path)
                     || left.iter().any(|left| left.file == path)
@@ -301,34 +307,40 @@ impl Worker {
                         continue;
                     }
                 };
-                let lines: Vec<_> = wanted.iter().filter_map(|filter| filter.line).collect();
+                let is_wanted =
+                    |line| wanted.is_empty() || wanted.iter().any(|filter| filter.line.is_none_or(|only| only == line));
+                let count = tests.len();
                 for (at, (test, plugins)) in tests.into_iter().enumerate() {
                     let (titles, tags) = (test.titles(), test.untold_tags());
                     let full = format!("{} {local} {} {}", project.name, titles.join(" "), tags.join(" "));
                     let is_left_out = |only: &Patterns, never: &Patterns| {
                         (!only.is_empty() && !only.match_any(&full)) || never.match_any(&full)
                     };
-                    if !lines.is_empty() && !lines.contains(&test.place.position.line)
+                    if !is_wanted(test.place.position.line)
                         || is_left_out(&project.grep, &project.grep_invert)
                         || is_left_out(&grep, &grep_invert)
                     {
                         continue;
                     }
                     plugins.iter().for_each(|plugin| self.world.line.plugins.warm_up(plugin));
-                    let (key, serial) = group(&test, project, at);
-                    let described = worker::Test {
-                        project: index,
-                        file: path.clone(),
-                        index: at,
-                        titles,
-                        tags,
-                        line: test.place.position.line,
-                        group: format!("{index}:{}:{key}", path.display()),
-                        serial,
-                        retries: test.setting(|suite| suite.retries.get()).unwrap_or(project.retries),
-                        plugins,
-                    };
-                    chosen.push((described, test.is_chosen()));
+                    let company = Company::of(&test, project, at);
+                    for round in 0..project.rounds as usize {
+                        let described = worker::Test {
+                            project: index,
+                            file: path.clone(),
+                            index: round * count + at,
+                            titles: titles.clone(),
+                            tags: tags.clone(),
+                            line: test.place.position.line,
+                            group: format!("{index}:{}:{}:{round}", path.display(), company.group),
+                            is_divisible: company.is_divisible,
+                            serial: company.serial.as_ref().map(|serial| format!("{serial}:{round}")),
+                            retries: test.setting(|suite| suite.retries.get()).unwrap_or(project.retries),
+                            round,
+                            plugins: plugins.clone(),
+                        };
+                        chosen.push((described, test.is_chosen()));
+                    }
                 }
             }
         }
@@ -363,10 +375,7 @@ impl Worker {
     fn config(&self) -> Rc<Config> {
         self.config.clone().unwrap_or_else(|| {
             let nothing = Value::object(Fields::new());
-            Rc::new(
-                config::settle(&nothing, &self.directory, None, None)
-                    .unwrap_or_else(|_| unreachable!("an empty config is a valid one")),
-            )
+            Rc::new(config::settle(&nothing, &self.directory).unwrap_or_else(|_| unreachable!("an empty config is a valid one")))
         })
     }
 
@@ -378,13 +387,11 @@ impl Worker {
     // --- running tests ---
 
     /// Runs tests of one file. The answer is to stop when that was asked for in the meantime.
-    #[expect(clippy::too_many_arguments, reason = "they are what a message asks for")]
     async fn run(
         &mut self,
         project: usize,
         file: &Path,
-        tests: &[TestIndex],
-        attempt: u32,
+        tests: &[Turn],
         keep: bool,
         send: &Send,
         jobs: &mut mpsc::UnboundedReceiver<ToWorker>,
@@ -399,7 +406,7 @@ impl Worker {
             }
             Err(refusal) => {
                 let failure = refusal.into_failure();
-                let failed = TestResult { errors: vec![failure], ..result(tests[0], Status::Failed, Duration::ZERO) };
+                let failed = TestResult { errors: vec![failure], ..result(tests[0].index, Status::Failed, Duration::ZERO) };
                 send(FromWorker::End(failed));
                 send(FromWorker::Done { remaining: tests[1..].to_vec(), failed: true, kept: false });
                 return ControlFlow::Continue(());
@@ -407,19 +414,19 @@ impl Worker {
         };
         let mut open: Vec<Open> = Vec::new();
         value::missed();
-        for (position, index) in tests.iter().enumerate() {
-            let test = &all[*index];
+        for (position, turn) in tests.iter().enumerate() {
+            let test = &all[turn.index % all.len()];
             let shared = open.iter().zip(&test.suites).take_while(|(open, suite)| Rc::ptr_eq(&open.suite, suite)).count();
             self.leave(&mut open, shared, &project).await;
             open.extend(test.suites[shared..].iter().map(|suite| Open { suite: Rc::clone(suite), is_entered: false }));
 
-            send(FromWorker::Begin { index: *index });
-            let mut attempt = match self.begin(test, &project, attempt) {
+            send(FromWorker::Begin { index: turn.index });
+            let mut attempt = match self.begin(test, &project, turn.attempt, turn.index / all.len()) {
                 Ok(attempt) => attempt,
                 Err(stop) => {
                     send(FromWorker::End(TestResult {
                         errors: vec![failure(&stop)],
-                        ..result(*index, Status::Failed, Duration::ZERO)
+                        ..result(turn.index, Status::Failed, Duration::ZERO)
                     }));
                     send(FromWorker::Done { remaining: tests[position + 1..].to_vec(), failed: true, kept: false });
                     return ControlFlow::Continue(());
@@ -435,10 +442,10 @@ impl Worker {
             attempt.examine().await;
             if attempt.is_worth_keeping() && value::has_missed_nothing() {
                 attempt.pause();
-                send(FromWorker::End(attempt.result(*index, true)));
+                send(FromWorker::End(attempt.result(turn.index, true)));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
                 while let Some(ToWorker::CarryOn {}) = jobs.recv().await {
-                    send(FromWorker::CarriedOn(attempt.carry_on(*index).await));
+                    send(FromWorker::CarriedOn(attempt.carry_on(turn.index).await));
                 }
                 // Whoever kept it is done with it.
                 attempt.finish(&project).await;
@@ -446,7 +453,7 @@ impl Worker {
                 return ControlFlow::Break(());
             }
             attempt.finish(&project).await;
-            let mut result = attempt.result(*index, false);
+            let mut result = attempt.result(turn.index, false);
             // After a failure the engine carries on in a fresh worker, as leftovers could spoil the rest.
             if position == tests.len() - 1 || result.status == Status::Failed {
                 let errors = self.leave(&mut open, 0, &project).await;
@@ -518,18 +525,9 @@ impl Worker {
     }
 
     /// What `test.info()` gives.
-    fn info(&self, test: &Test, project: &Project, attempt: u32, limit: Duration) -> Value {
+    fn info(&self, test: &Test, project: &Project, attempt: u32, round: usize, limit: Duration) -> Value {
         let titles = test.titles();
         let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
-        let slug = format!("{}-{}", test.place.file.file_name().unwrap_or_default().to_string_lossy(), titles.join("-"));
-        let mut folder = String::new();
-        for character in slug.chars().take(100) {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                folder.push(character)
-            } else if !folder.ends_with('-') {
-                folder.push('-')
-            }
-        }
         let hash = |text: &str| {
             let digits: String = Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect();
             digits[..20].to_owned()
@@ -539,6 +537,17 @@ impl Worker {
         let annotations = test.suites.iter().map(|suite| &suite.details).chain([&test.details]);
         let annotations: Vec<_> = annotations.flat_map(|details| details.annotations.iter().cloned()).collect();
         let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
+        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&titles.join(" "))), hash);
+        // Runs of a test that may exist next to each other.
+        if !project.name.is_empty() {
+            folder += &format!("-{}", for_path(&project.name));
+        }
+        if attempt > 0 {
+            folder += &format!("-retry{attempt}");
+        }
+        if round > 0 {
+            folder += &format!("-repeat{round}");
+        }
         let output = project.output_dir.join(folder);
         let folder = output.clone();
         let output_path = Value::pure("outputPath", move |parts| {
@@ -551,7 +560,7 @@ impl Worker {
             ("testId".into(), id.into()),
             ("tags".into(), Value::list(test.tags().into_iter().map(Value::from))),
             ("annotations".into(), Value::list(annotations)),
-            ("repeatEachIndex".into(), 0.0.into()),
+            ("repeatEachIndex".into(), (round as f64).into()),
             ("snapshotDir".into(), snapshots.display().to_string().into()),
             ("snapshotSuffix".into(), super::platform().into()),
             ("status".into(), "passed".into()),
@@ -569,16 +578,17 @@ impl Worker {
         Value::object(fields)
     }
 
-    fn begin(&self, test: &Rc<Test>, project: &Rc<Project>, number: u32) -> Flow<Attempt<'_>> {
+    fn begin(&self, test: &Rc<Test>, project: &Rc<Project>, attempt: u32, round: usize) -> Flow<Attempt<'_>> {
         let limit = test.setting(|suite| suite.timeout.get()).unwrap_or(project.timeout);
-        let running = RunningTest::new(self.info(test, project, number, limit), limit);
+        let running = RunningTest::new(self.info(test, project, attempt, round, limit), limit);
         let table = self.table(&test.layers, &test.suites, project)?;
         *self.world.test.borrow_mut() = Some(Rc::clone(&running));
         *self.world.table.borrow_mut() = Some(Rc::clone(&table));
         Ok(Attempt {
             worker: self,
             project: Rc::clone(project),
-            number,
+            attempt,
+            round,
             test: Rc::clone(test),
             running,
             table,
@@ -598,16 +608,40 @@ impl Worker {
     }
 }
 
-/// Tests that must stay together and in order: a file, unless it runs in parallel.
-fn group(test: &Test, project: &Project, index: usize) -> (String, bool) {
-    if let Some(depth) = test.suites.iter().position(|suite| suite.order.get() == Some(Order::Serial)) {
-        let titles: Vec<_> =
-            test.suites[..=depth].iter().map(|suite| suite.title.as_str()).filter(|title| !title.is_empty()).collect();
-        return (format!("serial:{}:{}", depth + 1, titles.join(">")), true);
+/// What a test has to stay together with.
+struct Company {
+    group: String,
+    is_divisible: bool,
+    serial: Option<String>,
+}
+
+impl Company {
+    fn of(test: &Test, project: &Project, index: usize) -> Self {
+        let order = |suite: &Rc<Suite>| {
+            let is_file = Rc::ptr_eq(suite, &test.suites[0]);
+            suite.order.get().or_else(|| (is_file && project.is_fully_parallel).then_some(Order::Parallel))
+        };
+        let name = |fits: fn(Order) -> bool| {
+            let depth = test.suites.iter().position(|suite| order(suite).is_some_and(fits))?;
+            let titles: Vec<_> = test.suites[..=depth].iter().map(|suite| suite.title.as_str()).collect();
+            Some(format!("{depth}:{}", titles.join(">")))
+        };
+        let serial = name(|order| order == Order::Serial);
+        let is_hooked = test
+            .suites
+            .iter()
+            .any(|suite| !suite.hooks.before_all.borrow().is_empty() || !suite.hooks.after_all.borrow().is_empty());
+        let (group, is_divisible) = if !test.suites.iter().any(|suite| order(suite) == Some(Order::Parallel)) {
+            ("file".to_owned(), false)
+        } else if let Some(name) = name(|order| order != Order::Parallel) {
+            (format!("suite:{name}"), false)
+        } else if is_hooked {
+            ("hooks".to_owned(), true)
+        } else {
+            (format!("test:{index}"), false)
+        };
+        Self { group, is_divisible, serial }
     }
-    let order = test.setting(|suite| suite.order.get());
-    let is_parallel = order == Some(Order::Parallel) || (order.is_none() && project.is_fully_parallel);
-    (if is_parallel { format!("test:{index}") } else { "file".to_owned() }, false)
 }
 
 fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
@@ -625,11 +659,52 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
     }
 }
 
+/// The name of a test file without the ending that makes it one.
+fn without_kind(file: &str) -> &str {
+    let name = file.rsplit_once('.').map_or(file, |(name, _)| name);
+    name.strip_suffix(".spec").or_else(|| name.strip_suffix(".test")).unwrap_or(file)
+}
+
+/// Text with a dash for whatever is awkward in a path.
+fn for_path(text: &str) -> String {
+    let mut path = String::new();
+    for character in text.chars() {
+        if character.is_ascii() && !character.is_ascii_alphanumeric() && character != '-' {
+            if !path.ends_with(AWKWARD) {
+                path.push(AWKWARD);
+            }
+        } else {
+            path.push(character);
+        }
+    }
+    path.replace(AWKWARD, "-")
+}
+
+/// Stands for awkward characters, next to dashes that were there before.
+const AWKWARD: char = '\0';
+
+/// A name of a folder that is not too long, and still its own.
+fn shortened(name: &str, hash: impl Fn(&str) -> String) -> String {
+    const LONGEST: usize = 60;
+    let characters: Vec<char> = name.chars().collect();
+    if characters.len() <= LONGEST {
+        return name.to_owned();
+    }
+    let middle = format!("-{}-", &hash(name)[..5]);
+    let left = LONGEST - middle.len();
+    let (start, end) = (left / 2, left - left / 2);
+    let text = |part: &[char]| part.iter().collect::<String>();
+    text(&characters[..start]) + &middle + &text(&characters[characters.len() - end..])
+}
+
 /// One run of one test.
 struct Attempt<'w> {
     worker: &'w Worker,
     project: Rc<Project>,
-    number: u32,
+    /// How often the test failed before.
+    attempt: u32,
+    /// Which run of it this is, when every test runs several times.
+    round: usize,
     test: Rc<Test>,
     running: Rc<RunningTest>,
     table: Table,
@@ -860,7 +935,7 @@ impl Attempt<'_> {
     /// Puts `test` in the place of the one that stopped, with everything around it as it was.
     fn replace(&mut self, test: Rc<Test>) -> Flow<()> {
         let limit = self.running.limit();
-        let running = RunningTest::new(self.worker.info(&test, &self.project, self.number, limit), limit);
+        let running = RunningTest::new(self.worker.info(&test, &self.project, self.attempt, self.round, limit), limit);
         running.contexts.swap(&self.running.contexts);
         self.running = Rc::clone(&running);
         self.test = test;

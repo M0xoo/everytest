@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use super::{
     selector,
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     web_server::WebServer,
-    worker::{self, Snapshots},
+    worker::{self, Shard, Snapshots},
 };
 
 const NAMES: [&str; 9] = [
@@ -44,6 +44,10 @@ pub struct Config {
     pub workers: Option<String>,
     pub forbid_only: bool,
     pub max_failures: usize,
+    pub shard: Option<Shard>,
+    pub global_timeout: Duration,
+    pub fails_on_flaky: bool,
+    pub is_quiet: bool,
     pub web_servers: Vec<WebServer>,
     pub projects: Vec<Rc<Project>>,
     pub global_setup: Vec<PathBuf>,
@@ -60,7 +64,10 @@ pub struct Project {
     pub grep: Patterns,
     pub grep_invert: Patterns,
     pub dependencies: Vec<String>,
+    pub teardown: Option<String>,
     pub retries: u32,
+    /// How often to run every test.
+    pub rounds: u32,
     pub timeout: Duration,
     pub is_fully_parallel: bool,
     pub expect_timeout: f64,
@@ -131,8 +138,23 @@ fn merged(below: &Value, above: &Value) -> Fields {
     fields
 }
 
-/// `isolate` and `snapshots` are what was asked for on the command line.
-pub fn settle(config: &Value, root: &Path, isolate: Option<bool>, snapshots: Option<Snapshots>) -> Flow<Config> {
+/// The config with what the command line replaces in it, for every project.
+pub fn replaced(config: &Value, overrides: &Json) -> Value {
+    let overrides = Value::from_json(overrides);
+    let replace = |below: &Value| {
+        let mut fields = merged(below, &overrides);
+        fields.insert("use".into(), Value::object(merged(&below.field("use"), &overrides.field("use"))));
+        fields
+    };
+    let mut fields = replace(config);
+    if let Value::List(projects) = config.field("projects") {
+        let projects: Vec<_> = projects.borrow().iter().map(|project| Value::object(replace(project))).collect();
+        fields.insert("projects".into(), Value::list(projects));
+    }
+    Value::object(fields)
+}
+
+pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
     let projects = match config.field("projects") {
         Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
         _ => vec![Value::object(Fields::new())],
@@ -149,10 +171,7 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>, snapshots: Opt
         let path = |value: Value, missing: &str| {
             root.join(value.as_text().map_or(missing, |path| path.strip_prefix("./").unwrap_or(path)))
         };
-        let mut options = merged(&config.field("use"), &project.field("use"));
-        if let Some(isolate) = isolate {
-            options.insert("isolate".into(), isolate.into());
-        }
+        let options = merged(&config.field("use"), &project.field("use"));
         let usual_match = super::builtins::regex(r".*\.(spec|test)\.[cm]?[jt]sx?$".into(), "".into())?;
         let expect = merged(&config.field("expect"), &project.field("expect"));
         let texts = |value: Value| match value {
@@ -169,15 +188,16 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>, snapshots: Opt
             test_dir: project_dir,
             root: root.to_owned(),
             snapshot_template: either("snapshotPathTemplate").as_text().map(ToString::to_string),
-            update_snapshots: snapshots
-                .or_else(|| config.field("updateSnapshots").as_text().and_then(|mode| Snapshots::read(mode))),
+            update_snapshots: config.field("updateSnapshots").as_text().and_then(|mode| Snapshots::read(mode)),
             ignores_snapshots: either("ignoreSnapshots").is_true(),
             matches: Patterns::read(&first_of([either("testMatch"), usual_match]))?,
             ignores: Patterns::read(&either("testIgnore"))?,
             grep: Patterns::read(&either("grep"))?,
             grep_invert: Patterns::read(&either("grepInvert"))?,
             dependencies: texts(project.field("dependencies")),
+            teardown: project.field("teardown").as_text().map(ToString::to_string),
             retries: whole(&either("retries")).unwrap_or(0),
+            rounds: whole(&either("repeatEach")).unwrap_or(1),
             timeout: Duration::from_millis(whole(&either("timeout")).unwrap_or(30_000).into()),
             is_fully_parallel: either("fullyParallel").is_true(),
             expect_timeout: expect.get("timeout").and_then(Value::as_number).unwrap_or(5000.0),
@@ -214,6 +234,10 @@ pub fn settle(config: &Value, root: &Path, isolate: Option<bool>, snapshots: Opt
         workers: Some(config.field("workers")).filter(|workers| !workers.is_nothing()).map(|workers| workers.to_text()),
         forbid_only: config.field("forbidOnly").is_true(),
         max_failures: super::builtins::index(&config.field("maxFailures")).unwrap_or(0),
+        shard: config.field("shard").to_json().and_then(|shard| serde_json::from_value(shard).ok()),
+        global_timeout: Duration::from_millis(whole(&config.field("globalTimeout")).unwrap_or(0).into()),
+        fails_on_flaky: config.field("failOnFlakyTests").is_true(),
+        is_quiet: config.field("quiet").is_true(),
         web_servers: web_servers.collect::<Flow<_>>()?,
         projects: projects.collect::<Flow<_>>()?,
         global_setup: paths(&config.field("globalSetup")),
@@ -230,6 +254,7 @@ impl Config {
             worker::Project {
                 name: project.name.clone(),
                 dependencies: project.dependencies.clone(),
+                teardown: project.teardown.clone(),
                 browser: browser.as_text().map_or("chromium", |browser| browser).to_owned(),
             }
         });
@@ -238,6 +263,10 @@ impl Config {
             workers: self.workers.clone(),
             forbid_only: self.forbid_only,
             max_failures: self.max_failures,
+            shard: self.shard,
+            global_timeout: self.global_timeout.as_millis() as u64,
+            fail_on_flaky_tests: self.fails_on_flaky,
+            quiet: self.is_quiet,
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),
             projects: projects.collect(),
@@ -274,7 +303,8 @@ impl Config {
 
 /// The project as tests see it.
 pub fn describe(project: &Project) -> Value {
-    let fields: [(&str, Value); 6] = [
+    let fields: [(&str, Value); 7] = [
+        ("repeatEach", f64::from(project.rounds).into()),
         ("name", project.name.as_str().into()),
         ("testDir", project.test_dir.display().to_string().into()),
         ("timeout", (project.timeout.as_secs_f64() * 1000.0).into()),

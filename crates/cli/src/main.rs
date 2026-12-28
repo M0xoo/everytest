@@ -1,7 +1,14 @@
-use std::{collections::HashMap, env, io::IsTerminal, path::PathBuf, process::ExitCode};
+use std::{
+    collections::HashMap,
+    env,
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Snapshots, for_node, session};
+use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 /// Tests anything, fast. Runs Playwright suites as they are.
@@ -28,7 +35,7 @@ enum Command {
 
 #[derive(Args)]
 struct CheckArgs {
-    /// Parts of test file paths, optionally with a line: `login.spec.ts:12`
+    /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
     /// Config file; `playwright.config.*` by default
     #[arg(short, long)]
@@ -37,17 +44,50 @@ struct CheckArgs {
     #[arg(short, long)]
     grep: Option<String>,
     /// Leave out tests whose title matches this regular expression
-    #[arg(long)]
+    #[arg(short = 'G', long)]
     grep_invert: Option<String>,
-    /// Only run these projects and what they depend on
+    /// Only run these projects and what they depend on; `*` stands for anything
     #[arg(long, num_args = 1..)]
     project: Vec<String>,
+    /// Run projects without what they depend on
+    #[arg(long)]
+    no_deps: bool,
+    /// Only run what failed last time
+    #[arg(long, visible_alias = "lf")]
+    last_failed: bool,
+    /// Only run test files that changed, or import something that did, since a commit; since the last one if nothing is said
+    #[arg(long, value_name = "REF", num_args = 0..=1, default_missing_value = "HEAD")]
+    only_changed: Option<String>,
+    /// Only run one part of all tests, such as `2/5`
+    #[arg(long, value_name = "PART/ALL", value_parser = shard)]
+    shard: Option<Shard>,
+    /// Pass when there are no tests
+    #[arg(long)]
+    pass_with_no_tests: bool,
+    /// Fail when a test uses `test.only`
+    #[arg(long)]
+    forbid_only: bool,
     /// How many workers to run at once, or a share of the processors such as `50%`
     #[arg(short = 'j', long)]
     workers: Option<String>,
+    /// Whether tests of the same file run at once too
+    #[arg(long)]
+    fully_parallel: bool,
+    /// How often to run every test
+    #[arg(long, value_name = "TIMES")]
+    repeat_each: Option<u32>,
     /// How often to retry a failed test
     #[arg(long)]
     retries: Option<u32>,
+    /// Fail when a test only passed after a retry
+    #[arg(long)]
+    fail_on_flaky_tests: bool,
+    /// Milliseconds a test may take; 0 for as long as it wants
+    #[arg(long, value_name = "MS")]
+    timeout: Option<u32>,
+    /// Milliseconds the whole run may take
+    #[arg(long, value_name = "MS")]
+    global_timeout: Option<u32>,
     /// Stop after this many failures
     #[arg(long)]
     max_failures: Option<usize>,
@@ -64,6 +104,18 @@ struct CheckArgs {
     /// Which snapshots to write; `changed` if nothing is said. Without the flag, missing ones are written and the test fails
     #[arg(short, long, value_name = "WHICH", num_args = 0..=1, default_missing_value = "changed", value_parser = ["all", "changed", "missing", "none"])]
     update_snapshots: Option<String>,
+    /// Leave out what snapshots would check
+    #[arg(long)]
+    ignore_snapshots: bool,
+    /// Where tests put their files; `test-results` by default
+    #[arg(long, value_name = "DIRECTORY")]
+    output: Option<PathBuf>,
+    /// Show the browser while it is being used
+    #[arg(long)]
+    headed: bool,
+    /// Leave out what tests print
+    #[arg(long)]
+    quiet: bool,
     /// Print the tests without running them
     #[arg(long)]
     list: bool,
@@ -119,7 +171,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
     }
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
-    let mut options = options(args);
+    let mut options = options(args, &directory);
     if use_session && !options.list {
         // A run that starts there can also leave a failed test there to carry on with.
         session::ensure(&directory).await;
@@ -144,19 +196,56 @@ async fn run_here(directory: PathBuf, options: Options) -> Result<bool> {
     outcome
 }
 
-fn options(args: CheckArgs) -> Options {
+fn shard(text: &str) -> std::result::Result<Shard, String> {
+    let parts = text.split_once('/').and_then(|(current, total)| Some((current.parse().ok()?, total.parse().ok()?)));
+    let shard = parts.map(|(current, total)| Shard { current, total }).filter(|shard| (1..=shard.total).contains(&shard.current));
+    shard.ok_or_else(|| "it has to be like `2/5`".to_owned())
+}
+
+/// What the command line changes in the config.
+fn overrides(args: &CheckArgs, directory: &Path) -> Value {
+    let mut all = Map::new();
+    let mut set = |name: &str, value: Option<Value>| all.extend(value.map(|value| (name.to_owned(), value)));
+    let on = |is_on: bool| is_on.then_some(Value::Bool(true));
+    set("failOnFlakyTests", on(args.fail_on_flaky_tests));
+    set("forbidOnly", on(args.forbid_only));
+    set("fullyParallel", on(args.fully_parallel));
+    set("globalTimeout", args.global_timeout.map(Into::into));
+    set("ignoreSnapshots", on(args.ignore_snapshots));
+    set("maxFailures", if args.fail_fast { Some(1.into()) } else { args.max_failures.map(Into::into) });
+    set("outputDir", args.output.as_ref().map(|output| directory.join(output).to_string_lossy().into()));
+    set("quiet", on(args.quiet));
+    set("repeatEach", args.repeat_each.map(Into::into));
+    set("retries", args.retries.map(Into::into));
+    set("shard", args.shard.map(|shard| json!(shard)));
+    set("timeout", args.timeout.map(Into::into));
+    set("updateSnapshots", args.update_snapshots.as_deref().map(Into::into));
+    set(
+        "workers",
+        args.workers.as_ref().map(|workers| workers.parse::<u32>().map_or_else(|_| workers.as_str().into(), Into::into)),
+    );
+    let mut options = Map::new();
+    options.extend(args.isolate.map(|isolate| ("isolate".to_owned(), isolate.into())));
+    options.extend(args.headed.then(|| ("headless".to_owned(), false.into())));
+    if !options.is_empty() {
+        all.insert("use".to_owned(), options.into());
+    }
+    all.into()
+}
+
+fn options(args: CheckArgs, directory: &Path) -> Options {
     Options {
+        overrides: overrides(&args, directory),
         config: args.config,
         filters: args.filters.iter().map(|filter| Filter::from(filter.as_str())).collect(),
         grep: args.grep,
         grep_invert: args.grep_invert,
         projects: args.project,
-        workers: args.workers,
-        retries: args.retries,
-        max_failures: if args.fail_fast { Some(1) } else { args.max_failures },
+        no_deps: args.no_deps,
+        last_failed: args.last_failed,
+        only_changed: args.only_changed,
+        pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
-        isolate: args.isolate,
-        snapshots: args.update_snapshots.as_deref().and_then(Snapshots::read),
         keep_after: args.carry_on.keep_after(),
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),

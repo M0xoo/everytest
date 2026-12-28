@@ -5,12 +5,19 @@ import { pathToFileURL } from 'node:url';
 
 const NAMES = ['everytest.config.ts', 'everytest.config.js', 'everytest.config.mjs', 'playwright.config.ts', 'playwright.config.mts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs', 'playwright.config.cts'];
 
-export async function loadConfig(path, directory) {
+export async function loadConfig(path, directory, overrides) {
   const file = path ? resolve(directory, path) : NAMES.map((name) => join(directory, name)).find(existsSync);
   if (path && !existsSync(file)) throw new Error(`${file} does not exist`);
   let config = file ? (await import(pathToFileURL(file).href)).default : {};
   while (config?.default) config = config.default;
+  config = replaced(config, overrides);
   return Object.assign(settle(config, file ? dirname(file) : directory), { source: config });
+}
+
+/** The config with what the command line replaces in it, for every project. */
+function replaced(config, overrides) {
+  const replace = (below) => ({ ...below, ...overrides, use: { ...below.use, ...overrides.use } });
+  return { ...replace(config), ...(config.projects && { projects: config.projects.map(replace) }) };
 }
 
 function settle(config, root) {
@@ -24,7 +31,9 @@ function settle(config, root) {
     grep: [project.grep ?? config.grep ?? []].flat(),
     grepInvert: [project.grepInvert ?? config.grepInvert ?? []].flat(),
     dependencies: project.dependencies ?? [],
+    teardown: project.teardown ?? null,
     retries: project.retries ?? config.retries ?? 0,
+    repeatEach: project.repeatEach ?? config.repeatEach ?? 1,
     timeout: project.timeout ?? config.timeout ?? 30_000,
     fullyParallel: project.fullyParallel ?? config.fullyParallel ?? false,
     expect: { ...config.expect, ...project.expect },
@@ -37,6 +46,10 @@ function settle(config, root) {
     workers: config.workers,
     forbidOnly: config.forbidOnly ?? false,
     maxFailures: config.maxFailures ?? 0,
+    shard: config.shard ?? null,
+    globalTimeout: config.globalTimeout ?? 0,
+    failOnFlakyTests: config.failOnFlakyTests ?? false,
+    quiet: config.quiet ?? false,
     globalSetup: [config.globalSetup ?? []].flat().map(absolute),
     globalTeardown: [config.globalTeardown ?? []].flat().map(absolute),
     webServers: [config.webServer ?? []].flat().map((server) => ({

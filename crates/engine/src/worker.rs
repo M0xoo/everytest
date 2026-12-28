@@ -34,6 +34,14 @@ pub type Outbox = mpsc::UnboundedSender<ToWorker>;
 /// A test's place in its file, the same in every worker.
 pub type TestIndex = usize;
 
+/// A test to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub index: TestIndex,
+    /// How often it failed before.
+    pub attempt: u32,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Call {
     pub id: u64,
@@ -56,7 +64,7 @@ pub enum FromWorker {
     End(TestResult),
     /// `kept`: the test that failed waits where it stopped, for [`ToWorker::CarryOn`].
     Done {
-        remaining: Vec<TestIndex>,
+        remaining: Vec<Turn>,
         failed: bool,
         kept: bool,
     },
@@ -91,6 +99,7 @@ pub enum ToWorker {
     Start(Start),
     #[serde(rename_all = "camelCase")]
     Collect {
+        projects: BTreeSet<usize>,
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
@@ -98,9 +107,7 @@ pub enum ToWorker {
     Run {
         project: usize,
         file: PathBuf,
-        tests: Vec<TestIndex>,
-        attempt: u32,
-        serial: bool,
+        tests: Vec<Turn>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
     },
@@ -116,8 +123,8 @@ pub enum ToWorker {
 #[derive(Debug, Clone, Serialize)]
 pub struct Start {
     pub config: Option<PathBuf>,
-    pub isolate: Option<bool>,
-    pub snapshots: Option<Snapshots>,
+    /// A part of a config that replaces what the config and its projects say.
+    pub overrides: serde_json::Value,
     pub keep_after: Option<u32>,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.
@@ -165,6 +172,12 @@ pub struct Config {
     pub workers: Option<String>,
     pub forbid_only: bool,
     pub max_failures: usize,
+    pub shard: Option<Shard>,
+    /// Milliseconds for the whole run, or zero.
+    pub global_timeout: u64,
+    pub fail_on_flaky_tests: bool,
+    /// Whether what tests print is left out.
+    pub quiet: bool,
     pub global_setup: bool,
     pub global_teardown: bool,
     pub web_servers: Vec<WebServer>,
@@ -174,10 +187,20 @@ pub struct Config {
     pub settled: Option<Json>,
 }
 
+/// One of the parts that a run is split into, counted from one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shard {
+    pub current: usize,
+    pub total: usize,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Project {
     pub name: String,
     pub dependencies: Vec<String>,
+    /// The project that cleans up once everything that depends on this one is over.
+    #[serde(default)]
+    pub teardown: Option<String>,
     pub browser: String,
 }
 
@@ -222,9 +245,17 @@ pub struct Test {
     #[serde(default)]
     pub tags: Vec<String>,
     pub line: u32,
+    /// What runs in one worker, in order.
     pub group: String,
-    pub serial: bool,
+    /// Whether its group is there for shared hooks, and may be split between workers.
+    #[serde(default)]
+    pub is_divisible: bool,
+    /// Those that stop at a failure of one of them, and are retried together.
+    pub serial: Option<String>,
     pub retries: u32,
+    /// Which run of it this is, when every test runs several times. Its index says so too.
+    #[serde(default)]
+    pub round: usize,
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
     pub plugins: BTreeSet<Need>,
@@ -451,7 +482,7 @@ pub async fn forward(from: impl AsyncRead + Unpin, kind: fn(String) -> Output, c
     let mut reader = BufReader::new(from);
     let mut line = Vec::new();
     while matches!(reader.read_until(b'\n', &mut line).await, Ok(count) if count > 0) {
-        console.send(kind(String::from_utf8_lossy(&line).into_owned()));
+        console.told(kind(String::from_utf8_lossy(&line).into_owned()));
         line.clear();
     }
 }

@@ -61,24 +61,42 @@ const titlesOf = (test) => [...test.suite.path.map((suite) => suite.title), test
 const inherited = (test, key) => test.suite.path.findLast((suite) => suite[key] !== undefined)?.[key];
 const isOnly = (test) => test.only || test.suite.path.some((suite) => suite.only);
 
-/** Tests that must stay together and in order: a file, unless it runs in parallel. */
-function groupOf(test, project, index) {
-  const serial = test.suite.path.find((suite) => suite.mode === 'serial');
-  if (serial) return { key: `serial:${serial.path.length}:${titlesOf({ suite: serial, title: '' }).join('>')}`, serial: true };
-  const mode = inherited(test, 'mode');
-  const parallel = mode === 'parallel' || (mode === undefined && project.fullyParallel);
-  return { key: parallel ? `test:${index}` : 'file', serial: false };
+/** What a test has to stay together with. */
+function companyOf(test, project, index) {
+  const { path } = test.suite;
+  const mode = (suite) => suite.mode ?? (suite === path[0] && project.fullyParallel ? 'parallel' : undefined);
+  const name = (fits) => {
+    const depth = path.findIndex((suite) => mode(suite) && fits(mode(suite)));
+    return depth < 0 ? undefined : `${depth}:${path.slice(0, depth + 1).map(({ title }) => title).join('>')}`;
+  };
+  const serial = name((mode) => mode === 'serial');
+  if (!path.some((suite) => mode(suite) === 'parallel')) return { key: 'file', serial };
+  const sequential = name((mode) => mode !== 'parallel');
+  if (sequential) return { key: `suite:${sequential}`, serial };
+  if (path.some(({ hooks }) => hooks.beforeAll.length || hooks.afterAll.length)) return { key: 'hooks', divisible: true };
+  return { key: `test:${index}` };
 }
 
-async function collectAll({ filters, grep, grepInvert }) {
+/** Whether a filter, a part of a path or a regular expression for one, is about a file. */
+function selects({ file }, path) {
+  if (path.includes(file)) return true;
+  try {
+    return new RegExp(file, 'i').test(path);
+  } catch {
+    return false;
+  }
+}
+
+async function collectAll({ projects, filters, grep, grepInvert }) {
   const { config } = current;
   const tests = [];
   const errors = [];
   for (const [projectIndex, project] of config.projects.entries()) {
+    if (!projects.includes(projectIndex)) continue;
     for (const path of [...walk(project.testDir)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
-      if (filters.length && !filters.some(({ file }) => local.includes(file) || path.includes(file))) continue;
+      if (filters.length && !filters.some((filter) => selects(filter, path))) continue;
       let suite;
       try {
         suite = await loadFile(path);
@@ -86,20 +104,23 @@ async function collectAll({ filters, grep, grepInvert }) {
         errors.push({ file: path, ...describeError(error, path) });
         continue;
       }
-      for (const [index, test] of [...testsIn(suite)].entries()) {
+      const all = [...testsIn(suite)];
+      const count = all.length;
+      for (const [index, test] of all.entries()) {
         const titles = titlesOf(test);
         const full = [project.name, local, ...titles].join(' ');
-        const lines = filters.filter(({ file, line }) => line && local.includes(file)).map(({ line }) => line);
-        if (lines.length && !lines.includes(test.line)) continue;
+        if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === test.line))) continue;
         if (project.grep.length && !matchesAny(project.grep, full)) continue;
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
         if (grep && !new RegExp(grep).test(full)) continue;
         if (grepInvert && new RegExp(grepInvert).test(full)) continue;
-        const { key, serial } = groupOf(test, project, index);
-        tests.push({
-          project: projectIndex, file: path, index, titles, line: test.line, only: isOnly(test),
-          group: `${projectIndex}:${path}:${key}`, serial, retries: inherited(test, 'retries') ?? project.retries,
-        });
+        const { key, serial, divisible = false } = companyOf(test, project, index);
+        for (let round = 0; round < project.repeatEach; round++) {
+          tests.push({
+            project: projectIndex, file: path, index: round * count + index, titles, line: test.line, only: isOnly(test), round,
+            group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
+          });
+        }
       }
     }
   }
@@ -152,17 +173,18 @@ class RunningTest {
   #timer;
   #expire;
 
-  constructor(test, project, file, attempt) {
+  constructor(test, project, file, attempt, round) {
     this.test = test;
     this.limit = inherited(test, 'timeout') ?? project.timeout;
     this.expired = new Promise((_, reject) => (this.#expire = reject));
     this.expired.catch(() => {});
     this.setTimeout(this.limit);
     const running = this;
-    const slug = `${basename(file)}-${titlesOf(test).join('-')}`.replace(/[^\w]+/g, '-').slice(0, 100);
+    const slug = `${basename(file)}-${titlesOf(test).join('-')}`.replace(/[^\w]+/g, '-').slice(0, 100)
+      + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
       title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
-      retry: attempt, project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex,
+      retry: attempt, repeatEachIndex: round, project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex,
       annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, slug), snapshotSuffix: '',
       outputPath: (...parts) => join(project.outputDir, slug, ...parts),
       attach: async (name, options = {}) => void this.info.attachments.push({ name, ...options }),
@@ -212,8 +234,8 @@ class RunningTest {
 class TestRun {
   #chance = new Chance();
 
-  constructor(test, file, project, attempt) {
-    Object.assign(this, { file, project, attempt, suites: test.suite.path, layers: test.layers });
+  constructor(test, file, project, attempt, round) {
+    Object.assign(this, { file, project, attempt, round, suites: test.suite.path, layers: test.layers });
     this.table = this.#tableFor(test.layers);
     this.pool = new FixturePool('test', workerPool);
     this.#begin(test);
@@ -226,7 +248,7 @@ class TestRun {
     this.skipped = false;
     const pageErrors = this.running?.errorSources ?? [];
     for (const read of pageErrors) read().length = 0;
-    this.running = current.test = new RunningTest(test, this.project, this.file, this.attempt);
+    this.running = current.test = new RunningTest(test, this.project, this.file, this.attempt, this.round);
     this.running.errorSources = pageErrors;
     current.requestDefaults = requestDefaults(this.table);
   }
@@ -416,7 +438,7 @@ async function runHook(hook, project, suites) {
   if (errors.length) throw errors[0];
 }
 
-async function runGroup({ project: projectIndex, file, tests, attempt, serial, keep }) {
+async function runGroup({ project: projectIndex, file, tests, keep }) {
   const project = (current.project = current.config.projects[projectIndex]);
   const all = [...testsIn(await loadFile(file))];
   const open = [];
@@ -431,15 +453,15 @@ async function runGroup({ project: projectIndex, file, tests, attempt, serial, k
     return errors;
   };
 
-  for (const [position, index] of tests.entries()) {
-    const test = all[index];
+  for (const [position, { index, attempt }] of tests.entries()) {
+    const test = all[index % all.length];
     const path = test.suite.path;
     const shared = open.findIndex(({ suite }, i) => suite !== path[i]);
     await leave(shared < 0 ? Math.min(open.length, path.length) : shared);
     for (const suite of path.slice(open.length)) open.push({ suite, entered: false });
 
     current.connection.send({ begin: { index } });
-    const run = new TestRun(test, file, project, attempt);
+    const run = new TestRun(test, file, project, attempt, Math.floor(index / all.length));
     await run.setUp(async () => {
       for (const entry of open) {
         if (entry.entered) continue;
@@ -470,10 +492,10 @@ async function runGroup({ project: projectIndex, file, tests, attempt, serial, k
     if (result.status === 'failed') {
       await workerPool.tearDown();
       workerPool = new FixturePool('worker');
-      return { remaining: tests.slice(position + 1), failed: true, serial };
+      return { remaining: tests.slice(position + 1), failed: true };
     }
   }
-  return { remaining: [], failed: false, serial };
+  return { remaining: [], failed: false };
 }
 
 // --- carrying on ---
@@ -498,7 +520,8 @@ async function findChanges({ run, index }) {
 
   const before = around(run.file, run.test.body);
   const root = await loadAgain(run.file);
-  const test = [...testsIn(root)][index];
+  const all = [...testsIn(root)];
+  const test = all[index % all.length];
   // Hooks, fixtures and helpers have already run as they were.
   if (!test || before !== around(run.file, test.body)) return { problem: 'more than the test itself changed' };
   return { test, testChanged: true };
@@ -530,7 +553,7 @@ const HANDLERS = {
     try {
       outcome = await runGroup(group);
     } catch (error) {
-      current.connection.send({ end: { index: group.tests[0], status: 'failed', duration: 0, errors: [describeError(error, group.file)], steps: [], page_errors: [] } });
+      current.connection.send({ end: { index: group.tests[0].index, status: 'failed', duration: 0, errors: [describeError(error, group.file)], steps: [], page_errors: [] } });
       outcome = { remaining: group.tests.slice(1), failed: true };
     }
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
@@ -555,20 +578,20 @@ const HANDLERS = {
     await workerPool.tearDown();
     process.exit(0);
   },
-  async start({ config: path, isolate, keep_after, env, worker_index, parallel_index }) {
+  async start({ config: path, overrides, keep_after, env, worker_index, parallel_index }) {
     current.keepAfter = keep_after;
     for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     current.workerIndex = worker_index;
     current.parallelIndex = parallel_index;
-    const config = (current.config = await loadConfig(path ?? undefined, process.cwd()));
-    if (isolate !== null) for (const project of config.projects) project.use.isolate = isolate;
-    const { root, workers, forbidOnly, maxFailures, globalSetup, globalTeardown, webServers, projects } = config;
+    const config = (current.config = await loadConfig(path ?? undefined, process.cwd(), overrides));
+    const { root, workers, forbidOnly, maxFailures, shard, globalTimeout, failOnFlakyTests, quiet, globalSetup, globalTeardown, webServers, projects } = config;
     current.connection.send({
       ready: {
         root, workers: workers === undefined ? null : String(workers), forbid_only: forbidOnly, max_failures: maxFailures,
+        shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
-        projects: projects.map(({ name, dependencies, use }) => ({ name, dependencies, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
+        projects: projects.map(({ name, dependencies, teardown, use }) => ({ name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium' })),
         settled: pack(config.source),
       },
     });

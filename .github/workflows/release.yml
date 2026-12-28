@@ -1,9 +1,9 @@
 name: Release
-# A tag such as v0.1.0 builds, signs, tries and publishes that version. Started by hand it is a rehearsal, which publishes
-# nothing. Every step is a script that runs on a Mac too: see scripts/release/README.md.
+# A tag such as v0.1.0 builds and tries that version and leaves it as a draft on GitHub. Its Mac programs are then signed on a
+# Mac, and publish.yml publishes it. Started by hand it is a rehearsal, without a draft: see scripts/release/README.md.
 #
-# Secrets, in the environment `release`: MACOS_CERTIFICATE (a .p12 in base64), MACOS_CERTIFICATE_PASSWORD, APPLE_API_KEY
-# (the text of a .p8), APPLE_API_KEY_ID, APPLE_API_ISSUER. npm has none: it trusts this file in the environment `npm`.
+# With these secrets in the environment `release` it signs here and starts publish.yml itself: MACOS_CERTIFICATE (a .p12 in
+# base64), MACOS_CERTIFICATE_PASSWORD, APPLE_API_KEY (the text of a .p8), APPLE_API_KEY_ID, APPLE_API_ISSUER.
 on:
   push:
     tags: ['v[0-9]*']
@@ -91,6 +91,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,9 +112,7 @@ jobs:
           NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           if [ -z "$CERTIFICATE" ]; then
-            missing='the environment "release" has no secret MACOS_CERTIFICATE'
-            [ "$GITHUB_REF_TYPE" != tag ] || { echo "::error::$missing"; exit 1; }
-            echo "::warning::$missing: this rehearsal goes on with programs that are not signed"
+            echo "::notice::the Mac programs are not signed here: the environment \"release\" has no secret MACOS_CERTIFICATE"
             exit 0
           fi
           umask 077
@@ -219,8 +219,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      id-token: write
-      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.plan.outputs.version }}
@@ -232,69 +230,19 @@ jobs:
         with:
           name: release
           path: target/dist
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            target/dist/*.tar.gz
-            target/dist/npm/*.tgz
       - name: Draft the release
         run: |
           node scripts/release/workspace.mjs notes "$VERSION" >notes.md
           kind=()
           case $VERSION in *-*) kind=(--prerelease) ;; esac
-          gh release view "v$VERSION" >/dev/null 2>&1 ||
+          draft=$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null) ||
             gh release create "v$VERSION" --draft --verify-tag --title "EveryTest $VERSION" --notes-file notes.md "${kind[@]}"
+          [ "$draft" != false ] || { echo "::error::v$VERSION is out already"; exit 1; }
           gh release upload "v$VERSION" --clobber target/dist/*.tar.gz target/dist/SHA256SUMS target/dist/everytest.rb install.sh
 
-  npm:
-    needs: [plan, draft]
-    if: ${{ !cancelled() && needs.draft.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: npm
-    permissions:
-      id-token: write
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: dist
-      - name: npm knows the package
-        run: |
-          npm view everytest name >/dev/null 2>&1 ||
-            { echo "::error::npm trusts a workflow only for a package that exists: see \"The first release\" in scripts/release/README.md"; exit 1; }
-      # The programs first: nobody can install an `everytest` whose program is not there. Run again, it goes on where it stopped.
-      - run: |
-          publish() {
-            if npm view "everytest@$1" version 2>/dev/null | grep -q .; then echo "$1 is there already"; return; fi
-            npm publish "dist/npm/everytest-$1.tgz" --access public --provenance --tag "$2"
-          }
-          for system in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do publish "$VERSION-$system" "$system"; done
-          case $VERSION in *-*) publish "$VERSION" next ;; *) publish "$VERSION" latest ;; esac
-
   publish:
-    needs: [plan, npm]
-    if: ${{ !cancelled() && needs.npm.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - run: gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
-
-  # The site shows how to install, so it follows only now. GitHub starts no workflow for a release made with this token.
-  site:
-    needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    needs: [sign, draft]
+    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.sign.outputs.signed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -302,6 +250,4 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - run: |
-          gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main ||
-            { echo "::error::the release is out, but the site did not start; start it by hand: gh workflow run site.yml --repo $GITHUB_REPOSITORY --ref main"; exit 1; }
+      - run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

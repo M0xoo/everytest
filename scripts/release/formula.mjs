@@ -1,9 +1,9 @@
-// Writes the formula for a Homebrew tap to target/dist/everytest.rb, from target/dist/SHA256SUMS.
+// Writes the formula for a Homebrew tap to everytest.rb, from SHA256SUMS, in target/dist or in $EVERYTEST_DIST.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { root, version } from './workspace.mjs';
 
-const dist = join(root, 'target/dist');
+const dist = process.env.EVERYTEST_DIST ?? join(root, 'target/dist');
 const release = version();
 const sums = Object.fromEntries(
   readFileSync(join(dist, 'SHA256SUMS'), 'utf8').trim().split('\n').map((line) => line.split(/\s+/).reverse()),

@@ -3,25 +3,34 @@
 1. In a pull request, set `version` in `Cargo.toml` (`[workspace.package]`), run `cargo update --workspace`, and rename
    `## [Unreleased]` in `CHANGELOG.md` to `## [0.1.0] - 2027-01-15`, with a new `## [Unreleased]` above it.
 2. Merge it, then push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+   [release.yml](../../.github/workflows/release.yml) builds, packs and tries everything and leaves a draft of the release, in
+   which the Mac programs are not signed yet.
+3. On a Mac with our Developer ID in its keychain, from the source of the tag: `scripts/release/sign-draft.sh v0.1.0`. It signs
+   the Mac programs of that run, has Apple notarize them and puts them into the draft. It builds nothing and takes a minute or
+   so. [sign.sh](sign.sh) says how to name the key for the notarization.
+4. `gh workflow run publish.yml --ref v0.1.0`. [publish.yml](../../.github/workflows/publish.yml) checks that the Mac programs
+   are signed by us, notarized and otherwise what was built. Then it publishes to npm, the release on GitHub, and the site.
 
-[release.yml](../../.github/workflows/release.yml) does the rest, and publishes the site at the end. Started by hand on GitHub it is a rehearsal: it
-builds, packs and tries everything but publishes nothing, on Linux and, unless you switch them off, on Macs.
+With the secrets that `release.yml` names, it does steps 3 and 4 itself. Started by hand it is a rehearsal: it builds, packs and
+tries everything but makes no draft, on Linux and, unless you switch them off, on Macs.
+
+A new certificate needs its SHA-1 in [check-signature.sh](check-signature.sh).
 
 ### The first release
 
 Its pull request also removes what says that there is none yet, and lets the start page of the site show the installer:
 `grep -rnE 'release is on its way|no release yet|Until the release' README.md CHANGELOG.md site/src site/docs`.
 
-npm trusts a workflow only for a package that exists. So the job `npm` of the first release stops, with everything else done and
+npm trusts a workflow only for a package that exists. So the job `npm` of `publish.yml` stops the first time, with everything else done and
 the release on GitHub still a draft. Publish one of the programs yourself, let npm trust the workflow, and start the job again,
 which publishes the rest. An unused trust ends after 48 hours, so do not set it up earlier. It needs npm 11.15 or newer.
 
 ```sh
-run=$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+run=$(gh run list --workflow publish.yml --limit 1 --json databaseId --jq '.[0].databaseId')
 gh run download "$run" --name release --dir release
 npm login
 npm publish release/npm/everytest-0.1.0-darwin-arm64.tgz --access public --tag darwin-arm64
-npm trust github everytest --file release.yml --repo M0xoo/everytest --env npm --allow-publish
+npm trust github everytest --file publish.yml --repo M0xoo/everytest --env npm --allow-publish
 gh run rerun "$run" --failed
 ```
 
@@ -49,6 +58,6 @@ node scripts/release/formula.mjs
 - `SHA256SUMS`, which `install.sh` checks, and `everytest.rb`, a formula for a Homebrew tap.
 - On npm, `everytest`, and one version of it per system (`0.1.0-darwin-arm64`) with the program for that system.
 
-Another system is a line in `systems` of [workspace.mjs](workspace.mjs), in `build.sh` and in the job `npm` of `release.yml`.
+Another system is a line in `systems` of [workspace.mjs](workspace.mjs), in `build.sh` and in `publish.yml`.
 On Windows, the launcher `npm/everytest/bin/everytest` must become a script for Node: npm runs a file that begins with
 `#!/bin/sh` through `sh` there.

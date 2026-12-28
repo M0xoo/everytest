@@ -15,7 +15,7 @@ The [skill](https://github.com/M0xoo/everytest/blob/main/skills/everytest/SKILL.
 
 ## Build it
 
-EveryTest is written in Rust. You need [Rust](https://rustup.rs) to build it.
+The first release is on its way. Until then, you build EveryTest from source. You need [Rust](https://rustup.rs) for that.
 
 ```sh
 git clone https://github.com/M0xoo/everytest
@@ -72,9 +72,14 @@ $ everytest check
 | Name | What it is |
 |---|---|
 | `page` | [A web page](/docs/web/) in a browser |
+| `request` | [An API](/docs/api/), without a browser |
+| `database` | [An SQLite database](/docs/database/) |
 | `terminal` | [A program](/docs/terminal/) in a terminal |
 | `android` | [An app](/docs/android/) on an Android emulator |
 | `ios` | [An app](/docs/ios/) in an iPhone or iPad simulator |
+| `desktop` | [A Mac app](/docs/desktop/), in the background |
 | your own | [A plugin](/docs/write-a-plugin/) you write |
 
 One test can ask for several, for example a `page` and an `android` app that talk to the same server.
+
+There is a small project for each in the [examples](https://github.com/M0xoo/everytest/tree/main/examples).

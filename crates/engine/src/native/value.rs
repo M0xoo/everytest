@@ -15,7 +15,7 @@ use everytest_language::{Class, Function, Name, Position};
 use indexmap::IndexMap;
 use tokio::sync::Notify;
 
-use super::World;
+use super::{World, bridge::Remote};
 
 pub type Local<T> = Pin<Box<dyn Future<Output = T>>>;
 pub type Fields = IndexMap<Name, Value>;
@@ -380,6 +380,7 @@ impl Value {
             Self::Number(_) => "number",
             Self::Text(_) => "string",
             Self::Function(_) | Self::Native(_) | Self::Class(_) | Self::InPage(_) => "function",
+            Self::Host(_) if self.as_host::<Remote>().is_some_and(|remote| remote.is_callable) => "function",
             _ => "object",
         }
     }
@@ -549,6 +550,10 @@ impl Stop {
         let message = format!("{what} is not supported by EveryTest yet");
         MISSED.with_borrow_mut(|missed| missed.push(message.clone()));
         Self::Thrown(Value::Error(Rc::new(Thrown { name: "Error".into(), message, at: None, is_gap: true })))
+    }
+
+    pub fn is_gap(&self) -> bool {
+        matches!(self, Self::Thrown(Value::Error(error)) if error.is_gap)
     }
 
     /// A method that one of our own values should perhaps have.

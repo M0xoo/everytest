@@ -331,7 +331,7 @@ impl Launcher {
         let socket = env::temp_dir().join(format!("everytest-{}-{id}.sock", std::process::id()));
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
-        let script = runtime::worker_script()?;
+        let script = runtime::script("worker.mjs")?;
         let mut process = Command::new("node")
             .arg("--disable-warning=ExperimentalWarning")
             .arg(script)
@@ -384,7 +384,7 @@ impl Worker {
     }
 }
 
-async fn forward(from: impl AsyncRead + Unpin, kind: fn(String) -> Output, console: Console) {
+pub async fn forward(from: impl AsyncRead + Unpin, kind: fn(String) -> Output, console: Console) {
     let mut reader = BufReader::new(from);
     let mut line = Vec::new();
     while matches!(reader.read_until(b'\n', &mut line).await, Ok(count) if count > 0) {

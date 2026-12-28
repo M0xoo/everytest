@@ -7,6 +7,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     World,
+    bridge::only_local,
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call_and_wait, wait},
@@ -429,6 +430,11 @@ impl Expectation {
             };
             return record(world, title, "call", work).await;
         }
+        if !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
+            for value in [&received].into_iter().chain(arguments) {
+                only_local(value, "checking the content")?;
+            }
+        }
         match passes(method, &received, arguments)? {
             Some(pass) => self.judge(pass, method, arguments, &received.show()),
             None => Err(Stop::gap(format_args!("expect().{method}() of {}", received.show()))),
@@ -477,7 +483,7 @@ async fn retry(timeout: u64, pauses: &[Duration], mut attempt: impl AsyncFnMut()
     for count in 0.. {
         let outcome = attempt().await;
         let pause = pauses[count.min(pauses.len() - 1)];
-        if !matches!(outcome, Err(Stop::Thrown(_))) || Instant::now() + pause > deadline {
+        if !matches!(&outcome, Err(stop @ Stop::Thrown(_)) if !stop.is_gap()) || Instant::now() + pause > deadline {
             return outcome;
         }
         sleep(pause).await;

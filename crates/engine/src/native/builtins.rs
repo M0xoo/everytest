@@ -12,6 +12,7 @@ use everytest_language::Name;
 
 use super::{
     World,
+    bridge::only_local,
     interpret::{call, call_and_wait},
     value::{Fields, Flow, Host, Local, Native, Promise, Regex, Stop, Thrown, Value},
 };
@@ -52,6 +53,16 @@ pub fn to_number(value: &Value) -> f64 {
     }
 }
 
+/// The milliseconds of a date.
+pub fn time_of(value: &Value) -> Option<f64> {
+    value.as_host::<Date>().map(|date| date.0)
+}
+
+/// What a `Set` or a `Map` holds.
+pub fn items_of(value: &Value) -> Option<(&'static str, Vec<Value>)> {
+    value.as_host::<Collection>().map(|all| (if all.is_map { "map" } else { "set" }, all.items()))
+}
+
 pub fn to_text(value: &Value) -> String {
     value.to_text()
 }
@@ -65,6 +76,7 @@ pub fn iterate(value: &Value) -> Flow<Vec<Value>> {
             Some(collection) => Ok(collection.items()),
             None => Err(Stop::type_error(format!("{} is not iterable", value.show()))),
         },
+        other if super::bridge::holds_remote(other) => Err(Stop::gap("going through something that lives in Node")),
         other => Err(Stop::type_error(format!("{} is not iterable", other.show()))),
     }
 }
@@ -656,7 +668,10 @@ fn fields_of(value: &Value) -> Flow<Vec<(Value, Value)>> {
         Value::Object(object) => object.fields.borrow().iter().map(|(name, value)| (Value::Text(Arc::clone(name)), value.clone())).collect(),
         Value::List(list) => list.borrow().iter().enumerate().map(|(index, item)| (index.to_string().into(), item.clone())).collect(),
         other if other.is_nothing() => return Err(Stop::type_error("Cannot convert undefined or null to object")),
-        _ => Vec::new(),
+        other => {
+            only_local(other, "the fields")?;
+            Vec::new()
+        }
     })
 }
 
@@ -757,6 +772,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             if !argument(arguments, 1).is_nothing() {
                 return Err(Stop::gap("JSON.stringify() with a replacer"));
             }
+            only_local(&argument(arguments, 0), "the JSON")?;
             Ok(stringify(&argument(arguments, 0), index(&argument(arguments, 2)).unwrap_or(0)))
         })),
         ("parse", Value::pure("parse", |arguments| {
@@ -814,7 +830,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ("JSON", namespace("JSON", None, json)),
         ("Math", namespace("Math", None, numbers)),
         ("Number", namespace("Number", Some(Value::pure("Number", |arguments| Ok(to_number(&argument(arguments, 0)).into()))), number)),
-        ("String", namespace("String", Some(Value::pure("String", |arguments| Ok(to_text(&argument(arguments, 0)).into()))), Vec::new())),
+        ("String", namespace("String", Some(Value::native("String", |world, arguments| async move { Ok(super::bridge::text(&world, &argument(&arguments, 0)).await?.into()) })), Vec::new())),
         ("Boolean", Value::pure("Boolean", |arguments| Ok(argument(arguments, 0).is_true().into()))),
         ("Promise", namespace("Promise", None, promise)),
         ("Date", namespace("Date", None, time)),

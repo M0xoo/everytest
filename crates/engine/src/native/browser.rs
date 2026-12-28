@@ -437,6 +437,17 @@ pub const METHODS: &[&str] = &[
     "uncheck", "up", "url", "viewportSize", "waitFor", "waitForLoadState", "waitForSelector", "waitForTimeout", "waitForURL", "wheel",
 ];
 
+/// Methods of Playwright that are not there yet, for telling them from those of other things.
+pub const MISSING_METHODS: &[&str] = &[
+    "$", "$$", "addCookies", "addInitScript", "addLocatorHandler", "addScriptTag", "addStyleTag", "ariaSnapshot", "bringToFront",
+    "clearCookies", "contentFrame", "cookies", "dragAndDrop", "elementHandle", "elementHandles", "emulateMedia", "evaluateHandle",
+    "exposeBinding", "exposeFunction", "frame", "frameLocator", "frames", "grantPermissions", "highlight", "isMultiple", "launch",
+    "launchPersistentContext", "mainFrame", "newCDPSession", "newContext", "off", "on", "once", "opener", "pause", "pdf",
+    "removeListener", "route", "routeFromHAR", "routeWebSocket", "screenshot", "setContent", "setFiles", "setGeolocation",
+    "setInputFiles", "setOffline", "storageState", "tap", "toBeOK", "toHaveScreenshot", "toMatchSnapshot", "unroute", "unrouteAll",
+    "video", "waitForEvent", "waitForFunction", "waitForNavigation", "waitForRequest", "waitForResponse", "workers",
+];
+
 /// How to find elements on a page.
 #[derive(Clone)]
 pub struct Locator {

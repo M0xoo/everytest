@@ -366,7 +366,7 @@ impl Translator<'_> {
         let name = function.id.as_ref().map(|id| self.declare(&id.name));
         let (parameters, rest, mut start) = self.parameters(&function.params);
         start.extend(self.inner_block(&body.statements));
-        Some(Function { name, parameters, rest, body: start, has_this: true })
+        Some(Function { name, parameters, rest, body: start, has_this: true, is_async: function.r#async })
     }
 
     fn arrow(&mut self, function: &ast::ArrowFunctionExpression) -> Function {
@@ -381,7 +381,7 @@ impl Translator<'_> {
                 })
                 .unwrap_or_default(),
         };
-        Function { name: None, parameters, rest, body, has_this: false }
+        Function { name: None, parameters, rest, body, has_this: false, is_async: function.r#async }
     }
 
     /// Also answers the assignments that `constructor(private page: Page)` stands for.

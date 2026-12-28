@@ -1,5 +1,6 @@
 //! A worker that runs translated tests by itself, on a thread of its own.
 
+mod bridge;
 mod browser;
 mod builtins;
 mod config;
@@ -49,6 +50,9 @@ const STACK: usize = 64 * 1024 * 1024;
 
 /// What everything in a worker shares.
 struct World {
+    /// Where the project is.
+    directory: PathBuf,
+    bridge: bridge::Bridge,
     console: Console,
     line: Line,
     modules: Modules,
@@ -67,7 +71,7 @@ struct World {
 }
 
 impl World {
-    fn new(console: Console, line: Line) -> Rc<Self> {
+    fn new(directory: PathBuf, console: Console, line: Line) -> Rc<Self> {
         let globals = Scope::of_file(PathBuf::new().into(), None);
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
@@ -76,6 +80,8 @@ impl World {
         let process = [("env", environment.clone()), ("platform", platform().into())];
         globals.declare(&"process".into(), Value::object(process.into_iter().map(|(name, value)| (Name::from(name), value)).collect()));
         Rc::new(Self {
+            directory,
+            bridge: bridge::Bridge::default(),
             console,
             line,
             modules: Modules::default(),
@@ -158,8 +164,8 @@ pub fn launch(id: WorkerId, directory: PathBuf, plugins: Arc<Plugins>, inbox: In
             waiting: RefCell::default(),
             contexts: RefCell::default(),
         };
-        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_time().build() {
-            let world = World::new(console, line);
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let world = World::new(directory.clone(), console, line);
             let local = LocalSet::new();
             let work = work(world, directory, mail, move |message| drop(inbox.send((id, Notice::Message(message)))));
             // Rust has told about the panic; the engine only has to know that this worker is gone.

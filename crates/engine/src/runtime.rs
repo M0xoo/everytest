@@ -22,6 +22,7 @@ const FILES: &[(&str, &str)] = files![
     "emitter.mjs",
     "expect.mjs",
     "fixtures.mjs",
+    "helper.mjs",
     "index.mjs",
     "journal.mjs",
     "loader.mjs",
@@ -40,8 +41,8 @@ pub fn cache() -> Option<PathBuf> {
     Some(caches.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?.join("everytest"))
 }
 
-/// Writes the runtime to the cache unless this version is there already, and answers its worker.
-pub fn worker_script() -> Result<PathBuf> {
+/// Writes the runtime to the cache unless this version is there already, and answers where one of its files is.
+pub fn script(name: &str) -> Result<PathBuf> {
     let mut hasher = DefaultHasher::new();
     FILES.hash(&mut hasher);
     let directory = cache().unwrap_or_else(env::temp_dir).join(format!("runtime-{:016x}", hasher.finish()));
@@ -60,5 +61,5 @@ pub fn worker_script() -> Result<PathBuf> {
             }
         }
     }
-    Ok(directory.join("worker.mjs"))
+    Ok(directory.join(name))
 }

@@ -118,6 +118,8 @@ pub struct Function {
     pub body: Block,
     /// Whether `this` is the object it is called on, instead of what it is around the function.
     pub has_this: bool,
+    /// Whether its result is a promise, for callers that do not wait.
+    pub is_async: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

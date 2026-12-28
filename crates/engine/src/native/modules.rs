@@ -13,7 +13,7 @@ use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_playwright::{Obstacle, Translation, translate};
 
 use super::{
-    World, browser, builtins,
+    World, bridge, browser, builtins,
     declare::{self, Suite},
     expect::{self, Expect},
     interpret::{hoist, statement},
@@ -36,12 +36,16 @@ struct File {
     declared: HashSet<Name>,
     methods: Vec<(Name, Position)>,
     obstacles: Vec<Obstacle>,
+    /// Global names that lead to Node.
+    borrowed: HashSet<Name>,
 }
 
 #[derive(Clone)]
 enum Found {
     Playwright,
     File(PathBuf),
+    /// Something Node has to load.
+    Remote,
 }
 
 enum State {
@@ -55,6 +59,25 @@ pub struct Modules {
     files: RefCell<HashMap<PathBuf, Rc<File>>>,
     evaluated: RefCell<HashMap<PathBuf, State>>,
     suites: RefCell<HashMap<PathBuf, Rc<Suite>>>,
+    /// Files that run in Node.
+    in_node: RefCell<HashSet<PathBuf>>,
+}
+
+impl File {
+    /// The files it imports.
+    fn files(&self) -> impl Iterator<Item = &Path> {
+        self.imports.values().filter_map(|found| if let Found::File(path) = found { Some(path.as_path()) } else { None })
+    }
+
+    /// Whether it uses something that lives in Node, where the files `in_node` are.
+    fn uses_node(&self, in_node: &HashSet<PathBuf>) -> bool {
+        !self.borrowed.is_empty()
+            || self.imports.values().any(|found| match found {
+                Found::Remote => true,
+                Found::File(path) => in_node.contains(path),
+                Found::Playwright => false,
+            })
+    }
 }
 
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
@@ -95,21 +118,68 @@ impl Modules {
                 Some(file) => file,
                 None => Rc::new(self::read(&path)?),
             };
-            pending.extend(file.imports.values().filter_map(|found| if let Found::File(path) = found { Some(path.clone()) } else { None }));
+            pending.extend(file.files().map(Path::to_owned));
             self.files.borrow_mut().insert(path.clone(), Rc::clone(&file));
             read.push((path, file));
         }
-        // What one file calls may be declared in any other.
+        self.leave_to_node(&read);
+        // Only what the test still reaches without Node counts.
+        let mut reached: Vec<(PathBuf, Rc<File>)> = Vec::new();
+        let mut pending = vec![path.to_owned()];
+        while let Some(path) = pending.pop() {
+            if reached.iter().any(|(known, _)| *known == path) {
+                continue;
+            }
+            let Some(file) = self.files.borrow().get(&path).cloned() else { continue };
+            pending.extend(file.files().filter(|path| !self.in_node.borrow().contains(*path)).map(Path::to_owned));
+            reached.push((path, file));
+        }
+        // What one file calls may be declared in any other, or belong to something that lives in Node.
+        let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
             let known = [builtins::METHODS, browser::METHODS, expect::METHODS, declare::METHODS, &["env", "defineConfig", "mergeTests"]];
-            known.iter().any(|methods| methods.contains(&&**name)) || read.iter().any(|(_, file)| file.declared.contains(name))
+            known.iter().any(|methods| methods.contains(&&**name))
+                || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
+                || reached.iter().any(|(_, file)| file.declared.contains(name))
         };
-        let gaps = read.iter().flat_map(|(path, file)| {
+        let gaps = reached.iter().flat_map(|(path, file)| {
             let unknown = file.methods.iter().filter(|(name, _)| !is_known(name));
             let unknown = unknown.map(|(name, at)| Obstacle { at: *at, what: format!("{name}()") });
             file.obstacles.iter().cloned().chain(unknown).map(|obstacle| Gap { file: path.clone(), obstacle })
         });
         Ok(gaps.collect())
+    }
+
+    /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
+    /// the files they import, since a file must not run twice.
+    fn leave_to_node(&self, read: &[(PathBuf, Rc<File>)]) {
+        let reach = |start: &Path, stops: &dyn Fn(&File) -> bool| {
+            let mut reached = HashSet::from([start.to_owned()]);
+            let mut pending = vec![start.to_owned()];
+            while let Some(path) = pending.pop() {
+                let Some((_, file)) = read.iter().find(|(known, _)| *known == path) else { continue };
+                if stops(file) {
+                    return None;
+                }
+                pending.extend(file.files().filter(|path| reached.insert(path.to_path_buf())).map(Path::to_owned));
+            }
+            Some(reached)
+        };
+        let none = HashSet::new();
+        for (path, file) in read {
+            if (file.obstacles.is_empty() && !file.uses_node(&none)) || self.in_node.borrow().contains(path) {
+                continue;
+            }
+            // Whatever imports it may as well be there, as long as that is no test.
+            for (importer, _) in read {
+                let uses_playwright = |file: &File| file.imports.values().any(|found| matches!(found, Found::Playwright));
+                if let Some(reached) = reach(importer, &uses_playwright)
+                    && reached.contains(path)
+                {
+                    self.in_node.borrow_mut().extend(reached);
+                }
+            }
+        }
     }
 
     /// Runs the top level of a file that was read, unless it ran already, and answers what it exports.
@@ -144,8 +214,10 @@ impl Modules {
         Ok(suite)
     }
 
-    async fn imported(&self, world: &Rc<World>, file: &File, from: &Name, what: &Imported) -> Flow<Value> {
+    async fn imported(&self, world: &Rc<World>, path: &Path, file: &File, from: &Name, what: &Imported) -> Flow<Value> {
         let exports = match file.imports.get(from) {
+            Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, from).await?,
+            Some(Found::Remote) => remote(world, path, from).await?,
             Some(Found::File(path)) => self.exports(world, path).await?,
             _ => Rc::new(RefCell::new(playwright(world))),
         };
@@ -168,8 +240,14 @@ impl Modules {
             return Ok(());
         }
         let scope = Scope::of_file(path.into(), Some(Rc::clone(&world.globals)));
+        let text = |path: Option<&Path>| Value::from(path.unwrap_or(Path::new("/")).display().to_string());
+        scope.declare(&"__filename".into(), text(Some(path)));
+        scope.declare(&"__dirname".into(), text(path.parent()));
+        for name in &file.borrowed {
+            scope.declare(name, world.bridge.global(world, name).await?);
+        }
         for import in &file.module.imports {
-            let value = self.imported(world, &file, &import.from, &import.what).await?;
+            let value = self.imported(world, path, &file, &import.from, &import.what).await?;
             scope.declare(&import.local, value);
         }
         hoist(&file.module.body, &scope);
@@ -183,11 +261,11 @@ impl Modules {
                     exports.borrow_mut().insert(Arc::clone(exported), value);
                 }
                 Export::From { from, what, exported } => {
-                    let value = self.imported(world, &file, from, what).await?;
+                    let value = self.imported(world, path, &file, from, what).await?;
                     exports.borrow_mut().insert(Arc::clone(exported), value);
                 }
                 Export::AllFrom(from) => {
-                    if let Value::Object(all) = self.imported(world, &file, from, &Imported::Everything).await? {
+                    if let Value::Object(all) = self.imported(world, path, &file, from, &Imported::Everything).await? {
                         let all = all.fields.borrow().clone();
                         exports.borrow_mut().extend(all.into_iter().filter(|(name, _)| &**name != "default"));
                     }
@@ -195,6 +273,13 @@ impl Modules {
             }
         }
         Ok(())
+    }
+}
+
+async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<RefCell<Fields>>> {
+    match world.bridge.load(world, path, from).await? {
+        Value::Object(module) => Ok(Rc::new(RefCell::new(module.fields.take()))),
+        _ => Err(Stop::error(format!("{from} exports nothing"))),
     }
 }
 
@@ -209,9 +294,14 @@ fn read(path: &Path) -> Flow<File> {
     })?;
     let Translation { module, mut obstacles, globals, methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
-    let known: HashSet<_> = builtins::globals().into_iter().map(|(name, _)| name).chain(["process"]).collect();
+    let known: HashSet<_> = builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
+    let mut borrowed = HashSet::new();
     for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
-        gap(*at, format!("`{name}`"));
+        if bridge::GLOBALS.contains(&&**name) {
+            borrowed.insert(Arc::clone(name));
+        } else {
+            gap(*at, format!("`{name}`"));
+        }
     }
     let top = Position { line: 1, column: 1 };
     let mut imports = HashMap::new();
@@ -235,10 +325,10 @@ fn read(path: &Path) -> Flow<File> {
                 None => return Err(Stop::error(format!("Cannot find module '{from}'")).at(|| Place { file: path.into(), position: top })),
             }
         } else {
-            gap(top, format!("the package \"{from}\""));
+            imports.insert(Arc::clone(from), Found::Remote);
         }
     }
-    Ok(File { module, imports, declared, methods, obstacles, json: None })
+    Ok(File { module, imports, declared, methods, obstacles, borrowed, json: None })
 }
 
 /// What `@playwright/test` exports.
@@ -258,4 +348,28 @@ fn playwright(world: &World) -> Fields {
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))
     .collect()
+}
+
+#[cfg(test)]
+mod corpus_tmp {
+    use super::*;
+    #[test]
+    fn corpus() {
+        let list = fs::read_to_string("/tmp/corpus.txt").unwrap();
+        let handle = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
+            let mut out = String::new();
+            for path in list.lines() {
+                let modules = Modules::default();
+                match modules.read(Path::new(path)) {
+                    Ok(gaps) => {
+                        out.push_str(&format!("FILE\t{path}\t{}\n", gaps.len()));
+                        for gap in gaps { out.push_str(&format!("GAP\t{path}\t{}\t{}\t{}\n", gap.file.display(), gap.obstacle.at.line, gap.obstacle.what)); }
+                    }
+                    Err(stop) => out.push_str(&format!("BROKEN\t{path}\t{}\n", stop.message().replace('\n', " "))),
+                }
+            }
+            fs::write("/tmp/corpus.out", out).unwrap();
+        }).unwrap();
+        handle.join().unwrap();
+    }
 }

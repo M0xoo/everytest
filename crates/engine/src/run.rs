@@ -185,7 +185,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     crew.send(kept.worker, ToWorker::CarryOn {});
-    let attempt = crew.expect(|message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
+    let attempt = crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), saved, .. }) => {
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
@@ -228,11 +228,11 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let is_node = options.env.get("EVERYTEST_RUNTIME").is_some_and(|runtime| runtime == "node");
     let mut first = crew.hire(if is_node { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
-    let mut config = crew.ready().await?;
+    let mut config = crew.ready(first).await?;
     if let Err(reasons) = config {
         crew.dismiss(first).await;
         first = crew.hire(Runtime::Node)?;
-        config = crew.ready().await?;
+        config = crew.ready(first).await?;
         let settled = config.as_mut().ok().and_then(|config| config.settled.take());
         if let Some(run) = &mut crew.run
             && settled.is_some()
@@ -241,7 +241,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
             run.settled = settled;
             idle.push(first);
             first = crew.hire(Runtime::Native)?;
-            config = crew.ready().await?;
+            config = crew.ready(first).await?;
         } else {
             explain("Node runs the tests, as EveryTest cannot read their config yet:", &reasons, &directory, &console);
         }
@@ -273,7 +273,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
             Some(node) => *node,
             None => {
                 let node = crew.hire(Runtime::Node)?;
-                crew.ready().await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+                crew.ready(node).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
                 idle.push(node);
                 node
             }
@@ -680,8 +680,8 @@ impl Crew {
     }
 
     /// The config, or why a worker cannot read it.
-    async fn ready(&mut self) -> Result<std::result::Result<Config, Vec<String>>> {
-        self.expect(|message| match message {
+    async fn ready(&mut self, worker: WorkerId) -> Result<std::result::Result<Config, Vec<String>>> {
+        self.expect(worker, |message| match message {
             FromWorker::Ready(config) => Some(Ok(config)),
             FromWorker::Untranslatable { reasons } => Some(Err(reasons)),
             _ => None,
@@ -691,7 +691,7 @@ impl Crew {
 
     async fn collect(&mut self, worker: WorkerId, filters: Vec<Filter>, options: &Options) -> Result<Collected> {
         self.send(worker, ToWorker::Collect { filters, grep: options.grep.clone(), grep_invert: options.grep_invert.clone() });
-        self.expect(|message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
+        self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
     }
 
     /// Runs the global setup and answers which worker did. It runs no tests, and does the teardown as well, which
@@ -710,7 +710,7 @@ impl Crew {
                 Some(at) => idle.remove(at),
                 None => {
                     let worker = self.hire(Runtime::Node)?;
-                    self.ready().await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+                    self.ready(worker).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
                     worker
                 }
             };
@@ -752,16 +752,17 @@ impl Crew {
         }
     }
 
-    /// Waits for one kind of message, while only one worker is running.
-    async fn expect<T>(&mut self, pick: impl Fn(FromWorker) -> Option<T>) -> Result<T> {
+    /// Waits for one kind of message from a worker, while no other has anything to say.
+    async fn expect<T>(&mut self, worker: WorkerId, pick: impl Fn(FromWorker) -> Option<T>) -> Result<T> {
         loop {
             match self.next().await? {
-                (_, Notice::Exited) => return Err(Error::Setup("the worker stopped unexpectedly".into())),
+                (from, Notice::Exited) if from == worker => return Err(Error::Setup("the worker stopped unexpectedly".into())),
+                (from, Notice::Exited) => drop(self.workers.remove(&from)),
                 (_, Notice::Message(FromWorker::Broken(failure))) => {
                     return Err(Error::Setup(describe(&failure, &self.launcher.directory)));
                 }
-                (_, Notice::Message(message)) => {
-                    if let Some(found) = pick(message) {
+                (from, Notice::Message(message)) => {
+                    if let Some(found) = pick(message).filter(|_| from == worker) {
                         return Ok(found);
                     }
                 }
@@ -772,7 +773,7 @@ impl Crew {
     /// Runs the global setup or teardown; what it sets in the environment is there for later workers.
     async fn global(&mut self, worker: WorkerId, stage: Stage) -> Result<std::result::Result<(), Vec<String>>> {
         self.send(worker, ToWorker::Global { stage });
-        let done = self.expect(|message| match message {
+        let done = self.expect(worker, |message| match message {
             FromWorker::GlobalDone { env } => Some(Ok(env)),
             FromWorker::Untranslatable { reasons } => Some(Err(reasons)),
             _ => None,

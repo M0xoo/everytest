@@ -522,8 +522,9 @@ pub async fn settled(world: &Rc<World>, value: Value) -> Flow<Value> {
 pub async fn as_promise(world: &Rc<World>, value: Value) -> Value {
     match value.as_host::<Remote>() {
         Some(remote) if remote.is_pending && remote.kind == "Promise" => {
+            let begun = world;
             let world = Rc::clone(world);
-            Value::Promise(start(Box::pin(async move { remote.wait(&world).await })).await)
+            Value::Promise(start(begun, Box::pin(async move { remote.wait(&world).await })).await)
         }
         _ => value,
     }

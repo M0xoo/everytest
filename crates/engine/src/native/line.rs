@@ -3,14 +3,14 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    rc::Weak,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
 use everytest_protocol::{Json, Method, PluginError, SessionId, to_json};
 use tokio::sync::oneshot;
 
-use super::browser::Context;
+use super::{World, browser::Context};
 use crate::{
     plugins::Plugins,
     worker::{Call, Outbox, WorkerId},
@@ -54,10 +54,10 @@ impl Line {
         }
     }
 
-    pub fn tell(&self, session: SessionId, event: &str, data: Option<&Json>) {
+    pub fn tell(&self, world: &Rc<World>, session: SessionId, event: &str, data: Option<&Json>) {
         let context = self.contexts.borrow().get(&session).and_then(Weak::upgrade);
         if let Some(context) = context {
-            context.hear(event, data);
+            context.hear(world, event, data);
         }
     }
 }

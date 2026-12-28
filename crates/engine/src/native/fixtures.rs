@@ -8,7 +8,7 @@ use tokio::{sync::oneshot, task::JoinHandle};
 
 use super::{
     World,
-    browser::Context,
+    browser::{Browser, Context},
     interpret::{call_and_wait, wanted_fixtures},
     request::{self, RequestFactory, Requests},
     steps,
@@ -53,9 +53,6 @@ pub const UNSUPPORTED_OPTIONS: &[&str] = &[
     "timezoneId",
 ];
 
-/// Fixtures of Playwright that are not built yet.
-const MISSING: &[&str] = &["browser"];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Test,
@@ -69,6 +66,7 @@ enum Source {
     Page,
     /// Requests of their own.
     Request,
+    Browser,
     Playwright,
 }
 
@@ -95,12 +93,12 @@ pub struct Tables {
 
 fn built_in() -> Table {
     let definition = |name: &str, source, is_option, needs: &[&str]| {
+        // These are nobody's own.
+        let is_shared = matches!(source, Source::Browser | Source::Playwright);
+        let scope = if is_shared { Scope::Worker } else { Scope::Test };
         let needs = needs.iter().map(|name| Name::from(*name)).collect();
         let name = Name::from(name);
-        (
-            Arc::clone(&name),
-            Rc::new(Definition { name, source, previous: None, scope: Scope::Test, is_auto: false, is_option, needs }),
-        )
+        (Arc::clone(&name), Rc::new(Definition { name, source, previous: None, scope, is_auto: false, is_option, needs }))
     };
     let options = OPTIONS.iter().chain(HARMLESS_OPTIONS).map(|name| {
         let value = match *name {
@@ -116,6 +114,7 @@ fn built_in() -> Table {
         definition("context", Source::Context, false, OPTIONS),
         definition("page", Source::Page, false, &["context"]),
         definition("request", Source::Request, false, request::OPTIONS),
+        definition("browser", Source::Browser, false, &[]),
         definition("playwright", Source::Playwright, false, &[]),
     ]);
     Rc::new(table)
@@ -322,6 +321,7 @@ impl Pool {
                     (Value::Host(context.new_page(world).await?), Ending::None)
                 }
                 Source::Request => (Requests::open(world, needs)?, Ending::None),
+                Source::Browser => (Value::Host(Rc::new(Browser)), Ending::None),
                 Source::Playwright => {
                     let factory = [(Name::from("request"), Value::Host(Rc::new(RequestFactory)))];
                     (Value::object(factory.into_iter().collect()), Ending::None)
@@ -355,25 +355,6 @@ type Local2<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
 
 fn find<'t>(table: &'t Table, name: &str) -> Flow<&'t Rc<Definition>> {
     table.get(name).ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\"")))
-}
-
-/// Whether a fixture and everything it needs is there.
-pub fn check(table: &Table, name: &str) -> Flow<()> {
-    let Some(definition) = table.get(name) else {
-        // Any other name is a mistake of the test, which is told when it runs.
-        return if MISSING.contains(&name) { Err(Stop::gap(format_args!("the fixture \"{name}\""))) } else { Ok(()) };
-    };
-    let mut definition = Some(definition);
-    while let Some(here) = definition {
-        for needed in here.needs.iter().filter(|needed| ***needed != *here.name) {
-            check(table, needed)?;
-        }
-        if here.previous.is_none() && MISSING.contains(&name) && here.needs.iter().any(|needed| **needed == *name) {
-            return Err(Stop::gap(format_args!("the fixture \"{name}\"")));
-        }
-        definition = here.previous.as_ref();
-    }
-    Ok(())
 }
 
 fn sources(item: &Rc<Definition>, table: &Table) -> Flow<Vec<Value>> {

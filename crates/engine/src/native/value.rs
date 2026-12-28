@@ -1,6 +1,15 @@
 //! The values tests work with. They behave like the values of JavaScript, which the tests were written for.
 
-use std::{any::Any, cell::RefCell, collections::HashMap, fmt::Write, path::Path, pin::Pin, rc::Rc, sync::Arc};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    fmt::Write,
+    path::Path,
+    pin::Pin,
+    rc::Rc,
+    sync::Arc,
+};
 
 use everytest_language::{Class, Function, Name, Position};
 use indexmap::IndexMap;
@@ -134,6 +143,8 @@ pub struct Place {
 pub struct Promise {
     pub outcome: RefCell<Option<Result<Value, Stop>>>,
     pub settled: Notify,
+    /// Whether anyone will hear how it ends.
+    pub is_awaited: Cell<bool>,
 }
 
 /// Something the engine provides, such as a page.
@@ -601,6 +612,7 @@ impl Promise {
     }
 
     pub async fn wait(&self) -> Flow<Value> {
+        self.is_awaited.set(true);
         loop {
             let settled = self.settled.notified();
             if let Some(outcome) = &*self.outcome.borrow() {

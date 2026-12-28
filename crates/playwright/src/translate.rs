@@ -65,6 +65,17 @@ const IN_PAGE_METHODS: &[&str] = &["evaluate", "evaluateAll", "$eval", "$$eval",
 /// Methods of a promise, which a call must have become before they mean anything.
 const PROMISE_METHODS: &[&str] = &["then", "catch", "finally"];
 
+/// `expect(call()).rejects` looks at how the call ends, so it must not end the test.
+fn begin_expected(object: &mut Expr) {
+    if let ExprKind::Call { arguments, .. } = &mut object.kind
+        && let Some(Item::One(expected)) = arguments.first_mut()
+        && let ExprKind::Call { .. } | ExprKind::Chain(_) = expected.kind
+    {
+        let begun = std::mem::replace(expected, Expr { at: expected.at, kind: NOTHING });
+        *expected = Expr { at: begun.at, kind: ExprKind::Start(Box::new(begun)) };
+    }
+}
+
 impl Translator<'_> {
     fn at(&self, span: Span) -> Position {
         self.lines.position(span.start as usize)
@@ -692,7 +703,10 @@ impl Translator<'_> {
         match found {
             ast::MemberExpression::StaticMemberExpression(found) => {
                 let at = self.at(found.property.span);
-                let object = self.expression(&found.object);
+                let mut object = self.expression(&found.object);
+                if matches!(&*found.property.name, "rejects" | "resolves") {
+                    begin_expected(&mut object);
+                }
                 let mut expr = member(at, object, &found.property.name);
                 if let ExprKind::Member { optional, .. } = &mut expr.kind {
                     *optional = found.optional;

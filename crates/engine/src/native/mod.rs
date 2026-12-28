@@ -5,14 +5,17 @@ mod browser;
 mod builtins;
 mod config;
 mod declare;
+mod events;
 mod expect;
 mod fixtures;
 mod interpret;
 mod journal;
 mod line;
 mod modules;
+mod network;
 mod request;
 mod run;
+mod scripts;
 mod selector;
 mod steps;
 mod value;
@@ -113,6 +116,13 @@ impl World {
 
     fn test(&self) -> Option<Rc<RunningTest>> {
         self.test.borrow().clone()
+    }
+
+    /// The test did something that a later attempt could not have again by remembering its steps.
+    fn cannot_repeat(&self) {
+        if let Some(journal) = &*self.journal.borrow() {
+            journal.cannot_repeat.set(true);
+        }
     }
 
     /// An option of the running test.
@@ -217,7 +227,7 @@ async fn work(
         match message {
             Some(ToWorker::Reply { id, result, error }) => world.line.answer(id, error.map_or(Ok(result), Err)),
             Some(ToWorker::Event { session, event, data, .. }) => {
-                world.line.tell(session, &event, data.as_ref());
+                world.line.tell(&world, session, &event, data.as_ref());
                 if event == "url"
                     && let Some(journal) = &*world.journal.borrow()
                 {

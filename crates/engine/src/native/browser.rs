@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -11,14 +12,16 @@ use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, from_j
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::time::sleep;
+use tokio::{sync::Notify, time::sleep};
 use url::Url;
 
 use super::{
-    World,
+    World, events,
+    events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners},
     journal::{is_read, perform},
+    network::{self, Routes, Traffic},
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
-    selector,
+    scripts, selector,
     steps::{LastCall, record},
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::{pack, unpack},
@@ -33,7 +36,7 @@ const CONTEXT_OPTIONS: &[&str] = &["isolate", "viewport", "deviceScaleFactor", "
 type Reply = Result<Option<Json>, PluginError>;
 
 /// Turns a refused request into the error a test sees.
-fn failed(title: &str, error: &PluginError) -> Stop {
+pub fn failed(title: &str, error: &PluginError) -> Stop {
     let name = if error.code == ErrorCode::Timeout { "TimeoutError" } else { "Error" };
     Stop::named(name, format!("{title}: {}", error.message))
 }
@@ -54,6 +57,13 @@ pub struct Context {
     /// Where its pages have been, which is where they can have stored something.
     origins: RefCell<IndexSet<String>>,
     has_first_page: Cell<bool>,
+    /// Sent with every request of its pages.
+    headers: RefCell<Fields>,
+    listeners: Listeners,
+    routes: Routes,
+    /// Events its pages have to tell, also those that are opened later.
+    expected: RefCell<Vec<Name>>,
+    init_scripts: RefCell<Vec<String>>,
 }
 
 impl Context {
@@ -72,6 +82,7 @@ impl Context {
         let opened = perform(world, || format!("open {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
+        let headers = RefCell::new(self::options(options.get("extraHTTPHeaders")));
         let context = Rc::new_cyclic(|this| Self {
             this: Weak::clone(this),
             session,
@@ -81,6 +92,11 @@ impl Context {
             errors: RefCell::default(),
             origins: RefCell::default(),
             has_first_page: Cell::new(true),
+            headers,
+            listeners: Listeners::default(),
+            routes: Routes::default(),
+            expected: RefCell::default(),
+            init_scripts: RefCell::default(),
         });
         world.line.contexts.borrow_mut().insert(session, Rc::downgrade(&context));
         if let Some(test) = world.test() {
@@ -89,17 +105,18 @@ impl Context {
         let stored = context.options.get("storageState").cloned().unwrap_or_default();
         if !stored.is_nothing() {
             let stored = read_state(world, &stored)?;
-            if let Value::List(origins) = stored.field("origins")
-                && !origins.borrow().is_empty()
-            {
-                return Err(Stop::gap("a stored session with local storage"));
-            }
             context.add_cookies(world, cookies_of(&stored)?).await?;
+            context.fill_storage(world, &stored.field("origins")).await?;
         }
         Ok(context)
     }
 
-    pub fn hear(&self, event: &str, data: Option<&Json>) {
+    pub fn hear(&self, world: &Rc<World>, event: &str, data: Option<&Json>) {
+        #[derive(Deserialize)]
+        struct Told {
+            page: u64,
+            data: serde_json::Value,
+        }
         #[derive(Deserialize)]
         struct Moved {
             page: u64,
@@ -115,7 +132,13 @@ impl Context {
                     self.urls.borrow_mut().insert(page, url);
                 }
             }
-            _ => {}
+            _ => {
+                let Ok(Told { page, data }) = parsed(data) else { return };
+                let page = self.pages.borrow().iter().find(|known| known.id == page).cloned();
+                if let Some(page) = page {
+                    page.hear(world, event, data);
+                }
+            }
         }
     }
 
@@ -173,7 +196,7 @@ impl Context {
         Ok(())
     }
 
-    async fn storage_state(self: &Rc<Self>, world: &World) -> Flow<Value> {
+    async fn storage_state(self: &Rc<Self>, world: &Rc<World>) -> Flow<Value> {
         const READ: &str = "() => Object.entries({ ...localStorage }).map(([name, value]) => ({ name, value }))";
         let cookies = self.cookies(world).await?;
         let mut origins = Vec::new();
@@ -183,10 +206,17 @@ impl Context {
                 !page.is_closed.get() && Url::parse(&page.url()).is_ok_and(|url| url.origin().ascii_serialization() == origin)
             };
             let page = self.pages.borrow().iter().find(is_there).cloned();
-            let Some(page) = page else { return Err(Stop::gap("storageState() after leaving a site")) };
-            let stored = page.ask(world, "evaluate", params([("function", READ.into())]), None).await;
-            let stored: Vec<serde_json::Value> =
-                stored.and_then(|stored| parsed(stored.as_ref())).map_err(|error| failed("context.storageState()", &error))?;
+            let stored: Vec<serde_json::Value> = if let Some(page) = page {
+                let stored = page.ask(world, "evaluate", params([("function", READ.into())]), None).await;
+                let stored = stored.and_then(|stored| parsed(stored.as_ref()));
+                stored.map_err(|error| failed("context.storageState()", &error))?
+            } else {
+                let page = self.open_page(world).await?;
+                let stored = page.use_origin(world, &origin, READ, json!(null)).await;
+                page.discard(world).await?;
+                let stored = stored.and_then(|stored| parsed(stored.as_ref()));
+                stored.map_err(|error| failed("context.storageState()", &error))?
+            };
             if !stored.is_empty() {
                 origins.push(json!({ "origin": origin, "localStorage": stored }));
             }
@@ -194,14 +224,30 @@ impl Context {
         Ok(Value::from_json(&json!({ "cookies": cookies, "origins": origins })))
     }
 
-    pub async fn new_page(self: &Rc<Self>, world: &Rc<World>) -> Flow<Rc<Page>> {
-        // Every session comes with its first tab.
-        let id = if self.has_first_page.replace(false) {
-            0
-        } else {
-            let opened = self.request(world, "new_page", json!({})).await;
-            opened.and_then(|page| parsed(page.as_ref())).map_err(|error| failed("context.newPage()", &error))?
+    /// Starts its origins with what an earlier session had stored there.
+    async fn fill_storage(self: &Rc<Self>, world: &Rc<World>, origins: &Value) -> Flow<()> {
+        const WRITE: &str = "(items) => { for (const { name, value } of items) localStorage.setItem(name, value); }";
+        let origins = if let Value::List(origins) = origins { origins.borrow().clone() } else { Vec::new() };
+        let stored = |origin: &Value| origin.field("localStorage").to_json().filter(|items| items.get(0).is_some());
+        let mut filled = origins.iter().filter_map(|origin| Some((origin.field("origin").to_text(), stored(origin)?))).peekable();
+        if filled.peek().is_none() {
+            return Ok(());
+        }
+        // In the first tab, before the test gets it.
+        let page = self.add_page(0);
+        let work = async {
+            for (origin, items) in filled {
+                page.use_origin(world, &origin, WRITE, items).await?;
+            }
+            page.ask(world, "goto", params([("url", "about:blank".into())]), None).await?;
+            page.ask(world, "forget_history", Params::new(), None).await
         };
+        let outcome = work.await.map(drop).map_err(|error| failed("restoring a stored session", &error));
+        self.pages.borrow_mut().clear();
+        outcome
+    }
+
+    fn add_page(self: &Rc<Self>, id: u64) -> Rc<Page> {
         let limit = |name| self.options.get(name).and_then(Value::as_number);
         let page = Rc::new(Page {
             id,
@@ -210,12 +256,46 @@ impl Context {
             action_timeout: Cell::new(limit("actionTimeout")),
             navigation_timeout: Cell::new(limit("navigationTimeout")),
             is_closed: Cell::new(false),
+            headers: RefCell::default(),
+            listeners: Listeners::default(),
+            topics: RefCell::default(),
+            preparing: Cell::new(0),
+            prepared: Notify::new(),
+            traffic: Traffic::default(),
+            routes: Routes::default(),
         });
         self.pages.borrow_mut().push(Rc::clone(&page));
-        if let Some(headers) = self.options.get("extraHTTPHeaders").filter(|headers| !headers.is_nothing()) {
-            page.send_headers(world, headers).await?;
+        page
+    }
+
+    /// Another tab, after the first one that every session comes with.
+    async fn open_page(self: &Rc<Self>, world: &World) -> Flow<Rc<Page>> {
+        let opened = self.request(world, "new_page", json!({})).await;
+        let id = opened.and_then(|page| parsed(page.as_ref())).map_err(|error| failed("context.newPage()", &error))?;
+        Ok(self.add_page(id))
+    }
+
+    pub async fn new_page(self: &Rc<Self>, world: &Rc<World>) -> Flow<Rc<Page>> {
+        let page = if self.has_first_page.replace(false) { self.add_page(0) } else { self.open_page(world).await? };
+        let scripts = self.init_scripts.borrow().clone();
+        for source in scripts {
+            let added = page.ask(world, "add_init_script", params([("source", source.into())]), None).await;
+            added.map_err(|error| failed("context.addInitScript()", &error))?;
+        }
+        for event in &*self.expected.borrow() {
+            page.expect(world, event)?;
+        }
+        if !self.headers.borrow().is_empty() {
+            page.send_headers(world).await?;
+        }
+        if !self.routes.patterns().is_empty() {
+            page.hold_requests(world).await;
         }
         Ok(page)
+    }
+
+    fn open_pages(&self) -> Vec<Rc<Page>> {
+        self.pages.borrow().iter().filter(|page| !page.is_closed.get()).cloned().collect()
     }
 
     pub async fn close(&self, world: &World) -> Flow<()> {
@@ -360,14 +440,25 @@ impl Host for Context {
         Box::pin(async move {
             Ok(match &*method {
                 "newPage" => Value::Host(self.new_page(&world).await?),
-                "pages" => Value::list(
-                    self.pages.borrow().iter().filter(|page| !page.is_closed.get()).map(|page| Value::Host(Rc::clone(page) as _)),
-                ),
+                "pages" => Value::list(self.open_pages().into_iter().map(|page| Value::Host(page))),
                 "setExtraHTTPHeaders" => {
-                    let pages = self.pages.borrow().clone();
-                    for page in pages.iter().filter(|page| !page.is_closed.get()) {
-                        page.send_headers(&world, arguments.first().unwrap_or(&Value::Null)).await?;
+                    *self.headers.borrow_mut() = options(arguments.first());
+                    for page in self.open_pages() {
+                        page.send_headers(&world).await?;
                     }
+                    Value::Undefined
+                }
+                "addInitScript" => {
+                    let source = scripts::init_script(&world, &argument(&arguments, 0), &argument(&arguments, 1))?;
+                    self.init_scripts.borrow_mut().push(source.clone());
+                    let title = || "context.addInitScript()".to_owned();
+                    for page in self.open_pages() {
+                        page.step(&world, title, "add_init_script", params([("source", source.as_str().into())]), None).await?;
+                    }
+                    Value::Undefined
+                }
+                "route" | "unroute" | "unrouteAll" => {
+                    change_routes(&self, &self.routes, &world, &method, &arguments, &self).await?;
                     Value::Undefined
                 }
                 "close" => {
@@ -400,7 +491,91 @@ impl Host for Context {
                     let state = record(&world, || "context.storageState()".into(), "call", self.storage_state(&world)).await?;
                     save_state(&world, state, &argument(&arguments, 0).field("path"))?
                 }
-                _ => return Err(Stop::gap(format_args!("context.{method}()"))),
+                _ => match events::call(&self, &world, &method, &arguments).await {
+                    Some(outcome) => outcome?,
+                    None => return Err(Stop::gap(format_args!("context.{method}()"))),
+                },
+            })
+        })
+    }
+}
+
+impl Emitter for Context {
+    fn listeners(&self) -> &Listeners {
+        &self.listeners
+    }
+
+    fn expect(self: &Rc<Self>, world: &Rc<World>, event: &str) -> Flow<()> {
+        events::topic_of(event)?;
+        self.expected.borrow_mut().push(event.into());
+        self.open_pages().iter().try_for_each(|page| page.expect(world, event))
+    }
+
+    fn patience(&self) -> Option<f64> {
+        self.options.get("actionTimeout").and_then(Value::as_number)
+    }
+}
+
+/// `route`, `unroute` and `unrouteAll` of a page or a context.
+async fn change_routes(
+    owner: &Rc<impl Host>,
+    routes: &Routes,
+    world: &Rc<World>,
+    method: &str,
+    arguments: &[Value],
+    context: &Rc<Context>,
+) -> Flow<()> {
+    let (url, handler) = (argument(arguments, 0), argument(arguments, 1));
+    match method {
+        "route" => {
+            let times = argument(arguments, 2).field("times");
+            let wanted = context.url_pattern(&url)?;
+            routes.add(world, url.clone(), wanted, handler, super::builtins::index(&times));
+        }
+        "unroute" => routes.remove(&url, &handler),
+        _ => routes.clear(),
+    }
+    let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.to_text()) };
+    record(world, || format!("{}.{method}({shown})", owner.kind()), "call", async {
+        for page in context.open_pages() {
+            page.hold_requests(world).await;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `browser`: contexts beside the one every test has.
+pub struct Browser;
+
+impl Host for Browser {
+    fn kind(&self) -> &'static str {
+        "browser"
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            let open = async || {
+                let own = super::fixtures::OPTIONS.iter().map(|name| (Name::from(*name), world.option(name)));
+                let mut all: Fields = own.collect();
+                all.extend(options(arguments.first()));
+                if let Some(name) = super::fixtures::UNSUPPORTED_OPTIONS
+                    .iter()
+                    .find(|name| all.get(**name).is_some_and(|value| !value.is_nothing()))
+                {
+                    return Err(Stop::gap(format_args!("the option \"{name}\" of browser.{method}()")));
+                }
+                Context::open(&world, all).await
+            };
+            Ok(match &*method {
+                "newContext" => Value::Host(open().await?),
+                "newPage" => Value::Host(open().await?.new_page(&world).await?),
+                "contexts" => {
+                    let test = world.test();
+                    let contexts = test.map(|test| test.contexts.borrow().clone()).unwrap_or_default();
+                    Value::list(contexts.into_iter().map(|context| Value::Host(context)))
+                }
+                _ => return Err(Stop::gap(format_args!("browser.{method}()"))),
             })
         })
     }
@@ -410,9 +585,38 @@ pub struct Page {
     id: u64,
     context: Rc<Context>,
     viewport: RefCell<Value>,
-    action_timeout: Cell<Option<f64>>,
-    navigation_timeout: Cell<Option<f64>>,
+    pub action_timeout: Cell<Option<f64>>,
+    pub navigation_timeout: Cell<Option<f64>>,
     is_closed: Cell<bool>,
+    /// Sent with its requests, besides those of the context.
+    headers: RefCell<Fields>,
+    listeners: Listeners,
+    /// What the plugin watches for it.
+    topics: RefCell<HashSet<&'static str>>,
+    /// How much there still is to do before the next step of the test.
+    preparing: Cell<usize>,
+    prepared: Notify,
+    traffic: Traffic,
+    routes: Routes,
+}
+
+impl Emitter for Page {
+    fn listeners(&self) -> &Listeners {
+        &self.listeners
+    }
+
+    fn expect(self: &Rc<Self>, world: &Rc<World>, event: &str) -> Flow<()> {
+        if let Some(topic) = events::topic_of(event)?
+            && self.topics.borrow_mut().insert(topic)
+        {
+            self.prepare(world, "watch", json!({ "topic": topic }));
+        }
+        Ok(())
+    }
+
+    fn patience(&self) -> Option<f64> {
+        self.action_timeout.get()
+    }
 }
 
 /// The fields of an options argument.
@@ -423,11 +627,11 @@ fn options(value: Option<&Value>) -> Fields {
     }
 }
 
-fn milliseconds(number: f64) -> Duration {
+pub fn milliseconds(number: f64) -> Duration {
     Duration::try_from_secs_f64(number / 1000.0).unwrap_or_default()
 }
 
-type Params = serde_json::Map<String, serde_json::Value>;
+pub type Params = serde_json::Map<String, serde_json::Value>;
 
 /// The fields that are set, for sending them on.
 fn sent(fields: &Fields) -> Params {
@@ -435,7 +639,7 @@ fn sent(fields: &Fields) -> Params {
 }
 
 /// Leaves out what is null, which plugins take for a missing field anyway.
-fn params<const N: usize>(fields: [(&str, serde_json::Value); N]) -> Params {
+pub fn params<const N: usize>(fields: [(&str, serde_json::Value); N]) -> Params {
     fields.into_iter().filter(|(_, value)| !value.is_null()).map(|(name, value)| (name.to_owned(), value)).collect()
 }
 
@@ -444,12 +648,12 @@ fn plain(reply: Option<Json>) -> Value {
     parsed::<serde_json::Value>(reply.as_ref()).map(|json| Value::from_json(&json)).unwrap_or_default()
 }
 
-fn argument(arguments: &[Value], at: usize) -> Value {
+pub fn argument(arguments: &[Value], at: usize) -> Value {
     arguments.get(at).cloned().unwrap_or_default()
 }
 
 /// JavaScript that calls what the test passed, with `given` as its arguments.
-fn in_page(function: &Value, given: &str) -> Flow<String> {
+pub fn in_page(function: &Value, given: &str) -> Flow<String> {
     let code = match function {
         Value::InPage(source) => format!("({source}\n)({given})"),
         Value::Text(expression) => format!("({expression}\n)"),
@@ -460,7 +664,111 @@ fn in_page(function: &Value, given: &str) -> Flow<String> {
 }
 
 impl Page {
-    async fn ask(self: &Rc<Self>, world: &World, action: &str, mut params: Params, timeout: Option<f64>) -> Reply {
+    /// Straight to the plugin, as no step of the test.
+    pub async fn tell_plugin(&self, world: &World, action: &str, mut asked: serde_json::Value) -> Flow<Option<Json>> {
+        asked["page"] = self.id.into();
+        asked["timeout"] = world.time_left(None).into();
+        self.context.ask(world, action, &asked).await.map_err(|error| failed(action, &error))
+    }
+
+    /// Asks for something that has to be in place before the next step.
+    fn prepare(self: &Rc<Self>, world: &Rc<World>, action: &'static str, asked: serde_json::Value) {
+        self.preparing.set(self.preparing.get() + 1);
+        let (page, world) = (Rc::clone(self), Rc::clone(world));
+        tokio::task::spawn_local(async move {
+            // A page that is gone says so in the next step.
+            let _ = page.tell_plugin(&world, action, asked).await;
+            page.preparing.set(page.preparing.get() - 1);
+            page.prepared.notify_waiters();
+        });
+    }
+
+    async fn is_prepared(&self) {
+        loop {
+            let prepared = self.prepared.notified();
+            if self.preparing.get() == 0 {
+                return;
+            }
+            prepared.await;
+        }
+    }
+
+    async fn hold_requests(self: &Rc<Self>, world: &Rc<World>) {
+        // What a route changed about the page cannot be had again without it.
+        world.cannot_repeat();
+        let patterns: Vec<_> = self.routes().iter().flat_map(|routes| routes.patterns()).collect();
+        self.prepare(world, "hold_requests", json!({ "patterns": patterns }));
+        self.is_prepared().await;
+    }
+
+    pub fn routes(&self) -> [&Routes; 2] {
+        [&self.routes, &self.context.routes]
+    }
+
+    pub async fn read_response<T: serde::de::DeserializeOwned>(self: &Rc<Self>, world: &World, id: &str) -> Flow<T> {
+        let body = self.ask(world, "response_body", params([("id", id.into())]), None).await;
+        body.and_then(|body| parsed(body.as_ref())).map_err(|error| failed("reading a response", &error))
+    }
+
+    fn hear(self: &Rc<Self>, world: &Rc<World>, event: &str, data: serde_json::Value) {
+        let page = Rc::downgrade(self);
+        match event {
+            "route" => network::handle(world, self, &data),
+            "console" => drop(self.emit(world, event, Value::Host(Rc::new(ConsoleMessage { page, sent: data })))),
+            "exception" => drop(self.emit(world, "pageerror", events::thrown(&data))),
+            "file_chooser" => drop(self.emit(world, "filechooser", Value::Host(Rc::new(FileChooser { page, sent: data })))),
+            "dialog" => {
+                let dialog = Rc::new(Dialog { page, sent: data });
+                if !self.emit(world, event, Value::Host(Rc::clone(&dialog) as _)) {
+                    let world = Rc::clone(world);
+                    // Nobody would answer it, and the page waits.
+                    tokio::task::spawn_local(async move { dialog.answer(&world, false, &Value::Undefined).await });
+                }
+            }
+            _ => {
+                for (event, value) in self.traffic.hear(self, event, &data) {
+                    self.emit(world, event, value);
+                }
+            }
+        }
+    }
+
+    /// Tells whoever listens to the page or its context; answers whether anyone did.
+    fn emit(&self, world: &Rc<World>, event: &str, value: Value) -> bool {
+        let is_heard = self.listeners.emit(world, event, &value);
+        self.context.listeners.emit(world, event, &value) || is_heard
+    }
+
+    /// Runs `function` where `origin` stores things, answering all requests with an empty document instead of the site.
+    async fn use_origin(self: &Rc<Self>, world: &Rc<World>, origin: &str, function: &str, given: serde_json::Value) -> Reply {
+        let empty = Value::native("empty", |world, arguments| async move {
+            let Some(Value::Host(route)) = arguments.into_iter().next() else { return Ok(Value::Undefined) };
+            let answer = Value::from_json(&json!({ "contentType": "text/html", "body": "" }));
+            route.call(world, "fulfill".into(), vec![answer]).await
+        });
+        let everything = super::builtins::regex(".*".into(), "".into()).unwrap_or_default();
+        self.routes.add(world, everything.clone(), everything, empty, None);
+        self.prepare(world, "hold_requests", json!({ "patterns": ["*"] }));
+        let went = self.ask(world, "goto", params([("url", origin.into())]), None).await;
+        let answer = match went {
+            Ok(_) => self.ask(world, "evaluate", params([("function", function.into()), ("argument", given)]), None).await,
+            Err(error) => Err(error),
+        };
+        self.routes.clear();
+        self.prepare(world, "hold_requests", json!({ "patterns": [] }));
+        answer
+    }
+
+    /// Closes a page the test never saw.
+    async fn discard(self: &Rc<Self>, world: &World) -> Flow<()> {
+        let closed = self.ask(world, "close_page", Params::new(), None).await;
+        self.context.pages.borrow_mut().retain(|page| page.id != self.id);
+        self.context.urls.borrow_mut().shift_remove(&self.id);
+        closed.map(drop).map_err(|error| failed("closing a page", &error))
+    }
+
+    pub async fn ask(self: &Rc<Self>, world: &World, action: &str, mut params: Params, timeout: Option<f64>) -> Reply {
+        self.is_prepared().await;
         let target = params.get("target").cloned();
         params.insert("page".to_owned(), self.id.into());
         params.insert("timeout".to_owned(), world.time_left(timeout).into());
@@ -473,7 +781,7 @@ impl Page {
     }
 
     /// One call as one step of the test.
-    async fn step(
+    pub async fn step(
         self: &Rc<Self>,
         world: &World,
         title: impl Fn() -> String,
@@ -485,8 +793,11 @@ impl Page {
         record(world, &title, "call", work).await
     }
 
-    async fn send_headers(self: &Rc<Self>, world: &World, headers: &Value) -> Flow<()> {
-        let sent = self.ask(world, "set_headers", params([("headers", headers.to_json().unwrap_or_default())]), None).await;
+    async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
+        let mut headers = self.context.headers.borrow().clone();
+        headers.extend(self.headers.borrow().clone());
+        let headers = Value::object(headers).to_json().unwrap_or_default();
+        let sent = self.ask(world, "set_headers", params([("headers", headers)]), None).await;
         sent.map(drop).map_err(|error| failed("setting extra headers", &error))
     }
 
@@ -642,6 +953,8 @@ impl Host for Page {
                         self.ask(&world, "close_page", Params::new(), None)
                             .await
                             .map_err(|error| failed("page.close()", &error))?;
+                        let itself = Value::Host(Rc::clone(&self) as _);
+                        self.emit(&world, "close", itself);
                     }
                     Value::Undefined
                 }
@@ -653,7 +966,54 @@ impl Host for Page {
                     }
                     return Rc::new(locator).call(world, method, arguments.into_iter().skip(1).collect()).await;
                 }
-                _ => return Err(Stop::gap(format_args!("page.{method}()"))),
+                "setExtraHTTPHeaders" => {
+                    *self.headers.borrow_mut() = options(Some(&first));
+                    record(&world, || "page.setExtraHTTPHeaders()".into(), "call", self.send_headers(&world)).await?;
+                    Value::Undefined
+                }
+                "setInputFiles" => {
+                    let locator = Rc::new(Locator::first_of(&self, &shown)?);
+                    return locator.call(world, method, arguments.into_iter().skip(1).collect()).await;
+                }
+                "dragAndDrop" => {
+                    let target = Value::Host(Rc::new(Locator::first_of(&self, &argument(&arguments, 1).to_text())?));
+                    let source = Rc::new(Locator::first_of(&self, &shown)?);
+                    return source.call(world, "dragTo".into(), vec![target, argument(&arguments, 2)]).await;
+                }
+                "route" | "unroute" | "unrouteAll" => {
+                    change_routes(&self, &self.routes, &world, &method, &arguments, &self.context).await?;
+                    Value::Undefined
+                }
+                "waitForRequest" | "waitForResponse" => {
+                    let event = if &*method == "waitForRequest" { "request" } else { "response" };
+                    let title = match &first {
+                        Value::Text(url) => format!("{method}('{url}')"),
+                        Value::Regex(_) => format!("{method}({shown})"),
+                        _ => format!("{method}()"),
+                    };
+                    let accepts = if first.is_function() {
+                        events::by_function(first)
+                    } else {
+                        let wanted = self.context.url_pattern(&first)?;
+                        let accepts: events::Accepts = Rc::new(move |world, seen| {
+                            let wanted = wanted.clone();
+                            Box::pin(async move {
+                                let Value::Host(seen) = seen else { return Ok(false) };
+                                let url = seen.call(Rc::clone(&world), "url".into(), Vec::new()).await?;
+                                network::is_meant(&world, &wanted, &url.to_text()).await
+                            })
+                        });
+                        accepts
+                    };
+                    let limit = argument(&arguments, 1).field("timeout").as_number();
+                    let what = format!("matching {event}");
+                    return events::wait_for(&self, &world, &title, event, accepts, limit, &what).await;
+                }
+                name if scripts::METHODS.contains(&name) => return scripts::call(&self, &world, name, &arguments).await,
+                _ => match events::call(&self, &world, &method, &arguments).await {
+                    Some(outcome) => outcome?,
+                    None => return Err(Stop::gap(format_args!("page.{method}()"))),
+                },
             })
         })
     }
@@ -771,20 +1131,65 @@ pub const METHODS: &[&str] = &[
     "addCookies",
     "clearCookies",
     "cookies",
+    "accept",
+    "addInitScript",
+    "addListener",
+    "addScriptTag",
+    "addStyleTag",
+    "abort",
+    "allHeaders",
+    "contexts",
+    "continue",
+    "defaultValue",
+    "dismiss",
+    "dragAndDrop",
+    "failure",
+    "fallback",
+    "finished",
+    "fromServiceWorker",
+    "fulfill",
+    "headerValue",
+    "isMultiple",
+    "isNavigationRequest",
+    "jsonValue",
+    "location",
+    "message",
+    "method",
+    "newContext",
+    "off",
+    "on",
+    "once",
+    "postData",
+    "postDataBuffer",
+    "postDataJSON",
+    "redirectedFrom",
+    "redirectedTo",
+    "removeAllListeners",
+    "removeListener",
+    "request",
+    "resourceType",
+    "response",
+    "route",
+    "screenshot",
+    "setContent",
+    "setFiles",
+    "setInputFiles",
+    "unroute",
+    "unrouteAll",
+    "waitForEvent",
+    "waitForFunction",
+    "waitForRequest",
+    "waitForResponse",
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
 pub const MISSING_METHODS: &[&str] = &[
     "$",
     "$$",
-    "addInitScript",
     "addLocatorHandler",
-    "addScriptTag",
-    "addStyleTag",
     "ariaSnapshot",
     "bringToFront",
     "contentFrame",
-    "dragAndDrop",
     "elementHandle",
     "elementHandles",
     "emulateMedia",
@@ -796,39 +1201,22 @@ pub const MISSING_METHODS: &[&str] = &[
     "frames",
     "grantPermissions",
     "highlight",
-    "isMultiple",
     "launch",
     "launchPersistentContext",
     "mainFrame",
     "newCDPSession",
-    "newContext",
-    "off",
-    "on",
-    "once",
     "opener",
     "pause",
     "pdf",
-    "removeListener",
-    "route",
     "routeFromHAR",
     "routeWebSocket",
-    "screenshot",
-    "setContent",
-    "setFiles",
     "setGeolocation",
-    "setInputFiles",
     "setOffline",
     "tap",
     "toHaveScreenshot",
     "toMatchSnapshot",
-    "unroute",
-    "unrouteAll",
     "video",
-    "waitForEvent",
-    "waitForFunction",
     "waitForNavigation",
-    "waitForRequest",
-    "waitForResponse",
     "workers",
 ];
 
@@ -1014,6 +1402,12 @@ impl Host for Locator {
                     let given = if matches!(name, "isVisible" | "isHidden") { Fields::new() } else { own };
                     self.read(&world, name, &given, none()).await?
                 }
+                "setInputFiles" => {
+                    let place = params([("target", self.parts.clone().into()), ("control", true.into())]);
+                    let limit = second.get("timeout").and_then(Value::as_number);
+                    self.page.set_files(&world, &format!("{}.setInputFiles()", self.title), place, &first, limit).await?;
+                    Value::Undefined
+                }
                 _ => return Err(Stop::gap(format_args!("locator.{method}()"))),
             })
         })
@@ -1031,6 +1425,29 @@ impl Keyboard {
     }
 }
 
+impl Keyboard {
+    /// Presses the keys of a chord one after the other, and lets go of them after `delay`.
+    async fn hold(&self, world: &World, chord: &str, delay: f64) -> Reply {
+        let mut names: Vec<&str> = Vec::new();
+        let mut rest = chord;
+        // A plus sign can be a key of its own.
+        while let Some(end) = rest.char_indices().skip(1).find(|(_, character)| *character == '+').map(|(end, _)| end) {
+            names.push(&rest[..end]);
+            rest = &rest[end + 1..];
+        }
+        names.push(rest);
+        let press = async |action: &str, name: &str| self.0.ask(world, action, params([("key", name.into())]), None).await;
+        for name in &names {
+            press("key_down", name).await?;
+        }
+        sleep(milliseconds(delay)).await;
+        for name in names.iter().rev() {
+            press("key_up", name).await?;
+        }
+        Ok(None)
+    }
+}
+
 impl Host for Keyboard {
     fn kind(&self) -> &'static str {
         "keyboard"
@@ -1042,7 +1459,12 @@ impl Host for Keyboard {
             let delay = argument(&arguments, 1).field("delay").as_number().filter(|delay| *delay > 0.0);
             let (action, field) = match &*method {
                 "type" => return self.write(&world, &text, delay).await,
-                "press" if delay.is_some() => return Err(Stop::gap("keyboard.press() with a delay")),
+                "press" if let Some(delay) = delay => {
+                    let title = || format!("keyboard.press('{text}')");
+                    let work = async { self.hold(&world, &text, delay).await.map_err(|error| failed(&title(), &error)) };
+                    record(&world, title, "call", work).await?;
+                    return Ok(Value::Undefined);
+                }
                 "press" => ("press", "key"),
                 "down" => ("key_down", "key"),
                 "up" => ("key_up", "key"),
@@ -1075,6 +1497,7 @@ impl Host for Mouse {
             let button = |given: &Value, count: serde_json::Value| {
                 params([("button", given.field("button").to_json().unwrap_or_default()), ("count", count)])
             };
+            let mut held = None;
             let calls: Vec<(&str, Params)> = match &*method {
                 "move" => {
                     let mut asked = place;
@@ -1090,9 +1513,7 @@ impl Host for Mouse {
                 }
                 "click" | "dblclick" => {
                     let given = argument(&arguments, 2);
-                    if !given.field("delay").is_nothing() {
-                        return Err(Stop::gap("a mouse click with a delay"));
-                    }
+                    held = given.field("delay").as_number();
                     let clicks =
                         if &*method == "dblclick" { 2 } else { super::builtins::index(&given.field("clickCount")).unwrap_or(1) };
                     let presses = (1..=clicks)
@@ -1104,6 +1525,9 @@ impl Host for Mouse {
             let work = async {
                 for (action, asked) in calls {
                     self.0.ask(&world, action, asked, None).await.map_err(|error| failed(&title, &error))?;
+                    if let Some(pause) = held.filter(|_| action == "mouse_down") {
+                        sleep(milliseconds(pause)).await;
+                    }
                 }
                 Ok(Value::Undefined)
             };

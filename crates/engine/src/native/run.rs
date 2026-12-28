@@ -321,17 +321,6 @@ impl Worker {
                 return Err(Stop::gap(format_args!("the option \"{name}\"")).at(|| test.place.clone()));
             }
         }
-        let bodies = test.suites.iter().flat_map(|suite| {
-            let hooks = &suite.hooks;
-            let all =
-                [&hooks.before_all, &hooks.before_each, &hooks.after_each, &hooks.after_all].map(|hooks| hooks.borrow().clone());
-            all.into_iter().flatten().map(|hook| hook.body.clone())
-        });
-        for body in bodies.chain([test.body.clone()]) {
-            for name in wanted_fixtures(&body)? {
-                super::fixtures::check(&table, &name).map_err(|stop| stop.at(|| test.place.clone()))?;
-            }
-        }
         Ok(())
     }
 

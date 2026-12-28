@@ -1,4 +1,6 @@
 url: http://127.0.0.1:8791/main.html
 ---
 - launchApp
-- assertVisible: "Nothing like this"
+- extendedWaitUntil:
+    visible: "Nothing like this"
+    timeout: 1500

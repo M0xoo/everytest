@@ -39,8 +39,10 @@ def groups(options):
         theirs = {"Maestro's Wikipedia flows": local}
     known = {"conformance flows": sorted((HERE / compare.FLOWS[options.platform]).glob("*.yaml")), **theirs}
     known = {name: [flow for flow in flows if options.only in flow.stem] for name, flows in known.items()}
-    alone = {f"{name}, a start for every flow": flows for name, flows in known.items() if flows and flows[0] in local}
-    return [(name, flows, False) for name, flows in known.items() if flows] + [(name, flows, True) for name, flows in alone.items()]
+    # Maestro only knows that a flow by itself is for the web when it has a `url`.
+    single = [flow for flow in local if options.platform != "web" or "\nurl:" in "\n" + flow.read_text()]
+    alone = {f"{name}, a start for every flow": single for name, flows in known.items() if flows and flows[0] in local}
+    return [(name, flows, False) for name, flows in known.items() if flows] + [(name, flows, True) for name, flows in alone.items() if flows]
 
 
 def said_by(command):

@@ -392,6 +392,10 @@ impl Driver for Device {
 
     async fn press(&self, key: &str) -> Result<()> {
         let (key, modifiers) = keys::parse(key)?;
+        // On iOS 27 the key does nothing, and the character does.
+        if key == "\u{8}" && modifiers == 0 {
+            return self.type_text(&key).await;
+        }
         self.touched();
         self.ask(json!({ "do": "key", "key": key, "modifiers": modifiers })).await.map(drop)
     }

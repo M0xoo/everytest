@@ -6,7 +6,10 @@
     tell(line);
     event.returnValue = null;
   });
-  app.on('browser-window-created', () => tell('window opened'));
+  app.on('browser-window-created', (_, window) => {
+    tell('window opened');
+    if (process.env.ALONE) window.webContents.once('did-finish-load', () => app.quit());
+  });
   app.whenReady().then(() => {
     const { click } = Menu.getApplicationMenu().getMenuItemById('clear');
     Menu.getApplicationMenu().getMenuItemById('clear').click = (...given) => {

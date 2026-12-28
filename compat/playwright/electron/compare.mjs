@@ -70,14 +70,17 @@ for (const files of [[], ['tasks.spec.ts']]) {
 const tools = {
   playwright(files) {
     const { stdout, stderr, seconds } = run('node_modules/.bin/playwright', ['test', '--reporter=json', ...files]);
-    const verdicts = new Map();
+    const [verdicts, errors] = [new Map(), new Map()];
     const visit = (suite) => {
-      for (const { title, ok } of suite.specs ?? []) verdicts.set(title, ok ? 'passed' : 'failed');
+      for (const { title, ok, tests } of suite.specs ?? []) {
+        verdicts.set(title, ok ? 'passed' : 'failed');
+        errors.set(title, tests[0].results[0]?.error?.message);
+      }
       suite.suites?.forEach(visit);
     };
     if (!stdout.startsWith('{')) throw new Error(stdout + stderr);
     JSON.parse(stdout).suites.forEach(visit);
-    return { verdicts, seconds, effects: done() };
+    return { verdicts, errors, seconds, effects: done() };
   },
   everytest(files, binary = everytest, env) {
     const last = `${directory}/.everytest/last-run.json`;
@@ -95,6 +98,7 @@ const different = [...names].filter((name) => theirs.verdicts.get(name) !== mine
 for (const name of names) console.log(`${name}: playwright ${theirs.verdicts.get(name)}, everytest ${mine.verdicts.get(name)}`);
 console.log(`${names.size} tests, ${different.length} judged differently`);
 if (different.length) console.log(mine.stdout);
+for (const name of different) console.log(`playwright on ${name}: ${theirs.errors.get(name)}`);
 
 const EFFECTS = ['effects.spec.ts'];
 const wanted = tools.playwright(EFFECTS).effects;
@@ -116,10 +120,20 @@ if (planted) {
   console.log(`the same build with no mistake chosen: ${is ? 'the same' : said}`);
 }
 
-const times = { playwright: [], everytest: [] };
+// What starting and ending the app takes without any tool, as often as the tests do it.
+const electron = `${directory}/node_modules/electron/dist/${readFileSync(`${directory}/node_modules/electron/path.txt`, 'utf8')}`;
+const alone = () => {
+  let seconds = 0;
+  for (let start = 0; start < 8; start++) {
+    seconds += run(electron, [...(process.platform === 'linux' ? ['--no-sandbox'] : []), `${example}/app`], { ALONE: '1' }).seconds;
+  }
+  return seconds;
+};
+const times = { playwright: [], everytest: [], 'the app alone': [] };
 let passed = !different.length && got.is && isCaught;
 let reference;
 for (let round = 0; round < Number(rounds); round++) {
+  times['the app alone'].push(alone());
   const order = round % 2 ? ['everytest', 'playwright'] : ['playwright', 'everytest'];
   for (const tool of order) {
     const { verdicts, seconds, effects } = tools[tool](['tasks.spec.ts']);
@@ -139,8 +153,9 @@ for (let round = 0; round < Number(rounds); round++) {
 }
 console.log(`${cpus().length} processors, load ${loadavg()[0].toFixed(1)}, one worker, no session kept`);
 if (!passed) console.log('NOT PROVEN: these times are of runs that differ');
+const median = (seconds) => seconds.toSorted((a, b) => a - b)[seconds.length >> 1];
 for (const [tool, seconds] of Object.entries(times)) {
-  const sorted = seconds.toSorted((a, b) => a - b);
-  if (sorted.length) console.log(`${tool}: median ${sorted[sorted.length >> 1].toFixed(2)} s of ${seconds.map((s) => s.toFixed(2)).join(', ')}`);
+  const own = tool in tools ? `, ${(median(seconds) - median(times['the app alone'])).toFixed(2)} s without the app` : '';
+  if (seconds.length) console.log(`${tool}: median ${median(seconds).toFixed(2)} s${own}, of ${seconds.map((s) => s.toFixed(2)).join(', ')}`);
 }
 process.exitCode = passed ? 0 : 1;

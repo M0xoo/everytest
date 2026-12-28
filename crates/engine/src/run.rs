@@ -834,6 +834,7 @@ impl Assignment {
             views: Vec::new(),
             annotations: Vec::new(),
             attachments: Vec::new(),
+            video_starts: Vec::new(),
             said,
             timeout: None,
             expected: "passed".to_owned(),

@@ -17,9 +17,20 @@ everytest check --reporter=list,junit
 | `github` | The list, and failures as notes on the changed lines of a pull request |
 | `json` | Everything, for other programs |
 | `junit` | XML that most CI systems read |
+| `html` | A page with the pictures, videos and traces of every test |
 | `null` | Nothing |
 
-`json` and `junit` print to the terminal, unless the config names an `outputFile`. `html` and `blob` are not there yet: a run says so and goes on.
+`json` and `junit` print to the terminal, unless the config names an `outputFile`. `blob` is not there yet: a run says so and goes on.
+
+## Look at a run in the browser
+
+```sh
+everytest check --reporter=html
+```
+
+The page is `playwright-report/index.html`, next to the config. Open the file; it needs no server. For every test it shows what went wrong, the steps, and what [`screenshot`, `video` and `trace`](/docs/web/) left behind. Click a step to see that moment in the video of a page or a phone.
+
+The pictures and videos are copied to `data` beside the page, so keep the whole folder to look at it later. Set another folder with `outputFolder` in the config, or with `PLAYWRIGHT_HTML_OUTPUT_DIR`. The next run writes over it.
 
 ## In a config
 
@@ -31,6 +42,6 @@ export default defineConfig({
 });
 ```
 
-The files have the same form as those Playwright writes.
+The files of `json` and `junit` have the same form as those Playwright writes.
 
 > Tests that still run in Node leave out their annotations and ids.

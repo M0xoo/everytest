@@ -49,7 +49,7 @@ everytest check --list                # what there is, without running it
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
 - It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
-- There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.
+- `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. There is no `blob` report yet.
 - A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
 ## Try steps

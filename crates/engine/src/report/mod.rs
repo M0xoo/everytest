@@ -1,5 +1,6 @@
 //! What a run says: lines for people as tests finish, and a file agents can read.
 
+mod html;
 mod json;
 mod junit;
 mod reporters;
@@ -276,6 +277,14 @@ impl<'a> Report<'a> {
                 Format::Json => {
                     let report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
                     serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?
+                }
+                Format::Html => {
+                    let Some(file) = &document.file else { continue };
+                    html::write(self, elapsed, file).map_err(Error::io(format!("cannot write {}", file.display())))?;
+                    if self.reporters.screen != Screen::Nothing {
+                        self.console.line(format_args!("  The report: {}", relative(file, &self.config.root)));
+                    }
+                    continue;
                 }
                 Format::Junit => junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()),
             };

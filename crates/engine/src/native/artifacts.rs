@@ -14,7 +14,7 @@ use everytest_protocol::Shot;
 use serde_json::json;
 use tokio::{
     sync::{Notify, OnceCell},
-    time::timeout,
+    time::{Instant, timeout},
 };
 
 use super::{
@@ -86,6 +86,8 @@ pub struct Artifacts {
     /// Pictures of pages that closed before it was known whether anyone wants them.
     waiting: RefCell<Vec<Vec<u8>>>,
     videos: Cell<usize>,
+    /// When each video that was attached begins.
+    video_starts: RefCell<Vec<(PathBuf, Instant)>>,
     trace: RefCell<Option<Rc<Tracing>>>,
     /// What the traces of its contexts came to.
     traces: RefCell<Files>,
@@ -101,6 +103,15 @@ impl Artifacts {
         self.traces.swap(&before.traces);
         self.traced.swap(&before.traced);
     }
+}
+
+/// When the videos of a test begin, in milliseconds since it did.
+pub fn video_starts(test: &RunningTest) -> Vec<(PathBuf, f64)> {
+    let since = |at: Instant| match at.checked_duration_since(test.started) {
+        Some(later) => later.as_secs_f64() * 1000.0,
+        None => -(test.started - at).as_secs_f64() * 1000.0,
+    };
+    test.artifacts.video_starts.borrow().iter().map(|(path, at)| (path.clone(), since(*at))).collect()
 }
 
 fn retry(test: &RunningTest) -> f64 {
@@ -125,6 +136,11 @@ fn attach(test: &RunningTest, name: &str, kind: &str, path: &Path) {
 
 fn named((name, value): (&str, Value)) -> (Name, Value) {
     (name.into(), value)
+}
+
+fn attach_video(test: &RunningTest, kind: &str, path: &Path, began: Instant) {
+    attach(test, "video", kind, path);
+    test.artifacts.video_starts.borrow_mut().push((path.to_owned(), began));
 }
 
 /// Begins the trace that the `trace` option asks for.
@@ -324,7 +340,7 @@ async fn keep_film(world: &World, test: &RunningTest, connection: &Connection) -
     fs::create_dir_all(output(test)).map_err(|error| Stop::error(format!("cannot write {}: {error}", path.display())))?;
     if let Some(path) = connection.end_film(world, Some(&path)).await? {
         test.artifacts.videos.set(test.artifacts.videos.get() + 1);
-        attach(test, "video", video_type(&path), &path);
+        attach_video(test, video_type(&path), &path, connection.film_began.get());
     }
     Ok(())
 }
@@ -462,6 +478,7 @@ impl Filming {
             context: Weak::clone(context),
             page,
             path: self.folder.join(name),
+            began: Instant::now(),
             is_over: Cell::default(),
             ended: Notify::new(),
             saved: OnceCell::new(),
@@ -475,6 +492,7 @@ pub struct Video {
     context: Weak<Context>,
     page: u64,
     path: PathBuf,
+    began: Instant,
     /// Whether the page is closed.
     is_over: Cell<bool>,
     ended: Notify,
@@ -508,7 +526,7 @@ impl Video {
     }
 
     fn attach(&self, test: &RunningTest, path: PathBuf) {
-        attach(test, "video", "video/webm", &path);
+        attach_video(test, "video/webm", &path, self.began);
         if self.place.set(path).is_ok() {
             test.artifacts.videos.set(test.artifacts.videos.get() + 1);
         }

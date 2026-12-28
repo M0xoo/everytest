@@ -20,6 +20,7 @@ pub enum Screen {
 pub enum Format {
     Json,
     Junit,
+    Html,
 }
 
 impl Format {
@@ -27,6 +28,7 @@ impl Format {
         match self {
             Self::Json => "JSON",
             Self::Junit => "JUNIT",
+            Self::Html => "HTML",
         }
     }
 }
@@ -88,6 +90,7 @@ impl Reporters {
                 }
                 "json" => Format::Json,
                 "junit" => Format::Junit,
+                "html" => Format::Html,
                 _ => {
                     reporters.unknown.push(name);
                     continue;
@@ -117,6 +120,11 @@ fn output_file(format: Format, options: &Value, env: &HashMap<String, String>, r
     }
     if let Some(file) = from_options("outputFile") {
         return Some(root.join(file));
+    }
+    if format == Format::Html {
+        let folder = from_env("DIR").map(|folder| directory.join(folder));
+        let folder = folder.unwrap_or_else(|| root.join(from_options("outputFolder").unwrap_or("playwright-report")));
+        return Some(folder.join("index.html"));
     }
     let name = from_env("NAME").map(String::as_str).or_else(|| from_options("fileName"))?;
     let folder = from_env("DIR").map(|folder| directory.join(folder));
@@ -156,5 +164,15 @@ mod tests {
         let env = [("PLAYWRIGHT_JSON_OUTPUT_FILE", "b.json")];
         assert_eq!(file(json!({ "outputFile": "out/a.json" }), &env), Some("/here/b.json".into()));
         assert_eq!(file(json!({}), &[("PLAYWRIGHT_JSON_OUTPUT_NAME", "c.json")]), Some("/project/c.json".into()));
+    }
+
+    #[test]
+    fn puts_the_page_where_playwright_does() {
+        let file = |options: Value, env: &[(&str, &str)]| read(&json!([["html", options]]), env).documents.remove(0).file;
+        assert_eq!(file(Value::Null, &[]), Some("/project/playwright-report/index.html".into()));
+        assert_eq!(file(json!({ "outputFolder": "out" }), &[]), Some("/project/out/index.html".into()));
+        let env = [("PLAYWRIGHT_HTML_OUTPUT_DIR", "there")];
+        assert_eq!(file(json!({ "outputFolder": "out" }), &env), Some("/here/there/index.html".into()));
+        assert_eq!(read(&json!("html"), &[]).screen, Screen::List);
     }
 }

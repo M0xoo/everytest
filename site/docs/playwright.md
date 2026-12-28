@@ -16,7 +16,7 @@ EveryTest translates the TypeScript of your tests and runs it in Rust, without s
 ## What is missing
 
 - **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
-- **Reports:** `html` and `blob` are not there yet. A config that names them still runs. See [what there is](/docs/reports/).
+- **Reports:** `blob` is not there yet, and `html` is a page of our own. A config that names them still runs. See [what there is](/docs/reports/).
 - **Commands:** `codegen`, `show-report`, `--ui` and `--debug` are Playwright's own. EveryTest does not have them.
 
 ## When Node is still used

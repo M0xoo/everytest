@@ -79,8 +79,9 @@ test('does what WebDriver BiDi has no command for', async ({ project, place }) =
 test('print', async ({ page }) => {
   await page.emulateMedia({ media: 'print' });
   expect(await page.evaluate(() => matchMedia('print').matches)).toBe(true);
-  await page.emulateMedia({ media: null });
-  expect(await page.evaluate(() => matchMedia('print').matches)).toBe(false);
+  await page.emulateMedia({ media: null, colorScheme: 'dark', reducedMotion: 'reduce', forcedColors: 'active', contrast: 'more' });
+  const seen = ['print', '(prefers-color-scheme: dark)', '(prefers-reduced-motion: reduce)', '(forced-colors: active)', '(prefers-contrast: more)'];
+  expect(await page.evaluate((all) => all.map((one) => matchMedia(one).matches), seen)).toEqual([false, true, true, true, true]);
 });
 test.describe('touch', () => {
   test.use({ hasTouch: true });

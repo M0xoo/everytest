@@ -5,10 +5,10 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result};
-use everytest_web::params::{LoadState, Viewport};
+use everytest_plugin_sdk::{ErrorCode, PluginError, Result};
+use everytest_web::params::{LoadState, Media, Viewport};
 use serde::Deserialize;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Map, Value, json, value::RawValue};
 use tokio::{
     sync::OnceCell,
     time::{Instant, sleep_until, timeout_at},
@@ -18,6 +18,7 @@ use crate::{
     bidi::{Bidi, Pending},
     browser::CHANNEL,
     input::Held,
+    settings::forced,
     tab::{State, Tab, World},
 };
 
@@ -32,6 +33,8 @@ pub struct Page {
     pub viewport: Mutex<Option<Viewport>>,
     /// How many dots a pixel has.
     pub dots: Mutex<f64>,
+    /// What it is made to believe of the media it is shown on.
+    pub forced: Mutex<Map<String, Value>>,
     /// The browser's own window around the page.
     chrome: OnceCell<String>,
 }
@@ -61,7 +64,14 @@ impl Page {
     }
 
     pub fn of(tab: Arc<Tab>) -> Self {
-        Self { tab, held: Mutex::default(), viewport: Mutex::default(), dots: Mutex::new(1.0), chrome: OnceCell::new() }
+        Self {
+            tab,
+            held: Mutex::default(),
+            viewport: Mutex::default(),
+            dots: Mutex::new(1.0),
+            forced: Mutex::new(forced(&Media::default())),
+            chrome: OnceCell::new(),
+        }
     }
 
     /// Sends a command about the page as a whole.
@@ -86,7 +96,7 @@ impl Page {
     /// Answers whether a page that another opened is still there when it begins to show something.
     pub async fn begin(&self, deadline: Instant) -> Result<bool> {
         let mut state = self.tab.state.subscribe();
-        let begun = state.wait_for(|state| state.is_closed || state.main().realm(World::Page).is_some());
+        let begun = state.wait_for(|state| state.is_closed || state.main().has(World::Page));
         let begun = timeout_at(deadline, begun).await.map_err(|_| PluginError::timeout("the new page did not load"))?;
         Ok(begun.is_ok_and(|state| !state.is_closed))
     }
@@ -204,7 +214,19 @@ impl Page {
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
         let is_there =
             |state: &State| state.frames.get(frame).is_none_or(|frame| frame.navigating.is_none() && frame.reached(until));
-        self.wait(deadline, || format!("the page did not reach {until:?}"), is_there).await?;
+        let late = || format!("the page did not reach {until:?}");
+        loop {
+            self.wait(deadline, late, is_there).await?;
+            if until == LoadState::Commit || !self.tab.state.borrow().frames.contains_key(frame) {
+                return Ok(());
+            }
+            // Documents that a script writes load without a word about it.
+            match self.loaded(frame, until, deadline).await {
+                Ok(None) => {}
+                Err(error) if error.code == ErrorCode::Timeout => return Err(PluginError::timeout(late())),
+                loaded => break loaded.map(drop)?,
+            }
+        }
         if until == LoadState::NetworkIdle { self.wait_for_quiet(deadline).await } else { Ok(()) }
     }
 

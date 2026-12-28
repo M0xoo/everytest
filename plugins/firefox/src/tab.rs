@@ -35,6 +35,8 @@ pub struct Frame {
     pub url: String,
     injected: Option<String>,
     main: Option<String>,
+    /// How many documents went away here.
+    pub gone: u64,
     /// The navigation that brought the document.
     pub loader: String,
     dom_ready: bool,
@@ -52,11 +54,9 @@ impl Frame {
         }
     }
 
-    pub fn realm(&self, world: World) -> Option<&String> {
-        match world {
-            World::Injected => self.injected.as_ref(),
-            World::Page => self.main.as_ref(),
-        }
+    /// Whether scripts can run. Of the two worlds of a new page, the browser may only tell about ours, the later one.
+    pub fn has(&self, world: World) -> bool {
+        self.injected.is_some() || matches!(world, World::Page) && self.main.is_some()
     }
 }
 
@@ -338,6 +338,7 @@ impl Tab {
             "script.realmDestroyed" => {
                 let is_it = |realm: &mut String| *realm == params["realm"];
                 frame.injected.take_if(is_it).or_else(|| frame.main.take_if(is_it))?;
+                frame.gone += u64::from(frame.injected.is_none() && frame.main.is_none());
             }
             _ => return None,
         }

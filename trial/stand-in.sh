@@ -9,6 +9,7 @@ case "$STAND_IN" in
   moved) had=1; mkdir -p /dev/shm/moved; export TMPDIR=/dev/shm/moved ;;
 esac
 [ -n "$had" ] && args+=($FLAG)
+[ -n "$STAND_IN_PROGRAM" ] && echo "$0" >> "$STAND_IN_PROGRAM"
 [ -n "$STAND_IN_LOG" ] && printf '%s\n' "$@" --- >> "$STAND_IN_LOG"
 if [ -n "$STAND_IN_TRACE" ]; then
   exec strace -f -T -y -o "$STAND_IN_TRACE" -e trace=openat,ftruncate,fallocate,unlink,unlinkat "$0.real" "${args[@]}"

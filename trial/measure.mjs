@@ -37,6 +37,21 @@ const STAND_IN = { playwright_without: 'without', everytest_with: 'with', everyt
 Object.assign(VARIANTS, { playwright_without: null, everytest_with: '', everytest_moved: '', light: '', light_with: '' });
 const LIGHT = existsSync(join(process.env.HOME, '.cache/ms-playwright')) && readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true }).map((at) => join(process.env.HOME, '.cache/ms-playwright', at)).find((at) => /\/(chrome-headless-shell|headless_shell)$/.test(at));
 console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
+const BEFORE = 'owner_spares,batch';
+Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
+Object.assign(STAND_IN, { before_with: 'with' });
+const started = {};
+const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
+const state = () => {
+  const disk = spawnSync('df', ['-k', '--output=used', '/dev/shm', '/tmp'], { encoding: 'utf8' }).stdout.trim().split('\n').slice(1).map((n) => Math.round(Number(n) / 1024));
+  const processes = readdirSync('/proc').filter((at) => /^\d+$/.test(at)).map((at) => text(`/proc/${at}/cmdline`));
+  return {
+    load: Number(text('/proc/loadavg').split(' ')[0]), free: Math.round(Number(/MemAvailable:\s+(\d+)/.exec(text('/proc/meminfo'))[1]) / 1024),
+    shm: disk[0], tmp: disk[1], browsers: processes.filter((line) => /chrome|headless_shell/.test(line)).length, processes: processes.length,
+    steal: Number(text('/proc/stat').split('\n')[0].split(/\s+/)[8]), mhz: Math.round(Math.max(...[...text('/proc/cpuinfo').matchAll(/cpu MHz\s*: ([\d.]+)/g)].map((found) => Number(found[1])))),
+  };
+};
+console.log(`${/model name\s*: (.*)/.exec(text('/proc/cpuinfo'))?.[1]}\n`);
 for (const name of Object.keys(FLAGS)) VARIANTS[name] = '';
 const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
   const report = join(results, 'report.json');
@@ -45,9 +60,11 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
   const used = join(results, 'used.json'), watch = process.env.WATCH && spawn('python3', ['-I', join(import.meta.dirname, 'watch.py'), used], { stdio: 'inherit' });
   if (watch) { rmSync(used, { force: true }); spawnSync('sleep', ['0.3']); }
+  const program_ = join(results, 'program'), first = state();
+  rmSync(program_, { force: true });
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', ...(variant.startsWith('light') ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(variant.startsWith('light') ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
   if (watch) {
@@ -64,7 +81,9 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   };
   if (!existsSync(report)) throw new Error(`${variant}: no report\n${(ran.stdout + ran.stderr).slice(-3000)}`);
   for (const suite of JSON.parse(readFileSync(report, 'utf8')).suites) visit(suite, '');
-  return { variant, whole, tests, used: watch ? JSON.parse(readFileSync(used, 'utf8')) : undefined };
+  const which = [...new Set(text(program_).trim().split('\n'))].map((at) => at.split('/').slice(-3).join('/')).join(', ');
+  (started[variant] ??= new Set()).add(which);
+  return { variant, whole, tests, which, state: first, used: watch ? JSON.parse(readFileSync(used, 'utf8')) : undefined };
 };
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 for (const at of readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true })) {
@@ -75,7 +94,7 @@ for (const at of readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { r
   chmodSync(program, 0o755);
   console.error('stand-in for', program);
 }
-once('playwright', {}, files.length ? files : ['src/Examples/Default/index']); once('everytest', {}, files.length ? files : ['src/Examples/Default/index']); // warm up
+once('playwright', {}, files.length || name !== 'tiptap' ? files : ['src/Examples/Default/index']); once('everytest', {}, files.length || name !== 'tiptap' ? files : ['src/Examples/Default/index']); // warm up
 if (process.env.TRACE) for (const variant of ['everytest', 'everytest_with']) once(variant, { STAND_IN_TRACE: join(results, `${variant}.strace`) }, files, '1');
 if (mode === 'time') {
   // Rounds without the relay first: they show what recording costs.
@@ -105,7 +124,8 @@ if (mode === 'timeline') {
 } else {
   const variants = mode.split(','), ran = [];
   for (let round = 0; round < Number(rounds); round++) {
-    for (let at = 0; at < variants.length; at++) ran.push(once(variants[(at + round) % variants.length]));
+    const order = variants.map((variant, at) => [process.env.SHUFFLE ? Math.random() : (at + variants.length - (round % variants.length)) % variants.length, variant]).sort(([a], [b]) => a - b);
+    for (const [, variant] of order) ran.push({ ...once(variant), round });
     writeFileSync(join(results, `${name}.rounds.json`), JSON.stringify(ran));
   }
   const steady = ({ tests }, title) => tests[title]?.ok;
@@ -132,6 +152,21 @@ if (existsSync(join(results, `${name}.rounds.json`))) {
     console.log(`| ${variant} | ${middle(sums).toFixed(2)} | ${sums[0].toFixed(2)} | ${sums.at(-1).toFixed(2)} |`);
   }
 }
+console.log('\n| tool | browser it started |\n|---|---|');
+for (const [variant, which] of Object.entries(started)) console.log(`| ${variant} | ${[...which].join('; ')} |`);
+const theirs = [...started.playwright].join();
+const others = Object.keys(started).filter((variant) => !(name === 'quill' && /^(before|everytest)/.test(variant)) && [...started[variant]].join() !== theirs);
+if (process.env.SHUFFLE && existsSync(join(results, `${name}.rounds.json`))) {
+  const ran = JSON.parse(readFileSync(join(results, `${name}.rounds.json`), 'utf8'));
+  const titles = Object.keys(ran[0].tests).filter((title) => ran.every((r) => r.tests[title]?.ok));
+  const sum = (r) => titles.reduce((all, title) => all + r.tests[title].ms / 1000, 0);
+  console.log('\n| round | tool | after | tests, s | load | free MB | /dev/shm MB | /tmp MB | browsers | processes | MHz | stolen ticks |\n|---|---|---|---|---|---|---|---|---|---|---|---|');
+  ran.forEach((r, at) => console.log(`| ${r.round + 1} | ${r.variant} | ${ran[at - 1]?.variant ?? ''} | ${sum(r).toFixed(2)} | ${r.state.load} | ${r.state.free} | ${r.state.shm} | ${r.state.tmp} | ${r.state.browsers} | ${r.state.processes} | ${r.state.mhz} | ${r.state.steal - (ran[at - 1]?.state.steal ?? r.state.steal)} |`));
+  const variants = mode.split(',');
+  console.log(`\n| median s of | ${variants.map((before) => `after ${before}`).join(' | ')} |\n|---|${variants.map(() => '---|').join('')}`);
+  for (const variant of variants) console.log(`| ${variant} | ${variants.map((before) => middle(ran.filter((r, at) => r.variant === variant && ran[at - 1]?.variant === before).map(sum))?.toFixed(2) ?? '').join(' | ')} |`);
+}
+if (others.length) console.log(`\nNOT the browser that Playwright started: ${others}`);
 if (process.env.WATCH) {
   const ran = JSON.parse(readFileSync(join(results, `${name}.rounds.json`), 'utf8')), variants = mode.split(',');
   const kinds = [...new Set(ran.flatMap((r) => Object.keys(r.used.sums)))];
@@ -142,4 +177,4 @@ if (process.env.WATCH) {
   for (const [kind, ...all] of rows) console.log(`| ${kind} | ${all.map((x) => x.toFixed(2)).join(' | ')} |`);
 }
 process.kill(-server.pid);
-process.exit(0);
+process.exit(others.length ? 1 : 0);

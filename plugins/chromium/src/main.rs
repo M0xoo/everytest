@@ -31,7 +31,9 @@ use std::{
 
 use browser::{Browser, Launch, Proxy};
 use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
-use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
+use everytest_plugin_sdk::{
+    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json,
+};
 use film::Film;
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
@@ -97,10 +99,16 @@ impl Default for Spares {
 }
 
 impl Spares {
-    fn stock(&mut self, cdp: &Arc<Cdp>) {
+    fn stock(&mut self, cdp: &Arc<Cdp>, waits: bool) {
         // A quick test can end before the next session is ready, so there is one more behind it.
         while !log::without("spares") && self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
-            self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp), None)));
+            let (cdp, ticket) = (Arc::clone(cdp), log::ticket());
+            self.ready.push_back(tokio::spawn(async move {
+                if waits && log::without("spare_early") {
+                    log::loaded(ticket).await;
+                }
+                prepare(cdp, None).await
+            }));
         }
     }
 }
@@ -199,12 +207,34 @@ impl Chromium {
             .position(|known| known.owner == owner && known.desk.launch == *launch)
             .or_else(|| owned.iter().position(is_free));
         let at = known.unwrap_or_else(|| {
-            owned.push(Owned { owner: String::new(), desk: Desk::new(launch) });
+            owned.push(Owned { owner: String::new(), desk: self.desk_for_one(launch) });
             owned.len() - 1
         });
         owner.clone_into(&mut owned[at].owner);
         owned[at].desk.sessions.fetch_add(1, Ordering::Relaxed);
         Arc::clone(&owned[at].desk)
+    }
+
+    /// A browser that no other session uses: the shared one with all that is ready there, while nobody has it.
+    fn desk_for_one(&self, launch: &Launch) -> Arc<Desk> {
+        if log::without("owner_spares") {
+            return Desk::new(launch);
+        }
+        let mut shared = self.shared.lock().unwrap();
+        let known = shared.remove(launch);
+        let forecast = known.as_ref().map(|desk| desk.spares.lock().unwrap().forecast.clone());
+        let fresh = Desk::new(launch);
+        if let Some(forecast) = forecast {
+            fresh.spares.lock().unwrap().forecast = forecast;
+        }
+        let (own, others) = match known {
+            Some(desk) if desk.sessions.load(Ordering::Relaxed) == 0 => (desk, fresh),
+            Some(desk) => (fresh, desk),
+            None => return fresh,
+        };
+        shared.insert(launch.clone(), others);
+        own.spares.lock().unwrap().forecast.at_once = 1;
+        own
     }
 
     fn shared(&self, launch: &Launch) -> Arc<Desk> {
@@ -233,7 +263,17 @@ impl Desk {
     }
 
     async fn open(self: &Arc<Self>, config: Config, events: Events) -> Result<Session> {
-        let cdp = self.connection().await?;
+        let opened = async { self.open_in(self.connection().await?, config, events).await }.await;
+        if let Err(error) = &opened
+            && error.code == ErrorCode::Closed
+            && let Some(trouble) = self.launch.trouble().await
+        {
+            return Err(trouble);
+        }
+        opened
+    }
+
+    async fn open_in(self: &Arc<Self>, cdp: Arc<Cdp>, config: Config, events: Events) -> Result<Session> {
         if config.whole {
             if self.launch.is_public {
                 // No context has this name, so all it hears is that the browser is gone.
@@ -254,12 +294,13 @@ impl Desk {
             let prepared = prepare(Arc::clone(&cdp), config.proxy.clone()).await?;
             return Session::begin(self, cdp, prepared, config, events).await;
         }
+        log::load();
         let spare = {
             let mut spares = self.spares.lock().unwrap();
             let spare = spares.ready.pop_front();
             // Later sessions that share a tab need no new ones.
             spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
-            spares.stock(&cdp);
+            spares.stock(&cdp, true);
             spare
         };
         let prepared = match spare {
@@ -502,7 +543,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("film", "Make a video of the page, `width` by `height`"),
     ("trace", "Begin the trace `recording` of the page, with `snapshots` and `pictures`; without a `recording`, end it"),
     ("snapshot", "Tell what the page looks like in the `phase` before or after `call`"),
-    ("save_film", "Write the video of a page to `path`, also when the page is closed"),
+    ("save_film", "Write the video of a page to `path`, also when the page is closed; with `stays` it goes on"),
     ("screenshot", "A picture of the page or of `target`, base64 encoded"),
 ];
 
@@ -528,10 +569,13 @@ impl Plugin for Chromium {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
         let desk = self.shared(&config.launch);
         let cdp = desk.connection().await?;
+        for Owned { desk, .. } in self.owned.lock().unwrap().iter().filter(|owned| owned.desk.launch == config.launch) {
+            desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
+        }
         {
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
-            spares.stock(&cdp);
+            spares.stock(&cdp, false);
         }
         // It has started once it answers.
         cdp.send(None, "Browser.getVersion", json!({})).await.map(drop)
@@ -588,17 +632,21 @@ impl Plugin for Chromium {
             struct Save {
                 page: PageId,
                 path: PathBuf,
+                /// Whether filming goes on.
+                #[serde(default)]
+                stays: bool,
             }
-            let Save { page, path } = from_json(params)?;
+            let Save { page, path, stays } = from_json(params)?;
             let (film, page) = {
                 let mut pages = session.pages.lock().unwrap();
-                (pages.films.remove(&page), pages.open.get(&page).cloned())
+                let film = if stays { pages.films.get(&page).cloned() } else { pages.films.remove(&page) };
+                (film, pages.open.get(&page).cloned())
             };
             let film = film.ok_or_else(|| PluginError::invalid("this page is not filmed"))?;
             if let Some(page) = page {
                 page.complete(&film).await;
             }
-            return to_json(&film.save(&session.cdp, &path).await?);
+            return to_json(&film.save(&session.cdp, &path, stays).await?);
         }
         if action == "cookies" {
             let scope = session.context.of(json!({}));
@@ -699,6 +747,15 @@ impl Plugin for Chromium {
             return Ok(());
         }
         let disposal = session.context.of(json!({}));
+        if log::without("dispose_early") {
+            // The next session opens first, which counts as one.
+            let (cdp, ticket) = (Arc::clone(&session.cdp), log::ticket() + 1);
+            tokio::spawn(async move {
+                log::loaded(ticket).await;
+                drop(cdp.send(None, "Target.disposeBrowserContext", disposal));
+            });
+            return Ok(());
+        }
         drop(session.cdp.send(None, "Target.disposeBrowserContext", disposal));
         Ok(())
     }
@@ -738,7 +795,9 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 until: LoadState,
             }
             let Goto { url, until } = from_json(params)?;
-            to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
+            let gone = page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await;
+            log::load();
+            to_json(&gone?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]

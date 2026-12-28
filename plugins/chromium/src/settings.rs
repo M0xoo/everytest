@@ -75,6 +75,9 @@ impl Settings {
         if self.has_touch {
             page.set_touched();
             sent.push(page.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         if self.user_agent.is_some() || self.locale.is_some() {
             let agent = match &self.user_agent {
@@ -84,6 +87,9 @@ impl Settings {
             let details = self.user_agent.as_deref().map(|agent| describe_agent(agent, self.is_mobile));
             let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale, "userAgentMetadata": details });
             sent.push(page.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         if let Some(timezone) = &self.timezone_id {
             page.tab
@@ -102,23 +108,41 @@ impl Settings {
             let features: Vec<_> = features.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
             let media = json!({ "media": r#type.as_deref().unwrap_or_default(), "features": features });
             sent.push(page.tab.send_to_all("Emulation.setEmulatedMedia", media));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         if let Some(place) = &self.geolocation {
             sent.push(page.tab.send_to_all("Emulation.setGeolocationOverride", json!(place)));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         if self.bypass_csp {
             sent.push(page.tab.send_to_all("Page.setBypassCSP", json!({ "enabled": true })));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         if self.ignore_https_errors {
             sent.push(page.tab.send_to_all("Security.setIgnoreCertificateErrors", json!({ "ignore": true })));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         if self.java_script_disabled {
             sent.push(page.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         if let Some(offline) = self.offline {
             page.watch(Topic::Network).await?;
             let unlimited = json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
             sent.push(page.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
+            if crate::log::without("batch") {
+                sent.pop().unwrap().await?;
+            }
         }
         for reply in sent {
             reply.await?;

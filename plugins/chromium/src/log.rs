@@ -59,3 +59,20 @@ pub fn without(name: &str) -> bool {
     static OFF: LazyLock<String> = LazyLock::new(|| env::var("EVERYTEST_WITHOUT").unwrap_or_default());
     OFF.split(',').any(|off| off == name)
 }
+
+static LOADS: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+/// Trial only: a page has loaded, or a session begins.
+pub fn load() {
+    LOADS.send_modify(|loads| *loads += 1);
+}
+
+pub fn ticket() -> u64 {
+    *LOADS.borrow()
+}
+
+/// Waits until more has loaded than at `ticket`.
+pub async fn loaded(ticket: u64) {
+    let mut loads = LOADS.subscribe();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), loads.wait_for(|loads| *loads > ticket)).await;
+}

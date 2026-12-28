@@ -469,7 +469,11 @@ impl Worker {
                 attempt.run_body(journal).await;
             }
             attempt.examine().await;
-            if is_live && attempt.is_ready || attempt.is_worth_keeping() && value::has_missed_nothing() {
+            let is_kept = attempt.is_worth_keeping() && value::has_missed_nothing();
+            if is_kept {
+                attempt.leave_so_far().await;
+            }
+            if is_live && attempt.is_ready || is_kept {
                 attempt.pause();
                 send(FromWorker::End(Box::new(attempt.result(turn.index, true))));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
@@ -918,6 +922,12 @@ impl Attempt<'_> {
         saving.zip(self.worker.keep_after).is_some_and(|(saving, least)| saving >= least)
     }
 
+    async fn leave_so_far(&mut self) {
+        self.tell_outcome();
+        let left = artifacts::leave_so_far(self.world(), &self.running).await;
+        self.note(left);
+    }
+
     /// Lets nothing count towards the test until it goes on.
     fn pause(&mut self) {
         self.status = if self.has_failed() { Status::Failed } else { Status::Passed };
@@ -951,6 +961,10 @@ impl Attempt<'_> {
             return refused("a step it did not wait for is still running".into());
         }
         if let Err(stop) = self.replace(test) {
+            return refused(stop.message());
+        }
+        if let Err(stop) = artifacts::go_on(self.world(), &self.running).await {
+            self.pause();
             return refused(stop.message());
         }
 
@@ -1010,6 +1024,7 @@ impl Attempt<'_> {
         }
         // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
         let is_kept = self.is_worth_keeping();
+        self.leave_so_far().await;
         self.pause();
         CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved }
     }

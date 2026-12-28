@@ -29,17 +29,28 @@ for (let tries = 0; spawnSync('curl', ['-sk', '-o', '/dev/null', url]).status !=
   if (tries > 600) throw new Error('no server');
   await new Promise((resume) => setTimeout(resume, 200));
 }
+const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const VARIANTS = {
-  playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', all: 'idle,drawn,warm_up,fonts,observer',
+  playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', owner_spares: 'owner_spares', batch: 'batch', spare_later: 'spare_early', dispose_later: 'dispose_early', both_later: 'spare_early,dispose_early', no_warm_up_later: 'spare_early,dispose_early,warm_up', before: 'owner_spares,batch', all: 'idle,drawn,warm_up,fonts,observer',
+};
+const calls = (log) => {
+  const open = {}, took = {};
+  for (const line of readFileSync(log, 'utf8').split('\n')) {
+    const [at, kind, number, name] = line.split(' ', 4);
+    if (kind === '(') open[number] = [name, Number(at)];
+    if (kind === ')' && open[number]) (took[open[number][0]] ??= []).push((Number(at) - open[number][1]) / 1000);
+  }
+  return { open: middle(took.open ?? []), goto: middle(took.goto ?? []) };
 };
 const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
   const report = join(results, 'report.json');
   rmSync(report, { force: true });
-  const off = VARIANTS[variant];
+  const off = VARIANTS[variant], log = join(results, 'calls.log');
+  rmSync(log, { force: true });
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', ...(off === null || mode === 'timeline' ? {} : { EVERYTEST_PROTOCOL_LOG: log }), ...more },
   });
   const whole = performance.now() - began, tests = {};
   const visit = (suite, path) => {
@@ -51,9 +62,8 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   };
   if (!existsSync(report)) throw new Error(`${variant}: no report\n${(ran.stdout + ran.stderr).slice(-3000)}`);
   for (const suite of JSON.parse(readFileSync(report, 'utf8')).suites) visit(suite, '');
-  return { variant, whole, tests };
+  return { variant, whole, tests, calls: off === null || mode === 'timeline' ? {} : calls(log) };
 };
-const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 once('playwright'); once('everytest'); // warm up
 if (mode === 'timeline') {
   for (let round = 1; round <= Number(rounds); round++) {
@@ -74,12 +84,12 @@ if (mode === 'timeline') {
   const per = (variant) => titles.map((title) => middle(ran.filter((r) => r.variant === variant).map((r) => r.tests[title]?.ms ?? NaN)));
   const base = per('playwright');
   console.log(`${name}: ${titles.length} tests, ${rounds} rounds\n`);
-  console.log('| tool | test, median ms | against Playwright, median of tests | quarter to quarter over rounds | whole run s | failed |\n|---|---|---|---|---|---|');
+  console.log('| tool | test, median ms | against Playwright, median of tests | quarter to quarter over rounds | whole run s | failed | open ms | goto ms |\n|---|---|---|---|---|---|---|---|');
   for (const variant of variants) {
     const mine = per(variant), runs = ran.filter((r) => r.variant === variant);
     const sums = runs.map((r) => middle(titles.map((title) => r.tests[title].ms))).sort((a, b) => a - b);
     const failed = runs.reduce((sum, r) => sum + Object.values(r.tests).filter((t) => !t.ok).length, 0);
-    console.log(`| ${variant} | ${middle(mine).toFixed(0)} | ${middle(mine.map((ms, at) => ms - base[at])).toFixed(0)} | ${sums[Math.floor(sums.length / 4)].toFixed(0)} to ${sums[Math.floor((sums.length * 3) / 4)].toFixed(0)} | ${(middle(runs.map((r) => r.whole)) / 1000).toFixed(1)} | ${failed} |`);
+    console.log(`| ${variant} | ${middle(mine).toFixed(0)} | ${middle(mine.map((ms, at) => ms - base[at])).toFixed(0)} | ${sums[Math.floor(sums.length / 4)].toFixed(0)} to ${sums[Math.floor((sums.length * 3) / 4)].toFixed(0)} | ${(middle(runs.map((r) => r.whole)) / 1000).toFixed(1)} | ${failed} | ${middle(runs.map((r) => r.calls.open ?? NaN)).toFixed(1)} | ${middle(runs.map((r) => r.calls.goto ?? NaN)).toFixed(1)} |`);
   }
 }
 process.kill(-server.pid);

@@ -49,7 +49,7 @@ if (!wantsBidi) {
   show('inner size', await script('return [innerWidth, innerHeight, devicePixelRatio]'));
   const click = { actions: [{ type: 'pointer', id: 'm', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: 50, y: 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] };
   for (let i = 0; i < 3; i++) show('click', await ask('POST', `${s}/actions`, click));
-  show('clicked', await script('return b.textContent'));
+  show('clicked', await script('const r = b.getBoundingClientRect(); return [b.textContent, r.x, r.y, r.width, r.height]'));
   await script('i.focus()');
   show('keys', await ask('POST', `${s}/actions`, { actions: [{ type: 'key', id: 'k', actions: [...'hello'].flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] }));
   show('typed', await script('return i.value'));
@@ -58,7 +58,7 @@ if (!wantsBidi) {
   show('windows', await ask('GET', `${s}/window/handles`));
   show('cookie', [await ask('POST', `${s}/cookie`, { cookie: { name: 'a', value: 'b' } }), await ask('GET', `${s}/cookie`)]);
   await script('setTimeout(() => window.said = confirm("sure?"))'); await new Promise((d) => setTimeout(d, 300));
-  show('dialog', [await ask('GET', `${s}/alert/text`), await ask('POST', `${s}/alert/accept`)]);
+  show('dialog', [await ask('GET', `${s}/alert/text`), await ask('POST', `${s}/alert/accept`, {})]);
   const again = performance.now(); await ask('DELETE', s);
   const next = await ask('POST', '/session', { capabilities }); show('end and start again ms', [+(performance.now() - again).toFixed(0), next.error]);
   if (next.value) { show('cookies left', await ask('POST', `/session/${next.value.sessionId}/url`, { url: `${base}/a` }).then(() => ask('GET', `/session/${next.value.sessionId}/cookie`))); await ask('DELETE', `/session/${next.value.sessionId}`); }

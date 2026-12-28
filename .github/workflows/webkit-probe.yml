@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: sw_vers; safaridriver --version; safaridriver --help 2>&1; sudo safaridriver --enable
+      - run: sw_vers; safaridriver --version; sudo safaridriver --enable
       - run: node probe/webkit.mjs safari
       - if: always()
         run: node probe/webkit.mjs safari bidi
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04', 'debian:sid']
+        image: ['ubuntu:24.04']
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
     timeout-minutes: 8
@@ -41,6 +41,4 @@ jobs:
       - if: always()
         run: xvfb-run -a node probe/webkit.mjs gtk
       - if: always()
-        run: xvfb-run -a node probe/webkit.mjs gtk bidi
-      - if: always()
-        run: xvfb-run -a node probe/inspector.mjs
+        run: xvfb-run -a dbus-run-session node probe/inspector.mjs

@@ -450,6 +450,216 @@
         }
       },
       "app": null
+    },
+    {
+      "id": "database-sqlite-vitest-first-1",
+      "platform": "database",
+      "suite": "SQLite",
+      "tool": "Vitest",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "Node's own SQLite in memory, one process, one test after another",
+      "count": 8,
+      "versions": {
+        "tool": "5.1.2",
+        "everytest": "0.0.1"
+      },
+      "commit": "97a00c9",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52404535976,
+      "same": [
+        8,
+        8
+      ],
+      "effect": true,
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 0.482,
+          "low": 0.473,
+          "high": 0.486
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.019,
+          "low": 0.019,
+          "high": 0.02
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "database-sqlite-vitest-next-1",
+      "platform": "database",
+      "suite": "SQLite",
+      "tool": "Vitest",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "Node's own SQLite in memory, one process, one test after another",
+      "count": 8,
+      "versions": {
+        "tool": "5.1.2",
+        "everytest": "0.0.1"
+      },
+      "commit": "97a00c9",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52404535976,
+      "same": [
+        8,
+        8
+      ],
+      "effect": true,
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 0.482,
+          "low": 0.473,
+          "high": 0.486
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.017,
+          "low": 0.017,
+          "high": 0.017
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "database-sqlite-vitest-first-4",
+      "platform": "database",
+      "suite": "SQLite",
+      "tool": "Vitest",
+      "mode": "first",
+      "atOnce": 4,
+      "how": "Node's own SQLite in memory, one process, one test after another",
+      "count": 8,
+      "versions": {
+        "tool": "5.1.2",
+        "everytest": "0.0.1"
+      },
+      "commit": "97a00c9",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52404535976,
+      "same": [
+        8,
+        8
+      ],
+      "effect": true,
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 0.481,
+          "low": 0.477,
+          "high": 0.521
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.021,
+          "low": 0.02,
+          "high": 0.022
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "database-sqlite-vitest-next-4",
+      "platform": "database",
+      "suite": "SQLite",
+      "tool": "Vitest",
+      "mode": "next",
+      "atOnce": 4,
+      "how": "Node's own SQLite in memory, one process, one test after another",
+      "count": 8,
+      "versions": {
+        "tool": "5.1.2",
+        "everytest": "0.0.1"
+      },
+      "commit": "97a00c9",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52404535976,
+      "same": [
+        8,
+        8
+      ],
+      "effect": true,
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 0.481,
+          "low": 0.477,
+          "high": 0.521
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.018,
+          "low": 0.017,
+          "high": 0.018
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "database-sqlite-vitest-failure-1",
+      "platform": "database",
+      "suite": "SQLite",
+      "tool": "Vitest",
+      "mode": "failure",
+      "atOnce": 1,
+      "how": "Node's own SQLite in memory, one process, one test after another",
+      "count": 1,
+      "versions": {
+        "tool": "5.1.2",
+        "everytest": "0.0.1"
+      },
+      "commit": "97a00c9",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52404535976,
+      "same": [
+        1,
+        1
+      ],
+      "effect": true,
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 0.473,
+          "low": 0.468,
+          "high": 0.477
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.01,
+          "low": 0.01,
+          "high": 0.01
+        }
+      },
+      "app": null
     }
   ],
   "noRival": [

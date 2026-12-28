@@ -1,5 +1,5 @@
 // Times the same suite in EveryTest and in its rivals, taking turns, and says whether they came to the same results.
-// usage: node bench/measure.mjs <suite> <everytest> [--rounds 7] [--tools playwright,cypress] [--out results]
+// usage: node bench/measure.mjs <suite>[-long] <everytest> [--rounds 7] [--tools playwright,cypress] [--out results]
 //
 // A suite is a folder in bench/suites with a suite.mjs; bench/README.md says what is in it.
 import { spawnSync } from 'node:child_process';
@@ -20,7 +20,7 @@ const wanted = options.tools?.split(',');
 const out = resolve(options.out);
 mkdirSync(out, { recursive: true });
 
-const { suite, tools, run, breakTest, end } = await prepare(name, (all) => {
+const { suite, copies, tools, run, breakTest, end } = await prepare(name, (all) => {
   const chosen = all.filter((tool) => tool.name === 'EveryTest' || !wanted || wanted.includes(tool.name.toLowerCase()));
   chosen.find((tool) => tool.name === 'EveryTest').binary = realpathSync(binary);
   return chosen;
@@ -46,20 +46,32 @@ const isWarm = (tool) => Boolean(tool.binary || tool.hasWarmRuns);
 /** How many rounds each tool noticed that a test was broken on purpose. */
 const noticed = Object.fromEntries(tools.map((tool) => [tool.name, 0]));
 
+const isCountedIn = (round) => round > 0 && round <= rounds;
+// Where the effects can only be seen in runs that do not count, there is one before the others and one after them.
+const last = suite.isSeenOnlyInFiles ? rounds + 1 : rounds;
 const began = Date.now();
-for (let round = 0; round <= rounds; round++) { // the first one fills caches and does not count
+for (let round = 0; round <= last; round++) { // the first one fills caches and does not count
   for (const atOnce of AT_ONCE) {
-    const runs = tools.flatMap((tool) => (isWarm(tool) ? [[tool, 'first'], [tool, 'next']] : [[tool, 'first']]));
+    const able = tools.filter((tool) => !tool.isSerial || atOnce === AT_ONCE[0]);
+    const runs = able.flatMap((tool) => (isWarm(tool) ? [[tool, 'first'], [tool, 'next']] : [[tool, 'first']]));
     for (const [tool, mode] of turns(round, runs)) {
-      keep(round, tool, mode, atOnce, await run(tool, { atOnce, warm: mode === 'next', isCounted: round > 0 }), suite.tests);
+      keep(round, tool, mode, atOnce, await run(tool, { atOnce, warm: mode === 'next', isCounted: isCountedIn(round) }), suite.tests);
     }
   }
-  for (const tool of turns(round, tools)) {
+  if (copies > 1) {
+    // One broken test among all of them has to be noticed too.
+    for (const tool of round ? [] : tools) {
+      const { restore } = breakTest(tool);
+      const broken = await run(tool, { atOnce: 4, warm: isWarm(tool), isCounted: false });
+      if (broken.code !== 0 && broken.verdicts[suite.repaired] === false) noticed[tool.name]++;
+      restore();
+    }
+  } else for (const tool of turns(round, tools)) {
     const { repair, restore } = breakTest(tool);
     const broken = await run(tool, { atOnce: 1, warm: isWarm(tool), only: true });
-    if (round && broken.code !== 0 && broken.verdicts[suite.repaired] === false) noticed[tool.name]++;
+    if (isCountedIn(round) && broken.code !== 0 && broken.verdicts[suite.repaired] === false) noticed[tool.name]++;
     repair();
-    keep(round, tool, 'failure', 1, await run(tool, { atOnce: 1, warm: isWarm(tool), only: true, isCounted: round > 0 }), [suite.repaired]);
+    keep(round, tool, 'failure', 1, await run(tool, { atOnce: 1, warm: isWarm(tool), only: true, isCounted: isCountedIn(round) }), [suite.repaired]);
     restore();
   }
   console.log(`round ${round} of ${rounds} done after ${((Date.now() - began) / 60_000).toFixed(1)} min, load ${loadavg()[0].toFixed(1)}`);
@@ -68,7 +80,7 @@ end();
 
 const commit = spawnSync('git', ['rev-parse', '--short=7', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).stdout.trim();
 const inAll = (tool, mode, atOnce) => seen.filter((run) => run.tool === tool && run.mode === mode && run.atOnce === atOnce);
-const of = (...which) => inAll(...which).filter(({ round }) => round > 0);
+const of = (...which) => inAll(...which).filter(({ round }) => isCountedIn(round));
 
 /** Whether both tools did the same to the app in every round that was looked at; null if nobody looked. */
 function isSameEffect(theirs, mine, about) {
@@ -84,18 +96,19 @@ function isSameEffect(theirs, mine, about) {
 const results = [];
 const us = tools.find((tool) => tool.binary);
 for (const tool of tools.filter((tool) => tool !== us)) {
-  for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => [['first', atOnce], ['next', atOnce]]), ['failure', 1]]) {
+  for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => [['first', atOnce], ['next', atOnce]]), ...(copies > 1 ? [] : [['failure', 1]])]) {
     const theirMode = mode === 'next' && !isWarm(tool) ? 'first' : mode;
-    const theirs = of(tool.name, theirMode, atOnce);
+    const theirAtOnce = tool.isSerial ? AT_ONCE[0] : atOnce;
+    const theirs = of(tool.name, theirMode, theirAtOnce);
     const mine = of('EveryTest', mode, atOnce);
     const judged = mode === 'failure' ? [suite.repaired] : suite.tests;
     const isSame = (title) => [...theirs, ...mine].every((run) => run.verdicts[title] === true);
     const row = {
-      platform: suite.platform, suite: suite.name, tool: tool.name, mode, atOnce, how: tool.how, count: judged.length,
+      platform: suite.platform, suite: `${suite.name}${copies > 1 ? ', long' : ''}`, tool: tool.name, mode, atOnce, how: tool.how, count: judged.length * copies,
       versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
       date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
-      same: [judged.filter(isSame).length, judged.length], effect: isSameEffect(inAll(tool.name, theirMode, atOnce), inAll('EveryTest', mode, atOnce), `${tool.name}, ${mode}, ${atOnce} at once`),
-      planted: [Math.min(noticed[tool.name], noticed.EveryTest), rounds],
+      same: [judged.filter(isSame).length * copies, judged.length * copies], effect: isSameEffect(inAll(tool.name, theirMode, theirAtOnce), inAll('EveryTest', mode, atOnce), `${tool.name}, ${mode}, ${atOnce} at once`),
+      planted: [Math.min(noticed[tool.name], noticed.EveryTest), copies > 1 ? 1 : rounds],
       total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest: range(mine.map(({ seconds }) => seconds)) }, app: null,
     };
     results.push({ id: rowId(row), ...row });

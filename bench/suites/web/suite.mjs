@@ -18,6 +18,7 @@ export default {
     'edits a todo', 'cancels an edit', 'removes a todo edited to nothing',
     'deletes a todo', 'clears the completed todos', 'shows only the active todos',
   ],
+  copies: 17,
   repaired: REPAIRED,
   servers: ['server.mjs'],
   async ready() {
@@ -57,6 +58,7 @@ export default {
     {
       name: 'EveryTest',
       folder: 'playwright',
+      repeat: { files: /\.spec\.ts$/ },
       edit: { file: 'tests/clearing.spec.ts', right: "'2 items left'", wrong: "'3 items left'" },
       run: ({ everytest, report, atOnce, warm, only }) => ({
         command: [everytest, 'check', ...(warm ? [] : ['--no-session']), '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['clearing', '-g', REPAIRED] : [])],
@@ -68,6 +70,7 @@ export default {
       version: '1.66.1',
       how: 'headless shell',
       folder: 'playwright',
+      repeat: { files: /\.spec\.ts$/ },
       edit: { file: 'tests/clearing.spec.ts', right: "'2 items left'", wrong: "'3 items left'" },
       run: ({ at, report, atOnce, only }) => ({
         command: [join(at, 'node_modules/.bin/playwright'), 'test', '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['clearing', '-g', REPAIRED] : [])],
@@ -80,6 +83,8 @@ export default {
       // It cannot drive a headless shell. Its own browser starts faster than Chrome.
       how: 'its own Electron, no video, one file after another',
       folder: 'cypress',
+      isSerial: true,
+      repeat: { files: /\.cy\.js$/ },
       edit: { file: 'cypress/e2e/clearing.cy.js', right: "'2 items left'", wrong: "'3 items left'", only: ["it('deletes a todo'", "it.only('deletes a todo'"] },
       run: ({ at, report, only }) => ({
         command: [join(at, 'node_modules/.bin/cypress'), 'run', '--reporter', 'junit', '--reporter-options', `mochaFile=${join(report, '[hash].xml')}`,
@@ -91,6 +96,7 @@ export default {
       version: '26.3.0',
       how: 'Mocha, one browser per file, a new context per test',
       folder: 'puppeteer',
+      repeat: { files: /\.test\.js$/ },
       edit: { file: 'test/clearing.test.js', right: "'2 items left'", wrong: "'3 items left'" },
       run: mocha,
     },
@@ -99,6 +105,7 @@ export default {
       version: '4.55.0',
       how: 'Mocha, one browser per file, storage emptied between tests',
       folder: 'selenium',
+      repeat: { files: /\.test\.js$/ },
       edit: { file: 'test/clearing.test.js', right: "'2 items left'", wrong: "'3 items left'" },
       run: mocha,
     },
@@ -107,6 +114,7 @@ export default {
       version: '10.2.0',
       how: 'one browser per file, storage emptied between tests',
       folder: 'webdriverio',
+      repeat: { files: /\.test\.js$/ },
       edit: { file: 'test/clearing.test.js', right: "'2 items left'", wrong: "'3 items left'" },
       run: ({ at, report, atOnce, only }) => ({
         command: [join(at, 'node_modules/.bin/wdio'), 'run', 'wdio.conf.js', '--maxInstances', String(atOnce),

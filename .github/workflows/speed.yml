@@ -8,14 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: Which suites, separated by spaces
-        default: web terminal commands api database android
+        description: Which suites, separated by spaces; `web-long@cypress` is the long one against Cypress only
+        default: web web-long@playwright web-long@puppeteer,selenium web-long@cypress,webdriverio terminal terminal-long commands commands-long api api-long database database-long android
       rounds:
         description: How often each tool runs each suite
         default: "7"
-      tools:
-        description: Only these rivals, separated by commas; all if empty
-        default: ""
 permissions:
   contents: read
 concurrency:
@@ -51,7 +48,7 @@ jobs:
         suite: ${{ fromJSON(needs.build.outputs.suites) }}
     name: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,7 +78,9 @@ jobs:
         env:
           IMAGE: system-images;android-34;default;x86_64
           ANDROID_AVD_HOME: /home/runner/.android/avd
-      - run: node bench/measure.mjs "$SUITE" target/release/everytest --rounds "$ROUNDS" ${TOOLS:+--tools "$TOOLS"} --out results
+      - run: |
+          tools=${SUITE#*@}; [ "$tools" = "$SUITE" ] && tools=
+          node bench/measure.mjs "${SUITE%%@*}" target/release/everytest --rounds "$ROUNDS" ${tools:+--tools "$tools"} --out results
         env:
           SUITE: ${{ matrix.suite }}
           ROUNDS: ${{ inputs.rounds || '5' }}

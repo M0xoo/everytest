@@ -18,7 +18,7 @@ export function median(values) {
 }
 
 export function range(seconds) {
-  const [middle, low, high] = [median(seconds), Math.min(...seconds), Math.max(...seconds)].map((value) => Number(value.toFixed(3)));
+  const [middle, low, high] = [median(seconds), Math.min(...seconds), Math.max(...seconds)].map((value) => Number(value.toFixed(4)));
   return { rounds: seconds.length, median: middle, low, high };
 }
 
@@ -41,12 +41,15 @@ export function judge({ same, effect, app, isProject, total: { tool, everytest }
   return { word: [word, ...open].join(', '), isSpeed: true, bar };
 }
 
-const seconds = (value) => (value < 1 ? `${(value * 1000).toFixed(0)} ms` : `${value.toFixed(value < 10 ? 2 : 1)} s`);
+const seconds = (value) => (value < 1 ? `${(value * 1000).toFixed(value < 0.1 ? 1 : 0)} ms` : `${value.toFixed(value < 10 ? 2 : 1)} s`);
 const total = ({ median, low, high, rounds }) => `${seconds(median)}${low === undefined ? '' : ` (${seconds(low)} to ${seconds(high)})`}, ${rounds}×`;
+
+/** Whole projects and long suites say how fast tests run. The short ones say what a start and one small change take. */
+const isLong = ({ isProject, suite }) => Boolean(isProject || suite.endsWith(', long'));
 
 export function table(rows, machines) {
   const lines = [];
-  const known = rows.toSorted((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform));
+  const known = rows.toSorted((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform) || isLong(b) - isLong(a));
   for (const [platform, all] of Map.groupBy(known, (row) => row.platform)) {
     lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | App | Same results | Effect | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(13)}`);
     for (const row of all) {

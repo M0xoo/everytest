@@ -5,7 +5,7 @@ mod browser;
 use std::{path::PathBuf, sync::Arc};
 
 use browser::Browser;
-use everytest_app_sdk::{actions, answer, view};
+use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_chromium::Chromium;
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
@@ -79,7 +79,7 @@ impl Plugin for Web {
             description: (*about).into(),
             kind: *kind,
         };
-        actions().into_iter().chain(ACTIONS.iter().map(action)).collect()
+        actions().into_iter().chain(film_actions()).chain(ACTIONS.iter().map(action)).collect()
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Window> {
@@ -145,6 +145,7 @@ impl Plugin for Web {
 
     async fn close(&self, window: &Window) -> Result<()> {
         let Some(browser) = window.browser.lock().await.take() else { return Ok(()) };
+        let _ = browser.end_film(None).await;
         match Arc::try_unwrap(browser) {
             Ok(browser) if window.options.keep_data => {
                 self.left.lock().await.push((window.options.viewport.clone(), browser));

@@ -192,6 +192,9 @@ class Maestro {
   constructor(app, platform) {
     this.app = app;
     this.platform = platform;
+    /** How many flows are in each other right now. */
+    this.depth = 0;
+    this.recording = undefined;
     this.shared = {
       output: {},
       maestro: { platform, copiedText: undefined },
@@ -209,6 +212,7 @@ class Maestro {
 
 class Flow {
   constructor(maestro, appId, folder) {
+    this.maestro = maestro;
     this.app = maestro.app;
     this.platform = maestro.platform;
     this.shared = maestro.shared;
@@ -219,6 +223,7 @@ class Flow {
   /** Runs the commands with what the config wants before and after them. */
   async run(start, commands, complete) {
     let failure;
+    this.maestro.depth++;
     try {
       await start();
       await commands();
@@ -229,6 +234,13 @@ class Flow {
       await complete();
     } catch (error) {
       failure = failure || error;
+    }
+    if (--this.maestro.depth === 0) {
+      try {
+        await this.stopRecording();
+      } catch (error) {
+        failure = failure || error;
+      }
     }
     if (failure) throw failure;
   }
@@ -617,11 +629,19 @@ class Flow {
     if ((await this.app.colorScheme()) !== "light") throw new Error("Assertion is false: dark mode is off");
   }
 
-  async startRecording() {
-    test.info().annotations.push({ type: "warning", description: "startRecording: EveryTest does not record videos of phones yet" });
+  async startRecording({ path }) {
+    if (this.maestro.recording !== undefined) return;
+    await this.app.startRecording();
+    this.maestro.recording = path;
   }
 
-  async stopRecording() {}
+  async stopRecording() {
+    const name = this.maestro.recording;
+    if (name === undefined) return;
+    this.maestro.recording = undefined;
+    const path = await this.app.stopRecording({ path: test.info().outputPath(name) });
+    await test.info().attach(name, { path, contentType: path.endsWith(".webm") ? "video/webm" : "video/mp4" });
+  }
 
   async addMedia({ files }) {
     await this.app.addMedia(files.map((file) => resolve(this.folder, file)));

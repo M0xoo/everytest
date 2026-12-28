@@ -51,16 +51,25 @@ pub trait Driver: Send + Sync {
     fn film(&self, _: Shot) -> impl Future<Output = Result<()>> + Send {
         async { Err(PluginError::invalid("this platform cannot film")) }
     }
-    /// Writes what was filmed to `to` as an MP4, or forgets it.
+    /// What it writes films as.
+    fn film_type(&self) -> &'static str {
+        "mp4"
+    }
+    /// Writes what was filmed to `to`, or forgets it.
     fn end_film(&self, _: Option<&Path>) -> impl Future<Output = Result<()>> + Send {
         async { Err(PluginError::invalid("this platform cannot film")) }
     }
 }
 
 /// The actions that [`answer`] knows for a platform that can film.
-pub fn film_actions() -> [Action; 2] {
-    [(FILM, "Film the screen"), (END_FILM, "Stop filming, and write the video if there is a path for it")]
-        .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
+pub fn film_actions() -> [Action; 4] {
+    [
+        (FILM, "Film the screen"),
+        (END_FILM, "Stop filming, and write the video if there is a path for it"),
+        ("startRecording", "Film the screen until `stopRecording`; the option `video` films whole tests"),
+        ("stopRecording", "Write the video to { path }, with an extension, and answer the whole path"),
+    ]
+    .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
 }
 
 /// The actions that [`answer`] knows for every platform.
@@ -456,9 +465,21 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             }
             return Ok(now.likeness(&before).into());
         }
-        FILM => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
+        FILM | "startRecording" => driver.film(serde_json::from_value(first.clone()).unwrap_or_default()).await?,
+        "stopRecording" => {
+            let path = first["path"].as_str().ok_or_else(|| PluginError::invalid("expected { path }"))?;
+            let to = directory.join(format!("{path}.{}", driver.film_type()));
+            if let Some(folder) = to.parent() {
+                tokio::fs::create_dir_all(folder).await.map_err(PluginError::internal)?;
+            }
+            driver.end_film(Some(&to)).await?;
+            if !to.exists() {
+                return Err(PluginError::invalid("nothing is recorded; begin with startRecording()"));
+            }
+            return Ok(to.to_string_lossy().into());
+        }
         END_FILM => {
-            let to = first.as_str().map(|path| format!("{path}.mp4"));
+            let to = first.as_str().map(|path| format!("{path}.{}", driver.film_type()));
             driver.end_film(to.as_ref().map(Path::new)).await?;
             return Ok(to.into());
         }

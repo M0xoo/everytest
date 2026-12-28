@@ -48,8 +48,6 @@ CLOUD = "missing: it asks Maestro's paid cloud, and is an error here"
 NOTES = {
     "assertNoDefectsWithAI": CLOUD, "assertWithAI": CLOUD, "assertWithAI.assertion": CLOUD,
     "extractTextWithAI": CLOUD, "extractTextWithAI.query": CLOUD, "extractTextWithAI.outputVariable": CLOUD,
-    "startRecording": "differs: records nothing, and says so", "startRecording.path": "differs: records nothing, and says so",
-    "stopRecording": "differs: records nothing, and says so",
 }
 ON_ELEMENTS = {"tapOn", "doubleTapOn", "longPressOn", "assertVisible", "assertNotVisible", "copyTextFrom"}
 HOLDS_SELECTOR = {"cropOn", "element", "from", "visible", "notVisible"}

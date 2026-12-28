@@ -51,6 +51,18 @@ NOTES = {
     "extractTextWithAI": CLOUD, "extractTextWithAI.query": CLOUD, "extractTextWithAI.outputVariable": CLOUD,
     "doubleTapOn": DOUBLE,
 }
+# What changes a phone, a page or a file. That both tools say it passed does not prove it: effects.py has to have seen it.
+CHANGES = set("""tapOn doubleTapOn longPressOn back clearKeychain hideKeyboard pasteText scroll toggleAirplaneMode toggleDarkMode
+    inputRandomEmail inputRandomPersonName inputRandomCityName inputRandomCountryName inputRandomColorName inputRandomText
+    inputRandomNumber addMedia clearState copyTextFrom eraseText inputText killApp launchApp openLink pressKey scrollUntilVisible
+    setAirplaneMode setClipboard setDarkMode setLocation setOrientation setPermissions startRecording stopRecording stopApp swipe
+    takeScreenshot travel tap""".split())
+# Options that an effect only proves when it was taken out of the flow by itself, as the state is the same without them.
+QUIET = set("""swipe.duration swipe.waitToSettleTimeoutMs scrollUntilVisible.timeout scrollUntilVisible.speed
+    scrollUntilVisible.visibilityPercentage scrollUntilVisible.centerElement scrollUntilVisible.waitToSettleTimeoutMs travel.speed
+    tap.delay tap.retryTapIfNoChange tap.waitUntilVisible tap.waitToSettleTimeoutMs tap.repeat launchApp.clearState launchApp.stopApp
+    launchApp.permissions launchApp.arguments launchApp.clearKeychain eraseText.charactersToErase inputRandomText.length
+    inputRandomNumber.length takeScreenshot.cropOn openLink.browser openLink.autoVerify""".split())
 ON_ELEMENTS = {"tapOn", "doubleTapOn", "longPressOn", "assertVisible", "assertNotVisible", "copyTextFrom"}
 HOLDS_SELECTOR = {"cropOn", "element", "from", "visible", "notVisible"}
 IS_SELECTOR = {"below", "above", "leftOf", "rightOf", "containsChild", "childOf"}
@@ -116,14 +128,32 @@ def named(folder):
     return {next(yaml.safe_load_all(path.read_text())).get("name", path.stem): path for path in sorted(folder.glob("*.yaml"))}
 
 
+def of_effect(effect, commands):
+    """What an effect proves: what was taken out of its flow, and what says which effect that has."""
+    for wanted in effect["proves"]:
+        yield wanted.replace("tapOn.", "tap.") if wanted.startswith("tapOn.") else wanted
+        name = wanted.split(".")[0]
+        for command in commands:
+            if command == name or isinstance(command, dict) and name in command:
+                yield from (used for used in of_commands([command], HERE) if used.split(".")[0] in CHANGES and used not in QUIET)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--workspaces", type=Path, required=True)
-    parser.add_argument("results", nargs="+", type=Path)
+    parser.add_argument("results", nargs="+", type=Path, help="what measure.py and effects.py wrote")
     options = parser.parse_args()
-    proofs = {}
+    proofs, seen = {}, set()
+    flows_of = {(on, effect["name"]): effect["commands"] for effect in yaml.safe_load((HERE / "effects/effects.yaml").read_text()) for on in effect["platforms"]}
     for result in options.results:
         result = json.loads(result.read_text())
+        if "effects" in result:
+            for effect in result["effects"]:
+                if not effect["wrong"]:
+                    seen.update(of_effect(effect, flows_of[result["platform"], effect["name"]]))
+                    for used in of_commands(flows_of[result["platform"], effect["name"]], HERE):
+                        proofs.setdefault(used, {}).setdefault(result["platform"], f"effect {effect['name']}")
+            continue
         platform, runs = result["platform"], [run for run in result["runs"] if run["round"] > 0]
         for group in {run["group"] for run in runs}:
             theirs = options.workspaces / ("web" if platform == "web" else "wikipedia")
@@ -138,10 +168,17 @@ def main():
     if unknown:
         raise SystemExit(f"not in the list: {', '.join(unknown)}")
     works = [name for name in KNOWN if name in proofs and NOTES.get(name) != CLOUD]
-    print(f"{len(works)} of {len(KNOWN)} commands and options are proven ({len(works) / len(KNOWN):.0%})\n")
+    print(f"{len(works)} of {len(KNOWN)} commands and options pass in both tools ({len(works) / len(KNOWN):.0%})")
+    changing = [name for name in works if name.split(".")[0] in CHANGES]
+    by_effect = [name for name in changing if name in seen]
+    print(f"- {len(by_effect)} change something, and are proven by effect")
+    print(f"- {len(changing) - len(by_effect)} change something, and only have the same verdict")
+    print(f"- {len(works) - len(changing)} change nothing\n")
     print("| command or option | state | Android | iPhone | web |\n| --- | --- | --- | --- | --- |")
     for name in KNOWN:
         state = NOTES.get(name, "works") if name in proofs or NOTES.get(name) == CLOUD else "not proven"
+        if name in changing and name not in seen:
+            state = "same verdict only"
         print(f"| `{name}` | {state} | {' | '.join(proofs.get(name, {}).get(platform, '') for platform in FOLDERS)} |")
 
 

@@ -1,0 +1,132 @@
+package dev.everytest.effects;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.Log;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.TreeSet;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Says in the log of the phone what reached it. */
+public class Effects extends Activity {
+  private final JSONObject state = new JSONObject();
+
+  private void tell(String name, Object value) {
+    try {
+      state.put(name, value);
+    } catch (JSONException error) {
+      throw new IllegalStateException(error);
+    }
+    Log.i("Effects", state.toString());
+  }
+
+  private void count(String name) {
+    tell(name, state.optInt(name) + 1);
+  }
+
+  private Button button(LinearLayout list, String text) {
+    Button button = new Button(this);
+    button.setText(text);
+    button.setAllCaps(false);
+    list.addView(button);
+    return button;
+  }
+
+  @Override
+  protected void onCreate(Bundle saved) {
+    super.onCreate(saved);
+    SharedPreferences kept = getSharedPreferences("kept", MODE_PRIVATE);
+    kept.edit().putInt("starts", kept.getInt("starts", 0) + 1).commit();
+    for (String name : new String[] {"taps", "doubles", "holds", "backs", "scrolled"}) tell(name, 0);
+    tell("text", "");
+    tell("starts", kept.getInt("starts", 0));
+    opened(getIntent());
+
+    LinearLayout list = new LinearLayout(this);
+    list.setOrientation(LinearLayout.VERTICAL);
+    float dp = getResources().getDisplayMetrics().density;
+    list.setPadding(0, (int) (60 * dp), 0, 0);
+    button(list, "Tap me").setOnClickListener(view -> count("taps"));
+    GestureDetector.SimpleOnGestureListener doubles =
+        new GestureDetector.SimpleOnGestureListener() {
+          @Override
+          public boolean onDoubleTap(MotionEvent event) {
+            count("doubles");
+            return true;
+          }
+        };
+    GestureDetector gestures = new GestureDetector(this, doubles);
+    button(list, "Double me").setOnTouchListener((view, event) -> gestures.onTouchEvent(event));
+    button(list, "Hold me").setOnLongClickListener(
+        view -> {
+          count("holds");
+          return true;
+        });
+    EditText field = new EditText(this);
+    field.setHint("Write here");
+    field.setSingleLine(true);
+    field.addTextChangedListener(
+        new TextWatcher() {
+          @Override
+          public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+
+          @Override
+          public void onTextChanged(CharSequence text, int start, int before, int count) {}
+
+          @Override
+          public void afterTextChanged(Editable text) {
+            tell("text", text.toString());
+          }
+        });
+    list.addView(field);
+    for (int row = 1; row <= 60; row++) {
+      TextView text = new TextView(this);
+      text.setText("Row " + row);
+      text.setHeight((int) (60 * dp));
+      list.addView(text);
+    }
+    ScrollView page = new ScrollView(this);
+    page.addView(list);
+    page.setOnScrollChangeListener((view, x, y, oldX, oldY) -> tell("scrolled", Math.round(y / dp)));
+    setContentView(page);
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    opened(intent);
+  }
+
+  @Override
+  public void onBackPressed() {
+    count("backs");
+  }
+
+  private void opened(Intent intent) {
+    tell("link", String.valueOf(intent.getDataString()));
+    JSONObject given = new JSONObject();
+    Bundle extras = intent.getExtras();
+    if (extras != null) {
+      for (String name : new TreeSet<>(extras.keySet())) {
+        Object value = extras.get(name);
+        try {
+          given.put(name, value.getClass().getSimpleName() + " " + value);
+        } catch (JSONException error) {
+          throw new IllegalStateException(error);
+        }
+      }
+    }
+    tell("arguments", given);
+  }
+}

@@ -1,4 +1,5 @@
 // Tests apps of this Mac with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
+import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
@@ -6,11 +7,17 @@ import { test as base, expect } from 'everytest';
 const EXAMPLES = join(__dirname, '../../examples/desktop');
 const SUITES = join(__dirname, 'suites');
 
+const mayUseApps = () => {
+  const script = "ObjC.import('ApplicationServices'); $.AXIsProcessTrusted()";
+  return execFileSync('osascript', ['-l', 'JavaScript', '-e', script], { encoding: 'utf8' }).trim() === 'true';
+};
+
 type Run = { exitCode: number; said: string };
 
 const test = base.extend<{ check: (folder: string, ...given: string[]) => Promise<Run> }>({
   check: async ({ terminal }, use, info) => {
     test.skip(process.platform !== 'darwin', 'these apps are for a Mac');
+    test.skip(!mayUseApps(), 'this terminal may not use other apps: System Settings › Privacy & Security › Accessibility');
     const everytest = process.env.EVERYTEST_UNDER_TEST;
     if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
     if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');

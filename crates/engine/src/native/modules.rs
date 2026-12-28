@@ -54,9 +54,17 @@ impl Exports {
 
     pub fn get(&self, what: &Imported) -> Option<Value> {
         match what {
-            Imported::Name(name) => self.find(name),
+            Imported::Name(name) => self.find(name).or_else(|| self.member(name)),
             Imported::Everything => Some(Value::object(self.all())),
             Imported::Required => self.find(&REQUIRED.into()).or_else(|| self.get(&Imported::Everything)),
+        }
+    }
+
+    /// What was set on the class that `module.exports` is.
+    fn member(&self, name: &Name) -> Option<Value> {
+        match self.values.borrow().get(REQUIRED)? {
+            Value::Class(class) => class.statics.fields.borrow().get(name).cloned(),
+            _ => None,
         }
     }
 

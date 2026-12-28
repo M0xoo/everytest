@@ -46,9 +46,9 @@ enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
-    Output(Output),
-    /// The run has its log.
+    /// The run has begun. A session that hangs up before did nothing.
     Started {},
+    Output(Output),
     /// Where the run leaves files for whoever asked for it.
     Leaves(Vec<PathBuf>),
     Finished(std::result::Result<bool, String>),
@@ -63,12 +63,15 @@ pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> 
     write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.ok()?;
     let mut reader = BufReader::new(reader);
     let mut buffer = String::new();
+    let mut has_begun = false;
     loop {
         match read_frame::<Reply, _>(&mut reader, &mut buffer).await {
+            Ok(Some(Reply::Started {})) => has_begun = true,
             Ok(Some(Reply::Output(output))) => show(output),
             Ok(Some(Reply::Finished(outcome))) => return Some(outcome.map_err(Error::Setup)),
             Ok(Some(Reply::Busy {})) => return None,
-            Ok(Some(Reply::Started {} | Reply::Leaves(_))) => {}
+            Ok(Some(Reply::Leaves(_))) => {}
+            Ok(None) | Err(_) if !has_begun => return None,
             Ok(None) | Err(_) => return Some(Err(Error::Setup("the session stopped during the run; run it again".into()))),
         }
     }
@@ -119,18 +122,6 @@ pub async fn ensure(directory: &Path, is_afar: bool) {
         }
     };
     let _ = timeout(Duration::from_secs(3), up).await;
-}
-
-/// Waits until the session that an interrupted run leaves behind is gone. It ends by itself, but until then it would
-/// turn the next run away or take it along.
-pub async fn ended(directory: &Path) {
-    let Some(address) = address(directory) else { return };
-    let gone = async {
-        while socket::connect(&address).await.is_ok() {
-            sleep(Duration::from_millis(2)).await;
-        }
-    };
-    let _ = timeout(Duration::from_secs(5), gone).await;
 }
 
 fn start(directory: &Path, is_afar: bool) -> io::Result<Child> {
@@ -202,8 +193,8 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
     let engine = Engine::new(directory)?;
     let mut listener = Listener::bind(&address).map_err(failed())?;
     let idle = if is_afar { IDLE_AFAR } else { IDLE };
-    let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
-    let turn = Arc::new(Mutex::new(()));
+    let (engine, stop, halted) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let turn = Arc::new(Mutex::new(false));
     loop {
         let accepted = tokio::select! {
             () = stop.notified() => break,
@@ -211,9 +202,10 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
         };
         match accepted {
             Ok(Ok(stream)) => {
-                let (engine, stop, turn) = (Arc::clone(&engine), Arc::clone(&stop), Arc::clone(&turn));
+                let (engine, stop) = (Arc::clone(&engine), Arc::clone(&stop));
+                let (turn, halted) = (Arc::clone(&turn), Arc::clone(&halted));
                 tokio::spawn(async move {
-                    if !answer(stream, &engine, &turn).await {
+                    if !answer(stream, &engine, &turn, &halted).await {
                         stop.notify_one();
                     }
                 });
@@ -244,39 +236,53 @@ async fn let_go(engine: &Mutex<Engine>) {
 }
 
 /// Handles one connection and answers whether the session can go on. A run has the `turn` until its caller
-/// knows how it ended; the engine is busy for a moment longer, getting ready for the next one.
-async fn answer(stream: impl AsyncRead + AsyncWrite + Send + 'static, engine: &Mutex<Engine>, turn: &Mutex<()>) -> bool {
+/// knows how it ended; the engine is busy for a moment longer, getting ready for the next one. The `turn` says
+/// whether the session is ending, and takes no more runs. A run ends early when it is `halted`.
+async fn answer(
+    stream: impl AsyncRead + AsyncWrite + Send + 'static,
+    engine: &Mutex<Engine>,
+    turn: &Mutex<bool>,
+    halted: &Notify,
+) -> bool {
     let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
     let (options, log) = match read_frame(&mut reader, &mut String::new()).await {
         Ok(Some(Request::Run(options))) => (options, None),
         Ok(Some(Request::RunAfar { options, log })) => (options, Some(log)),
         Ok(Some(Request::Stop {})) => {
-            let _turn = turn.try_lock();
+            // Only a run that goes on hears this. It stops its servers before it gives the turn away.
+            halted.notify_waiters();
+            let _turn = timeout(Duration::from_secs(8), turn.lock()).await;
             let_go(engine).await;
             return false;
         }
         Ok(None) | Err(_) => return true,
     };
-    let Ok(turn) = turn.try_lock() else {
+    let Some(mut is_ending) = turn.try_lock().ok().filter(|is_ending| !**is_ending) else {
         let _ = write_frame(&mut writer, &Reply::Busy {}).await;
         return true;
     };
     if let Some(log) = log {
-        return answer_afar(*options, &log, writer, engine, turn).await;
+        return answer_afar(*options, &log, writer, engine, is_ending, halted).await;
     }
     // Running elsewhere instead would find the server of a kept test in its way.
     let mut engine = engine.lock().await;
+    let _ = write_frame(&mut writer, &Reply::Started {}).await;
     let (sender, output) = mpsc::unbounded_channel();
     let relay = tokio::spawn(relay(output, writer));
     let mut unread = [0];
     let outcome = tokio::select! {
         outcome = engine.run(*options, sender) => outcome,
         // The caller was interrupted. Starting over is the safest way to end whatever was running.
-        _ = reader.read(&mut unread) => return false,
+        () = async { tokio::select! { _ = reader.read(&mut unread) => {}, () = halted.notified() => {} } } => {
+            *is_ending = true;
+            // The next run may need the ports of its servers.
+            engine.abandon().await;
+            return false;
+        }
     };
     let Ok(mut writer) = relay.await else { return false };
-    drop(turn);
+    drop(is_ending);
     let finished = Reply::Finished(outcome.map_err(|error| error.to_string()));
     let _ = write_frame(&mut writer, &finished).await;
     engine.prepare_again().is_ok()
@@ -288,7 +294,8 @@ async fn answer_afar(
     log: &Path,
     mut writer: impl AsyncWrite + Unpin,
     engine: &Mutex<Engine>,
-    turn: MutexGuard<'_, ()>,
+    mut is_ending: MutexGuard<'_, bool>,
+    halted: &Notify,
 ) -> bool {
     let begun =
         File::create(mark(log)).and_then(|mark| mark.lock().map(|()| mark)).and_then(|mark| Ok((mark, File::create_new(log)?)));
@@ -315,11 +322,18 @@ async fn answer_afar(
         }
         file
     });
-    let outcome = engine.run(options, sender).await;
+    let outcome = tokio::select! {
+        outcome = engine.run(options, sender) => outcome,
+        () = halted.notified() => {
+            *is_ending = true;
+            engine.abandon().await;
+            return false;
+        }
+    };
     let Ok(mut file) = write.await else { return false };
     let _ = record(&mut file, &Reply::Leaves(engine.leaves().to_vec()));
     let _ = record(&mut file, &Reply::Finished(outcome.map_err(|error| error.to_string())));
-    drop((mark, turn));
+    drop((mark, is_ending));
     engine.prepare_again().is_ok()
 }
 
@@ -363,20 +377,23 @@ mod tests {
     #[tokio::test]
     async fn a_run_waits_for_an_engine_that_gets_ready_but_not_for_another_run() {
         let engine = Mutex::new(Engine::new(env::temp_dir()).unwrap());
-        let turn = Mutex::new(());
+        let turn = Mutex::new(false);
         let _getting_ready = engine.lock().await;
         let reply = async || {
             let (mut caller, session) = tokio::io::duplex(1024);
             write_frame(&mut caller, &Request::Run(Box::default())).await.unwrap();
             let (mut reader, mut buffer) = (BufReader::new(caller), String::new());
             tokio::select! {
-                _ = answer(session, &engine, &turn) => {}
+                _ = answer(session, &engine, &turn, &Notify::new()) => {}
                 () = sleep(Duration::from_millis(200)) => return None,
             }
             read_frame::<Reply, _>(&mut reader, &mut buffer).await.unwrap()
         };
         assert!(reply().await.is_none());
-        let _running = turn.lock().await;
+        let mut running = turn.lock().await;
         assert!(matches!(reply().await, Some(Reply::Busy {})));
+        *running = true;
+        drop(running);
+        assert!(matches!(reply().await, Some(Reply::Busy {})), "it is about to end");
     }
 }

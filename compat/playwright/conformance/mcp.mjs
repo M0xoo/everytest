@@ -18,7 +18,9 @@ const FILES = {
     createServer((request, response) => response.setHeader('content-type', 'text/html').end(
       request.url === '/second' ? '<title>Two</title><h1>Second</h1>' : \`<title>One</title><h1>First</h1>
         <button onclick="total.textContent = Number(total.textContent) + 1">Add</button><p id="total">0</p>
-        <a href="/second">Next</a><a href="/second" target="_blank">Window</a>\`)).listen(Number(process.argv[2]), '127.0.0.1');`,
+        <a href="/second">Next</a><a href="/second" target="_blank">Window</a>\`)).listen(Number(process.argv[2]), '127.0.0.1');
+    // The next run may not start while this one still has the port.
+    process.on('SIGTERM', () => setTimeout(() => process.exit(), 500));`,
   'prepare.ts': `import { test } from '@playwright/test'; test('prepares', () => console.log('prepared'));`,
   'fixtures.ts': `import { test as base } from '@playwright/test';
     export const test = base.extend<{ word: string }>({ word: async ({}, use) => use('right') });`,

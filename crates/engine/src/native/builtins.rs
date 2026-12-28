@@ -828,6 +828,41 @@ fn stringify(value: &Value, indent: usize) -> Value {
     String::from_utf8_lossy(&out).into_owned().into()
 }
 
+/// A number as the 32 bits that `&` and its like work on.
+pub fn bits(value: &Value) -> i32 {
+    const ALL: f64 = 4_294_967_296.0;
+    let number = to_number(value);
+    if !number.is_finite() {
+        return 0;
+    }
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "it is between 0 and 2^32")]
+    let bits = number.trunc().rem_euclid(ALL) as u32;
+    bits.cast_signed()
+}
+
+/// Undoes [`encode`]; `keep` are characters that stay as they are.
+fn decode(text: &str, keep: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [first, after @ ..] = rest {
+        rest = after;
+        if *first != b'%' {
+            bytes.push(*first);
+            continue;
+        }
+        let code = after.get(..2)?;
+        let byte = u8::from_str_radix(std::str::from_utf8(code).ok()?, 16).ok()?;
+        if keep.as_bytes().contains(&byte) {
+            bytes.push(b'%');
+            bytes.extend(code);
+        } else {
+            bytes.push(byte);
+        }
+        rest = &after[2..];
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
@@ -846,6 +881,13 @@ fn leading_number(text: &str, allowed: &str) -> f64 {
     let text = text.trim_start();
     let end = text.find(|character: char| !character.is_ascii_digit() && !allowed.contains(character)).unwrap_or(text.len());
     (0..=end).rev().find_map(|end| text.get(..end)?.parse().ok()).unwrap_or(f64::NAN)
+}
+
+fn decoder(name: &'static str, keep: &'static str) -> Value {
+    Value::pure(name, move |arguments| {
+        let decoded = decode(&to_text(&argument(arguments, 0)), keep);
+        decoded.map(Value::from).ok_or_else(|| Stop::named("URIError", "URI malformed".to_owned()))
+    })
 }
 
 /// Every global name but `process`, which belongs to a run.
@@ -1025,6 +1067,8 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         ("setTimeout", wait),
         ("parseFloat", float),
         ("parseInt", whole),
+        ("decodeURIComponent", decoder("decodeURIComponent", "")),
+        ("decodeURI", decoder("decodeURI", ";/?:@&=+$,#")),
         (
             "encodeURIComponent",
             Value::pure("encodeURIComponent", |arguments| Ok(encode(&to_text(&argument(arguments, 0))).into())),

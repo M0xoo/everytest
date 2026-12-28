@@ -34,10 +34,11 @@ fn number(value: usize) -> u32 {
 }
 
 pub fn program(program: &ast::Program, lines: Lines) -> Translation {
-    let mut translator = Translator { lines, out: Translation::default(), used: HashSet::new() };
+    let mut translator = Translator { imports: Vec::new(), lines, out: Translation::default(), used: HashSet::new() };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
     // An import that is only used as a type is none at all.
+    module.imports.append(&mut translator.imports);
     module.imports.retain(|import| translator.used.contains(&import.local));
     let exported =
         |name: &Name| module.exports.iter().any(|export| matches!(export, Export::Local { local, .. } if local == name));
@@ -47,6 +48,8 @@ pub fn program(program: &ast::Program, lines: Lines) -> Translation {
 }
 
 struct Translator<'s> {
+    /// Files imported in the middle of the code.
+    imports: Vec<Import>,
     lines: Lines<'s>,
     out: Translation,
     /// Names something refers to as a value.
@@ -64,6 +67,13 @@ const IN_PAGE_METHODS: &[&str] = &["evaluate", "evaluateAll", "$eval", "$$eval",
 
 /// Methods of a promise, which a call must have become before they mean anything.
 const PROMISE_METHODS: &[&str] = &["then", "catch", "finally"];
+
+/// A name no test can have, for the part of a value that goes to `target`.
+fn made_up(target: Expr, targets: &mut Vec<(Name, Expr)>) -> Pattern {
+    let name = Name::from(format!("part {}", targets.len()));
+    targets.push((Arc::clone(&name), target));
+    Pattern::Name(name)
+}
 
 /// `expect(call()).rejects` looks at how the call ends, so it must not end the test.
 fn begin_expected(object: &mut Expr) {
@@ -283,7 +293,20 @@ impl Translator<'_> {
                 }),
                 finally: statement.finalizer.as_ref().map(|block| self.inner_block(&block.body)).unwrap_or_default(),
             },
-            ast::Statement::DoWhileStatement(_) => return drop(self.obstacle(statement.span(), "a `do` loop")),
+            ast::Statement::DoWhileStatement(statement) => {
+                // Its first round begins without asking.
+                let is_first = Name::from(format!("first round at {}", statement.span.start));
+                let expr = |kind| Box::new(Expr { at, kind });
+                let value = Some(Expr { at, kind: ExprKind::Bool(true) });
+                out.push(Stmt { at, kind: StmtKind::Let { pattern: Pattern::Name(Arc::clone(&is_first)), value } });
+                let is_first = expr(ExprKind::Name(is_first));
+                let condition = Box::new(self.expression(&statement.test));
+                StmtKind::Loop {
+                    condition: Some(Expr { at, kind: ExprKind::Logical(Logical::Or, is_first.clone(), condition) }),
+                    after: Some(Expr { at, kind: ExprKind::Assign { target: is_first, value: expr(ExprKind::Bool(false)) } }),
+                    body: self.body(&statement.body),
+                }
+            }
             ast::Statement::LabeledStatement(_) | ast::Statement::BreakStatement(_) | ast::Statement::ContinueStatement(_) => {
                 return drop(self.obstacle(statement.span(), "a label"));
             }
@@ -574,7 +597,11 @@ impl Translator<'_> {
                 UnaryOperator::UnaryPlus => ExprKind::Unary(Unary::Number, Box::new(self.expression(&unary.argument))),
                 UnaryOperator::Typeof => ExprKind::Unary(Unary::TypeOf, Box::new(self.expression(&unary.argument))),
                 UnaryOperator::Void => ExprKind::Unary(Unary::Nothing, Box::new(self.expression(&unary.argument))),
-                other => self.obstacle(unary.span, format_args!("the operator `{}`", other.as_str())),
+                UnaryOperator::BitwiseNot => ExprKind::Unary(Unary::Flip, Box::new(self.expression(&unary.argument))),
+                UnaryOperator::Delete => match unary.argument.as_member_expression() {
+                    Some(member) => ExprKind::Delete(Box::new(self.member(member))),
+                    None => self.obstacle(unary.span, "deleting something that is no member"),
+                },
             },
             ast::Expression::BinaryExpression(binary) => match binary_operator(binary.operator) {
                 Some(operator) => {
@@ -608,6 +635,17 @@ impl Translator<'_> {
                     None => NOTHING,
                 }
             }
+            ast::Expression::ImportExpression(import) => match &import.source {
+                ast::Expression::StringLiteral(from) => {
+                    // The files of a test are read before it runs, so this one is there already.
+                    let from = self.text(from);
+                    let local = Name::from(format!("import {from}"));
+                    self.used.insert(Arc::clone(&local));
+                    self.imports.push(Import { from, what: Imported::Everything, local: Arc::clone(&local) });
+                    ExprKind::Name(local)
+                }
+                _ => self.obstacle(import.span, "importing a file whose name is computed"),
+            },
             ast::Expression::ParenthesizedExpression(inner) => return self.expression(&inner.expression),
             ast::Expression::TSAsExpression(inner) => return self.expression(&inner.expression),
             ast::Expression::TSSatisfiesExpression(inner) => return self.expression(&inner.expression),
@@ -729,7 +767,9 @@ impl Translator<'_> {
 
     fn assignment(&mut self, assignment: &ast::AssignmentExpression) -> ExprKind {
         let Some(target) = assignment.left.as_simple_assignment_target() else {
-            return self.obstacle(assignment.span, "taking a value apart into existing variables");
+            let mut targets = Vec::new();
+            let pattern = self.target_pattern(&assignment.left, &mut targets);
+            return ExprKind::TakeApart { pattern, targets, value: Box::new(self.expression(&assignment.right)) };
         };
         let Some(target) = self.target(target) else { return NOTHING };
         let value = self.expression(&assignment.right);
@@ -762,6 +802,61 @@ impl Translator<'_> {
                     self.obstacle(other.span(), "assigning to this");
                     None
                 }
+            },
+        }
+    }
+
+    /// The pattern of an assignment, with a made-up name for every variable or member it assigns to.
+    fn target_pattern(&mut self, target: &ast::AssignmentTarget, targets: &mut Vec<(Name, Expr)>) -> Pattern {
+        match target {
+            ast::AssignmentTarget::ArrayAssignmentTarget(list) => Pattern::List {
+                items: list
+                    .elements
+                    .iter()
+                    .map(|item| Some(self.target_part(item.as_assignment_target_maybe_default()?, targets)))
+                    .collect(),
+                rest: list.rest.as_ref().map(|rest| Box::new(self.target_pattern(&rest.target, targets))),
+            },
+            ast::AssignmentTarget::ObjectAssignmentTarget(object) => {
+                let mut fields = Vec::new();
+                for property in &object.properties {
+                    match property {
+                        ast::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(field) => {
+                            let name = self.refer(&field.binding.name, field.binding.span);
+                            let expr = Expr { at: self.at(field.binding.span), kind: ExprKind::Name(Arc::clone(&name)) };
+                            let default = field.init.as_ref().map(|default| self.expression(default));
+                            fields.push((name, Parameter { pattern: made_up(expr, targets), default }));
+                        }
+                        ast::AssignmentTargetProperty::AssignmentTargetPropertyProperty(field) => {
+                            match self.static_key(&field.name) {
+                                Some(key) => fields.push((key, self.target_part(&field.binding, targets))),
+                                None => drop(self.obstacle(field.span, "taking a field with a computed name apart")),
+                            }
+                        }
+                    }
+                }
+                let rest = object.rest.as_ref().and_then(|rest| match self.target_pattern(&rest.target, targets) {
+                    Pattern::Name(name) => Some(name),
+                    _ => None,
+                });
+                Pattern::Object { fields, rest }
+            }
+            other => {
+                let target = other.as_simple_assignment_target().and_then(|target| self.target(target));
+                made_up(target.unwrap_or(Expr { at: self.at(other.span()), kind: NOTHING }), targets)
+            }
+        }
+    }
+
+    fn target_part(&mut self, part: &ast::AssignmentTargetMaybeDefault, targets: &mut Vec<(Name, Expr)>) -> Parameter {
+        match part {
+            ast::AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(part) => {
+                let default = Some(self.expression(&part.init));
+                Parameter { pattern: self.target_pattern(&part.binding, targets), default }
+            }
+            other => match other.as_assignment_target() {
+                Some(target) => Parameter { pattern: self.target_pattern(target, targets), default: None },
+                None => Parameter { pattern: Pattern::List { items: Vec::new(), rest: None }, default: None },
             },
         }
     }
@@ -880,6 +975,12 @@ fn binary_operator(operator: BinaryOperator) -> Option<Binary> {
         BinaryOperator::GreaterThan => Binary::Greater,
         BinaryOperator::GreaterEqualThan => Binary::GreaterOrEqual,
         BinaryOperator::In => Binary::In,
+        BinaryOperator::BitwiseAnd => Binary::BitAnd,
+        BinaryOperator::BitwiseOR => Binary::BitOr,
+        BinaryOperator::BitwiseXOR => Binary::BitXor,
+        BinaryOperator::ShiftLeft => Binary::ShiftLeft,
+        BinaryOperator::ShiftRight => Binary::ShiftRight,
+        BinaryOperator::ShiftRightZeroFill => Binary::ShiftRightUnsigned,
         _ => return None,
     })
 }

@@ -652,6 +652,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
                 Unary::Number => builtins::to_number(&value).into(),
                 Unary::TypeOf => value.type_name().into(),
                 Unary::Nothing => Value::Undefined,
+                Unary::Flip => f64::from(!builtins::bits(&value)).into(),
             }
         }
         ExprKind::Binary(operator, a, b) => {
@@ -677,6 +678,25 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             let value = evaluate(world, value, scope).await?;
             target.set(world, scope, value.clone()).await?;
             value
+        }
+        ExprKind::TakeApart { pattern, targets, value } => {
+            let value = evaluate(world, value, scope).await?;
+            let parts = Scope::inside(scope);
+            bind(world, &parts, pattern, value.clone()).await?;
+            for (name, target) in targets {
+                let part = parts.get(name).unwrap_or_default();
+                Target::find(world, target, scope).await?.set(world, scope, part).await?;
+            }
+            value
+        }
+        ExprKind::Delete(member) => {
+            match Target::find(world, member, scope).await? {
+                Target::Member { object: Value::Object(object), key } => {
+                    object.fields.borrow_mut().shift_remove(&*key.to_text());
+                }
+                _ => return Err(Stop::gap("deleting a member of this")),
+            }
+            true.into()
         }
         ExprKind::Update { target, operator, value, answers_old } => {
             let target = Target::find(world, target, scope).await?;
@@ -911,6 +931,15 @@ fn binary(operator: Binary, a: &Value, b: &Value) -> Flow<Value> {
         Binary::LessOrEqual => ordered(|a, b| a <= b, f64::le),
         Binary::Greater => ordered(|a, b| a > b, f64::gt),
         Binary::GreaterOrEqual => ordered(|a, b| a >= b, f64::ge),
+        Binary::BitAnd => f64::from(builtins::bits(a) & builtins::bits(b)).into(),
+        Binary::BitOr => f64::from(builtins::bits(a) | builtins::bits(b)).into(),
+        Binary::BitXor => f64::from(builtins::bits(a) ^ builtins::bits(b)).into(),
+        // Only the last five bits of how far count, as these do anyway.
+        Binary::ShiftLeft => f64::from(builtins::bits(a).wrapping_shl(builtins::bits(b).cast_unsigned())).into(),
+        Binary::ShiftRight => f64::from(builtins::bits(a).wrapping_shr(builtins::bits(b).cast_unsigned())).into(),
+        Binary::ShiftRightUnsigned => {
+            f64::from(builtins::bits(a).cast_unsigned().wrapping_shr(builtins::bits(b).cast_unsigned())).into()
+        }
         Binary::In => match b {
             Value::Object(object) => object.fields.borrow().contains_key(&*a.to_text()).into(),
             Value::List(list) => builtins::index(a).is_some_and(|index| index < list.borrow().len()).into(),

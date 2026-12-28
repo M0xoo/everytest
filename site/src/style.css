@@ -10,8 +10,9 @@ code,pre{font-family:"Geist Mono",monospace;font-variant-ligatures:none}
 .wrap{width:min(1240px,100% - 64px);margin-inline:auto}
 nav.top{display:flex;align-items:center;gap:30px;height:76px}
 nav.top a{text-decoration:none}nav.top a:not(.brand):hover{text-decoration:underline}
-.brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:1.18rem;letter-spacing:-.015em;margin-right:auto}
-.brand svg{width:26px;height:26px}
+.brand{margin-right:auto}
+.brand svg{display:block;height:36px;width:auto}.brand .name{fill:#17191d}
+[data-theme=dark] .brand .name{fill:#f4f5f7}
 .theme{width:40px;height:40px;display:grid;place-items:center;border-radius:50%}.theme:hover{background:var(--lift)}
 h1,h2{font-weight:560;letter-spacing:-.035em;line-height:1.05;text-wrap:balance}
 h1{font-size:clamp(2.55rem,5.15vw,4.6rem);max-width:13.5ch}
@@ -92,5 +93,5 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:96px;color:#aeb5bf}fo
  .join{gap:36px}.join svg{display:none}.split,.split.rev{gap:32px}.split.rev .txt{order:-1}
  .bar{grid-template-columns:1fr;gap:6px}.bar i{height:36px}.legs div div{gap:4px}.legs span{height:44px;border-radius:7px}
 }
-@media(max-width:479px){.stage{height:390px}}
+@media(max-width:479px){.brand svg{height:22px}.stage{height:390px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}

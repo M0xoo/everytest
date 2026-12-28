@@ -1,4 +1,9 @@
-# EveryTest
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/src/logo-on-dark.svg">
+    <img src="site/src/logo-on-light.svg" height="64" alt="EveryTest">
+  </picture>
+</h1>
 
 A test runner for browsers, terminals, phone and Mac apps, APIs, databases and whatever a plugin can reach, made for people and
 for coding agents. It runs Playwright suites as they are, and is written in Rust.

@@ -109,4 +109,4 @@ input::placeholder{color:var(--soft)}
  .ideas li pre{grid-column:1;grid-row:auto;font-size:.82rem}.intro .pic{order:-1}.card{padding:0 22px 24px}.card .pic{margin:0 -22px 8px}
  .own .btn{justify-self:start}article h2{margin-top:46px}
 }
-@media(max-width:380px){nav.top{gap:10px}.brand{font-size:1.05rem;gap:7px}.find,.theme{width:34px}}
+@media(max-width:380px){nav.top{gap:10px}.brand svg{height:20px}.find,.theme{width:34px}}

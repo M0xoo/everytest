@@ -11,6 +11,8 @@ const escape = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace
 const slug = text => text.toLowerCase().replace(/<[^>]+>|&\w+;/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '');
 const GITHUB = 'https://github.com/M0xoo/everytest';
 const ADDRESS = 'https://everytest.dev/';
+// In the page itself, so that the letters follow the theme.
+const LOGO = read('src/logo-on-light.svg').replace('<g fill="#17191d"', '<g class="name"').replace('<svg', '<svg aria-hidden="true"');
 
 const TOKENS = {
   ts: /(?<dim>\/\/.*)|(?<st>'(?:[^'\\]|\\.)*'|`[^`]*`|(?<=[(\s])\/[^/\s](?:[^/\\]|\\.)*\/\w*)|(?<kw>\b(?:import|from|export|default|const|await|async|return|new|if|for|of)\b)/g,
@@ -44,7 +46,7 @@ const fold = html => html.replace(/(<pre[^>]*>)([\s\S]*?)(<\/pre>)/g, (_, open, 
 
 function page(path, { title, description, body, here: tab, script = '', kind = '' }) {
   const root = '../'.repeat(path.split('/').length - 1) || './';
-  const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', footer: read('src/footer.html') };
+  const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', footer: read('src/footer.html'), logo: LOGO };
   let html = read('src/frame.html');
   for (const name of ['body', ...Object.keys(fill)]) html = html.replaceAll(`{{${name}}}`, () => fill[name]);
   write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB).replaceAll('{{address}}', ADDRESS).replaceAll('{{path}}', path.replace(/index\.html$/, '')));
@@ -104,7 +106,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
 
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(read('src/home.html')) });
   write('search.json', JSON.stringify(index));
-  for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|jpg|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
+  for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|jpg|png|ico)$|^favicon\.svg$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
   cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
   await build({ entryPoints: ['home', 'site', 'catalog', 'picture'].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
   console.log(`${pages.length} docs pages, ${catalog.plugins.length} plugins`);

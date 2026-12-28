@@ -1,5 +1,6 @@
 // RabbitMQ: a server that runs, and one in a container.
 import { expect, test } from '../project';
+import { checkWithout } from './outside';
 import { containers, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_RABBITMQ;
@@ -104,6 +105,58 @@ test.describe('on a server that runs', () => {
     project.write({ 'a.spec.ts': ALONE });
     expect((await project.check()).said).toContain('24 passed');
     await expect.poll(() => hosts(project), { timeout: 20_000 }).toEqual(['/', 'everytest_fedcba9876543210_0', 'everytest_of_somebody']);
+  });
+
+  test('does what each step asks for, as another client sees it', async ({ project }) => {
+    const { username, password } = new URL(address!);
+    // The virtual host is there only as long as the test, which holds on until all was read.
+    project.write({
+      'a.spec.ts': `import { test, expect } from 'everytest';
+import { existsSync, writeFileSync } from 'node:fs';
+const until = (file) => expect.poll(() => existsSync(file), { timeout: 50_000 }).toBe(true);
+test('sends', async ({ rabbitmq }) => {
+  writeFileSync('address', await rabbitmq.address());
+  await until('ready');
+  for (let time = 0; time < 2; time++) {
+    await rabbitmq.declare('jobs');
+    await rabbitmq.publish('mails', { n: 1 });
+    await rabbitmq.publish({ exchange: 'amq.topic', key: 'order.paid' }, 'paid');
+  }
+  writeFileSync('sent', '');
+  await until('read');
+});
+`,
+    });
+    /** Runs the test, and says which queues there are and what is in that for mails. */
+    const outside = async (check) => {
+      await project.run(['rm', '-f', 'address', 'ready', 'sent', 'read']);
+      const run = check();
+      await expect.poll(() => project.has('address'), { timeout: 60_000 }).toBe(true);
+      const url = project.read('address');
+      const host = new URL(url).pathname.slice(1);
+      const api = async (...rest: string[]) => {
+        const { stdout, stderr, exitCode } = await project.run(['curl', '-sSf', '-u', `${username}:${password}`, '-H', 'content-type: application/json', ...rest]);
+        expect(exitCode, stderr).toBe(0);
+        return stdout;
+      };
+      await api('-X', 'PUT', '-d', '{"durable":true}', `${management}/api/queues/${host}/mails`);
+      await api('-d', '{"routing_key":"order.*"}', `${management}/api/bindings/${host}/e/amq.topic/q/mails`);
+      project.write({ ready: '' });
+      await expect.poll(() => project.has('sent'), { timeout: 60_000 }).toBe(true);
+      const queues = JSON.parse(await api(`${management}/api/queues/${host}`)).map(({ name }) => name).sort();
+      const messages: string[] = [];
+      for (;;) {
+        const { stdout, exitCode } = await project.run(['amqp-get', '-u', url, '-q', 'mails']);
+        if (exitCode) break;
+        messages.push(stdout.trim());
+      }
+      project.write({ read: '' });
+      expect((await run).said).toContain('1 passed');
+      return { queues: queues.filter((name) => !name.startsWith('amq.')), messages };
+    };
+    expect(await outside(() => project.check())).toEqual({ queues: ['jobs', 'mails'], messages: ['{"n":1}', 'paid', '{"n":1}', 'paid'] });
+    expect((await outside(() => checkWithout(project, 'everytest-rabbitmq', 'declare'))).queues).toEqual(['mails']);
+    expect((await outside(() => checkWithout(project, 'everytest-rabbitmq', 'publish'))).messages).toEqual([]);
   });
 
   test('never shows a password', async ({ project }) => {

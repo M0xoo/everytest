@@ -219,6 +219,17 @@ impl Desk {
 
     async fn open(self: &Arc<Self>, config: Config, events: Events) -> Result<Session> {
         let cdp = self.connection().await?;
+        let opened = self.open_in(Arc::clone(&cdp), config, events).await;
+        if opened.is_err()
+            && cdp.is_closed()
+            && let Some(trouble) = self.launch.trouble().await
+        {
+            return Err(trouble);
+        }
+        opened
+    }
+
+    async fn open_in(self: &Arc<Self>, cdp: Arc<Cdp>, config: Config, events: Events) -> Result<Session> {
         if !config.isolate
             && let Some(prepared) = self.reuse(&config).await
         {

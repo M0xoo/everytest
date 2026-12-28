@@ -213,6 +213,18 @@ fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
 }
 
 impl Launch {
+    /// What the browser says when it does not start at all, such as the library it misses.
+    pub async fn trouble(&self) -> Option<PluginError> {
+        let executable = self.executable().ok()?;
+        let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
+        if said.status.success() {
+            return None;
+        }
+        let said = String::from_utf8_lossy(&said.stderr);
+        let help = if said.contains("shared libraries") { "; `npx playwright install-deps chromium` installs them" } else { "" };
+        Some(PluginError::internal(format!("the browser does not start: {}{help}", said.trim())))
+    }
+
     fn executable(&self) -> Result<PathBuf> {
         let missing = |what: String| PluginError::invalid(format!("{what}; set EVERYTEST_CHROMIUM to the browser to use"));
         if let Some(executable) = &self.executable {

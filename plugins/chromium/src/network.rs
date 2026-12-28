@@ -121,6 +121,7 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
     struct WillBeSent {
         request_id: String,
         loader_id: String,
+        frame_id: Option<String>,
         request: Request,
         r#type: Option<String>,
         redirect_response: Option<Response>,
@@ -158,6 +159,7 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
     #[serde(rename_all = "camelCase")]
     struct Paused {
         request_id: String,
+        frame_id: String,
         request: Request,
         resource_type: String,
     }
@@ -168,7 +170,8 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
         "Fetch.requestPaused" => {
             let paused: Paused = event.parse().ok()?;
             let request = paused.request.describe();
-            Some(("route", json!({ "id": paused.request_id, "request": request, "kind": paused.resource_type.to_lowercase() })))
+            let kind = paused.resource_type.to_lowercase();
+            Some(("route", json!({ "id": paused.request_id, "request": request, "kind": kind, "frame": paused.frame_id })))
         }
         "Page.javascriptDialogOpening" if topics.contains(&Topic::Dialog) => Some(("dialog", event.parse().ok()?)),
         // Only sent once intercepted.
@@ -184,7 +187,7 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
                 "request",
                 json!({
                     "id": sent.request_id, "request": sent.request.describe(), "kind": kind, "navigation": navigation,
-                    "redirected": sent.redirect_response,
+                    "redirected": sent.redirect_response, "frame": sent.frame_id,
                 }),
             ))
         }
@@ -207,46 +210,48 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
 
 impl Page {
     pub async fn watch(&self, topic: Topic) -> Result<()> {
-        if !self.topics.lock().unwrap().insert(topic) {
+        if !self.tab.topics.lock().unwrap().insert(topic) {
             return Ok(());
         }
         match topic {
             // Bodies up to this size come along with the request.
-            Topic::Network => self.send("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop),
-            Topic::FileChooser => self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop),
+            Topic::Network => self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop),
+            Topic::FileChooser => {
+                self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
+            }
             Topic::Console | Topic::Dialog => Ok(()),
         }
     }
 
     /// Answers servers that ask for a name and password.
     pub async fn sign_in_with(&self, credentials: Credentials) -> Result<()> {
-        self.gate.lock().unwrap().credentials = Some(credentials);
+        self.tab.gate.lock().unwrap().credentials = Some(credentials);
         self.hold_requests(&[]).await
     }
 
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
         // They only last while the network is watched.
         self.watch(Topic::Network).await?;
-        self.send("Network.setExtraHTTPHeaders", json!({ "headers": headers })).await.map(drop)
+        self.tab.send_to_all("Network.setExtraHTTPHeaders", json!({ "headers": headers })).await.map(drop)
     }
 
     /// Holds requests that match any of `patterns`, which may contain `*` and `?`, until [`Self::decide`].
     pub async fn hold_requests(&self, patterns: &[String]) -> Result<()> {
         // A cached answer would never be asked for.
-        let cache = self.send("Network.setCacheDisabled", json!({ "cacheDisabled": !patterns.is_empty() }));
+        let cache = self.tab.send_to_all("Network.setCacheDisabled", json!({ "cacheDisabled": !patterns.is_empty() }));
         let signs_in = {
-            let mut gate = self.gate.lock().unwrap();
+            let mut gate = self.tab.gate.lock().unwrap();
             gate.is_held = !patterns.is_empty();
             gate.credentials.is_some()
         };
         let hold = if signs_in {
             // Only requests that pass here are asked to sign in.
-            self.send("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }], "handleAuthRequests": true }))
+            self.tab.send_to_all("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }], "handleAuthRequests": true }))
         } else if patterns.is_empty() {
-            self.send("Fetch.disable", json!({}))
+            self.tab.send_to_all("Fetch.disable", json!({}))
         } else {
             let patterns: Vec<_> = patterns.iter().map(|pattern| json!({ "urlPattern": pattern })).collect();
-            self.send("Fetch.enable", json!({ "patterns": patterns }))
+            self.tab.send_to_all("Fetch.enable", json!({ "patterns": patterns }))
         };
         cache.await?;
         hold.await.map(drop)
@@ -260,8 +265,10 @@ impl Page {
                 ("Fetch.failRequest", serde_json::Map::from_iter([("errorReason".to_owned(), json!(reason))]))
             }
         };
+        // Requests of another process say which one.
+        let (session, id) = id.split_once(' ').unwrap_or((&self.tab.session, id));
         params.insert("requestId".into(), json!(id));
-        match self.send(method, params).await {
+        match self.tab.cdp.send(Some(session), method, params).await {
             // The page went away or gave up on it in the meantime.
             Err(error) if error.message.contains("Invalid InterceptionId") => Ok(()),
             outcome => outcome.map(drop),
@@ -276,21 +283,23 @@ impl Page {
             #[serde(rename(deserialize = "base64Encoded"))]
             encoded: bool,
         }
-        let reply = self.send("Network.getResponseBody", json!({ "requestId": id })).await.map_err(|error| {
+        let session = self.tab.who_answered(id);
+        let reply = self.tab.cdp.send(Some(&session), "Network.getResponseBody", json!({ "requestId": id })).await.map_err(|error| {
             PluginError::internal(format!("the browser no longer has the body of this response: {}", error.message))
         })?;
         to_json(&from_json::<Body>(Some(&*reply))?)
     }
 
     pub async fn answer_dialog(&self, accept: bool, text: Option<&str>) -> Result<()> {
-        self.send("Page.handleJavaScriptDialog", json!({ "accept": accept, "promptText": text.unwrap_or_default() }))
-            .await
-            .map(drop)
+        let session = self.tab.state.borrow().dialog.clone();
+        let answer = json!({ "accept": accept, "promptText": text.unwrap_or_default() });
+        let session = session.as_ref().unwrap_or(&self.tab.session);
+        self.tab.cdp.send(Some(session), "Page.handleJavaScriptDialog", answer).await.map(drop)
     }
 
     /// Forgets everything a test asked for here.
     pub async fn stop_watching(&self) -> Result<()> {
-        let topics = std::mem::take(&mut *self.topics.lock().unwrap());
+        let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
         if topics.contains(&Topic::Network) {
             self.send("Network.disable", json!({})).await?;

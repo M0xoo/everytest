@@ -71,7 +71,7 @@ impl Settings {
             page.set_viewport(width, height, self.device_scale_factor.unwrap_or(1.0), self.is_mobile).await?;
         }
         if self.has_touch {
-            sent.push(page.send("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
+            sent.push(page.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
         }
         if self.user_agent.is_some() || self.locale.is_some() {
             let agent = match &self.user_agent {
@@ -79,15 +79,16 @@ impl Settings {
                 None => page.user_agent().await?,
             };
             let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale });
-            sent.push(page.send("Emulation.setUserAgentOverride", without_nulls(agent)));
+            sent.push(page.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));
         }
         if let Some(timezone) = &self.timezone_id {
-            page.send("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }))
+            page.tab
+                .send_to_all("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }))
                 .await
                 .map_err(|_| PluginError::invalid(format!("unknown time zone `{timezone}`")))?;
         }
         if let Some(locale) = &self.locale {
-            match page.send("Emulation.setLocaleOverride", json!({ "locale": locale })).await {
+            match page.tab.send_to_all("Emulation.setLocaleOverride", json!({ "locale": locale })).await {
                 // Another tab of the same process has already set it.
                 Err(error) if !error.message.contains("Another locale override") => return Err(error),
                 _ => {}
@@ -96,24 +97,24 @@ impl Settings {
         if let Some(Media { r#type, features }) = &self.media {
             let features: Vec<_> = features.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
             let media = json!({ "media": r#type.as_deref().unwrap_or_default(), "features": features });
-            sent.push(page.send("Emulation.setEmulatedMedia", media));
+            sent.push(page.tab.send_to_all("Emulation.setEmulatedMedia", media));
         }
         if let Some(place) = &self.geolocation {
-            sent.push(page.send("Emulation.setGeolocationOverride", json!(place)));
+            sent.push(page.tab.send_to_all("Emulation.setGeolocationOverride", json!(place)));
         }
         if self.bypass_csp {
-            sent.push(page.send("Page.setBypassCSP", json!({ "enabled": true })));
+            sent.push(page.tab.send_to_all("Page.setBypassCSP", json!({ "enabled": true })));
         }
         if self.ignore_https_errors {
-            sent.push(page.send("Security.setIgnoreCertificateErrors", json!({ "ignore": true })));
+            sent.push(page.tab.send_to_all("Security.setIgnoreCertificateErrors", json!({ "ignore": true })));
         }
         if self.java_script_disabled {
-            sent.push(page.send("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
+            sent.push(page.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
         }
         if let Some(offline) = self.offline {
             page.watch(Topic::Network).await?;
             let unlimited = json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
-            sent.push(page.send("Network.emulateNetworkConditions", unlimited));
+            sent.push(page.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
         }
         for reply in sent {
             reply.await?;

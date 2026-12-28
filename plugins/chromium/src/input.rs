@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use everytest_plugin_sdk::{Json, PluginError, Result};
+use everytest_plugin_sdk::{Json, PluginError, Result, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
@@ -67,6 +67,9 @@ impl Default for ClickOptions {
     }
 }
 
+/// How long to wait before looking again whether something still covers a frame.
+const PAUSE: Duration = Duration::from_millis(20);
+
 /// Where to point at an element, and what to check before.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -120,13 +123,28 @@ impl Page {
         let press = !aim.force && !aim.trial;
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press };
         loop {
-            let point: Point = self.inject("aim", &aimed, deadline).await?;
+            let (point, frame) = self.aim(&aimed, deadline).await?;
             if aim.trial {
                 return self.move_once(point, modifiers, deadline).await;
             }
             self.click_at(point, options, modifiers).await?;
-            if !press || self.inject::<bool>("landed", &(), deadline).await? {
-                return self.settle(deadline).await;
+            let asked = to_json(&json!({ "inFrame": frame != self.root() }))?;
+            // When the document is gone, the click landed and navigated.
+            if !press || self.inject_in(&frame, "landed", &asked, deadline).await?.unwrap_or(true) {
+                return self.settle(&frame, deadline).await;
+            }
+        }
+    }
+
+    /// Waits until an element can be pointed at. Answers where it is in the window, and its frame.
+    async fn aim(&self, aimed: &Aimed<'_>, deadline: Instant) -> Result<(Point, String)> {
+        loop {
+            let argument = |target: &RawValue| to_json(&Aimed { target, ..*aimed }).unwrap_or_else(|_| RawValue::NULL.to_owned());
+            let (point, frame) = self.inject_at(aimed.target, "aim", argument, deadline).await?;
+            match self.outwards(&frame, point, aimed.force).await? {
+                Ok(point) => return Ok((point, frame)),
+                Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
+                Err(_) => sleep(PAUSE).await,
             }
         }
     }
@@ -150,7 +168,7 @@ impl Page {
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
         let modifiers = modifier_bits(modifiers)?;
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: false, press: false };
-        let point = self.inject("aim", &aimed, deadline).await?;
+        let (point, _) = self.aim(&aimed, deadline).await?;
         self.move_once(point, modifiers, deadline).await
     }
 
@@ -179,13 +197,13 @@ impl Page {
             return self.mouse("mouseMoved", None, 0, modifiers).await.map(drop);
         }
         self.send("Input.setInterceptDrags", json!({ "enabled": true })).await?;
-        self.state.send_modify(|state| state.drag = None);
+        self.tab.state.send_modify(|state| state.drag = None);
         self.inject::<()>("watch_drag", &(), deadline).await?;
         self.mouse("mouseMoved", Some(Button::Left), 0, modifiers).await?;
         let started = self.inject::<bool>("drag_started", &(), deadline).await?;
         if started {
             self.wait(deadline, || "the browser did not hand over what is dragged".into(), |s| s.drag.is_some()).await?;
-            let data = self.state.borrow().drag.clone();
+            let data = self.tab.state.borrow().drag.clone();
             self.held().drag = data;
             self.drag_event("dragEnter").await?;
         }
@@ -210,12 +228,12 @@ impl Page {
         } else {
             self.mouse("mouseReleased", Some(button), count, 0).await?;
         }
-        self.settle(deadline).await
+        self.settle(&self.root(), deadline).await
     }
 
     pub async fn tap(&self, target: &RawValue, aim: &Aim, deadline: Instant) -> Result<()> {
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press: false };
-        let point = self.inject("aim", &aimed, deadline).await?;
+        let (point, _) = self.aim(&aimed, deadline).await?;
         if aim.trial { Ok(()) } else { self.tap_at(point, deadline).await }
     }
 
@@ -227,7 +245,7 @@ impl Page {
         let (start, end) = (touch("touchStart", &[point]), touch("touchEnd", &[]));
         start.await?;
         end.await?;
-        self.settle(deadline).await
+        self.settle(&self.root(), deadline).await
     }
 
     pub async fn wheel(&self, x: f64, y: f64) -> Result<()> {
@@ -241,17 +259,17 @@ impl Page {
 
     pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
         let aimed = |target, position| Aimed { target, position, force: drag.force, enabled: false, press: false };
-        let start: Point = self.inject("aim", &aimed(drag.target, drag.from_position), deadline).await?;
+        let (start, _) = self.aim(&aimed(drag.target, drag.from_position), deadline).await?;
         if !drag.trial {
             self.move_once(start, 0, deadline).await?;
             self.mouse_down(Button::Left, 1).await?;
         }
-        let end: Result<Point> = self.inject("aim", &aimed(drag.to, drag.to_position), deadline).await;
+        let end = self.aim(&aimed(drag.to, drag.to_position), deadline).await;
         if drag.trial {
             return end.map(drop);
         }
         let moved = match end {
-            Ok(end) => self.move_to(end, drag.steps, deadline).await,
+            Ok((end, _)) => self.move_to(end, drag.steps, deadline).await,
             Err(error) => Err(error),
         };
         let released = self.mouse_up(Button::Left, 1, deadline).await;
@@ -286,13 +304,10 @@ impl Page {
     // --- keyboard ---
 
     pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
-        #[derive(Serialize)]
-        struct Fill<'a> {
-            target: &'a RawValue,
-            text: &'a str,
-        }
         // Inputs such as dates take a value directly; text is typed over the selection.
-        if self.inject::<bool>("prepare_fill", &Fill { target, text }, deadline).await? {
+        let (is_typed, _): (bool, _) =
+            self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
+        if is_typed {
             if text.is_empty() {
                 self.press("Delete", deadline).await?;
             } else {
@@ -323,7 +338,7 @@ impl Page {
         for reply in sent {
             reply.await?;
         }
-        self.settle(deadline).await
+        self.settle(&self.root(), deadline).await
     }
 
     pub fn key_down(&self, name: &str) -> Result<Pending> {

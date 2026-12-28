@@ -1,0 +1,608 @@
+//! What is going on in a browser tab, kept current from the browser's events: its frames, how far each has
+//! loaded, and which of the browser's processes shows it.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, Mutex},
+};
+
+use everytest_plugin_sdk::{Events, Json, Result, to_json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+
+use crate::{
+    cdp::{Cdp, Event, Pending},
+    network::{Gate, Topic, translate},
+};
+
+const INJECTED: &str = include_str!("injected.js");
+const WORLD: &str = "everytest";
+/// Our own event, for when it is certain that a frame did not move back to its parent's process.
+const FRAME_GONE: &str = "everytest.frameGone";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoadState {
+    Commit,
+    DomContentLoaded,
+    #[default]
+    Load,
+    NetworkIdle,
+}
+
+/// Where scripts run: our isolated world, or the page's own.
+#[derive(Clone, Copy)]
+pub enum World {
+    Injected,
+    Page,
+}
+
+/// One document's place in the tab.
+#[derive(Debug, Default)]
+pub struct Frame {
+    /// The connection to the process that shows it.
+    pub session: String,
+    pub parent: Option<String>,
+    pub name: String,
+    pub url: String,
+    injected: Option<i64>,
+    main: Option<i64>,
+    /// The document the milestones below belong to.
+    pub loader: String,
+    dom_ready: bool,
+    loaded: bool,
+    idle: bool,
+    pub navigating: bool,
+}
+
+impl Frame {
+    pub fn reached(&self, milestone: LoadState) -> bool {
+        match milestone {
+            LoadState::Commit => true,
+            LoadState::DomContentLoaded => self.dom_ready,
+            LoadState::Load => self.loaded,
+            LoadState::NetworkIdle => self.idle,
+        }
+    }
+
+    pub fn context(&self, world: World) -> Option<i64> {
+        match world {
+            World::Injected => self.injected,
+            World::Page => self.main,
+        }
+    }
+
+    /// Stops using a script context that is gone.
+    pub fn forget(&mut self, context: i64) -> bool {
+        let before = (self.injected, self.main);
+        self.injected = self.injected.filter(|current| *current != context);
+        self.main = self.main.filter(|current| *current != context);
+        before != (self.injected, self.main)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct State {
+    /// The id of the main frame, which is there for as long as the tab.
+    pub root: String,
+    pub frames: HashMap<String, Frame>,
+    pub closed: bool,
+    /// Every origin loaded so far, in any frame of our process.
+    pub origins: BTreeSet<String>,
+    /// Another process has shown a part of the tab.
+    pub had_foreign_frames: bool,
+    /// What the browser handed over when a drag and drop started.
+    pub drag: Option<Json>,
+    /// Where the dialog that is open came from.
+    pub dialog: Option<String>,
+}
+
+impl State {
+    fn new(root: &str, session: &str) -> Self {
+        let main = Frame { session: session.to_owned(), url: "about:blank".to_owned(), ..Frame::default() };
+        Self { root: root.to_owned(), frames: HashMap::from([(root.to_owned(), main)]), ..Self::default() }
+    }
+
+    pub fn main(&self) -> &Frame {
+        &self.frames[&self.root]
+    }
+
+    /// Takes a frame and the ones inside it away, innermost last.
+    fn remove(&mut self, id: &str) -> Vec<String> {
+        let mut removed = Vec::new();
+        if id != self.root && self.frames.remove(id).is_some() {
+            removed.push(id.to_owned());
+        }
+        for child in self.children(id) {
+            removed.extend(self.remove(&child));
+        }
+        removed
+    }
+
+    fn children(&self, id: &str) -> Vec<String> {
+        let inside = |(_, frame): &(&String, &Frame)| frame.parent.as_deref() == Some(id);
+        self.frames.iter().filter(inside).map(|(id, _)| id.clone()).collect()
+    }
+}
+
+/// Tells the engine what happens in a page that a test owns.
+pub struct Reporter {
+    pub events: Events,
+    pub page: u64,
+}
+
+impl Reporter {
+    fn emit(&self, event: &str, data: &impl Serialize) {
+        if let Ok(data) = to_json(data) {
+            self.events.emit(event, data);
+        }
+    }
+}
+
+/// What every process that shows a part of the tab is told, also those that join later.
+#[derive(Default)]
+struct Shared {
+    /// The connections to processes other than the tab's own.
+    others: BTreeSet<String>,
+    commands: Vec<(&'static str, Value)>,
+}
+
+/// The part of a page that its events and its actions both use.
+pub struct Tab {
+    pub cdp: Arc<Cdp>,
+    pub session: String,
+    pub state: watch::Sender<State>,
+    pub reporter: Mutex<Option<Reporter>>,
+    /// What the test wants to hear about.
+    pub topics: Mutex<BTreeSet<Topic>>,
+    pub gate: Mutex<Gate>,
+    shared: Mutex<Shared>,
+    /// Requests that a process other than the tab's own knows the answer to.
+    answered: Mutex<HashMap<String, String>>,
+}
+
+impl Tab {
+    /// Follows the tab `target` with our script installed in every document it will load.
+    pub async fn follow(cdp: &Arc<Cdp>, target: &str, session: String) -> Result<Arc<Self>> {
+        let tab = Arc::new(Self {
+            cdp: Arc::clone(cdp),
+            // The main frame of a page target shares the target's id.
+            state: watch::Sender::new(State::new(target, &session)),
+            session,
+            reporter: Mutex::default(),
+            topics: Mutex::default(),
+            gate: Mutex::default(),
+            shared: Mutex::default(),
+            answered: Mutex::default(),
+        });
+        let events = cdp.subscribe(&tab.session);
+        tokio::spawn(Arc::clone(&tab).track(events));
+        for reply in tab.set_up(&tab.session) {
+            reply.await?;
+        }
+        tab.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).await?;
+        Ok(tab)
+    }
+
+    fn set_up(&self, session: &str) -> Vec<Pending> {
+        let script = json!({ "source": INJECTED, "worldName": WORLD, "runImmediately": true });
+        // Frames of other sites, and sandboxed ones, get a process of their own. They wait for us before they load.
+        let frames = json!({
+            "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{ "type": "iframe" }],
+        });
+        let commands = [
+            ("Page.enable", json!({})),
+            ("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
+            ("Runtime.enable", json!({})),
+            ("Log.enable", json!({})),
+            ("Page.addScriptToEvaluateOnNewDocument", script),
+            ("Target.setAutoAttach", frames),
+        ];
+        commands.into_iter().map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
+    }
+
+    pub fn send(&self, method: &str, params: impl Serialize) -> Pending {
+        self.cdp.send(Some(&self.session), method, params)
+    }
+
+    /// Sends a command to the process that shows `frame`.
+    pub fn send_to(&self, frame: &str, method: &str, params: impl Serialize) -> Pending {
+        let session = self.state.borrow().frames.get(frame).map(|frame| frame.session.clone());
+        self.cdp.send(Some(session.as_ref().unwrap_or(&self.session)), method, params)
+    }
+
+    /// Sends a command to every process that shows a part of the tab, now or later. It takes the place of an
+    /// earlier one with the same method.
+    pub async fn send_to_all(&self, method: &'static str, params: Value) -> Result<Json> {
+        self.shared.lock().unwrap().commands.retain(|(earlier, _)| *earlier != method);
+        self.add_to_all(method, params).await
+    }
+
+    /// Like [`Self::send_to_all`], next to earlier ones with the same method.
+    pub async fn add_to_all(&self, method: &'static str, params: Value) -> Result<Json> {
+        let reply = {
+            let mut shared = self.shared.lock().unwrap();
+            for session in &shared.others {
+                drop(self.cdp.send(Some(session), method, &params));
+            }
+            let reply = self.send(method, &params);
+            shared.commands.push((method, params));
+            reply
+        };
+        reply.await
+    }
+
+    /// Later processes are told nothing but what comes from now on.
+    pub fn forget_commands(&self) {
+        self.shared.lock().unwrap().commands.clear();
+    }
+
+    /// The connection that knows the answer to a request.
+    pub fn who_answered(&self, request: &str) -> String {
+        self.answered.lock().unwrap().get(request).unwrap_or(&self.session).clone()
+    }
+
+    /// Another process shows a part of the tab from here on. Its first document waits until it is let go.
+    fn join(&self, session: &str) {
+        self.cdp.join(session, &self.session);
+        let mut shared = self.shared.lock().unwrap();
+        self.set_up(session);
+        for (method, params) in &shared.commands {
+            drop(self.cdp.send(Some(session), method, params));
+        }
+        shared.others.insert(session.to_owned());
+        drop(self.cdp.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({})));
+    }
+
+    /// Keeps the tab's [`State`] current from its event stream.
+    async fn track(self: Arc<Self>, mut events: mpsc::UnboundedReceiver<Event>) {
+        while let Some(event) = events.recv().await {
+            self.notice(&event);
+        }
+        self.state.send_modify(|state| state.closed = true);
+    }
+
+    fn notice(self: &Arc<Self>, event: &Event) {
+        let reporter = self.reporter.lock().unwrap();
+        if let Some(reporter) = &*reporter
+            && let Some(problem) = describe_problem(event)
+        {
+            reporter.emit("page_error", &problem);
+        }
+        let answer = self.gate.lock().unwrap().answer(event);
+        if let Some((method, params)) = answer {
+            drop(self.cdp.send(Some(&event.session), method, params));
+            return;
+        }
+        let is_dialog = event.method == "Page.javascriptDialogOpening";
+        if is_dialog {
+            self.state.send_modify(|state| state.dialog = Some(event.session.clone()));
+        }
+        let told = translate(event, &self.topics.lock().unwrap());
+        if let Some((name, mut data)) = told
+            && let Some(reporter) = &*reporter
+        {
+            if event.session != self.session {
+                self.remember(event, name, &mut data);
+            }
+            reporter.emit(name, &json!({ "page": reporter.page, "data": data }));
+            if is_dialog {
+                return;
+            }
+        }
+        if is_dialog {
+            // Nobody is there to answer, and an open dialog blocks the page.
+            drop(self.cdp.send(Some(&event.session), "Page.handleJavaScriptDialog", json!({ "accept": false })));
+            return;
+        }
+        self.state.send_if_modified(|state| {
+            let mut news = Vec::new();
+            let changed = self.apply(state, event, &mut news).is_some();
+            // Reported before anyone waiting on this state can answer, so replies never overtake it.
+            if let Some(reporter) = &*reporter {
+                for (name, mut data) in news {
+                    data["page"] = json!(reporter.page);
+                    reporter.emit(name, &data);
+                }
+            }
+            changed
+        });
+    }
+
+    /// Notes who to talk to about a request of another process.
+    fn remember(&self, event: &Event, name: &str, data: &mut Value) {
+        let Some(id) = data["id"].as_str().map(str::to_owned) else { return };
+        if name == "route" {
+            // These ids are only unique within a process.
+            data["id"] = json!(format!("{} {id}", event.session));
+        } else if name == "response" {
+            self.answered.lock().unwrap().insert(id, event.session.clone());
+        }
+    }
+
+    /// Applies one event; `None` when nothing we follow changed. What the test should hear goes into `news`.
+    fn apply(self: &Arc<Self>, state: &mut State, event: &Event, news: &mut Vec<(&'static str, Value)>) -> Option<()> {
+        #[derive(Deserialize)]
+        struct Navigated {
+            frame: Document,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Document {
+            id: String,
+            parent_id: Option<String>,
+            #[serde(default)]
+            name: String,
+            url: String,
+            #[serde(default)]
+            url_fragment: String,
+            security_origin: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Attached {
+            frame_id: String,
+            parent_frame_id: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Detached {
+            frame_id: String,
+            #[serde(default)]
+            reason: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Joined {
+            session_id: String,
+            target_info: Target,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Target {
+            target_id: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Left {
+            session_id: String,
+        }
+        #[derive(Deserialize)]
+        struct Intercepted {
+            data: Json,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct InFrame {
+            frame_id: String,
+            #[serde(default)]
+            url: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            loader_id: String,
+            #[serde(default)]
+            navigation_type: String,
+        }
+        #[derive(Deserialize)]
+        struct ContextCreated {
+            context: Context,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Context {
+            id: i64,
+            name: String,
+            aux_data: AuxData,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AuxData {
+            frame_id: String,
+            is_default: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ContextDestroyed {
+            execution_context_id: i64,
+        }
+
+        let gone = |ids: Vec<String>| ids.into_iter().map(|id| ("frame_gone", json!({ "frame": id })));
+        let address = |state: &State, id: &str| {
+            let frame = &state.frames[id];
+            if id == state.root {
+                ("url", json!({ "url": frame.url }))
+            } else {
+                ("frame", json!({ "frame": id, "parent": frame.parent, "name": frame.name, "url": frame.url }))
+            }
+        };
+        match event.method.as_str() {
+            "Page.frameAttached" => {
+                let Attached { frame_id, parent_frame_id } = event.parse().ok()?;
+                let frame = state.frames.entry(frame_id.clone()).or_default();
+                let is_new = frame.session.is_empty();
+                frame.parent = Some(parent_frame_id);
+                if frame.session != event.session {
+                    frame.session.clone_from(&event.session);
+                    (frame.injected, frame.main) = (None, None);
+                }
+                if is_new {
+                    news.push(address(state, &frame_id));
+                }
+            }
+            "Page.frameNavigated" => {
+                let Navigated { frame: document } = event.parse().ok()?;
+                if !matches!(document.security_origin.as_str(), "" | "null" | "://") {
+                    // Others, such as `about:blank` and `data:`, can store nothing.
+                    state.origins.insert(document.security_origin);
+                }
+                for child in state.children(&document.id) {
+                    news.extend(gone(state.remove(&child)));
+                }
+                let frame = state.frames.entry(document.id.clone()).or_default();
+                if frame.session.is_empty() {
+                    frame.session.clone_from(&event.session);
+                    frame.parent = document.parent_id;
+                }
+                frame.name = document.name;
+                frame.url = document.url + &document.url_fragment;
+                frame.navigating = false;
+                news.push(address(state, &document.id));
+            }
+            "Page.frameDetached" => {
+                let Detached { frame_id, reason } = event.parse().ok()?;
+                if reason == "swap" {
+                    state.had_foreign_frames = true;
+                } else if state.frames.get(&frame_id)?.session == event.session {
+                    news.extend(gone(state.remove(&frame_id)));
+                }
+            }
+            "Target.attachedToTarget" => {
+                let Joined { session_id, target_info } = event.parse().ok()?;
+                self.join(&session_id);
+                state.had_foreign_frames = true;
+                let frame = state.frames.entry(target_info.target_id).or_default();
+                frame.session = session_id;
+                (frame.injected, frame.main) = (None, None);
+            }
+            "Target.detachedFromTarget" => {
+                let Left { session_id } = event.parse().ok()?;
+                self.shared.lock().unwrap().others.remove(&session_id);
+                self.cdp.unsubscribe(&session_id);
+                let (id, frame) = state.frames.iter_mut().find(|(_, frame)| frame.session == session_id)?;
+                (frame.injected, frame.main) = (None, None);
+                // It may be on its way back to its parent's process. That is known once the parent has answered.
+                let (tab, id) = (Arc::clone(self), id.clone());
+                tokio::spawn(async move {
+                    let _ = tab.send("Page.enable", json!({})).await;
+                    let params = to_json(&json!({ "frameId": id })).ok();
+                    tab.cdp.pretend(Event { session: session_id, method: FRAME_GONE.into(), params }, &tab.session);
+                });
+            }
+            FRAME_GONE => {
+                let Detached { frame_id, .. } = event.parse().ok()?;
+                if state.frames.get(&frame_id)?.session != event.session {
+                    return None;
+                }
+                news.extend(gone(state.remove(&frame_id)));
+            }
+            "Input.dragIntercepted" => state.drag = Some(event.parse::<Intercepted>().ok()?.data),
+            "Runtime.executionContextCreated" => {
+                let ContextCreated { context } = event.parse().ok()?;
+                let frame = state.frames.get_mut(&context.aux_data.frame_id).filter(|frame| frame.session == event.session)?;
+                if context.aux_data.is_default {
+                    frame.main = Some(context.id);
+                } else if context.name == WORLD {
+                    frame.injected = Some(context.id);
+                }
+            }
+            "Runtime.executionContextDestroyed" => {
+                let ContextDestroyed { execution_context_id: id } = event.parse().ok()?;
+                let mut of_session = state.frames.values_mut().filter(|frame| frame.session == event.session);
+                of_session.any(|frame| frame.forget(id)).then_some(())?;
+            }
+            "Runtime.executionContextsCleared" => {
+                for frame in state.frames.values_mut().filter(|frame| frame.session == event.session) {
+                    (frame.injected, frame.main) = (None, None);
+                }
+            }
+            method @ ("Page.navigatedWithinDocument"
+            | "Page.frameStartedNavigating"
+            | "Page.frameStoppedLoading"
+            | "Page.lifecycleEvent") => {
+                let details: InFrame = event.parse().ok()?;
+                let frame = state.frames.get_mut(&details.frame_id).filter(|frame| frame.session == event.session)?;
+                match method {
+                    "Page.navigatedWithinDocument" => {
+                        frame.navigating = false;
+                        if frame.url != details.url {
+                            frame.url = details.url;
+                            news.push(address(state, &details.frame_id));
+                        }
+                    }
+                    "Page.frameStartedNavigating" => {
+                        frame.navigating = !matches!(details.navigation_type.as_str(), "sameDocument" | "historySameDocument");
+                    }
+                    "Page.frameStoppedLoading" => frame.navigating = false,
+                    _ => match details.name.as_str() {
+                        "init" => {
+                            frame.loader = details.loader_id;
+                            (frame.dom_ready, frame.loaded, frame.idle) = (false, false, false);
+                        }
+                        "DOMContentLoaded" => frame.dom_ready = true,
+                        "load" => frame.loaded = true,
+                        "networkIdle" => frame.idle = true,
+                        _ => return None,
+                    },
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ExceptionDetails {
+    text: String,
+    exception: Option<Exception>,
+}
+
+#[derive(Deserialize)]
+struct Exception {
+    description: Option<String>,
+}
+
+impl ExceptionDetails {
+    pub fn describe(self) -> String {
+        self.exception.and_then(|e| e.description).unwrap_or(self.text)
+    }
+}
+
+fn describe_problem(event: &Event) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Thrown {
+        exception_details: ExceptionDetails,
+    }
+    #[derive(Deserialize)]
+    struct Console {
+        r#type: String,
+        args: Vec<Argument>,
+    }
+    #[derive(Deserialize)]
+    struct Argument {
+        value: Option<serde_json::Value>,
+        description: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Logged {
+        entry: Entry,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        level: String,
+        text: String,
+        url: Option<String>,
+    }
+    match event.method.as_str() {
+        // Requests that failed, and what the browser itself refused.
+        "Log.entryAdded" => {
+            let Entry { level, text, url } = event.parse::<Logged>().ok()?.entry;
+            let place = url.map(|url| format!(" ({url})")).unwrap_or_default();
+            (level == "error").then(|| format!("{text}{place}"))
+        }
+        "Runtime.exceptionThrown" => Some(event.parse::<Thrown>().ok()?.exception_details.describe()),
+        "Runtime.consoleAPICalled" => {
+            let console: Console = event.parse().ok()?;
+            let text = |argument: Argument| match argument.value {
+                Some(serde_json::Value::String(text)) => Some(text),
+                Some(value) => Some(value.to_string()),
+                None => argument.description,
+            };
+            (console.r#type == "error").then(|| console.args.into_iter().filter_map(text).collect::<Vec<_>>().join(" "))
+        }
+        _ => None,
+    }
+}

@@ -6,7 +6,9 @@ mod input;
 mod keys;
 mod network;
 mod page;
+mod scripts;
 mod settings;
+mod tab;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,10 +24,12 @@ use cdp::Cdp;
 use everytest_plugin_sdk::{Action, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
-use page::{Elements, LoadState, Page};
+use page::Page;
+use scripts::Elements;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use settings::{Settings, Viewport};
+use tab::LoadState;
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
 
 /// A page that takes longer to leave is replaced instead.
@@ -49,7 +53,7 @@ async fn prepare(cdp: Arc<Cdp>) -> Result<Prepared> {
     }
     let created: Created = cdp.request(None, "Target.createBrowserContext", json!({ "disposeOnDetach": true })).await?;
     let page = Page::open(&cdp, &created.browser_context_id).await?;
-    page.evaluate(WARM_UP, RawValue::NULL, Instant::now() + Duration::from_secs(5)).await?;
+    page.evaluate(&page.root(), WARM_UP, RawValue::NULL, Instant::now() + Duration::from_secs(5)).await?;
     Ok(Prepared { context: created.browser_context_id, page })
 }
 
@@ -372,7 +376,14 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         #[serde(borrow)]
         target: &'a RawValue,
     }
+    #[derive(Deserialize)]
+    struct Within<'a> {
+        #[serde(borrow)]
+        within: Option<&'a RawValue>,
+    }
     let target = || from_borrowed::<Target>(params).map(|t| t.target);
+    // The frame an action on a whole document is about.
+    let within = || from_borrowed::<Within>(params).map(|w| w.within);
 
     match action {
         "goto" => {
@@ -383,7 +394,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 until: LoadState,
             }
             let Goto { url, until } = from_json(params)?;
-            to_json(&page.goto(&url, until, deadline).await?)
+            to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]
@@ -395,7 +406,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             if action == "reload" {
                 page.reload(until, deadline).await?
             } else {
-                page.wait_for_load(until, deadline).await?
+                page.wait_for_load(&page.frame(within()?, deadline).await?, until, deadline).await?
             }
             to_json(&())
         }
@@ -460,7 +471,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Named { key } = from_json(params)?;
             let sent = if action == "key_down" { page.key_down(&key) } else { page.key_up(&key) };
             sent?.await?;
-            to_json(&page.settle(deadline).await?)
+            to_json(&page.settle(&page.root(), deadline).await?)
         }
         "fill" | "insert_text" => {
             #[derive(Deserialize)]
@@ -484,14 +495,30 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Press { key, target } = from_borrowed(params)?;
             if let Some(target) = target {
-                page.inject::<()>("focus", &target, deadline).await?;
+                let _: ((), _) = page.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
             }
             to_json(&page.press(&key, deadline).await?)
         }
-        "focus" | "blur" => page.inject(action, &target()?, deadline).await,
-        "scroll_into_view" | "select_text" => page.inject(action, &target()?, deadline).await,
+        "focus" | "blur" | "scroll_into_view" | "select_text" => {
+            Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0)
+        }
         "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
-            page.inject(action, &params, deadline).await
+            let mut asked: serde_json::Map<String, serde_json::Value> = from_json(params)?;
+            // Without a target it is about a whole document.
+            let Some(given) = asked.remove("target").filter(|target| !target.is_null()) else {
+                let (frame, asked) = (page.frame(within()?, deadline).await?, to_json(&asked)?);
+                loop {
+                    if let Some(answer) = page.inject_in(&frame, action, &asked, deadline).await? {
+                        return Ok(answer);
+                    }
+                }
+            };
+            let argument = |target: &RawValue| {
+                let mut asked = asked.clone();
+                asked.insert("target".to_owned(), serde_json::from_str(target.get()).unwrap_or_default());
+                asked
+            };
+            Ok(page.inject_at(&to_json(&given)?, action, argument, deadline).await?.0)
         }
         "evaluate" | "wait_for_function" => {
             #[derive(Deserialize)]
@@ -504,11 +531,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let elements: Elements = from_borrowed(params)?;
             let argument = argument.unwrap_or(RawValue::NULL);
             if action == "wait_for_function" {
-                page.wait_for_function(&function, argument, deadline).await
+                page.wait_for_function(within()?, &function, argument, deadline).await
             } else if elements.target.is_some() || elements.node.is_some() {
                 page.evaluate_on(&elements, &function, argument, deadline).await
             } else {
-                page.evaluate(&function, argument, deadline).await
+                page.evaluate(&page.frame(within()?, deadline).await?, &function, argument, deadline).await
             }
         }
         "add_init_script" => {

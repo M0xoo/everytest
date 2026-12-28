@@ -2,7 +2,9 @@
 
 use std::{
     io::{BufRead, BufReader, Write},
+    net::TcpListener,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    thread,
 };
 
 use serde_json::{Value, json};
@@ -16,8 +18,16 @@ struct Plugin {
 
 impl Plugin {
     fn start() -> Self {
-        let mut process =
-            Command::new(env!("CARGO_BIN_EXE_everytest-chromium")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        Self::start_with("")
+    }
+
+    fn start_with(flags: &str) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_everytest-chromium"))
+            .env("EVERYTEST_CHROMIUM_FLAGS", flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let input = process.stdin.take().unwrap();
         let output = BufReader::new(process.stdout.take().unwrap());
         Self { process, input, output, next: 0 }
@@ -38,7 +48,7 @@ impl Plugin {
     }
 
     fn open(&mut self) -> u64 {
-        self.request(json!({ "method": "open", "params": { "viewport": { "width": 800, "height": 600 } } }))
+        self.request(json!({ "method": "open", "params": { "settings": { "viewport": { "width": 800, "height": 600 } } } }))
             .unwrap()
             .as_u64()
             .unwrap()
@@ -328,4 +338,87 @@ fn a_shared_tab_forgets_what_was_watched_and_held() {
     // Nobody would answer for a request that is still held.
     plugin.call(session, "goto", json!({ "url": address, "timeout": 2000 })).unwrap();
     assert_eq!(plugin.evaluate(session, "() => typeof left"), "undefined");
+}
+
+/// Serves `pages` by their paths, on every address of this machine.
+fn serve_pages(pages: &'static [(&str, &str)]) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            let body = pages.iter().find(|(known, _)| *known == path).map_or(String::new(), |(_, body)| {
+                body.replace("OTHER", &format!("http://other.localhost:{port}"))
+            });
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+const FORM: &str = "<p style='height: 900px'></p><label>Name <input></label> \
+    <button onclick=\"document.querySelector('output').textContent = 'Hi ' + document.querySelector('input').value\">Greet</button><output></output>";
+
+#[test]
+fn works_inside_frames() {
+    works_inside_frames_with("");
+}
+
+#[test]
+fn works_inside_frames_of_other_processes() {
+    works_inside_frames_with("--site-per-process");
+}
+
+fn works_inside_frames_with(flags: &str) {
+    let port = serve_pages(&[
+        ("/form", FORM),
+        ("/same", "<p style='height: 900px'></p><iframe id=f style='border: 7px solid; padding: 5px' src=/form></iframe>"),
+        ("/other", "<p style='height: 900px'></p><iframe id=f src=OTHER/form></iframe>"),
+        ("/sandboxed", "<iframe id=f sandbox=allow-scripts src=/form></iframe>"),
+        ("/nested", "<iframe id=outer src=OTHER/same></iframe>"),
+    ]);
+    let mut plugin = Plugin::start_with(flags);
+    for (path, frames) in [("/same", &["#f"][..]), ("/other", &["#f"]), ("/sandboxed", &["#f"]), ("/nested", &["#outer", "#f"])] {
+        let session = plugin.open();
+        plugin.call(session, "goto", json!({ "url": format!("http://127.0.0.1:{port}{path}") })).unwrap();
+        let inside = |part: Value| {
+            let owners = frames.iter().flat_map(|owner| [json!({ "kind": "css", "value": owner }), json!({ "kind": "frame" })]);
+            Value::from(owners.chain((!part.is_null()).then_some(part)).collect::<Vec<_>>())
+        };
+        let button = inside(json!({ "kind": "role", "role": "button", "name": "Greet" }));
+        let output = inside(json!({ "kind": "css", "value": "output" }));
+
+        plugin
+            .call(session, "fill", json!({ "target": inside(json!({ "kind": "css", "value": "input" })), "text": "Ada" }))
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        plugin.call(session, "click", json!({ "target": button })).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let greeted = json!({ "target": output, "matcher": "toHaveText", "expected": "Hi Ada" });
+        plugin.call(session, "expect", greeted).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let title = json!({ "within": inside(Value::Null), "function": "() => document.querySelector('output').textContent" });
+        assert_eq!(plugin.call(session, "evaluate", title).unwrap(), "Hi Ada", "{path}");
+        plugin.close(session);
+    }
+}
+
+#[test]
+fn waits_for_frames_and_says_when_there_is_none() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "setTimeout(() => { const f = document.createElement('iframe'); f.srcdoc = '<b>late</b>'; document.body.append(f) }, 80)";
+    plugin.call(session, "goto", page(&format!("<body><script>{script}</script>"))).unwrap();
+    let inside = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": "b" }]);
+    let check = |matcher: &str, not: bool| json!({ "target": inside, "matcher": matcher, "not": not, "timeout": 900 });
+
+    plugin.call(session, "expect", check("toBeVisible", true)).unwrap();
+    plugin.call(session, "expect", check("toBeVisible", false)).unwrap();
+    plugin.evaluate(session, "() => document.querySelector('iframe').remove()");
+    plugin.call(session, "expect", check("toBeVisible", true)).unwrap();
+    let error = plugin.call(session, "click", json!({ "target": inside, "timeout": 200 })).unwrap_err();
+    assert_eq!(error["message"], "no frame matches");
 }

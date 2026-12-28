@@ -21,6 +21,8 @@ use tokio::{
 
 #[derive(Debug)]
 pub struct Event {
+    /// The attached target it is about.
+    pub session: String,
     pub method: String,
     pub params: Option<Json>,
 }
@@ -137,7 +139,7 @@ impl Cdp {
         } else if let (Some(method), Some(session)) = (incoming.method, incoming.session_id)
             && let Some(events) = routes.sessions.get(&session)
         {
-            let _ = events.send(Event { method, params: incoming.params });
+            let _ = events.send(Event { session, method, params: incoming.params });
         }
     }
 
@@ -150,6 +152,21 @@ impl Cdp {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.routes.lock().unwrap().sessions.insert(session.to_owned(), sender);
         receiver
+    }
+
+    /// Sends the events of `session` to whoever receives those of `other`.
+    pub fn join(&self, session: &str, other: &str) {
+        let mut routes = self.routes.lock().unwrap();
+        if let Some(events) = routes.sessions.get(other).cloned() {
+            routes.sessions.insert(session.to_owned(), events);
+        }
+    }
+
+    /// Puts an event of our own in line behind those `session` has received.
+    pub fn pretend(&self, event: Event, session: &str) {
+        if let Some(events) = self.routes.lock().unwrap().sessions.get(session) {
+            let _ = events.send(event);
+        }
     }
 
     pub fn unsubscribe(&self, session: &str) {

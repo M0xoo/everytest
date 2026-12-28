@@ -219,6 +219,10 @@
   // --- locators: a list of parts, each narrowing the last ---
 
   const FINDERS = {
+    nothing: () => [],
+    frame: () => {
+      throw new Invalid('a filter cannot look into another frame');
+    },
     css: (root, part) => queryCss(root, part.value),
     xpath: (root, part) => {
       const result = document.evaluate(part.value, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
@@ -416,6 +420,42 @@
     const hit = hitTest(point);
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
     return { element, point };
+  }
+
+  const settled = new WeakMap();
+
+  /** The browser sends clicks to another process by what is on the screen, so a frame that moved has to be drawn first. */
+  async function settleFor(owner) {
+    const { x, y } = owner.getBoundingClientRect();
+    const place = `${x} ${y}`;
+    if (settled.get(owner) === place) return;
+    for (let frames = 0; frames < 2; frames++) await new Promise(requestAnimationFrame);
+    settled.set(owner, place);
+  }
+
+  /** Where a point of the document in the frame `owner` is in ours: `{ Ok }`, or `{ Err }` with why it cannot be reached. */
+  async function outwards(owner, point, force, isForeign) {
+    const place = () => {
+      const box = owner.getBoundingClientRect();
+      const [across, down] = [box.width / owner.offsetWidth || 1, box.height / owner.offsetHeight || 1];
+      const style = getComputedStyle(owner);
+      return {
+        x: box.left + (owner.clientLeft + parseFloat(style.paddingLeft) + point.x) * across,
+        y: box.top + (owner.clientTop + parseFloat(style.paddingTop) + point.y) * down,
+      };
+    };
+    let here = place();
+    if (force) return { Ok: here };
+    if (isMoving(owner)) return { Err: `${describe(owner)} is still moving` };
+    let hit = hitTest(here);
+    if (hit !== owner) {
+      owner.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      here = place();
+      hit = hitTest(here);
+    }
+    if (isForeign) await settleFor(owner);
+    if (hit !== owner) return { Err: `${describe(owner)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}` };
+    return { Ok: here };
   }
 
   const PRESS_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
@@ -767,8 +807,9 @@
       }, timeout),
 
     // A new document has no press to report on: the click landed and navigated.
-    landed: () => {
-      const landed = press?.landed ?? true;
+    landed: ({ inFrame }) => {
+      // A press that never arrived went to what is around the frame.
+      const landed = press ? press.landed ?? !inFrame : true;
       press = null;
       return { ok: landed };
     },
@@ -905,6 +946,7 @@
   }
 
   globalThis.__everytest = {
+    outwards,
     run: async (name, argument, timeout) => {
       try {
         return await FUNCTIONS[name](argument, timeout);

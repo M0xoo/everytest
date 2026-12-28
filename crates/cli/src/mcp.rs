@@ -177,10 +177,10 @@ impl Server {
         };
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
-            if env::var_os("CI").is_none() {
-                if let Some(outcome) = in_session(&directory, &options, &show).await {
-                    return outcome;
-                }
+            if env::var_os("CI").is_none()
+                && let Some(outcome) = in_session(&directory, &options, &show).await
+            {
+                return outcome;
             }
             run_here(directory, Options { keep_after: None, ..options }, show).await
         })

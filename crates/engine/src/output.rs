@@ -4,14 +4,14 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc::channel,
     },
     time::Instant,
 };
 
-use everytest_protocol::event::HIDDEN;
+use everytest_protocol::mask::Mask;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -26,6 +26,13 @@ pub enum Output {
 }
 
 impl Output {
+    fn clean(&mut self, mask: &Mask) {
+        match self {
+            Self::Out(text) | Self::Err(text) => mask.clean(text),
+            Self::Event(event) => event::clean(event, mask),
+        }
+    }
+
     /// Writes this to our own stdout or stderr. An event is a line of JSON.
     pub fn print(&self) {
         match self {
@@ -44,13 +51,6 @@ pub struct Console {
     worker: Option<usize>,
 }
 
-struct Hidden {
-    text: String,
-    instead: String,
-    /// Whether it is known to be secret, and not only may be.
-    is_sure: bool,
-}
-
 #[derive(Default)]
 struct Shared {
     reader: Mutex<Option<mpsc::UnboundedSender<Output>>>,
@@ -60,14 +60,15 @@ struct Shared {
     is_watched: AtomicBool,
     /// Whether anyone wants events.
     is_followed: AtomicBool,
+    /// Whether they are to have a picture of the screen after every step.
+    is_pictured: AtomicBool,
     /// Keeps the run.
     record: Mutex<Option<Record>>,
     /// When the run began, and the root of its project.
     run: Mutex<Option<(Instant, PathBuf)>>,
-    /// What must not be in events.
-    hidden: Mutex<Vec<Hidden>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
+    mask: Mutex<Mask>,
 }
 
 impl Console {
@@ -75,11 +76,22 @@ impl Console {
         *self.shared.reader.lock().unwrap() = reader;
     }
 
-    pub fn send(&self, output: Output) {
+    /// What nobody should read. Everything that is written goes through it.
+    pub fn mask(&self) -> MutexGuard<'_, Mask> {
+        self.shared.mask.lock().unwrap()
+    }
+
+    pub fn send(&self, mut output: Output) {
+        output.clean(&self.mask());
+        self.send_document(output);
+    }
+
+    /// The same for what is made of clean parts, and a program is to read.
+    pub fn send_document(&self, output: Output) {
         if self.is_followed()
             && let Output::Out(text) | Output::Err(text) = &output
         {
-            self.happened(|| Event::Printed { text: text.clone(), is_error: matches!(output, Output::Err(_)) });
+            self.share(Event::Printed { text: text.clone(), is_error: matches!(output, Output::Err(_)) });
         }
         if !self.is_watched() {
             self.tell(output);
@@ -100,7 +112,9 @@ impl Console {
     /// What the tests of this worker printed since this was asked last.
     pub fn take(&self) -> Vec<Output> {
         let told = self.worker.and_then(|worker| self.shared.told.lock().unwrap().remove(&worker));
-        told.unwrap_or_default()
+        let mut told = told.unwrap_or_default();
+        told.iter_mut().for_each(|output| output.clean(&self.mask()));
+        told
     }
 
     /// Begins a run of the project in `root`: whether the reader wants events, and whether they are kept. One that goes
@@ -109,8 +123,10 @@ impl Console {
         let is_kept = options.record && !options.list && options.live.is_none();
         self.shared.is_watched.store(options.watch, Ordering::Relaxed);
         self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
+        self.shared.is_pictured.store(options.watch || is_kept && options.pictures, Ordering::Relaxed);
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
-        self.shared.hidden.lock().unwrap().retain(|hidden| goes_on && hidden.is_sure);
+        self.mask().begin(goes_on);
+        self.mask().read_env(&options.env);
         if !goes_on {
             *self.shared.record.lock().unwrap() = None;
         }
@@ -147,39 +163,6 @@ impl Console {
         }
     }
 
-    /// Keeps a title that has something typed in it out of events, until `know` says that it is no secret.
-    pub fn hide(&self, title: &str, instead: &str) {
-        if self.is_followed() {
-            let hidden = Hidden { text: title.to_owned(), instead: instead.to_owned(), is_sure: false };
-            self.shared.hidden.lock().unwrap().push(hidden);
-        }
-    }
-
-    /// Settles what `hide` began.
-    pub fn know(&self, title: &str, is_secret: bool) {
-        let mut hidden = self.shared.hidden.lock().unwrap();
-        let Some(at) = hidden.iter().rposition(|hidden| !hidden.is_sure && hidden.text == title) else { return };
-        if is_secret && !hidden.iter().any(|hidden| hidden.is_sure && hidden.text == title) {
-            hidden[at].is_sure = true;
-        } else {
-            hidden.remove(at);
-        }
-    }
-
-    /// Keeps a password out of events, wherever it turns up.
-    pub fn hide_secret(&self, secret: &str) {
-        /// Less than that is part of other words.
-        const SHORTEST: usize = 4;
-        let secret = secret.trim_matches(['\t', '\n']);
-        if !self.is_followed() || secret.chars().count() < SHORTEST {
-            return;
-        }
-        let mut hidden = self.shared.hidden.lock().unwrap();
-        if !hidden.iter().any(|hidden| hidden.is_sure && hidden.text == secret) {
-            hidden.push(Hidden { text: secret.to_owned(), instead: HIDDEN.to_owned(), is_sure: true });
-        }
-    }
-
     pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {
         let at =
             self.shared.run.lock().unwrap().as_ref().map_or(0.0, |(began, _)| (began.elapsed().as_secs_f64() * 1000.0).round());
@@ -195,6 +178,10 @@ impl Console {
         self.shared.is_followed.load(Ordering::Relaxed)
     }
 
+    pub fn is_pictured(&self) -> bool {
+        self.shared.is_pictured.load(Ordering::Relaxed)
+    }
+
     /// Tells whoever wants to know.
     pub fn happened(&self, event: impl FnOnce() -> Event) {
         if !self.is_followed() {
@@ -204,9 +191,11 @@ impl Console {
         if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
             event::localize(&mut event, root);
         }
-        for hidden in &*self.shared.hidden.lock().unwrap() {
-            event::replace(&mut event, &hidden.text, &hidden.instead);
-        }
+        event::clean(&mut event, &self.mask());
+        self.share(event);
+    }
+
+    fn share(&self, event: Event) {
         if self.is_watched() {
             self.tell(Output::Event(Box::new(event.clone())));
         }

@@ -36,14 +36,17 @@ everytest check --grep "places an order"
 | `--no-session` | Start from scratch and leave nothing running |
 | `-x` | Stop after the first failure |
 | `--record false` | Keep nothing of this run for [Studio](/docs/studio/) |
+| `--record pictures` | Keep a picture of the screen after every step too, which takes longer |
 | `--isolate false` | Let tests [share a browser context](/docs/speed/) |
 
 `everytest check --help` lists all of them. `everytest test` is the same command.
 
 ## Stop the background session
 
-A session stays ready so that the next run starts faster. It ends after ten minutes without a run. To end all sessions now, those of other projects too:
+A session stays ready so that the next run starts faster. It ends after ten minutes without a run. To end it now, in the folder of the project:
 
 ```sh
 everytest stop
 ```
+
+`everytest stop --all` ends the sessions of every folder. Both say which sessions they ended.

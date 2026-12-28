@@ -18,6 +18,7 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
             Status::New => "Run it to see what it does",
             Status::Waiting | Status::Running => "Starting…",
             Status::Skipped => "It was skipped",
+            Status::Passed | Status::Failed if state.opened.is_some() => "No picture of it was kept",
             Status::Passed | Status::Failed => "It shows nothing on a screen",
         };
         return stage.child(label(said, BODY, paint.faint));

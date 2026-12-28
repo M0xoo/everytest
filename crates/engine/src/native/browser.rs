@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, event::HIDDEN, from_json};
+use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, from_json, mask::HIDDEN};
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
@@ -2221,20 +2221,16 @@ struct Keyboard(Rc<Page>);
 
 impl Keyboard {
     async fn write(&self, world: &World, text: &str, delay: Option<f64>) -> Flow<Value> {
-        let is_followed = world.console.is_followed();
         // These two may go on to another field, which is a password field or not for itself.
-        let parts: Vec<_> =
-            if is_followed && text.contains(['\t', '\n']) { text.split_inclusive(['\t', '\n']).collect() } else { vec![text] };
+        let parts: Vec<_> = if text.is_empty() { vec![text] } else { text.split_inclusive(['\t', '\n']).collect() };
         let title = || format!("keyboard.type('{text}')");
         let typing = Typing::new(world, text, format!("keyboard.type('{HIDDEN}')"));
         let work = async {
             for (at, part) in parts.iter().enumerate() {
-                if is_followed {
-                    let typed = self.types_secret(world).await;
-                    // That one part is no secret says nothing about those to come.
-                    if typed.is_secret || at + 1 == parts.len() {
-                        typing.went(part, &typed);
-                    }
+                let typed = self.types_secret(world).await;
+                // That one part is no secret says nothing about those to come.
+                if typed.is_secret || at + 1 == parts.len() {
+                    typing.went(part, &typed);
                 }
                 self.0.press(world, part, delay).await.map_err(|error| failed(&title(), &error))?;
             }
@@ -2254,7 +2250,7 @@ impl Keyboard {
         let typing = Typing::new(world, text, format!("keyboard.{method}('{HIDDEN}')"));
         let work = async {
             // By the time a key goes up, the focus may be somewhere else.
-            if world.console.is_followed() && method != "up" {
+            if method != "up" {
                 typing.went(text, &self.types_secret(world).await);
             }
             work.await.map(drop).map_err(|error| failed(&title(), &error))

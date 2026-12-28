@@ -1,4 +1,4 @@
-# EveryTest
+<h1><picture><source srcset=".github/logo/logo-on-dark.svg" media="(prefers-color-scheme: dark)"><img src=".github/logo/logo-on-light.svg" alt="EveryTest" height="44"></picture></h1>
 
 A test runner for browsers, terminals, phone and Mac apps, APIs, databases and whatever a plugin can reach, made for people and
 for coding agents. It runs Playwright suites as they are, and is written in Rust.
@@ -49,7 +49,15 @@ When a test asks for a button that is not there, it says what is:
 
 ## Install
 
-There are no packages yet. Build it with [Rust](https://rustup.rs), on macOS or Linux:
+The first release is on its way. Once it is [there](https://github.com/M0xoo/everytest/releases), one line installs it on macOS or
+Linux, and updates it too:
+
+```sh
+curl -fsSL https://everytest.dev/install.sh | sh
+```
+
+In a project with a `package.json`, `npm i -D everytest` will add it, and `npx everytest check` will run it even without that.
+Until the release, nothing on npm with this name is ours. Build it with [Rust](https://rustup.rs):
 
 ```sh
 git clone https://github.com/M0xoo/everytest
@@ -151,7 +159,6 @@ EveryTest is early: version 0.0.1, with no release yet. Options and the plugin p
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
 - Windows, and desktop apps on anything but a Mac.
-- Packages to install. For now you build it yourself.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

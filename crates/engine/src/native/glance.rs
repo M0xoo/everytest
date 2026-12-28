@@ -36,10 +36,19 @@ pub async fn during<T>(world: &World, test: &Rc<RunningTest>, work: impl Future<
     }
 }
 
-/// Tells how the screen looks, unless it still looks the same.
+/// Tells how the screen looks, unless it still looks the same. No step waits for a picture that nobody asked for.
 pub async fn take(world: &World, test: &RunningTest) {
+    tell(world, test, world.console.is_pictured()).await;
+}
+
+/// The same with a picture in any case, for a test that failed.
+pub async fn take_last(world: &World, test: &RunningTest) {
+    tell(world, test, true).await;
+}
+
+async fn tell(world: &World, test: &RunningTest, wants_picture: bool) {
     let at = tenths(test.started.elapsed());
-    let Ok(Some(shows)) = timeout(PATIENCE, look(world, test)).await else { return };
+    let Ok(Some(shows)) = timeout(PATIENCE, look(world, test, wants_picture)).await else { return };
     let mut hasher = DefaultHasher::new();
     let (Shown::Picture(said) | Shown::File(said) | Shown::Text(said)) = &shows;
     said.hash(&mut hasher);
@@ -49,13 +58,13 @@ pub async fn take(world: &World, test: &RunningTest) {
     }
 }
 
-async fn look(world: &World, test: &RunningTest) -> Option<Shown> {
+async fn look(world: &World, test: &RunningTest, wants_picture: bool) -> Option<Shown> {
     let last = test.last_call.borrow().clone();
     if let Some(last) = last.filter(|last| !last.page.is_closed()) {
-        return last.page.glance(world).await.map(Shown::Picture);
+        return if wants_picture { last.page.glance(world).await.map(Shown::Picture) } else { None };
     }
     let connection = test.connections.borrow().last().cloned()?;
-    connection.glance(world).await
+    connection.glance(world, wants_picture).await
 }
 
 /// Tells of a request that has ended.

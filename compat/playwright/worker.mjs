@@ -1,6 +1,6 @@
 // Runs test files. The engine decides what runs here and when.
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
 import { basename, join, relative } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -196,7 +196,10 @@ class RunningTest {
       title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
       retry: attempt, repeatEachIndex: round, project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex,
       annotations: this.annotations, attachments: [], errors: this.softErrors, outputDir: join(project.outputDir, slug), snapshotSuffix: '',
-      outputPath: (...parts) => join(project.outputDir, slug, ...parts),
+      outputPath: (...parts) => {
+        mkdirSync(this.info.outputDir, { recursive: true });
+        return join(this.info.outputDir, ...parts);
+      },
       attach: async (name, options = {}) => void this.info.attachments.push({ name, ...options }),
       get timeout() {
         return running.limit;

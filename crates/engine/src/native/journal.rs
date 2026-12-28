@@ -126,6 +126,11 @@ impl Journal {
         self.next.get() < self.kept.len()
     }
 
+    /// Whether a call was made that is not kept.
+    pub fn is_live(&self) -> bool {
+        self.is_live.initialized()
+    }
+
     /// When a run from the start would have been here.
     fn time(&self) -> f64 {
         self.saved + self.began.elapsed().as_secs_f64() * 1000.0

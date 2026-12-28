@@ -21,9 +21,6 @@ pub const PICTURES: &str = "pictures";
 pub const SOURCES: &str = "sources";
 pub const SOURCE: &str = ".txt";
 
-/// Stands for a text that is not to be told.
-pub const HIDDEN: &str = "•••";
-
 /// Times are milliseconds since the test began. Files are relative to the project, with `/` between their parts, unless
 /// they are outside of it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,7 +48,7 @@ pub enum Event {
         step: u64,
         /// The step it is a part of, or 0.
         parent: u64,
-        /// What it types is [`HIDDEN`] until it is known not to be a password.
+        /// What it types is [`HIDDEN`](crate::mask::HIDDEN) until it is known not to be a password.
         title: String,
         kind: String,
         start: f64,

@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use everytest_language::Name;
 use everytest_protocol::Typed;
 use tokio::{
     sync::Notify,
@@ -77,7 +78,7 @@ pub fn spawn<F: Future<Output: 'static> + 'static>(work: F) -> JoinHandle<F::Out
     }
 }
 
-/// What a step types, which those who follow the run only get to see when it is no password.
+/// What a step types, which nobody gets to see before it is known to be no password.
 pub struct Typing {
     text: String,
     /// The title of the step without it.
@@ -95,7 +96,7 @@ impl Typing {
     /// Takes in what the plugin said about where `text`, all of it or a part, went.
     pub fn went(&self, text: &str, typed: &Typed) {
         if typed.is_secret {
-            self.console.hide_secret(text);
+            self.console.mask().add(text);
         }
         self.is_secret.set(Some(typed.is_secret || self.is_secret.get() == Some(true)));
     }
@@ -135,7 +136,7 @@ pub async fn record_typing<T>(
     let place = world.calling.borrow().clone();
     if let Some(typing) = typing {
         // The step may never end, and a report still says its title.
-        world.console.hide(&entry.title, &typing.title);
+        world.console.mask().hide(&entry.title, &typing.title);
     }
     world.console.happened(|| Event::StepBegan {
         test: test.id.clone(),
@@ -148,14 +149,15 @@ pub async fn record_typing<T>(
         line: place.as_ref().map(|place| place.position.line),
     });
     world.tracers.begin(&tracing::Step { call, parent: above.call, title: &entry.title, kind, place });
-    let is_replaying = || world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
-    let was_replaying = is_replaying();
+    let was_replaying = world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let began = Instant::now();
     let work = STEPS.scope(Rc::clone(&entry.steps), work);
     let is_followed = world.console.is_followed();
     let outcome = if is_followed && above.call == 0 { glance::during(world, &test, work).await } else { work.await };
     entry.duration.set(Some(tenths(began.elapsed())));
-    entry.is_kept.set(was_replaying && is_replaying());
+    // After the last kept call nothing is left to replay, but nothing real has happened either.
+    let is_live = || world.journal.borrow().as_ref().is_none_or(|journal| journal.is_live());
+    entry.is_kept.set(was_replaying && !is_live());
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
@@ -166,7 +168,7 @@ pub async fn record_typing<T>(
         }
         // Where it was to go stays unknown when that failed.
         if let Some(is_secret) = typing.is_secret.get() {
-            world.console.know(&entry.title, is_secret);
+            world.console.mask().know(&entry.title, is_secret);
         }
     }
     world.console.happened(|| Event::StepEnded {
@@ -177,7 +179,7 @@ pub async fn record_typing<T>(
         error: entry.error.borrow().clone(),
         kept: entry.is_kept.get(),
     });
-    if is_followed && entry.steps.entries.borrow().is_empty() && !is_replaying() {
+    if is_followed && entry.steps.entries.borrow().is_empty() && is_live() {
         glance::take(world, &test).await;
     }
     world.tracers.end(world, call, outcome.as_ref().err()).await;
@@ -205,6 +207,8 @@ pub struct RunningTest {
     limit: Cell<Duration>,
     changed: Notify,
     given_up: RefCell<Option<Stop>>,
+    /// The fixture that is being set up for it.
+    pub setting_up: RefCell<Option<Name>>,
     pub soft_errors: RefCell<Vec<Stop>>,
     pub should_fail: Cell<bool>,
     /// How many snapshots without a name it compared with.
@@ -230,6 +234,7 @@ impl RunningTest {
             limit: Cell::new(limit),
             changed: Notify::new(),
             given_up: RefCell::default(),
+            setting_up: RefCell::default(),
             soft_errors: RefCell::default(),
             should_fail: Cell::default(),
             snapshots: Cell::default(),
@@ -302,7 +307,9 @@ impl RunningTest {
                 Some(deadline) => tokio::select! {
                     () = changed => {}
                     () = sleep_until(deadline + GRACE) => {
-                        return Stop::error(format!("Test timeout of {}ms exceeded.", self.limit.get().as_millis()));
+                        let limit = self.limit.get().as_millis();
+                        let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
+                        return Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()));
                     }
                 },
             }

@@ -113,8 +113,8 @@ function relay(program, args) {
     const at = now();
     pass(toTool, message);
     const { id, method, sessionId, params = {}, error } = JSON.parse(message);
-    const { frameId, name: phase, targetInfo, sessionId: joined } = params;
-    write(said, { at, to: 'tool', id, method, sessionId, frameId, phase, joined, target: targetInfo?.targetId, error: error?.message });
+    const { frameId, parentFrameId: parent, name: phase, targetInfo, sessionId: joined } = params;
+    write(said, { at, to: 'tool', id, method, sessionId, frameId, parent, phase, joined, target: targetInfo?.targetId, error: error?.message });
   }, () => {});
   browser.on('exit', (code) => {
     said.end(() => trace.end(() => {

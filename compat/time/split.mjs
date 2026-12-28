@@ -25,7 +25,7 @@ const CHANGES = new Set(['ScheduleStyleRecalculation', 'InvalidateLayout']);
 const OF_PAGE = new Set(['TimerFire', 'FireAnimationFrame', 'FireIdleCallback', 'ParseHTML', 'XHRReadyStateChange', 'XHRLoad']);
 const HANDLED = new Set(['click', 'mousedown', 'mouseup', 'keydown', 'keypress', 'keyup', 'beforeinput', 'input']);
 /** All that is read of what a browser records. */
-export const NAMES = new Set([...CHANGES, ...OF_PAGE, 'EventDispatch', 'EvaluateScript', 'loadEventEnd', 'FrameCommittedInBrowser']);
+export const NAMES = new Set([...CHANGES, ...OF_PAGE, 'EventDispatch', 'EvaluateScript', 'loadEventEnd']);
 
 async function* lines(file) {
   for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) yield line;
@@ -35,6 +35,8 @@ async function* lines(file) {
 async function recorded(folder) {
   const commands = [];
   const events = [];
+  /** The frame that each inner frame is in. */
+  const parents = new Map();
   for (const name of readdirSync(folder).filter((file) => file.endsWith('.said')).map((file) => file.slice(0, -5))) {
     let offset;
     const open = new Map();
@@ -47,6 +49,8 @@ async function recorded(folder) {
         const command = { at: said.at + offset, end: Infinity, method: said.method, frame: said.frameId ?? frames.get(said.sessionId) };
         open.set(said.id, command);
         commands.push(command);
+      } else if (said.parent) {
+        parents.set(said.frameId, said.parent);
       } else if (said.joined) {
         // The main frame of a tab has the tab's id.
         frames.set(said.joined, said.target);
@@ -58,11 +62,11 @@ async function recorded(folder) {
       const { name: kind, ts, dur = 0, pid, args } = JSON.parse(line);
       if (!NAMES.has(kind)) continue;
       const data = args.data ?? args.beginData ?? args;
-      events.push({ kind, at: ts + offset, end: ts + offset + dur, pid: `${name} ${pid}`, frame: data.frame, parent: data.parent, type: data.type, url: data.url });
+      events.push({ kind, at: ts + offset, end: ts + offset + dur, pid: `${name} ${pid}`, frame: data.frame, type: data.type, url: data.url });
     }
   }
   const byTime = (a, b) => a.at - b.at;
-  return { commands: commands.sort(byTime), events: events.sort(byTime) };
+  return { commands: commands.sort(byTime), events: events.sort(byTime), parents };
 }
 
 function* testsOf(report) {
@@ -80,12 +84,13 @@ function* testsOf(report) {
 }
 
 /** The app's time in a test, in milliseconds. */
-function appTime({ at, total }, { commands, events }) {
+function appTime({ at, total }, { commands, events, parents }) {
   const end = at + total * 1000;
   const inside = (list) => list.filter((one) => one.at >= at && one.at <= end);
   const said = inside(commands);
   const frames = new Set(said.filter(({ method, frame }) => frame && /^Page\.(navigate|reload)/.test(method)).map(({ frame }) => frame));
-  for (const { kind, frame, parent } of inside(events)) if (kind === 'FrameCommittedInBrowser' && frames.has(parent)) frames.add(frame);
+  // Frames are told of from the outside in.
+  for (const [frame, parent] of parents) if (frames.has(parent)) frames.add(frame);
   const seen = inside(events);
   const pids = new Set(seen.filter(({ frame }) => frames.has(frame)).map(({ pid }) => pid));
 

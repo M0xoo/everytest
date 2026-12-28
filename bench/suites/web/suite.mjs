@@ -31,7 +31,8 @@ export default {
   /** All that the app stored, page by page. */
   effect(lines) {
     const pages = Map.groupBy(lines('log'), (line) => line.split(' ', 1)[0]);
-    return [...pages.values()].map((all) => all.map((line) => line.slice(line.indexOf(' ') + 1)).join(' '));
+    // An edit that ends is stored once more as it is, and a page that closes at that moment may not get to say so.
+    return [...pages.values()].map((all) => all.map((line) => line.slice(line.indexOf(' ') + 1)).filter((list, i, lists) => list !== lists[i - 1]).join(' '));
   },
   /** Every tool that lets us choose drives the headless shell that Playwright brings. */
   prepare({ tools, must, work }) {

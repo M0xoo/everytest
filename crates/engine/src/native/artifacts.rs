@@ -193,8 +193,9 @@ pub async fn settle_trace(world: &Rc<World>, test: &RunningTest) {
 
 fn open_contexts(world: &World) -> Vec<Rc<Context>> {
     let known = world.line.contexts.borrow();
-    let mut contexts: Vec<_> = known.iter().filter_map(|(session, context)| Some((*session, context.upgrade()?))).collect();
-    contexts.sort_by_key(|(session, _)| *session);
+    let mut contexts: Vec<_> =
+        known.iter().filter_map(|(session, context)| Some((session.clone(), context.upgrade()?))).collect();
+    contexts.sort_by(|(one, _), (other, _)| one.cmp(other));
     contexts.into_iter().map(|(_, context)| context).collect()
 }
 

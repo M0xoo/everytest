@@ -238,11 +238,13 @@ const PLAYWRIGHT_EXPORTS: &[&str] = &[
     "devices",
     "errors",
     "expect",
+    "firefox",
     "mergeExpects",
     "mergeTests",
     "request",
     "selectors",
     "test",
+    "webkit",
 ];
 
 /// The commands of Maestro, which flows import. They are a part of this program.
@@ -612,9 +614,9 @@ fn playwright(world: &World) -> Fields {
         ("mergeTests", merge),
         ("mergeExpects", Value::pure("mergeExpects", expect::merge)),
         ("request", Value::Host(Rc::new(RequestFactory))),
-        ("chromium", Value::Host(Rc::new(BrowserType))),
     ]
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))
+    .chain(BrowserType::all())
     .collect()
 }

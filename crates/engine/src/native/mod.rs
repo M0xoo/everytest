@@ -62,7 +62,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_language::Expr;
+use everytest_language::{Expr, Name};
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -71,11 +71,12 @@ use tokio::{
 use crate::{
     output::Console,
     plugins::Plugins,
-    worker::{FromWorker, Inbox, Notice, Outbox, ToWorker, WorkerId},
+    worker::{BROWSER, FromWorker, Inbox, Notice, Outbox, ToWorker, WorkerId},
 };
 use declare::{Suite, TestFunction};
-use fixtures::{Pool, Table, Tables};
+use fixtures::{Pool, Table, Tables, browser_of};
 use journal::{Journal, Kind, draw};
+use launched::Browser;
 use line::Line;
 use modules::Modules;
 use steps::RunningTest;
@@ -172,6 +173,13 @@ impl World {
         self.table.borrow().as_ref().map(|table| Pool::option(table, name)).unwrap_or_default()
     }
 
+    /// The browser that the running test shares with others.
+    fn browser(&self) -> Rc<Browser> {
+        let kind = self.table.borrow().as_ref().map_or_else(|| BROWSER.into(), |table| browser_of(table));
+        let mut browsers = self.line.browsers.borrow_mut();
+        Rc::clone(browsers.entry(Name::clone(&kind)).or_insert_with(|| Browser::shared(kind)))
+    }
+
     fn expect_timeout(&self) -> Option<f64> {
         self.project.borrow().as_ref().map(|project| project.expect_timeout)
     }
@@ -227,7 +235,7 @@ pub fn launch(
             outbox: own,
             next: Cell::default(),
             waiting: RefCell::default(),
-            browser: Rc::default(),
+            browsers: RefCell::default(),
             contexts: RefCell::default(),
             holders: RefCell::default(),
         };
@@ -263,8 +271,8 @@ async fn work(
         };
         match message {
             Some(ToWorker::Reply { id, result, error }) => world.line.answer(id, error.map_or(Ok(result), Err)),
-            Some(ToWorker::Event { session, event, data, .. }) => {
-                world.line.tell(&world, session, &event, data.as_ref());
+            Some(ToWorker::Event { plugin, session, event, data }) => {
+                world.line.tell(&world, &plugin, session, &event, data.as_ref());
                 if event == "url"
                     && let Some(journal) = &*world.journal.borrow()
                 {

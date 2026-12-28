@@ -9,8 +9,6 @@ import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
 import { inPage, pack, unpack, untilInPage } from './values.mjs';
 
-const PLUGIN = 'chromium';
-
 /** Playwright's URL globs, regular expressions, and predicates as one test. */
 export function urlMatcher(expected, baseURL) {
   if (typeof expected === 'function') return (url) => expected(new URL(url));
@@ -559,6 +557,8 @@ export class BrowserContext extends Emitter(Object) {
   _name = 'context';
   _routes = new Routes();
   #topicEvents = new Set();
+  /** The browser it is of, which is also the plugin that drives it. */
+  #plugin;
   #session;
   #first = true;
   #pages = [];
@@ -579,7 +579,7 @@ export class BrowserContext extends Emitter(Object) {
     const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
-    const open = () => current.connection.request(PLUGIN, 'open', { params: config });
+    const open = () => current.connection.request(options.browserName, 'open', { params: config });
     const session = await perform(JSON.stringify(['open', config]), {}, open);
     const context = new BrowserContext(session, options);
     if (options.storageState) await context._restore(await readState(options.storageState));
@@ -588,20 +588,22 @@ export class BrowserContext extends Emitter(Object) {
 
   constructor(session, options) {
     super();
+    this.#plugin = options.browserName;
     this.#session = session;
     this.options = options;
     this._defaults = { action: options.actionTimeout };
     this._headers = options.extraHTTPHeaders ?? {};
-    if (!BrowserContext.#urls.has(session)) {
-      BrowserContext.#urls.set(session, new Map());
-      BrowserContext.#origins.set(session, new Set());
+    const key = this.#key;
+    if (!BrowserContext.#urls.has(key)) {
+      BrowserContext.#urls.set(key, new Map());
+      BrowserContext.#origins.set(key, new Set());
     }
-    this._urls = BrowserContext.#urls.get(session);
-    current.connection.listen(PLUGIN, session, (event, data) => {
+    this._urls = BrowserContext.#urls.get(key);
+    current.connection.listen(this.#plugin, session, (event, data) => {
       if (event === 'page_error') this.errors.push(data);
       else if (event === 'url') {
         this._urls.set(data.page, data.url);
-        if (/^https?:/.test(data.url)) BrowserContext.#origins.get(session)?.add(new URL(data.url).origin);
+        if (/^https?:/.test(data.url)) BrowserContext.#origins.get(key)?.add(new URL(data.url).origin);
         current.journal?.loaded();
       } else this.#pages.find((page) => page._id === data.page)?._hear(event, data.data);
     });
@@ -609,12 +611,16 @@ export class BrowserContext extends Emitter(Object) {
     return this._api;
   }
 
+  get #key() {
+    return `${this.#plugin}:${this.#session}`;
+  }
+
   _request(method, action, params) {
-    const send = () => current.connection.request(PLUGIN, method, { session: this.#session, action, params });
+    const send = () => current.connection.request(this.#plugin, method, { session: this.#session, action, params });
     if (!current.journal) return send();
     const { timeout, page: id = 0, ...asked } = params ?? {};
     const call = (name, input) =>
-      current.connection.request(PLUGIN, 'call', { session: this.#session, action: name, params: { ...input, page: id, timeout: timeLeft() } });
+      current.connection.request(this.#plugin, 'call', { session: this.#session, action: name, params: { ...input, page: id, timeout: timeLeft() } });
     const page = {
       session: this.#session, id,
       url: () => this._urls.get(id),
@@ -632,7 +638,7 @@ export class BrowserContext extends Emitter(Object) {
   }
   /** Asks the plugin for something that is no step of the test. */
   _ask(action, params) {
-    return current.connection.request(PLUGIN, 'call', { session: this.#session, action, params: { timeout: timeLeft(), ...params } });
+    return current.connection.request(this.#plugin, 'call', { session: this.#session, action, params: { timeout: timeLeft(), ...params } });
   }
   /** Changes for every page there is; ones opened later get them too. */
   async _emulate(title, settings) {
@@ -728,7 +734,7 @@ export class BrowserContext extends Emitter(Object) {
     await apiCall('context.storageState()', async () => {
       const pages = new Map(this.pages().map((page) => [originOf(page.url()), page]));
       let extra;
-      for (const origin of BrowserContext.#origins.get(this.#session)) {
+      for (const origin of BrowserContext.#origins.get(this.#key)) {
         const page = pages.get(origin);
         if (!page) extra ??= await this.#open(await this._request('call', 'new_page', {}));
         const localStorage = page ? unpack(await page._call('evaluate', { function: inPage(readLocal), argument: null })) : await extra._useOrigin(origin, readLocal);
@@ -778,10 +784,10 @@ export class BrowserContext extends Emitter(Object) {
     return page;
   }
   async close() {
-    current.connection.unlisten(PLUGIN, this.#session);
-    BrowserContext.#urls.delete(this.#session);
-    BrowserContext.#origins.delete(this.#session);
-    const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
+    current.connection.unlisten(this.#plugin, this.#session);
+    BrowserContext.#urls.delete(this.#key);
+    BrowserContext.#origins.delete(this.#key);
+    const close = () => current.connection.request(this.#plugin, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
   }
 }

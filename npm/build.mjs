@@ -38,7 +38,7 @@ const optionalDependencies = {};
 for (const [system, { os, cpu }] of Object.entries(systems)) {
   const archive = join(dist, `everytest-${system}.tar.gz`);
   if (!existsSync(archive)) {
-    if (process.env.CI) throw new Error(`${archive} is missing`);
+    if (process.env.GITHUB_REF_TYPE === 'tag') throw new Error(`${archive} is missing`);
     console.error(`without ${system}: there is no ${archive}`);
     continue;
   }

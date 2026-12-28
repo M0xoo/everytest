@@ -20,6 +20,23 @@ test('installs, and the first test runs', async ({ home }) => {
   expect(first.exitCode).toBe(0);
 });
 
+test('a page opens, or the failure names the command that gets a browser', async ({ home }) => {
+  await home.install();
+  writeFileSync(
+    join(home.project, 'tests/page.spec.ts'),
+    `import { test, expect } from 'everytest';
+
+test('has a button', async ({ page }) => {
+  await page.setContent('<button>Buy milk</button>');
+  await expect(page.getByRole('button')).toHaveText('Buy milk');
+});
+`,
+  );
+  const { stdout, exitCode } = await home.run(`'${home.program}' check page`);
+  if (exitCode === 0) expect(stdout).toContain('1 passed');
+  else expect(stdout).toMatch(/there is no browser yet; `npx playwright install (--with-deps )?chromium-headless-shell` downloads one/);
+});
+
 for (const [shell, files, start] of [
   ['sh', ['.profile'], 'sh -lc'],
   ['bash', ['.bashrc', '.profile'], 'bash -lc'],

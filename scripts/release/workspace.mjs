@@ -1,5 +1,5 @@
 // What a release is made of, read from Cargo.toml: `workspace.mjs version`, `programs <system>`, `triple <name>`,
-// `licenses <triple>`, and `notes <version>` from CHANGELOG.md.
+// `licenses <triple>`, `notes <version>` from CHANGELOG.md, and `matrix`.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -7,14 +7,23 @@ import { fileURLToPath } from 'node:url';
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 
-/** Every system there is an archive for. `os` and `cpu` are what npm calls them. */
+/**
+ * Every system there is an archive for. `os` and `cpu` are what npm calls them; on GitHub, `builder` builds the programs and
+ * `runner` tries them.
+ */
 export const systems = {
-  'macos-arm64': { triple: 'aarch64-apple-darwin', os: 'darwin', cpu: 'arm64' },
-  'macos-x86_64': { triple: 'x86_64-apple-darwin', os: 'darwin', cpu: 'x64' },
+  'macos-arm64': { triple: 'aarch64-apple-darwin', os: 'darwin', cpu: 'arm64', builder: 'macos-15', runner: 'macos-15' },
+  'macos-x86_64': { triple: 'x86_64-apple-darwin', os: 'darwin', cpu: 'x64', builder: 'macos-15', runner: 'macos-15-intel' },
   // Static, so that one program runs with glibc and with musl.
-  'linux-arm64': { triple: 'aarch64-unknown-linux-musl', os: 'linux', cpu: 'arm64' },
-  'linux-x86_64': { triple: 'x86_64-unknown-linux-musl', os: 'linux', cpu: 'x64' },
+  'linux-arm64': { triple: 'aarch64-unknown-linux-musl', os: 'linux', cpu: 'arm64', builder: 'ubuntu-latest', runner: 'ubuntu-24.04-arm' },
+  'linux-x86_64': { triple: 'x86_64-unknown-linux-musl', os: 'linux', cpu: 'x64', builder: 'ubuntu-latest', runner: 'ubuntu-latest' },
 };
+
+/** The jobs of release.yml, one for each system, or only for those of one kind such as `linux`. */
+export function matrix(kind = '') {
+  const include = Object.entries(systems).map(([system, { builder, runner }]) => ({ system, builder, runner }));
+  return JSON.stringify({ include: include.filter(({ system }) => system.startsWith(kind)) });
+}
 
 function metadata(...options) {
   const said = execFileSync('cargo', ['metadata', '--format-version=1', '--locked', ...options], {
@@ -70,6 +79,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     triple: () => systems[given]?.triple ?? '',
     licenses: () => licenses(given),
     notes: () => notes(given),
+    matrix: () => matrix(given),
   };
   console.log(answers[what]());
 }

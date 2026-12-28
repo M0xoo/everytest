@@ -4,7 +4,8 @@
    `## [Unreleased]` in `CHANGELOG.md` to `## [0.1.0] - 2027-01-15`, with a new `## [Unreleased]` above it.
 2. Merge it, then push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
 
-[release.yml](../../.github/workflows/release.yml) does the rest. Started by hand on GitHub it does everything but publish.
+[release.yml](../../.github/workflows/release.yml) does the rest. Started by hand on GitHub it is a rehearsal: it
+builds, packs and tries everything but publishes nothing, on Linux and, if asked, on Macs.
 
 ## On your own Mac
 
@@ -29,6 +30,6 @@ node scripts/release/formula.mjs
 - `SHA256SUMS`, which `install.sh` checks, and `everytest.rb`, a formula for a Homebrew tap.
 - On npm, `everytest`, and one version of it per system (`0.1.0-darwin-arm64`) with the program for that system.
 
-Another system is a line in `systems` of [workspace.mjs](workspace.mjs), in `build.sh` and in the jobs `build`, `try` and `npm` of
-`release.yml`. On Windows, the launcher `npm/everytest/bin/everytest` must become a script for Node: npm runs a file that begins
-with `#!/bin/sh` through `sh` there.
+Another system is a line in `systems` of [workspace.mjs](workspace.mjs), in `build.sh` and in the job `npm` of `release.yml`.
+On Windows, the launcher `npm/everytest/bin/everytest` must become a script for Node: npm runs a file that begins with
+`#!/bin/sh` through `sh` there.

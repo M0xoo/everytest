@@ -1,6 +1,6 @@
 name: Release
-# A tag such as v0.1.0 builds, signs, tries and publishes that version. Started by hand it does the same but publishes
-# nothing. Every step is a script that runs on a Mac too: see scripts/release/README.md.
+# A tag such as v0.1.0 builds, signs, tries and publishes that version. Started by hand it is a rehearsal, which publishes
+# nothing; Macs take part if asked, as their minutes are expensive. Every step is a script that runs on a Mac too: see scripts/release/README.md.
 #
 # Secrets, in the environment `release`: MACOS_CERTIFICATE (a .p12 in base64), MACOS_CERTIFICATE_PASSWORD, APPLE_API_KEY
 # (the text of a .p8), APPLE_API_KEY_ID, APPLE_API_ISSUER. npm has none: it trusts this file in the environment `npm`.
@@ -8,6 +8,11 @@ on:
   push:
     tags: ['v[0-9]*']
   workflow_dispatch:
+    inputs:
+      macs:
+        description: Macs too
+        type: boolean
+        default: false
 permissions: {}
 concurrency:
   group: release-${{ github.ref }}
@@ -22,16 +27,25 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      macs: ${{ steps.version.outputs.macs }}
+      matrix: ${{ steps.version.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: version
+        env:
+          MACS: ${{ github.ref_type == 'tag' || inputs.macs == true }}
         run: |
-          version=$(node scripts/release/workspace.mjs version)
-          echo "version=$version" >>"$GITHUB_OUTPUT"
+          kind=linux
+          [ "$MACS" = false ] || kind=
+          {
+            echo "version=$(node scripts/release/workspace.mjs version)"
+            echo "macs=$MACS"
+            echo "matrix=$(node scripts/release/workspace.mjs matrix $kind)"
+          } >>"$GITHUB_OUTPUT"
       - name: The tag, Cargo.toml and CHANGELOG.md agree
-        if: github.event_name == 'push'
+        if: github.ref_type == 'tag'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -41,13 +55,8 @@ jobs:
   build:
     needs: plan
     strategy:
-      matrix:
-        include:
-          - { system: macos-arm64, runner: macos-15 }
-          - { system: macos-x86_64, runner: macos-15 }
-          - { system: linux-arm64, runner: ubuntu-latest }
-          - { system: linux-x86_64, runner: ubuntu-latest }
-    runs-on: ${{ matrix.runner }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.builder }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -75,7 +84,8 @@ jobs:
           if-no-files-found: error
 
   sign:
-    needs: build
+    needs: [plan, build]
+    if: needs.plan.outputs.macs == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     environment: release
@@ -91,6 +101,7 @@ jobs:
           merge-multiple: true
           path: target/dist
       - name: Sign and notarize
+        id: sign
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -98,7 +109,12 @@ jobs:
           NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          [ -n "$CERTIFICATE" ] || { echo "::error::the environment \"release\" has no secret MACOS_CERTIFICATE"; exit 1; }
+          if [ -z "$CERTIFICATE" ]; then
+            missing='the environment "release" has no secret MACOS_CERTIFICATE'
+            [ "$GITHUB_REF_TYPE" != tag ] || { echo "::error::$missing"; exit 1; }
+            echo "::warning::$missing: this rehearsal goes on with programs that are not signed"
+            exit 0
+          fi
           umask 077
           keys=$RUNNER_TEMP/keys keychain=$RUNNER_TEMP/release.keychain-db password=$(openssl rand -hex 24)
           mkdir "$keys"
@@ -113,7 +129,9 @@ jobs:
           security list-keychains -d user -s "$keychain" login.keychain-db
           unset CERTIFICATE CERTIFICATE_PASSWORD API_KEY
           NOTARY_KEY=$keys/api.p8 scripts/release/sign.sh target/dist/everytest-macos-*.tar.gz
-      - run: for archive in target/dist/everytest-macos-*.tar.gz; do scripts/release/check-signature.sh "$archive"; done
+          echo "signed=true" >>"$GITHUB_OUTPUT"
+      - if: steps.sign.outputs.signed == 'true'
+        run: for archive in target/dist/everytest-macos-*.tar.gz; do scripts/release/check-signature.sh "$archive"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-macos
@@ -121,7 +139,8 @@ jobs:
           if-no-files-found: error
 
   package:
-    needs: sign
+    needs: [plan, build, sign]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.plan.outputs.macs != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -139,7 +158,8 @@ jobs:
           merge-multiple: true
           path: target/dist
       - run: scripts/release/checksums.sh
-      - run: node scripts/release/formula.mjs
+      - if: needs.plan.outputs.macs == 'true'
+        run: node scripts/release/formula.mjs
       - run: npm ci --ignore-scripts
         working-directory: npm
       - run: node npm/build.mjs
@@ -157,15 +177,11 @@ jobs:
 
   # What users will get, installed as they do it.
   try:
-    needs: package
+    needs: [plan, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { system: macos-arm64, runner: macos-15 }
-          - { system: macos-x86_64, runner: macos-15-intel }
-          - { system: linux-arm64, runner: ubuntu-24.04-arm }
-          - { system: linux-x86_64, runner: ubuntu-latest }
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
@@ -198,7 +214,7 @@ jobs:
 
   draft:
     needs: [plan, try]
-    if: github.event_name == 'push'
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.try.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -230,6 +246,7 @@ jobs:
 
   npm:
     needs: [plan, draft]
+    if: ${{ !cancelled() && needs.draft.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: npm
@@ -257,6 +274,7 @@ jobs:
 
   publish:
     needs: [plan, npm]
+    if: ${{ !cancelled() && needs.npm.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -33,6 +33,8 @@ export const test = base.extend({
           EVERYTEST_DOWNLOADS: server,
           EVERYTEST_INSTALL: null,
           EVERYTEST_VERSION: null,
+          EVERYTEST_CHROMIUM: null,
+          PLAYWRIGHT_BROWSERS_PATH: null,
           XDG_CACHE_HOME: null,
           XDG_CONFIG_HOME: null,
           ZDOTDIR: null,

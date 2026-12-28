@@ -1,47 +1,54 @@
 bats_require_minimum_version 1.5.0
 
-@test "counts the lines" {
-  run bash -c 'seq 1 100 | wc -l'
+setup() {
+  export TODO_FILE="$BATS_TEST_TMPDIR/todos"
+}
+
+@test "adds a todo" {
+  run todo add "Buy milk"
   [ "$status" -eq 0 ]
-  [ "$output" = 100 ]
+  [ "$output" = "added 1" ]
 }
 
-@test "sorts what it is given" {
-  run sort -n <<< $'10\n9\n1'
-  [ "$output" = $'1\n9\n10' ]
+@test "lists what was added" {
+  todo add "Buy milk"
+  todo add "Walk the dog"
+  run todo list
+  [ "$output" = $'Buy milk\nWalk the dog' ]
 }
 
-@test "says what is wrong" {
-  run ls /nowhere
+@test "reads todos from its input" {
+  run todo import <<< $'Buy milk\nWalk the dog\nRead a book'
+  [ "$output" = "now 3" ]
+}
+
+@test "says that a title is missing" {
+  run todo add
   [ "$status" -eq 2 ]
-  [[ "$output" == *"No such file or directory"* ]]
+  [[ "$output" == *"title is missing"* ]]
 }
 
 @test "keeps its output apart from its errors" {
-  run --separate-stderr bash -c 'echo out; echo err >&2'
-  [ "$status" -eq 0 ]
-  [ "$output" = out ]
-  [ "$stderr" = err ]
+  run --separate-stderr todo show nothing
+  [ "$status" -eq 1 ]
+  [ "$output" = "looking for nothing" ]
+  [ "$stderr" = "no todo nothing" ]
 }
 
 @test "writes a file" {
-  run bash -c "printf 'a\nb\n' | tee '$BATS_TEST_TMPDIR/list'"
+  todo add "Buy milk"
+  run todo export "$BATS_TEST_TMPDIR/exported"
   [ "$status" -eq 0 ]
-  [ "$(cat "$BATS_TEST_TMPDIR/list")" = $'a\nb' ]
+  [ "$(cat "$BATS_TEST_TMPDIR/exported")" = "Buy milk" ]
 }
 
 @test "reads a variable" {
-  GREETING=Hello run bash -c 'echo "$GREETING, Ada"'
+  TODO_USER=Ada run todo hello
   [ "$output" = "Hello, Ada" ]
 }
 
-@test "finds nothing" {
-  run bash -c "printf 'a\nb\n' | grep c"
-  [ "$status" -eq 1 ]
-  [ -z "$output" ]
-}
-
 @test "works through a pipe" {
-  run bash -c "printf 'b a c a' | tr ' ' '\n' | sort | uniq -c | sort -rn | head -1"
-  [ "$(echo $output)" = "2 a" ]
+  todo import <<< $'b\nc\na'
+  run bash -c 'todo list | sort -r | head -1'
+  [ "$output" = c ]
 }

@@ -1,15 +1,22 @@
+import { appendFileSync } from 'node:fs';
 import http from 'node:http';
+import { join } from 'node:path';
 
 const todos = new Map();
 let next = 1;
 
 http.createServer(async (request, response) => {
-  const answer = (status, body) => response.writeHead(status, { 'content-type': 'application/json' }).end(body && JSON.stringify(body));
   const { pathname, searchParams } = new URL(request.url, 'http://localhost');
+  let text = '';
+  const answer = (status, body) => {
+    // What it was asked and what it did, without the numbers that depend on the order of the tests.
+    const asked = `${request.method} ${request.url.replace(/\/\d+/, '/*')} ${text && JSON.stringify(JSON.parse(text))}`;
+    appendFileSync(join(process.env.EFFECTS, 'log'), `${asked} ${status}\n`);
+    response.writeHead(status, { 'content-type': 'application/json' }).end(body && JSON.stringify(body));
+  };
   if (pathname === '/health') return answer(200, { ok: true });
   if (request.headers.authorization !== 'Bearer test-token') return answer(401, { error: 'who are you?' });
   const id = Number(pathname.split('/')[2]);
-  let text = '';
   for await (const part of request) text += part;
   if (request.method === 'GET' && !id) {
     const done = searchParams.get('done');

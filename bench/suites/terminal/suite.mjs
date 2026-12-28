@@ -10,6 +10,8 @@ export default {
     'shows a failure in red', 'says its exit code', 'follows the size of the window', 'stops with control c',
   ],
   repaired: REPAIRED,
+  /** What the programs wrote down that they were told. */
+  effect: (lines) => lines('log'),
   prepare: () => ({ PROGRAMS: join(import.meta.dirname, 'programs') }),
   tools: [
     {

@@ -10,8 +10,6 @@ import { parseArgs } from 'node:util';
 import { range, rowId } from './board.mjs';
 import { prepare } from './prepare.mjs';
 
-const AT_ONCE = [1, 4];
-
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: { rounds: { type: 'string', default: '7' }, tools: { type: 'string' }, out: { type: 'string', default: 'results' } },
@@ -27,6 +25,7 @@ const { suite, tools, run, breakTest, end } = await prepare(name, (all) => {
   chosen.find((tool) => tool.name === 'EveryTest').binary = realpathSync(binary);
   return chosen;
 });
+const AT_ONCE = suite.atOnce ?? [1, 4];
 
 const seen = [];
 const told = new Set();
@@ -37,11 +36,13 @@ function keep(round, tool, mode, atOnce, result, expected) {
     if (!told.has(key)) console.log(`${key}: exit code ${result.code}, not passed: ${wrong.join(', ') || 'none'}\n${result.said().slice(-3000)}`);
     told.add(key);
   }
-  if (round) seen.push({ round, tool: tool.name, mode, atOnce, seconds: result.seconds, code: result.code, verdicts: result.verdicts, load: loadavg()[0] });
+  const { seconds, code, verdicts, effect } = result;
+  seen.push({ round, tool: tool.name, mode, atOnce, seconds, code, verdicts, effect, load: loadavg()[0] });
 }
 
 const turns = (round, all) => all.map((_, i) => all[(i + round) % all.length]);
-const isWarm = (tool) => Boolean(tool.binary);
+/** Whether a tool can keep something ready for its next run. */
+const isWarm = (tool) => Boolean(tool.binary || tool.hasWarmRuns);
 /** How many rounds each tool noticed that a test was broken on purpose. */
 const noticed = Object.fromEntries(tools.map((tool) => [tool.name, 0]));
 
@@ -50,27 +51,42 @@ for (let round = 0; round <= rounds; round++) { // the first one fills caches an
   for (const atOnce of AT_ONCE) {
     const runs = tools.flatMap((tool) => (isWarm(tool) ? [[tool, 'first'], [tool, 'next']] : [[tool, 'first']]));
     for (const [tool, mode] of turns(round, runs)) {
-      keep(round, tool, mode, atOnce, await run(tool, { atOnce, warm: mode === 'next' }), suite.tests);
+      keep(round, tool, mode, atOnce, await run(tool, { atOnce, warm: mode === 'next', isCounted: round > 0 }), suite.tests);
     }
   }
   for (const tool of turns(round, tools)) {
-    const repair = breakTest(tool);
+    const { repair, restore } = breakTest(tool);
     const broken = await run(tool, { atOnce: 1, warm: isWarm(tool), only: true });
     if (round && broken.code !== 0 && broken.verdicts[suite.repaired] === false) noticed[tool.name]++;
     repair();
-    keep(round, tool, 'failure', 1, await run(tool, { atOnce: 1, warm: isWarm(tool), only: true }), [suite.repaired]);
+    keep(round, tool, 'failure', 1, await run(tool, { atOnce: 1, warm: isWarm(tool), only: true, isCounted: round > 0 }), [suite.repaired]);
+    restore();
   }
   console.log(`round ${round} of ${rounds} done after ${((Date.now() - began) / 60_000).toFixed(1)} min, load ${loadavg()[0].toFixed(1)}`);
 }
 end();
 
 const commit = spawnSync('git', ['rev-parse', '--short=7', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).stdout.trim();
-const of = (tool, mode, atOnce) => seen.filter((run) => run.tool === tool && run.mode === mode && run.atOnce === atOnce);
+const inAll = (tool, mode, atOnce) => seen.filter((run) => run.tool === tool && run.mode === mode && run.atOnce === atOnce);
+const of = (...which) => inAll(...which).filter(({ round }) => round > 0);
+
+/** Whether both tools did the same to the app in every round that was looked at; null if nobody looked. */
+function isSameEffect(theirs, mine, about) {
+  const effects = [...theirs, ...mine].filter(({ effect }) => effect);
+  if (!effects.length) return null;
+  const all = [...Map.groupBy(effects, ({ effect }) => JSON.stringify(effect))];
+  if (all.length === 1) return effects[0].effect.length > 0;
+  console.log(`\n${about}: the effects differ`);
+  for (const [effect, runs] of all) console.log(`- ${runs.map(({ tool, round }) => `${tool} ${round}`).join(', ')}: ${effect.slice(0, 2500)}`);
+  return false;
+}
+
 const results = [];
 const us = tools.find((tool) => tool.binary);
 for (const tool of tools.filter((tool) => tool !== us)) {
   for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => [['first', atOnce], ['next', atOnce]]), ['failure', 1]]) {
-    const theirs = of(tool.name, mode === 'next' ? 'first' : mode, atOnce);
+    const theirMode = mode === 'next' && !isWarm(tool) ? 'first' : mode;
+    const theirs = of(tool.name, theirMode, atOnce);
     const mine = of('EveryTest', mode, atOnce);
     const judged = mode === 'failure' ? [suite.repaired] : suite.tests;
     const isSame = (title) => [...theirs, ...mine].every((run) => run.verdicts[title] === true);
@@ -78,7 +94,8 @@ for (const tool of tools.filter((tool) => tool !== us)) {
       platform: suite.platform, suite: suite.name, tool: tool.name, mode, atOnce, how: tool.how, count: judged.length,
       versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
       date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
-      same: [judged.filter(isSame).length, judged.length], planted: [Math.min(noticed[tool.name], noticed.EveryTest), rounds],
+      same: [judged.filter(isSame).length, judged.length], effect: isSameEffect(inAll(tool.name, theirMode, atOnce), inAll('EveryTest', mode, atOnce), `${tool.name}, ${mode}, ${atOnce} at once`),
+      planted: [Math.min(noticed[tool.name], noticed.EveryTest), rounds],
       total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest: range(mine.map(({ seconds }) => seconds)) }, app: null,
     };
     results.push({ id: rowId(row), ...row });

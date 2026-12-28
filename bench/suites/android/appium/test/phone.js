@@ -1,0 +1,47 @@
+import { spawn } from 'node:child_process';
+import { remote } from 'webdriverio';
+
+const isWarm = Boolean(process.env.WARM);
+const port = isWarm ? 4723 : 4725;
+let server;
+export let driver;
+
+async function answers() {
+  return fetch(`http://127.0.0.1:${port}/status`).then(({ ok }) => ok, () => false);
+}
+
+export function usePhone() {
+  before(async () => {
+    if (!isWarm) server = spawn(process.env.APPIUM, ['--port', String(port), '--log-level', 'error'], { stdio: 'inherit' });
+    while (!(await answers())) await new Promise((done) => setTimeout(done, 50));
+    driver = await remote({
+      hostname: '127.0.0.1',
+      port,
+      logLevel: 'error',
+      waitforTimeout: 20_000,
+      waitforInterval: 50,
+      capabilities: {
+        platformName: 'Android',
+        'appium:automationName': 'UiAutomator2',
+        'appium:appPackage': 'com.android.settings',
+        'appium:appActivity': '.Settings',
+        'appium:noReset': true,
+        // Both are what its docs name to start faster on a device that was used before.
+        'appium:skipDeviceInitialization': isWarm,
+        'appium:skipServerInstallation': isWarm,
+      },
+    });
+  });
+  beforeEach(() => driver.execute('mobile: startActivity', { intent: 'com.android.settings/.Settings', stop: true }));
+  after(async () => {
+    await driver?.deleteSession();
+    server?.kill();
+  });
+}
+
+const ui = (selector) => driver.$(`android=${selector}`);
+export const text = (shown) => ui(`new UiSelector().text("${shown}")`);
+export const textStarting = (shown) => ui(`new UiSelector().textStartsWith("${shown}")`);
+export const className = (name) => ui(`new UiSelector().className("${name}")`);
+export const scrolledTo = (shown) => ui(`new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text("${shown}"))`);
+export const aSwitch = () => ui('new UiSelector().checkable(true)');

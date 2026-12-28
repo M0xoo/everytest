@@ -79,6 +79,8 @@ A plugin does not have to live here. It is a program named `everytest-<name>` on
 
 ## Pull requests
 
+Commits are public for good: use the no-reply address from your [GitHub settings](https://github.com/settings/emails) in them.
+
 One change for each. Say what was wrong or missing, and how you checked it. The title names the change on `main`, so make it a
 sentence that says what is different now. Add a line to [CHANGELOG.md](CHANGELOG.md) if users will notice.
 

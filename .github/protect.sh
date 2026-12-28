@@ -56,6 +56,10 @@ apply "a maintainer allows the workflows of every outside contributor" \
   --method PUT "repos/$repository/actions/permissions/fork-pr-contributor-approval" \
   -f approval_policy=all_external_contributors
 
+allowed=$(gh api "repos/$repository/actions/permissions" --jq .allowed_actions)
+apply "workflows may only use actions pinned by commit" --method PUT "repos/$repository/actions/permissions" \
+  -F enabled=true -f allowed_actions="$allowed" -F sha_pinning_required=true
+
 if [ "$missing" -gt 0 ]; then
   echo "$missing not applied."
   [ "$visibility" = public ] || echo "GitHub offers some of these only for public repositories, or with a paid plan. Run this again once it is public."

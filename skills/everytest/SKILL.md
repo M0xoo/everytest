@@ -54,7 +54,7 @@ everytest check --list                # what there is, without running it
 
 ## Make tests faster
 
-`everytest profile --json` says what the time of the last run went on, without running anything: `slowest_actions` have the line and the reason, `again_and_again` what many tests set up anew. Keep a copy of `.everytest/last-run.json` before a change, and `everytest profile --compare <copy>` says what it did.
+`everytest profile --json` says what the time of the last run went on, without running anything: `slowest_actions` have the line and the reason, `again_and_again` what many tests set up anew, and `findings` what to change, with the evidence and an estimate of the time it saves. Keep a copy of `.everytest/last-run.json` before a change, and `everytest profile --compare <copy>` says what it did.
 
 ## Try steps
 

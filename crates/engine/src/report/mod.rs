@@ -9,6 +9,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Component, Path, PathBuf},
+    thread::available_parallelism,
     time::{Duration, SystemTime},
 };
 
@@ -378,6 +379,8 @@ impl<'a> Report<'a> {
             totals: &'a Totals,
             duration_ms: u128,
             workers: usize,
+            /// Processors of the computer it ran on.
+            processors: usize,
             tests: Vec<Line<'a>>,
         }
         #[derive(Serialize)]
@@ -421,10 +424,12 @@ impl<'a> Report<'a> {
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })
             .collect();
+        let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
-        let content = serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, tests })
-            .map_err(std::io::Error::other);
+        let content =
+            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
+                .map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))

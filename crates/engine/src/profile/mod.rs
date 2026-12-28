@@ -1,5 +1,6 @@
 //! What the time of a run went on, from the file that a run leaves. Nothing runs again for it.
 
+mod advice;
 mod compare;
 mod export;
 mod text;
@@ -11,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use advice::{Cause, Finding, advise};
 pub use compare::{Comparison, compare};
 use everytest_protocol::{Phase, phase};
 pub use export::trace;
@@ -27,6 +29,8 @@ pub struct Run {
     duration_ms: f64,
     #[serde(default)]
     workers: usize,
+    #[serde(default)]
+    processors: usize,
     tests: Vec<Ran>,
     /// The folder of the project, which is left out of what is shown.
     #[serde(skip)]
@@ -41,6 +45,8 @@ struct Ran {
     worker: usize,
     #[serde(default)]
     began: f64,
+    #[serde(default)]
+    verdict: String,
     /// Missing for a test that did not run.
     duration: Option<f64>,
     #[serde(default)]
@@ -134,6 +140,8 @@ pub struct Profile {
     pub again_and_again: Vec<Repeated>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<End>,
+    /// What would make the run faster, the most first.
+    pub findings: Vec<Finding>,
 }
 
 #[derive(Debug, Serialize)]
@@ -399,6 +407,7 @@ impl Profile {
             slowest_actions: slowest_actions.collect(),
             again_and_again,
             end: end(run),
+            findings: advise(run),
         }
     }
 }

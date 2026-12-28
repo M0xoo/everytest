@@ -16,7 +16,25 @@ It says
 - which fixtures and hooks many tests set up again
 - how busy the workers were, and which test held up the end
 
+- what would make the run faster
+
 `--json` has all of it for programs.
+
+## What it finds
+
+Each finding says what the run has shown, where, what to change, and about how much shorter the run would be. These times are estimates: "up to" means that it may also be less.
+
+| Finding | When |
+|---|---|
+| `fixed-pause` | A pause went on after the page had stopped changing, or the step after it had nothing to wait for |
+| `same-sign-in` | Three or more tests sign in with the same steps |
+| `slow-set-up` | Three or more tests set up the same slow fixture, and no page is a part of it |
+| `few-workers` | The workers were always busy, and there are processors to spare |
+| `wait-runs-out` | A wait ran into its limit every time, and the tests passed |
+| `slow-request` | Three or more tests wait for the same slow answer |
+| `last-test` | One test still ran when the other workers were done |
+
+What would save less than 0.2 s or 2 % of the run is left out. Only tests that passed count. A pause before a check that something does *not* appear is left alone, as that check may need it.
 
 ## Why an action took long
 

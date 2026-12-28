@@ -56,7 +56,9 @@ const click = (path: string) =>
 
 test('an app that answers after 800 ms', async ({ project }) => {
   const body = `test('waits', async ({ page }) => { await page.goto('/answers'); await expect(page.locator('p')).toHaveText('done'); });`;
-  check(await run(project, body), 'condition', 800);
+  const ran = await run(project, body);
+  check(ran, 'request', 800);
+  expect(phasesOf(ran).find(({ kind }) => kind === 'request')!.detail).toBe('/late');
 });
 
 for (const [path, kind] of [['/covered', 'covered'], ['/disabled', 'enabled'], ['/missing', 'find']]) {

@@ -524,6 +524,7 @@ dependencies = [
  "everytest-maestro",
  "everytest-protocol",
  "everytest-remote",
+ "everytest-server",
  "rmcp",
  "serde",
  "serde_json",
@@ -645,6 +646,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-oauth"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "everytest-plugin-sdk",
+ "getrandom 0.4.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-playwright"
 version = "0.0.1"
 dependencies = [
@@ -695,11 +711,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-server"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "everytest-engine",
+ "everytest-protocol",
+ "everytest-remote",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-ssh"
 version = "0.0.1"
 dependencies = [
  "everytest-plugin-sdk",
  "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "everytest-store"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "rusqlite",
  "serde_json",
  "tokio",
 ]
@@ -1037,6 +1083,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -2771,6 +2818,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

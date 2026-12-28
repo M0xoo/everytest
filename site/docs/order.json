@@ -20,7 +20,8 @@
     "carry-on",
     "reports",
     "speed",
-    "remote"
+    "remote",
+    "server"
   ] },
   { "title": "For agents", "pages": [
     "skill",

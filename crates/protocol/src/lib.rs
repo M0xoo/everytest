@@ -5,6 +5,8 @@
 //! routes calls without parsing what only the plugin understands.
 
 pub mod connection;
+pub mod sign_in;
+pub mod store;
 
 use std::io::ErrorKind;
 

@@ -112,6 +112,12 @@ fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
     places.iter().map(read_place).collect()
 }
 
+/// The only document in `text`, as JSON has it. An error begins with its line.
+pub fn read_yaml(text: &str) -> std::result::Result<Value, String> {
+    let documents = yaml::read(text).map_err(|error| format!(":{}: {}", error.at.line, error.message))?;
+    Ok(documents.first().map_or(Value::Null, |document| json(document, "{name}")))
+}
+
 /// Reads a `connection` for the machine called `name`.
 fn reach(connection: &Node, name: &str) -> std::result::Result<Connection, String> {
     let filled = |text: &str| text.replace("{name}", name);

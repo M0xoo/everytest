@@ -105,15 +105,26 @@ impl Look {
         look.lists = inside.filter(is_list).map(|list| list.object.clone()).collect();
         let matched = look.match_windows(windows);
         let is_shifted = |node: &Node| is_local || node.toolkit == Toolkit::Gtk4;
-        let corner =
-            |window: Option<usize>| window.and_then(|window| windows.get(window)).map(|window| window.area).unwrap_or_default();
+        let size = |area: &Area| Point { x: area.right - area.left, y: area.bottom - area.top };
+        // GTK 3 counts from the edge of the shadow that it draws around a window.
+        let corners: Vec<_> = (0..windows.len())
+            .map(|window| {
+                let (area, root) = (&windows[window].area, matched.iter().find(|(_, other)| *other == Some(window)));
+                let (shown, told) = (size(area), root.map_or(size(area), |(root, _)| size(&nodes[*root].area)));
+                let shadow = |told: f64, shown: f64| if is_local { ((told - shown) / 2.0).max(0.0) } else { 0.0 };
+                Point { x: area.left - shadow(told.x, shown.x), y: area.top - shadow(told.y, shown.y) }
+            })
+            .collect();
         let mut popups: Vec<_> = windows.iter().filter(|window| window.is_popup).collect();
         for (root, window) in matched {
             // Those that nobody lists are counted from the one in front.
-            let Area { left: x, top: y, .. } =
-                if is_shifted(&look.told.nodes[root]) { corner(window.or(Some(0))) } else { Area::default() };
+            let nodes = &look.told.nodes;
+            let corner = corners.get(window.unwrap_or_default()).filter(|_| is_shifted(&nodes[root]));
+            let shift = corner.copied().unwrap_or(Point { x: 0.0, y: 0.0 });
+            // GTK 3 forgets how far inside its window the thing is that a menu belongs to.
+            let is_lost = is_local && window.is_none() && nodes[root].children.iter().any(|child| is_list(&&nodes[*child]));
             let window = window.map(|window| windows[window].id);
-            let place = Place { parent: None, clip: None, shift: Point { x, y }, window, is_lost: false };
+            let place = Place { parent: None, clip: None, shift, window, is_lost };
             look.take_in(root, place, &mut popups);
         }
         look.keep_one_focus();

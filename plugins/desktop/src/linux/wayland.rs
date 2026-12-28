@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     os::{
-        fd::{AsFd, FromRawFd, OwnedFd},
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::{fs::FileExt, net::UnixStream},
     },
     path::Path,
@@ -24,7 +24,7 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
 use tokio::sync::watch;
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
     protocol::{
         wl_buffer::WlBuffer,
         wl_callback::{self, WlCallback},
@@ -224,7 +224,7 @@ impl Wayland {
         };
         this.set_keys(&[])?;
         events.roundtrip(&mut heard).map_err(failed)?;
-        thread::spawn(move || while events.blocking_dispatch(&mut heard).is_ok() {});
+        thread::spawn(move || while hear(&mut events, &mut heard).is_some() {});
 
         let mut listener = UnixStream::connect(sway).map_err(failed)?;
         ask_sway(&mut listener, SUBSCRIBE, r#"["window"]"#)?;
@@ -445,6 +445,22 @@ impl Wayland {
     }
 }
 
+/// Waits for what the display says next. A display that is gone is not read from, which would be complained about in the output.
+fn hear(events: &mut EventQueue<Heard>, heard: &mut Heard) -> Option<()> {
+    events.dispatch_pending(heard).ok()?;
+    events.flush().ok()?;
+    let Some(reading) = events.prepare_read() else { return Some(()) };
+    let mut news = libc::pollfd { fd: reading.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: there is one of these, and it outlives the call.
+    if unsafe { libc::poll(&raw mut news, 1, -1) } > 0 {
+        if news.revents & libc::POLLHUP != 0 {
+            return None;
+        }
+        reading.read().ok()?;
+    }
+    Some(())
+}
+
 /// A file that is nowhere but in memory, to be shared with the display.
 fn in_memory(size: usize) -> std::io::Result<File> {
     // SAFETY: the name ends in a zero, and the new descriptor is ours to close.
@@ -534,7 +550,6 @@ struct Tree {
     focused: bool,
     rect: Rect,
     window_rect: Rect,
-    geometry: Rect,
     nodes: Vec<Tree>,
     floating_nodes: Vec<Tree>,
 }
@@ -542,9 +557,7 @@ struct Tree {
 impl Tree {
     fn collect(self, windows: &mut Vec<(Window, bool)>) {
         if self.pid.is_some() {
-            // The app may draw a shadow around what counts as the window.
-            let left = self.rect.x + self.window_rect.x - self.geometry.x;
-            let top = self.rect.y + self.window_rect.y - self.geometry.y;
+            let (left, top) = (self.rect.x + self.window_rect.x, self.rect.y + self.window_rect.y);
             let (right, bottom) = (left + self.window_rect.width, top + self.window_rect.height);
             let area = Area { left, top, right, bottom };
             windows.push((
@@ -721,11 +734,10 @@ mod tests {
     fn knows_where_an_app_draws() {
         let tree = r#"{"id": 1, "name": "root", "nodes": [{"id": 5, "name": "Notes", "pid": 9, "focused": true,
             "rect": {"x": 428, "y": 80, "width": 424, "height": 562},
-            "window_rect": {"x": 2, "y": 0, "width": 420, "height": 560},
-            "geometry": {"x": 10, "y": 5, "width": 420, "height": 560}}]}"#;
+            "window_rect": {"x": 2, "y": 0, "width": 420, "height": 560}}]}"#;
         let mut windows = Vec::new();
         serde_json::from_str::<Tree>(tree).unwrap().collect(&mut windows);
         let [(Window { id: 5, area, .. }, true)] = &*windows else { panic!() };
-        assert_eq!(*area, Area { left: 420.0, top: 75.0, right: 840.0, bottom: 635.0 });
+        assert_eq!(*area, Area { left: 430.0, top: 80.0, right: 850.0, bottom: 640.0 });
     }
 }

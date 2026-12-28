@@ -43,6 +43,9 @@ jobs:
       # and the same reports for other programs
       - run: node reporters.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance
+      # what a coding agent gets to see
+      - run: node mcp.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/conformance
       # frames of other sites in processes of their own, as in a full Chrome
       - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance

@@ -8,6 +8,19 @@ cargo build --release
 cd your-project && /path/to/everytest/target/release/everytest check
 ```
 
+Or paste this into your coding agent, in the project you want to test:
+
+```text
+Set up EveryTest from https://github.com/M0xoo/everytest and read its skill. Then run this project's tests with it, or write a first one if there are none.
+```
+
+Your agent can also use it as an [MCP server](site/docs/mcp.md), to run tests and to try steps in a page, terminal or app that
+stays open:
+
+```sh
+claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+```
+
 ## How Playwright tests run
 
 EveryTest translates the TypeScript of a suite and runs it in Rust, without starting Node. What it cannot translate yet still
@@ -180,4 +193,5 @@ use: { isolate: false } // or for one run: everytest check --isolate false
 - `crates/app-sdk`: finding, touching and checking elements, for plugins that drive apps
 - `crates/maestro`: the translation of Maestro flows; `compat/maestro` compares verdicts and times with Maestro's
 - `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
+- `skills/everytest`: what a coding agent needs to know to use EveryTest
 - `bench`: the same suite timed under Playwright, Flashwright and EveryTest

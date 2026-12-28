@@ -16,6 +16,27 @@ const run = (command, args) => {
   const { stdout, stderr } = spawnSync(command, args, { cwd: directory, encoding: 'utf8', maxBuffer: 1 << 28 });
   return { stdout, stderr, seconds: (performance.now() - began) / 1000 };
 };
+// What a tool would run, as `file:line › title`.
+const lists = {
+  playwright(files) {
+    const { stdout, stderr } = run('node_modules/.bin/playwright', ['test', '--list', '--reporter=json', ...files]);
+    if (!stdout.startsWith('{')) throw new Error(stdout + stderr);
+    const specsIn = (suite) => [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(specsIn)];
+    return JSON.parse(stdout).suites.flatMap(specsIn).map(({ file, line, title }) => `${file}:${line} › ${title}`).sort();
+  },
+  everytest(files) {
+    const { stdout } = run(everytest, ['check', '--no-session', '--list', ...files]);
+    return stdout.split('\n').map((line) => line.trim()).filter((line) => line.includes(' › ')).sort();
+  },
+};
+for (const files of [[], ['tasks.spec.ts']]) {
+  const [theirs, mine] = [lists.playwright(files), lists.everytest(files)];
+  if (!theirs.length || theirs.join('\n') !== mine.join('\n')) {
+    throw new Error(`the lists of tests differ, so nothing is compared\nplaywright:\n${theirs.join('\n')}\neverytest:\n${mine.join('\n')}`);
+  }
+  console.log(`both list the same ${theirs.length} tests for ${files.join(' ') || 'the whole folder'}`);
+}
+
 const tools = {
   playwright(files) {
     const { stdout, stderr, seconds } = run('node_modules/.bin/playwright', ['test', '--reporter=json', ...files]);

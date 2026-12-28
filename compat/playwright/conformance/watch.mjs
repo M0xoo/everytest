@@ -128,7 +128,9 @@ try {
   assert.equal(pictures.length, byNode ? 0 : 1);
   for (const picture of pictures) assert.equal(readFileSync(join(runs, unwatched, 'pictures', picture)).toString('hex', 0, 2), 'ffd8');
   await check('--record', 'pictures');
-  if (!byNode) assert(readdirSync(join(runs, kept().at(-1), 'pictures')).length > 1);
+  // Then there is one before the step that fails, and not only at the end.
+  const early = (name) => read(name).findIndex(({ event }) => event === 'screen') < read(name).findIndex(({ error }) => error);
+  if (!byNode) assert.deepEqual([early(unwatched), early(kept().at(-1))], [false, true]);
   rmSync(join(runs, kept().at(-1)), { recursive: true });
   await check('--record', 'false');
   assert.equal(kept().length, 2);

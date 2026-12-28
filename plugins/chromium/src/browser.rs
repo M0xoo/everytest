@@ -231,7 +231,12 @@ impl Launch {
         let whole = || downloaded("chromium-", &["Google Chrome for Testing", "Chromium", "chrome"]);
         let installed = ["chrome", "chromium"].into_iter().flat_map(|name| places(name).unwrap_or_default());
         let found = shell.or_else(whole).or_else(|| installed.map(PathBuf::from).find(|path| path.is_file()));
-        found.ok_or_else(|| missing("no Chromium found".to_owned()))
+        let download = if needs_all { "chromium" } else { "chromium-headless-shell" };
+        found.ok_or_else(|| {
+            missing(format!(
+                "there is no browser yet; `npx playwright install {download}` downloads one, or install Google Chrome"
+            ))
+        })
     }
 }
 

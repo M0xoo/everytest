@@ -132,6 +132,7 @@ test('a test cannot cut its own connection', async ({ project, phone }) => {
 });
 
 test('a phone that sleeps is woken, and sleeps again', async ({ project, phone }) => {
+  test.skip(!(await phone.isVirtual()), 'a real phone may have a PIN');
   await phone.shell('input keyevent SLEEP');
   const awake = 'dumpsys power | grep mWakefulness=';
   phone.write({ app: phone.apk }, `expect((await android.shell('${awake}')).stdout).toContain('Awake');\n${CHANGES}`);
@@ -141,6 +142,7 @@ test('a phone that sleeps is woken, and sleeps again', async ({ project, phone }
 });
 
 test('says that a phone is locked', async ({ project, phone }) => {
+  test.skip(!(await phone.isVirtual()), 'nobody gives a real phone another PIN');
   await phone.shell('locksettings set-pin 1234; input keyevent SLEEP; sleep 1; input keyevent WAKEUP');
   phone.write({ app: phone.apk }, '');
   const { said } = await project.check();

@@ -1,6 +1,7 @@
 // Redis and Valkey: a server that runs, one in a container and one that is installed.
 import { readdirSync } from 'node:fs';
 import { expect, test } from '../project';
+import { checkWithout, provesSteps } from './outside';
 import { containers, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_REDIS;
@@ -164,6 +165,36 @@ test('cannot start', async ({ redis, terminal }) => {
     expect(refused).not.toContain('wrong-word');
   });
 
+  test('does what each step asks for, as redis-cli sees it', async ({ project }) => {
+    project.env.SERVER = `${address!.replace(/\/$/, '')}/4`;
+    const there = (...command: string[]) => ask(project, '-n', '4', ...command);
+    project.write({
+      'everytest.config.ts': config('url: process.env.SERVER'),
+      'a.spec.ts': `import { test } from 'everytest';
+test.describe.configure({ mode: 'serial' });
+test('sets a text', async ({ redis }) => { await redis.set('greeting', 'hello'); });
+test('sets a list', async ({ redis }) => { await redis.set('jobs', ['a', { n: 1 }]); });
+test('sets a hash', async ({ redis }) => { await redis.set('cart', { items: 2 }); });
+test('runs commands', async ({ redis }) => { await redis.run('INCRBY', 'visits', 3); await redis.run('RPUSH', 'log', 'x'); });
+`,
+    });
+    const state = async () => {
+      const seen = [await there('GET', 'greeting'), await there('LRANGE', 'jobs', '0', '-1'), await there('HGETALL', 'cart'), await there('GET', 'visits'), await there('LRANGE', 'log', '0', '-1')];
+      // What is set again has to take the place of all this.
+      await there('SET', 'greeting', 'old');
+      await there('RPUSH', 'jobs', 'old');
+      await there('HSET', 'cart', 'old', '1');
+      return seen.join(' | ').replaceAll('\n', ',');
+    };
+    await provesSteps(project, 'everytest-redis', ['set', 'run'], {
+      count: 4,
+      once: 'hello | a,{"n":1} | items,2 | 3 | x',
+      twice: 'hello | a,{"n":1} | items,2 | 6 | x,x',
+      begin: () => there('FLUSHDB'),
+      state,
+    });
+  });
+
   test('uses the one that is named, and empties it only when told to', async ({ project }) => {
     project.env.SERVER = `${address!.replace(/\/$/, '')}/3`;
     await ask(project, '-n', '3', 'SET', 'kept', 'yes');
@@ -181,5 +212,8 @@ test('sees it', async ({ redis }) => {
     project.write({ 'everytest.config.ts': config('fresh: true, url: process.env.SERVER') });
     expect((await project.check()).said).toContain('nothing at this key');
     expect(await ask(project, '-n', '3', 'KEYS', '*')).toBe('');
+    await ask(project, '-n', '3', 'SET', 'kept', 'yes');
+    expect((await checkWithout(project, 'everytest-redis', 'fresh')).said).toContain('1 passed');
+    expect((await ask(project, '-n', '3', 'KEYS', '*')).split('\n').sort()).toEqual(['added', 'kept']);
   });
 });

@@ -1,6 +1,7 @@
 // MongoDB: a server that runs, one in a container and one that is installed.
 import { readdirSync } from 'node:fs';
 import { expect, test } from '../project';
+import { checkWithout, provesSteps } from './outside';
 import { containers, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_MONGODB;
@@ -148,6 +149,30 @@ test('cannot start', async ({ mongodb, terminal }) => {
     expect(refused).not.toContain('wrong-word');
   });
 
+  test('does what each step asks for, as mongosh sees it', async ({ project }) => {
+    const mine = `${address}steps?authSource=admin`;
+    project.env.SERVER = mine;
+    project.write({
+      'everytest.config.ts': config('url: process.env.SERVER'),
+      'a.spec.ts': `import { test } from 'everytest';
+test.describe.configure({ mode: 'serial' });
+test('adds a document', async ({ mongodb }) => { await mongodb.insert('things', { name: 'one', n: 1 }); });
+test('adds documents', async ({ mongodb }) => { await mongodb.insert('things', [{ name: 'two', at: { $date: '2030-01-02T03:04:05Z' } }, { name: 'three', in: { deep: [1] } }]); });
+test('runs a command', async ({ mongodb }) => { await mongodb.run({ update: 'things', updates: [{ q: { name: 'one' }, u: { $inc: { n: 10 } }, multi: true }] }); });
+`,
+    });
+    const first = (n: number) => `{"name":"one","n":${n}}`;
+    const others = '{"name":"two","at":"2030-01-02T03:04:05.000Z"},{"name":"three","in":{"deep":[1]}}';
+    await provesSteps(project, 'everytest-mongodb', ['insert', 'run'], {
+      count: 3,
+      once: `[${first(11)},${others}]`,
+      twice: `[${first(21)},${others},${first(11)},${others}]`,
+      begin: () => ask(project, 'db.dropDatabase()', mine),
+      state: () => ask(project, 'JSON.stringify(db.things.find({}, { _id: 0 }).sort({ $natural: 1 }).toArray())', mine),
+    });
+    await ask(project, 'db.dropDatabase()', mine);
+  });
+
   test('uses the one that is named, and empties it only when told to', async ({ project }) => {
     const mine = `${address}mine?authSource=admin`;
     await ask(project, 'db.dropDatabase(); db.things.createIndex({ name: 1 }, { unique: true }); db.things.insertOne({ name: "kept" })', mine);
@@ -166,5 +191,8 @@ test('sees it', async ({ mongodb }) => {
     project.write({ 'everytest.config.ts': config('fresh: true, url: process.env.SERVER') });
     expect((await project.check()).said).toContain('no documents');
     expect(await ask(project, 'db.things.countDocuments() + " " + db.things.getIndexes().length', mine)).toBe('0 2');
+    await ask(project, 'db.things.insertOne({ name: "kept" })', mine);
+    expect((await checkWithout(project, 'everytest-mongodb', 'fresh')).said).toContain('1 passed');
+    expect(await ask(project, 'db.things.countDocuments()', mine)).toBe('2');
   });
 });

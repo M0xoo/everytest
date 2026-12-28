@@ -4,12 +4,13 @@ import { dirname, extname, join } from 'node:path';
 import { build } from 'esbuild';
 import { Marked } from 'marked';
 
-const here = import.meta.dirname, out = join(here, 'dist');
+const here = import.meta.dirname, out = process.env.SITE_OUT ?? join(here, 'dist');
 const read = file => readFileSync(join(here, file), 'utf8');
 const write = (file, text) => { mkdirSync(dirname(join(out, file)), { recursive: true }); writeFileSync(join(out, file), text); };
 const escape = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const slug = text => text.toLowerCase().replace(/<[^>]+>|&\w+;/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '');
 const GITHUB = 'https://github.com/M0xoo/everytest';
+const ADDRESS = 'https://everytest.dev/';
 
 const TOKENS = {
   ts: /(?<dim>\/\/.*)|(?<st>'(?:[^'\\]|\\.)*'|`[^`]*`|(?<=[(\s])\/[^/\s](?:[^/\\]|\\.)*\/\w*)|(?<kw>\b(?:import|from|export|default|const|await|async|return|new|if|for|of)\b)/g,
@@ -46,7 +47,7 @@ function page(path, { title, description, body, here: tab, script = '', kind = '
   const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', footer: read('src/footer.html') };
   let html = read('src/frame.html');
   for (const name of ['body', ...Object.keys(fill)]) html = html.replaceAll(`{{${name}}}`, () => fill[name]);
-  write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB));
+  write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB).replaceAll('{{address}}', ADDRESS).replaceAll('{{path}}', path.replace(/index\.html$/, '')));
 }
 
 async function make() {

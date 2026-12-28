@@ -3,6 +3,7 @@ name = "everytest-app-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "What plugins that drive apps have in common: finding elements by what they say, waiting for them and checking them."
 
 [dependencies]

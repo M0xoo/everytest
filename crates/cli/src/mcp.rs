@@ -37,7 +37,7 @@ EveryTest runs Playwright suites unchanged, and tests terminal programs, Android
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
 - Import from 'everytest' in new tests, or from '@playwright/test' where the project does.
 - Read the whole failure before running anything again: it has the step, the closest matches and the page as text. A test \
-that took a second or more to fail waits where it stopped, and the same call carries on from there.
+run alone that took a second or more to get to the failing step waits there, and the same call carries on from it.
 - Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
 - What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
 
@@ -49,17 +49,21 @@ macro_rules! pages {
 
 const PAGES: &[(&str, &str)] = pages![
     "getting-started",
-    "playwright",
     "web",
+    "api",
+    "database",
     "terminal",
     "android",
     "ios",
-    "mcp",
+    "desktop",
+    "playwright",
     "command-line",
     "failures",
     "carry-on",
-    "speed",
     "reports",
+    "speed",
+    "skill",
+    "mcp",
     "write-a-plugin",
     "protocol",
 ];
@@ -129,8 +133,25 @@ struct TrySteps {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReadDocs {
-    /// One of: getting-started, playwright, web, terminal, android, ios, mcp, command-line, failures, carry-on, speed,
-    /// reports, write-a-plugin, protocol.
+    /// One of:
+    /// - getting-started
+    /// - web
+    /// - api
+    /// - database
+    /// - terminal
+    /// - android
+    /// - ios
+    /// - desktop
+    /// - playwright
+    /// - command-line
+    /// - failures
+    /// - carry-on
+    /// - reports
+    /// - speed
+    /// - skill
+    /// - mcp
+    /// - write-a-plugin
+    /// - protocol
     page: String,
 }
 

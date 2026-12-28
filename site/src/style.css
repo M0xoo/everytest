@@ -16,7 +16,7 @@ nav.top a{text-decoration:none}nav.top a:not(.brand):hover{text-decoration:under
 h1,h2{font-weight:560;letter-spacing:-.035em;line-height:1.05;text-wrap:balance}
 h1{font-size:clamp(2.55rem,5.15vw,4.6rem);max-width:13.5ch}
 h2{font-size:clamp(2rem,3.7vw,3.2rem)}
-.open{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:48px;align-items:end;padding-top:clamp(20px,4.6vh,52px)}
+.open{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:48px;align-items:end;padding-top:clamp(20px,4.6vh,52px)}
 .open p{font-size:1.17rem;color:var(--soft);max-width:35ch;text-wrap:pretty}
 .act{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;margin-top:22px}
 .btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:12px;background:var(--plug);color:var(--on-plug);font-weight:600;text-decoration:none}

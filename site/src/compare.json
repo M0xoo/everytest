@@ -1,0 +1,120 @@
+{
+  "machines": {
+    "linux": "GitHub Actions, Ubuntu 24.04, 4 processors",
+    "linux-small": "GitHub Actions, Ubuntu 24.04, 2 processors",
+    "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
+    "android-34": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 34 emulator",
+    "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6"
+  },
+  "results": [
+    {
+      "id": "web", "place": "kinds", "kind": "Web, 8 flows", "mode": "first", "race": "Web, 8 flows",
+      "tests": "8 web flows", "about": "Maestro’s own flows, on local pages",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [8, 8],
+      "total": { "tool": { "rounds": 1, "median": 34.63 }, "everytest": { "rounds": 1, "median": 5.89 } },
+      "app": null,
+      "parts": [
+        ["Tap by CSS selector", 3.518, 0.656], ["Date input", 3.106, 0.511], ["Flutter", 2.591, 0.34], ["Iframe, other origin", 5.177, 0.845],
+        ["Iframe, same origin", 7.64, 1.048], ["Screenshot", 2.286, 1.137], ["Page changes", 2.571, 0.409], ["Text area", 4.797, 0.845]
+      ]
+    },
+    {
+      "id": "shop", "place": "table",
+      "tests": "7 web flows", "about": "Maestro’s own flows, on a public shop",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [7, 7],
+      "total": { "tool": { "rounds": 1, "median": 95.42 }, "everytest": { "rounds": 1, "median": 11.77 } },
+      "app": null
+    },
+    {
+      "id": "android", "place": "kinds", "kind": "Android, 2 flows", "mode": "first", "race": "Android, 2 flows",
+      "tests": "2 Android flows", "about": "Maestro’s own flows for the Wikipedia app",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
+      "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 48.37 }, "everytest": { "rounds": 1, "median": 21.02 } },
+      "app": null
+    },
+    {
+      "id": "android-each", "place": "table",
+      "tests": "2 Android flows, a start for each", "about": "The Wikipedia app. Maestro is quicker when it starts once for all flows, so that is what we compare with above.",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
+      "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 55.99 }, "everytest": { "rounds": 1, "median": 21.11 } },
+      "app": null
+    },
+    {
+      "id": "iphone", "place": "kinds", "kind": "iPhone, 2 flows", "mode": "first", "race": "iPhone, 2 flows",
+      "tests": "2 iPhone flows", "about": "Maestro’s own flows for the Wikipedia app. In the round that does not count, one of them failed in EveryTest",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 262.14 }, "everytest": { "rounds": 1, "median": 80.65 } },
+      "app": null
+    },
+    {
+      "id": "iphone-each", "place": "table",
+      "tests": "2 iPhone flows, a start for each", "about": "The Wikipedia app",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 342.46 }, "everytest": { "rounds": 1, "median": 56.47 } },
+      "app": null
+    },
+    {
+      "id": "bulletproof-react", "place": "projects",
+      "tests": "bulletproof-react", "about": "3 tests of a React app",
+      "tool": "Playwright", "versions": { "tool": "1.59.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [3, 3], "planted": [2, 2],
+      "total": { "tool": { "rounds": 3, "median": 27.45, "low": 26.21, "high": 27.77 }, "everytest": { "rounds": 3, "median": 19.35, "low": 18.52, "high": 19.5 } },
+      "app": null
+    },
+    {
+      "id": "quill", "place": "projects", "race": "quill, 29 tests",
+      "tests": "quill", "about": "29 tests of a text editor",
+      "tool": "Playwright", "versions": { "tool": "1.54.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [29, 29], "planted": [4, 4],
+      "total": { "tool": { "rounds": 3, "median": 19.91, "low": 19.84, "high": 20.04 }, "everytest": { "rounds": 3, "median": 22.04, "low": 21.76, "high": 22.06 } },
+      "app": null
+    },
+    {
+      "id": "never", "place": "close",
+      "tests": "Waiting for something that never comes", "about": "One web flow that looks for a text that is not there. It has to fail, and does in both. Most of the time is the wait before they give up.",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [1, 1],
+      "total": { "tool": { "rounds": 1, "median": 18.365 }, "everytest": { "rounds": 1, "median": 17.004 } },
+      "app": null
+    },
+    {
+      "id": "android-34", "place": "close",
+      "tests": "2 Android flows on Android 34", "about": "One of the two fails in both tools on this version of Android.",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "android-34", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 27.04 }, "everytest": { "rounds": 1, "median": 28.86 } },
+      "app": null
+    }
+  ],
+  "missing": [
+    ["Cypress", "not measured yet"],
+    ["Selenium", "not measured yet"],
+    ["WebdriverIO", "not measured yet"],
+    ["Puppeteer", "not measured yet"],
+    ["Appium", "not measured yet"],
+    ["tiptap’s tests", "not finished yet, Playwright was ahead when the run was cut off"]
+  ],
+  "runs": {
+    "read": "2026-12-28",
+    "tools": ["EveryTest", "Playwright", "Maestro", "Cypress", "Appium"],
+    "rows": [
+      ["Web pages in Chromium", "yes", "yes", "trial", "yes", "yes"],
+      ["Web pages in Firefox", "no", "yes", "no", "yes", "yes"],
+      ["Web pages in WebKit or Safari", "no", "yes", "no", "trial", "yes"],
+      ["Android apps", "yes", "no", "yes", "no", "yes"],
+      ["iPhone apps, in a simulator", "yes", "no", "yes", "no", "yes"],
+      ["iPhone apps, on a real iPhone", "no", "no", "no", "no", "yes"],
+      ["Mac apps", "yes", "no", "no", "no", "yes"],
+      ["Windows and Linux apps", "no", "no", "no", "no", "yes"],
+      ["Terminal programs", "yes", "no", "no", "no", "no"],
+      ["Runs on a Windows computer", "no", "yes", "yes", "yes", "yes"],
+      ["Installs from a package", "no", "yes", "yes", "yes", "yes"]
+    ]
+  }
+}

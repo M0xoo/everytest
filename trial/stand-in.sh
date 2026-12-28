@@ -6,6 +6,7 @@ for arg; do if [ "$arg" = $FLAG ]; then had=1; else args+=("$arg"); fi; done
 case "$STAND_IN" in
   with) had=1 ;;
   without) had= ;;
+  small|full) had=1; export TMPDIR=/mnt/$STAND_IN ;;
   moved) had=1; mkdir -p /dev/shm/moved; export TMPDIR=/dev/shm/moved ;;
 esac
 [ -n "$had" ] && args+=($FLAG)

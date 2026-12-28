@@ -39,7 +39,8 @@ const LIGHT = existsSync(join(process.env.HOME, '.cache/ms-playwright')) && read
 console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
 const BEFORE = 'owner_spares,batch';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
-Object.assign(STAND_IN, { before_with: 'with' });
+Object.assign(STAND_IN, { before_with: 'with', playwright_small: 'small', everytest_small: 'small', playwright_full: 'full', everytest_full: 'full' });
+Object.assign(VARIANTS, { playwright_small: null, playwright_full: null, everytest_small: '', everytest_full: '' });
 const started = {};
 const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 const state = () => {
@@ -81,6 +82,8 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   };
   if (!existsSync(report)) throw new Error(`${variant}: no report\n${(ran.stdout + ran.stderr).slice(-3000)}`);
   for (const suite of JSON.parse(readFileSync(report, 'utf8')).suites) visit(suite, '');
+  const all = Object.values(tests), bad = all.filter((test) => !test.ok);
+  console.log(`${variant}: ${all.length - bad.length} of ${all.length} passed in ${(whole / 1000).toFixed(1)} s${bad.length ? `; ${String(bad[0].error).replaceAll('\n', ' ').slice(0, 300)}` : ''}\n`);
   const which = [...new Set(text(program_).trim().split('\n'))].map((at) => at.split('/').slice(-3).join('/')).join(', ');
   (started[variant] ??= new Set()).add(which);
   return { variant, whole, tests, which, state: first, used: watch ? JSON.parse(readFileSync(used, 'utf8')) : undefined };
@@ -95,7 +98,7 @@ for (const at of readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { r
   console.error('stand-in for', program);
 }
 once('playwright', {}, files.length || name !== 'tiptap' ? files : ['src/Examples/Default/index']); once('everytest', {}, files.length || name !== 'tiptap' ? files : ['src/Examples/Default/index']); // warm up
-if (process.env.TRACE) for (const variant of ['everytest', 'everytest_with']) once(variant, { STAND_IN_TRACE: join(results, `${variant}.strace`) }, files, '1');
+if (process.env.TRACE) for (const variant of ['playwright', 'playwright_without', 'everytest', 'everytest_with']) once(variant, { STAND_IN_TRACE: join(results, `${variant}.strace`) }, files, '1');
 if (mode.startsWith('time:')) {
   const tools = mode.slice(5).split(',');
   // Rounds without the relay first: they show what recording costs.

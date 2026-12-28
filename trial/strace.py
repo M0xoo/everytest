@@ -11,5 +11,6 @@ for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.strace"))):
         calls[(place, name)].append(time)
         size = re.search(r">, (?:0, 0, )?(\d+)\)", rest)
         if name in ("ftruncate", "fallocate") and size: sizes.append(int(size[1]))
-    print(f"\n{os.path.basename(path)}: {len(sizes)} sizes set, {sum(sizes) / 2**20:.0f} MB together, largest {max(sizes, default=0) / 2**20:.1f} MB\n\n| place | call | times | together ms |\n|---|---|---|---|")
+    print(f"\n{os.path.basename(path)}: {len(sizes)} sizes set, {sum(sizes) / 2**20:.0f} MB together, largest {max(sizes, default=0) / 2**20:.1f} MB")
+    print('\n' + ', '.join(f'{n} x {size / 1024:.0f} KB' for size, n in collections.Counter(sizes).most_common(12)) + '\n\n| place | call | times | together ms |\n|---|---|---|---|')
     for (place, name), times in sorted(calls.items()): print(f"| {place} | {name} | {len(times)} | {sum(times) * 1000:.1f} |")

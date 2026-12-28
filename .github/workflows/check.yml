@@ -37,6 +37,13 @@ jobs:
       # and every option of the command line understood in the same way
       - run: node options.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance
+      # what suites of real projects need, one small project each
+      - run: node cases.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/conformance
+      - run: node cases.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/conformance
+        env:
+          EVERYTEST_RUNTIME: node
       # one spec per feature, which Rust runs without any help from Node
       - run: node features.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance

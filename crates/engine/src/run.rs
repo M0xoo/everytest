@@ -291,7 +291,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     idle.push(first);
 
     // Servers take the longest to start, so they start while the tests are being collected.
-    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers) };
+    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers, &console) };
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
     for name in &reporters.unknown {
         console.error_line(format_args!("  ! there is no \"{name}\" reporter yet"));
@@ -478,6 +478,16 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     if let Some(Err(error)) = failed.into_iter().next() {
         return Err(error);
     }
+    let told: Vec<_> = crew.servers.iter().flat_map(|server| server.told.clone()).collect();
+    if !told.is_empty() {
+        // Workers that are there already do not know what the servers said.
+        for worker in idle.drain(..) {
+            crew.dismiss(worker).await;
+        }
+        if let Some(run) = &mut crew.run {
+            run.env.extend(told);
+        }
+    }
     let goal =
         options.keep_after.filter(|_| !reporters.is_for_a_program()).and_then(|_| only_goal(&tests, &config.projects)).cloned();
     let global = if config.global_setup || config.global_teardown { Some(crew.set_up(&mut idle).await?) } else { None };
@@ -508,8 +518,8 @@ fn only_goal<'a>(tests: &'a [Test], projects: &[Project]) -> Option<&'a Test> {
     goals.next().filter(|_| goals.next().is_none())
 }
 
-fn start_servers(servers: &[WebServer]) -> JoinSet<Result<Option<Running>>> {
-    servers.iter().cloned().map(WebServer::start).collect()
+fn start_servers(servers: &[WebServer], console: &Console) -> JoinSet<Result<Option<Running>>> {
+    servers.iter().cloned().map(|server| server.start(console.clone())).collect()
 }
 
 /// The tests found, without those for browsers that are not driven yet.

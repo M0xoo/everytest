@@ -1,6 +1,8 @@
+import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { withTerminal } from '@microsoft/tui-test/test';
 
+// expectExitCode() only knows the commands of a shell, and says so of a program that runs by itself.
 const using = (name, run) => () => withTerminal({ cols: 80, rows: 24, program: ['bash', `${process.env.PROGRAMS}/${name}.sh`] }, run);
 
 describe('programs', { concurrency: Number(process.env.AT_ONCE) }, () => {
@@ -9,7 +11,7 @@ describe('programs', { concurrency: Number(process.env.AT_ONCE) }, () => {
     await terminal.submit('Ada');
     await terminal.getByText('Hello Ada').expect();
     await terminal.waitExit();
-    await terminal.expectExitCode(0);
+    assert.equal((await terminal.state()).exited, 0);
   }));
 
   test('types a password that is not shown', using('secret', async (terminal) => {
@@ -44,7 +46,7 @@ describe('programs', { concurrency: Number(process.env.AT_ONCE) }, () => {
 
   test('says its exit code', using('build', async (terminal) => {
     await terminal.waitExit();
-    await terminal.expectExitCode(3);
+    assert.equal((await terminal.state()).exited, 3);
   }));
 
   test('follows the size of the window', using('size', async (terminal) => {
@@ -58,6 +60,6 @@ describe('programs', { concurrency: Number(process.env.AT_ONCE) }, () => {
     await terminal.press('Ctrl+C');
     await terminal.getByText('stopped').expect();
     await terminal.waitExit();
-    await terminal.expectExitCode(130);
+    assert.equal((await terminal.state()).exited, 130);
   }));
 });

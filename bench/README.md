@@ -19,10 +19,11 @@ for pull requests.
 - Every test did the same to the app, seen from outside both tools: what its server got, what it stored, what is in its files. Two tools
   can both say "passed" when one of them did only half of it. A row that nobody checked says "effect not checked" and is no win. If the
   effects differ, the row has no times.
-- The tools take turns on one machine, at least five rounds. The table has the median, the fastest and the slowest.
+- The tools take turns on one machine, at least five rounds, or three for a whole project, which takes long. The table has the median, the fastest and the slowest.
 - It is "faster" or a "LOSS" only when neither median is among the rounds of the other tool. Otherwise it is "about the same", which fails the bar.
 - The other tool runs in the fastest way that its users would use, and `how` says which.
 - In every round one test is broken on purpose. Both tools have to notice.
+- The time is that of the whole run, from starting the tool to its end. A row that leaves something out says so in `scope`.
 
 The bar is met when EveryTest is faster and its own time, without that of the app, is at most half.
 

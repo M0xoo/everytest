@@ -44,7 +44,7 @@ const readers = {
     const { counts, usage, seconds, flipped } = found;
     const together = [...usage.playwright, ...usage.everytest].map((round) => round.together);
     yield {
-      platform: 'web', suite: found.name, tool: 'Playwright', mode: 'first', atOnce: Math.max(...together) || null, how: 'as the project sets it', count: counts.tests,
+      platform: 'web', suite: found.name, tool: 'Playwright', mode: 'first', atOnce: Math.max(...together) || null, how: 'as the project sets it', count: counts.tests, isProject: true,
       versions: { tool: version(found.playwright), everytest: version(given.versions) }, commit: given.commit,
       // A test on which Playwright does not agree with itself says nothing about anybody.
       same: [counts.same, counts.same + counts.different], ...(flipped && { planted: [flipped.seen, flipped.failed] }),

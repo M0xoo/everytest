@@ -33,7 +33,7 @@ function keep(round, tool, mode, atOnce, result, expected) {
   const wrong = expected.filter((title) => result.verdicts[title] !== true);
   if (wrong.length || result.code !== 0) {
     const key = `${tool.name} ${mode} ${atOnce}`;
-    if (!told.has(key)) console.log(`${key}: exit code ${result.code}, not passed: ${wrong.join(', ') || 'none'}\n${result.said().slice(-3000)}`);
+    if (!told.has(key)) console.log(`${key}: exit code ${result.code}, not passed: ${wrong.join(', ') || 'none'}\n${result.said().slice(-12_000)}`);
     told.add(key);
   }
   const { seconds, code, verdicts, effect } = result;

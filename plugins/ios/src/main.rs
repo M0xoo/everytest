@@ -13,7 +13,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_app_sdk::{actions, answer, view};
+use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
 };
@@ -115,7 +115,7 @@ impl Plugin for Ios {
             description: (*about).into(),
             kind: *kind,
         };
-        actions().into_iter().chain(ACTIONS.iter().map(action)).collect()
+        actions().into_iter().chain(film_actions()).chain(ACTIONS.iter().map(action)).collect()
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Phone> {
@@ -153,6 +153,7 @@ impl Plugin for Ios {
     async fn close(&self, phone: &Phone) -> Result<()> {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
+            let _ = phone.device.end_film(None).await;
             phone.stop().await;
             phone.pool.give_back(&phone.device).await;
         }

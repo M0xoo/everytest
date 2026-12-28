@@ -12,6 +12,7 @@ const port = Number(process.argv[2]);
 /** The npm package, in the form a registry describes it. */
 function described() {
   const versions = {};
+  if (!existsSync(join(dist, 'npm'))) return { name: 'everytest', versions };
   for (const file of readdirSync(join(dist, 'npm')).filter((name) => name.endsWith('.tgz'))) {
     const path = join(dist, 'npm', file);
     const manifest = JSON.parse(execFileSync('tar', ['-xzOf', path, 'package/package.json'], { encoding: 'utf8' }));

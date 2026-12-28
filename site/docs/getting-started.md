@@ -15,7 +15,9 @@ The [skill](https://github.com/M0xoo/everytest/blob/main/skills/everytest/SKILL.
 
 ## Install
 
-EveryTest runs on macOS and Linux, on Intel, AMD and Arm processors:
+EveryTest runs on macOS and Linux, on Intel, AMD and Arm processors.
+
+The first release is on its way. Until it is [there](https://github.com/M0xoo/everytest/releases), the commands of this section do not work yet, and nothing on npm with this name is ours: [build it from source](#build-it-from-source).
 
 ```sh
 curl -fsSL https://everytest.dev/install.sh | sh
@@ -89,12 +91,17 @@ EveryTest reads your `playwright.config.ts` and runs the tests as they are. See 
 | Name | What it is |
 |---|---|
 | `page` | [A web page](/docs/web/) in a browser |
+| `request` | [An API](/docs/api/), without a browser |
+| `database` | [An SQLite database](/docs/database/) |
 | `terminal` | [A program](/docs/terminal/) in a terminal |
 | `android` | [An app](/docs/android/) on an Android emulator |
 | `ios` | [An app](/docs/ios/) in an iPhone or iPad simulator |
+| `desktop` | [A Mac app](/docs/desktop/), in the background |
 | your own | [A plugin](/docs/write-a-plugin/) you write |
 
 One test can ask for several, for example a `page` and an `android` app that talk to the same server.
+
+There is a small project for each in the [examples](https://github.com/M0xoo/everytest/tree/main/examples).
 
 ## Install another version, or remove it
 
@@ -113,4 +120,6 @@ everytest stop
 rm -rf ~/.everytest ~/.cache/everytest
 ```
 
-To build it yourself you need [Rust](https://rustup.rs). `cargo build --release` in a clone of the [repository](https://github.com/M0xoo/everytest) makes `everytest` and its plugins in `target/release`. Keep them in one folder.
+## Build it from source
+
+You need [Rust](https://rustup.rs). `cargo build --release` in a clone of the [repository](https://github.com/M0xoo/everytest) makes `everytest` and its plugins in `target/release`. Keep them in one folder.

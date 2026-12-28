@@ -5,6 +5,7 @@ import { test as base } from 'everytest';
 
 const server = 'http://localhost:48613';
 const installer = join(__dirname, '../../install.sh');
+const dist = process.env.EVERYTEST_DIST ?? join(__dirname, '../../target/dist');
 
 const FIRST_TEST = `import { test, expect } from 'everytest';
 
@@ -18,6 +19,7 @@ test('says hello', async ({ terminal }) => {
 /** A home folder and a project of a user who has nothing yet. */
 export const test = base.extend({
   home: async ({ terminal }, use) => {
+    base.skip(!existsSync(join(dist, 'npm')), `there is no packed release in ${dist}: see scripts/release/README.md`);
     const path = realpathSync(mkdtempSync(join(tmpdir(), 'everytest-home-')));
     const project = join(path, 'shop');
     mkdirSync(join(project, 'tests'), { recursive: true });

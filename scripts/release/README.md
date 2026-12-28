@@ -9,6 +9,9 @@ builds, packs and tries everything but publishes nothing, on Linux and, unless y
 
 ### The first release
 
+Its pull request also removes what says that there is none yet, and lets the start page of the site show the installer:
+`grep -rnE 'release is on its way|no release yet|Until the release' README.md CHANGELOG.md site/src site/docs`.
+
 npm trusts a workflow only for a package that exists. So the job `npm` of the first release stops, with everything else done and
 the release on GitHub still a draft. Publish one of the programs yourself, let npm trust the workflow, and start the job again,
 which publishes the rest. An unused trust ends after 48 hours, so do not set it up earlier. It needs npm 11.15 or newer.

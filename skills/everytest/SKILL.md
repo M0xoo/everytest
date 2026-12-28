@@ -9,7 +9,9 @@ Runs Playwright suites unchanged, without starting Node, and tests terminal prog
 
 ## Set up
 
-If `everytest --version` or `npx --no-install everytest --version` works, it is there. Otherwise, in a project with a `package.json`:
+If `everytest --version` or `npx --no-install everytest --version` works, it is there.
+
+Otherwise see whether https://github.com/M0xoo/everytest/releases has a release. If it has none, build it from source, as below, and install nothing called `everytest` from npm: it is not from this project. If it has one, in a project with a `package.json`:
 
 ```sh
 npm i -D everytest        # or pnpm, yarn, bun; then call it with `npx everytest`
@@ -22,7 +24,7 @@ curl -fsSL https://everytest.dev/install.sh | sh
 ~/.everytest/bin/everytest --version
 ```
 
-If neither can be downloaded, build it: `git clone https://github.com/M0xoo/everytest`, outside the project you test, and `cargo build --release` in it. Ask before you install Rust. `everytest` and its plugins are then in `target/release`. Keep them together.
+To build it from source: `git clone https://github.com/M0xoo/everytest`, outside the project you test, and `cargo build --release` in it. Ask before you install Rust. `everytest` and its plugins are then in `target/release`. Keep them together.
 
 - **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`, on Linux with `--with-deps`, which uses `sudo`. `EVERYTEST_CHROMIUM=/path` names another one.
 - **Android:** needs the Android SDK and a virtual device.
@@ -45,8 +47,10 @@ everytest check --list                # what there is, without running it
 `everytest check` takes the options of `playwright test`. It exits with 1 when a test fails or none is found.
 
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
-- A run names each file that needed Node, with the line and the reason. Those tests still count.
-- A session stays in the background to make the next run faster. `everytest stop` ends it.
+- It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
+- A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
+- There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.
+- A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends all of them, those of other projects too.
 
 ## Try steps
 
@@ -61,7 +65,7 @@ claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
 1. Read the whole failure before you run anything again. It has the step, the closest matches, errors in the page, and the page as text.
 2. If the page was shortened, all of it is in `.everytest/last-run.json`.
 3. Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
-4. Fix it, then run the command after `Run it again:`. A test that took a second or more to fail waits where it stopped and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts.
+4. Fix it, then run the command after `Run it again:`. A test that is run alone, and took a second or more to get to the failing step, waits there and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts.
 5. Run the whole suite at the end.
 
 ## Write a test
@@ -80,6 +84,7 @@ test('asks for a name', async ({ terminal }) => {
 });
 ```
 
+- A test can give one step its own time: `click({ timeout: 2000 })`.
 - Files are named `*.spec.ts` or `*.test.ts`.
 - In a project that has `@playwright/test`, web tests keep importing from it. Import from `everytest` for `terminal`, `android`, `ios` and plugins.
 - `everytest` has no type declarations, so `tsc` cannot resolve it. If the project type-checks its tests, leave these files out of that.
@@ -104,7 +109,9 @@ export default defineConfig({
 | | Do | Find | Check |
 |---|---|---|---|
 | `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
+| `database` (SQLite) | `insert` `run` `runFile`; `rows` `row` `value` `count` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
+| `desktop` (Mac apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `launch` `stop`; `logs` | as for phones | as for phones |
 
 All of them have `first`, `last`, `nth` and `count`, and the opposite of a check with `.not`.
 
@@ -123,6 +130,9 @@ A plugin is a program named `everytest-<name>`, next to `everytest` or on the `P
 - Answer `hello` with `{ name, version, protocol: 1, actions: [{ name, kind, description }] }`. A `kind` is `act`, `read`, `select` or `expect`.
 - Answer `open`, `call` and `close`. Replies are `{ id, result }` or `{ id, error: { code, message } }`.
 - An `expect` action does its own waiting: try until it is met or `timeout` milliseconds are over, then answer with the code `timeout` and what you saw. `not` turns the check around.
-- Print nothing else to stdout.
+- `open` gets the options, `directory` and `env`. `hello` can come more than once.
+- A test's last `{ timeout }` is in `args` too. Do not take it for a value.
+- Print nothing else to stdout. What you print to stderr shows with `everytest check --no-session`.
+- End when stdin ends.
 
 `site/docs/write-a-plugin.md` in the EveryTest repository has a whole plugin in Python, JavaScript, Go, Rust and Ruby to start from. In Rust, `crates/plugin-sdk` does all of this; `plugins/terminal` is an example. `crates/protocol` has the exact messages.

@@ -28,7 +28,12 @@ async function answer(request, response) {
     if (pathname === '/seen') return send(204, 'text/plain');
     if (pathname === '/effect/sign-in') return send(200, 'text/plain', 'signed in', { 'set-cookie': `user=${query.get('name')}; Path=/` });
     if (pathname === '/effect/asked' || pathname === '/effect/later') return send(200, 'text/plain', 'from the server');
-    return send(200, 'text/html; charset=utf-8', `<!doctype html><html><head>${watched(test)}<title>Watched</title></head><body>${query.get('body') ?? ''}</body></html>`);
+    if (pathname === '/effect/script.js') return send(200, 'text/javascript', `new Image().src = '/effect/asked?for=${test}&from=file'`);
+    if (pathname === '/effect/moved') return send(302, 'text/plain', '', { location: query.get('to') });
+    // A response with the headers that the test asks for, as `name: value`.
+    const headers = {};
+    for (const [name, value] of query.getAll('header').map((one) => one.split(/: (.*)/s))) headers[name] = [...(headers[name] ?? []), value];
+    return send(200, 'text/html; charset=utf-8', `<!doctype html><html><head>${watched(test)}${query.get('head') ?? ''}<title>Watched</title></head><body>${query.get('body') ?? ''}</body></html>`, headers);
   }
   if (pathname === '/echo-page') {
     const { method, headers } = request;

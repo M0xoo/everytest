@@ -29,12 +29,25 @@ const read = (text) => {
   }
 };
 
+/** The versions whose behaviour was looked at, each in Cypress itself. */
+const KNOWN_VERSIONS = [13, 16];
+
+/** The project's own version: what is installed counts, then what its package.json asks for. */
 const versionIn = (root) => {
+  const from = createRequire(join(root, 'package.json'));
+  let version;
   try {
-    return JSON.parse(readFileSync(createRequire(join(root, 'package.json')).resolve('cypress/package.json'), 'utf8')).version;
+    version = JSON.parse(readFileSync(from.resolve('cypress/package.json'), 'utf8')).version;
   } catch {
-    return '16.0.0';
+    const path = join(root, 'package.json');
+    const { dependencies, devDependencies } = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+    version = /\d+(\.\d+){0,2}/.exec(devDependencies?.cypress ?? dependencies?.cypress ?? '')?.[0];
   }
+  const [first, last] = KNOWN_VERSIONS;
+  if (!version) throw new Error(`EveryTest does not know which version of Cypress ${root} is written for: it is not installed, and package.json does not name it. Tests mean different things in different versions, so add "cypress" to devDependencies, for example "^${last}.0.0".`);
+  const major = Number.parseInt(version, 10);
+  if (major < first || major > last) throw new Error(`EveryTest runs tests for Cypress ${first} to ${last}, and this project has Cypress ${version}. Tests may mean something else there, so nothing was run.`);
+  return version;
 };
 
 const supportIn = (root, wanted) => {

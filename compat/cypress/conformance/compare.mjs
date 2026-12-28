@@ -141,6 +141,13 @@ for (const name of theirs.tests.keys()) {
   proven.set(command, (proven.get(command) ?? true) && isProven);
 }
 
+// What a page's own security rules let through, as the application saw it.
+const guarded = [...theirs.tests.keys()].filter((name) => name.startsWith('security.cy.js › '));
+for (const name of guarded) {
+  const [cypress, everytest] = [theirs, mine].map(({ effects }) => JSON.stringify(effects[name.split(' › ').at(-1).replaceAll(' ', '-')]));
+  if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
+}
+
 let unexpected = 0;
 for (const [name, texts] of differs) {
   if (listed[name]) continue;
@@ -154,8 +161,9 @@ const same = [...theirs.tests.keys()].filter((name) => !differs.has(name)).lengt
 const judged = [...theirs.tests].filter(([name, { state }]) => mine.tests.get(name)?.state === state).length;
 console.log(`Cypress ${theirs.version}: ${total} tests, ${judged} end the same, ${same} also say and see the same (${wordings} fail with other words)`);
 const byEffect = [...proven.values()].filter(Boolean).length;
-const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !proven.get(name.slice(EFFECTS.length).split(' › ')[0]) && mine.tests.get(name)?.state === state).length;
+const verdictOnly = [...theirs.tests].filter(([name, { state }]) => !guarded.includes(name) && !proven.get(name.slice(EFFECTS.length).split(' › ')[0]) && mine.tests.get(name)?.state === state).length;
 console.log(`proven by effect: ${byEffect} of ${proven.size} commands that change something`);
+console.log(`security rules: ${guarded.filter((name) => !differs.has(name)).length} of ${guarded.length} tests end the same with the same effect`);
 console.log(`same verdict only: ${verdictOnly} tests`);
 console.log(`not proven: ${[...proven].filter(([, isProven]) => !isProven).map(([command]) => command).join(', ') || 'none'}`);
 writeFileSync(join(output, 'differences.json'), JSON.stringify(Object.fromEntries(differs), null, 1));

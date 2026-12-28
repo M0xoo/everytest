@@ -30,7 +30,7 @@ for (let tries = 0; spawnSync('curl', ['-sk', '-o', '/dev/null', url]).status !=
   await new Promise((resume) => setTimeout(resume, 200));
 }
 const VARIANTS = {
-  playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', all: 'idle,drawn,warm_up,fonts',
+  playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', all: 'idle,drawn,warm_up,fonts',
 };
 const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
   const report = join(results, 'report.json');
@@ -38,7 +38,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const off = VARIANTS[variant];
   const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
   const began = performance.now();
-  const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(off === null ? [] : ['--no-session'])], {
+  const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
     cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};

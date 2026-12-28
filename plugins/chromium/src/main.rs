@@ -99,7 +99,7 @@ impl Default for Spares {
 impl Spares {
     fn stock(&mut self, cdp: &Arc<Cdp>) {
         // A quick test can end before the next session is ready, so there is one more behind it.
-        while self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
+        while !log::without("spares") && self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
             self.ready.push_back(tokio::spawn(prepare(Arc::clone(cdp), None)));
         }
     }

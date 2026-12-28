@@ -30,6 +30,7 @@ hyper = "1"
 indexmap = "2"
 jiff = "1"
 libc = "0.2"
+mail-parser = { version = "1.1", features = ["full_encoding"] }
 memmap2 = "0.9"
 mongodb = "3.11"
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "binlog", "rustls-tls", "aws-lc-rs"] }

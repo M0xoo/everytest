@@ -97,6 +97,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `mongodb` | [MongoDB](site/docs/mongodb.md): add documents, ask for them, wait for what an app writes | |
 | `rabbitmq` | [RabbitMQ](site/docs/rabbitmq.md): send messages, and see what an app sends and gets | |
 | `kafka` | [Kafka](site/docs/kafka.md): send messages, and wait for what an app sends | |
+| `mail` | [E-mail](site/docs/mail.md): catch what an app sends, read it, follow its links | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
 One test can ask for several.

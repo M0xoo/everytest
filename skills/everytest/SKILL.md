@@ -115,6 +115,7 @@ export default defineConfig({
 | `mongodb` | `insert` `run`; `documents` `document` `count` `address` read | `find` | `toHaveCount` `toBeEmpty` `toHaveDocuments` `toContainDocument` |
 | `rabbitmq` | `declare` `publish`; `messages` `count` `address` read | `published` `delivered` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
 | `kafka` | `createTopic` `send`; `messages` `count` `address` read | `topic` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
+| `mail` | `link` (waits); `messages` `count` `address` read | `to` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
 | `desktop` (Mac apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `launch` `stop`; `logs` | as for phones | as for phones |
 

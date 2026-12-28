@@ -36,7 +36,7 @@ for (const file of FILES) {
       else if (isConfig) shop.write('everytest.config.ts', code);
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|desktop\./.test(code);
+      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|mail\.to|desktop\./.test(code);
       const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);
@@ -60,9 +60,10 @@ for (const plugin of CATALOG) {
   test(`the example of the ${plugin.name} plugin`, async ({ shop }) => {
     shop.write('tests/it.spec.ts', plugin.example.join('\n'));
     shop.write('everytest.config.ts', blocks('site/docs/web.md').find((block) => block.name === 'everytest.config.ts')!.code);
-    const isPhone = PHONES.test(plugin.example.join('\n'));
-    const { said } = await shop.check(...(isPhone ? ['--list'] : ['--continue', 'never']));
-    expect(said).toMatch(isPhone ? /^ {2}1 tests$/m : /^ {2}1 passed/m);
+    // Nor is there an app with a sign-up page, or a server that the example does not name.
+    const isOnlyRead = PHONES.test(plugin.example.join('\n')) || ['redis', 'mongodb', 'rabbitmq', 'kafka', 'mail'].includes(plugin.id);
+    const { said } = await shop.check(...(isOnlyRead ? ['--list'] : ['--continue', 'never']));
+    expect(said).toMatch(isOnlyRead ? /^ {2}1 tests$/m : /^ {2}1 passed/m);
   });
 }
 

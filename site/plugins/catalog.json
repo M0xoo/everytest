@@ -80,6 +80,14 @@
       "needs": "macOS, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('says that order 1 is paid', async ({ kafka }) => {", "  await kafka.send('orders', { id: 1, state: 'paid' }, { key: 'ada' });", "  await expect(kafka.topic('orders', 'ada')).toContainMessage({ state: 'paid' });", "});"],
       "options": { "under": "kafkaOptions", "list": [["server", "An image to start brokers from"], ["url", "The address of a broker that runs already, which one test at a time uses"]] }
+    },
+    {
+      "id": "mail", "picture": "page", "name": "E-mail", "program": "everytest-mail", "fixture": "mail", "guide": "mail", "actions": true, "tags": ["mail", "email", "smtp", "sign-up", "link"],
+      "summary": "The mails your app sends.",
+      "about": "Catches the mails your app sends, so that a test can read them and follow their links. Every test gets a mail server of its own, and nothing is delivered.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('signs up', async ({ page, mail }) => {", "  await page.goto('/sign-up');", "  await page.getByLabel('E-mail').fill('ada@example.com');", "  await page.getByRole('button', { name: 'Sign up' }).click();", "  await page.goto(await mail.to('ada@example.com').link());", "  await expect(page.getByText('Welcome, Ada')).toBeVisible();", "});"],
+      "options": { "under": "mailOptions", "list": [["port", "Where to listen, for an app that was started before the test"]] }
     }
   ],
   "ideas": [

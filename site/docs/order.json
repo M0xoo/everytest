@@ -12,6 +12,7 @@
     "mongodb",
     "rabbitmq",
     "kafka",
+    "mail",
     "terminal",
     "android",
     "ios",

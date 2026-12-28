@@ -398,7 +398,9 @@ impl Page {
     /// Waits until what the test saw appear is drawn. Pages often change once more then.
     pub async fn let_draw(&self) {
         if std::mem::take(&mut self.held().is_fresh) {
-            let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
+            let began = Instant::now();
+            let _: Result<()> = self.inject("drawn", &(), began + FRAME_TIMEOUT).await;
+            phases::note(phases::NOTICE, Some("drawing".to_owned()), began, began.elapsed());
         }
     }
 
@@ -406,7 +408,9 @@ impl Page {
     pub async fn load_fonts(&self) {
         let is_fresh = std::mem::take(&mut self.held().is_fresh);
         let argument = json!({ "isFresh": is_fresh });
-        let _: Result<()> = self.inject("fonts_loaded", &argument, Instant::now() + FONTS_TIMEOUT).await;
+        let began = Instant::now();
+        let _: Result<()> = self.inject("fonts_loaded", &argument, began + FONTS_TIMEOUT).await;
+        phases::note(phases::NOTICE, Some("fonts".to_owned()), began, began.elapsed());
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {

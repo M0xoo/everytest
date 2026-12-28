@@ -28,7 +28,7 @@ fn words(kind: &str) -> &str {
         phase::CLOSE => "closing them",
         phase::INPUT => "clicking, touching and typing",
         phase::EVIDENCE => "pictures, videos and traces",
-        phase::NOTICE => "the app was ready, and EveryTest had not seen it",
+        phase::NOTICE => "the app was ready, and EveryTest had not seen it or made sure",
         phase::ENGINE => "EveryTest's own work",
         phase::UNEXPLAINED => "nothing says what it was",
         _ => "",

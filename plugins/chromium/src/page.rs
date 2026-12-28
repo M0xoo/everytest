@@ -310,10 +310,11 @@ impl Page {
     /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
     async fn start_up(&self, frame: &str, until: LoadState) {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
-            let deadline = Instant::now() + START_UP_TIMEOUT;
+            let began = Instant::now();
             // One that stays busy is taken as it is.
-            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, deadline);
-            let _ = phases::spend(phases::NOTICE, idle).await;
+            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, began + START_UP_TIMEOUT);
+            let _ = idle.await;
+            phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
         }
     }
 

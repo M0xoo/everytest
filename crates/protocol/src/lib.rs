@@ -122,7 +122,8 @@ pub mod phase {
     pub const UNCHANGED: &str = "nothing changed any more";
     /// Its own code.
     pub const CODE: &str = "code";
-    /// A wait that ran out.
+
+    /// A wait that ran out. It is the test's if the test passed all the same, and nobody's as long as the cause is not known.
     pub const LIMIT: &str = "limit";
 
     // Ours.

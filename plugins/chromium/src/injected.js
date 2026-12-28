@@ -1473,7 +1473,7 @@
       const found = await until(attempt, timeout);
       // Many apps only listen to what they show once it is drawn.
       if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
-      const before = [...(found.waits ?? []), ['notice', null, performance.now()]];
+      const before = [...(found.waits ?? []), ['notice', 'drawing', performance.now()]];
       await new Promise(whenDrawn);
       const again = await until(attempt, Math.max(end - performance.now(), 0));
       return { ...again, waits: [...before, ...(again.waits ?? [])] };

@@ -15,7 +15,7 @@ use super::{
     plugin::Subject,
     request::ApiResponse,
     snapshots,
-    steps::{record, spend},
+    steps::{Pauses, record, spend},
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
 
@@ -862,13 +862,16 @@ fn pauses(given: &Value, usual: &[f64]) -> Vec<Duration> {
 /// Tries until it works or `timeout` milliseconds are over, and answers how the last attempt went.
 async fn retry(world: &World, timeout: u64, pauses: &[Duration], mut attempt: impl AsyncFnMut() -> Flow<()>) -> Flow<()> {
     let deadline = Instant::now() + Duration::from_millis(timeout);
+    let mut pauses_taken = Pauses::new(world);
     for count in 0.. {
         let outcome = attempt().await;
+        pauses_taken.came_true = outcome.is_ok();
         let pause = pauses[count.min(pauses.len() - 1)];
         if !matches!(&outcome, Err(stop @ Stop::Thrown(_)) if !stop.is_gap()) || Instant::now() + pause > deadline {
             return outcome;
         }
-        spend(world, phase::CONDITION, None, sleep(pause)).await;
+        pauses_taken.begin(pause);
+        sleep(pause).await;
     }
     Ok(())
 }

@@ -51,11 +51,11 @@ Every moment of a test belongs to one phase:
 | `handle` | The app reacts to input, or a command runs |
 | `sleep` | A pause of a fixed length |
 | `code` | The test's own code |
-| `limit` | A wait that ran out |
+| `limit` | A wait that ran out. It is the test's time if the test passed all the same. Otherwise it counts as unexplained, as the app may be broken |
 | `start`, `close` | Browsers, apps, devices and plugins start and end |
 | `input` | Clicking, touching, typing |
 | `evidence` | Pictures, videos and traces |
-| `notice` | The app was ready, and EveryTest had not seen it yet |
+| `notice` | The app was ready, and EveryTest had not seen it yet, or waited a moment longer to be sure: for a drawing, for fonts, or after a page has loaded |
 | `engine` | EveryTest's own work |
 
 Test files that need Node do not say this yet: their time is unexplained.

@@ -1,0 +1,98 @@
+// Projects and keys in the browser, on the real server: what is shown once, what stops, and who may do what.
+import { expect, makeKey, makeProject, makeTeam, test, title } from './people';
+
+/** What the server says to whoever has the key. */
+const status = async (request, address: string, key: string) => (await request.get(`${address}/v1/key`, { headers: { authorization: `Bearer ${key}` } })).status();
+
+test('a key is shown once, says when it was used, and stops when it is withdrawn', async ({ visit, server, request }) => {
+  const page = await visit('keys-rosa', '/keys-rosa/keys');
+  await expect(title(page)).toHaveText('0 projects, 0 keys');
+  await expect(page.getByText('Make a project first.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Make the key' })).toBeHidden();
+  await makeProject(page, 'shop-web');
+
+  const key = await makeKey(page, 'nightly');
+  expect(key).toMatch(/^everytest_key_/);
+  await expect(title(page)).toHaveText('1 project, 1 key');
+  await expect(page.getByText('nightly may test shop-web.')).toBeVisible();
+  await expect(page.getByText(/^Never used\. Made by keys-rosa, /)).toBeVisible();
+  expect(await status(request, server.address, key)).toBe(200);
+
+  await page.reload();
+  await expect(page.getByText(/^Last used (today|yesterday), \d\d:\d\d\. Made by keys-rosa, /)).toBeVisible();
+  expect(await page.content()).not.toContain('everytest_key_');
+
+  await page.getByRole('button', { name: 'Withdraw nightly' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'No' }).click();
+  expect(await status(request, server.address, key)).toBe(200);
+  await page.getByRole('button', { name: 'Withdraw nightly' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Withdraw' }).click();
+  await expect(title(page)).toHaveText('1 project, 0 keys');
+  await expect(title(page)).toBeFocused();
+  expect(await status(request, server.address, key)).toBe(401);
+});
+
+test('a key works until the end of the day that is chosen', async ({ visit }) => {
+  const page = await visit('keys-lena', '/keys-lena/keys');
+  await makeProject(page, 'shop-web');
+  await page.getByLabel('Its last day').fill('2099-03-17');
+  await makeKey(page, 'long');
+  await expect(page.getByText('long may test shop-web. It stops working on 17 March 2099.')).toBeVisible();
+  const ends = await page.evaluate(async () => (await (await fetch('/v1/accounts/keys-lena/keys')).json())[0].ends);
+  expect(ends).toBe(await page.evaluate(() => new Date('2099-03-17T23:59:59').getTime()));
+});
+
+test('a project that is deleted takes its keys with it, and says which', async ({ visit, server, request }) => {
+  const page = await visit('keys-olga', '/keys-olga/keys');
+  await makeProject(page, 'shop-web');
+  await page.getByLabel('The name of the project').fill('shop-web');
+  await page.getByRole('button', { name: 'Make the project' }).click();
+  await expect(page.getByRole('alert').first()).toHaveText('keys-olga has a project shop-web already');
+  const key = await makeKey(page, 'nightly');
+  await page.getByRole('button', { name: 'Delete shop-web' }).click();
+  await expect(page.getByRole('dialog')).toContainText('This key stops working:nightly, for shop-web');
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+  await expect(title(page)).toHaveText('0 projects, 0 keys');
+  await expect(page.locator('.made')).toBeHidden();
+  expect(await status(request, server.address, key)).toBe(401);
+});
+
+test('members make keys, viewers see projects, and keys stop with whoever made them', async ({ visit, server, request }) => {
+  const owner = await visit('keys-sara', '/new-team');
+  await makeTeam(owner, 'keys-mill');
+  await owner.goto(`${server.address}/keys-mill/keys`);
+  await makeProject(owner, 'shop-web');
+  await makeKey(owner, 'of-sara');
+
+  const member = await visit('keys-vera', '/keys-vera/keys');
+  // As the page for people does it, which people.spec.ts tests.
+  const link = await owner.evaluate(async () => {
+    const invite = { who: 'keys-vera', how: 'stand-in', role: 'member' };
+    return (await (await fetch('/v1/accounts/keys-mill/invitations', { method: 'POST', body: JSON.stringify(invite) })).json()).link;
+  });
+  await member.goto(link);
+  await member.getByRole('button', { name: 'Join as keys-vera' }).click();
+  await expect(title(member)).toHaveText('2 people');
+  await member.goto(`${server.address}/keys-mill/keys`);
+  const key = await makeKey(member, 'of-vera');
+  await expect(member.getByRole('button', { name: 'Withdraw of-vera' })).toBeVisible();
+  await expect(member.getByRole('button', { name: 'Withdraw of-sara' })).toHaveCount(0);
+  await expect(member.getByRole('button', { name: 'Delete shop-web' })).toHaveCount(0);
+
+  await owner.goto(`${server.address}/keys-mill/people`);
+  await expect(owner.getByText('made the key of-vera')).toBeVisible();
+  await owner.getByLabel('What keys-vera is').selectOption('viewer');
+  await expect(owner.getByRole('dialog')).toContainText('of-vera, for shop-web');
+  await owner.getByRole('dialog').getByRole('button', { name: 'No' }).click();
+  await expect(owner.getByLabel('What keys-vera is')).toHaveValue('member');
+  expect(await status(request, server.address, key)).toBe(200);
+  await owner.getByLabel('What keys-vera is').selectOption('viewer');
+  await owner.getByRole('dialog').getByRole('button', { name: 'Make a viewer' }).click();
+  await expect(owner.getByText('keys-vera is now a viewer')).toBeVisible();
+  expect(await status(request, server.address, key)).toBe(401);
+
+  await member.reload();
+  await expect(title(member)).toHaveText('1 project');
+  await expect(member.getByText('Members of the team make projects, and keys for them.')).toBeVisible();
+  await expect(member.getByRole('button', { name: /Make the/ })).toHaveCount(0);
+});

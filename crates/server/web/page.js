@@ -95,9 +95,10 @@ export const doing = work => async event => {
   }
 };
 
-/** Asks before something that cannot be taken back. `work` runs when somebody says yes. */
-export function sure(title, text, yes, work) {
+/** Asks before something that cannot be taken back. `work` runs when somebody says yes. `stops` are the keys that stop with it. */
+export function sure(title, text, yes, work, stops = []) {
   const dialog = h('dialog', { 'aria-labelledby': 'sure', onclose: () => dialog.remove() }, h('h2', { id: 'sure' }, title), h('p', {}, text),
+    stops.length > 0 && [h('p', {}, stops.length === 1 ? 'This key stops working:' : 'These keys stop working:'), h('ul', { class: 'stops' }, stops.map(key => h('li', {}, `${key.name}, for ${key.project}`)))],
     h('div', { class: 'row' }, h('button', { class: 'button quiet', onclick: () => dialog.close() }, 'No'),
       h('button', { class: 'button', onclick: doing(async () => {
         try {
@@ -145,6 +146,7 @@ export function header(me, account, here, fixes) {
     account && h('nav', { 'aria-label': 'Main' },
       part('fixes', 'To fix', `/${account.id}`, fixes ? h('b', {}, fixes) : null),
       part('runs', 'Runs', `/${account.id}/runs`),
+      part('keys', 'Projects and keys', `/${account.id}/keys`),
       !account.own && part('people', 'Team', `/${account.id}/people`)),
     menu));
 }
@@ -163,7 +165,9 @@ export function day(time, now = Date.now()) {
   return DAY.format(time);
 }
 const DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' });
-export const date = time => DATE.format(time);
+const YEAR = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+/** The year is said if it is another one. */
+export const date = time => (new Date(time).getFullYear() === new Date().getFullYear() ? DATE : YEAR).format(time);
 export const hour = time => HOUR.format(time);
 
 /** A length in milliseconds. */

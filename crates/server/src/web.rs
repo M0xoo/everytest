@@ -24,6 +24,7 @@ pub fn answer(path: &str) -> Option<Response<Full<Bytes>>> {
         Some("style.css") => ("text/css; charset=utf-8", include_bytes!("../web/style.css")),
         Some("icon.svg") => ("image/svg+xml", include_bytes!("../web/icon.svg")),
         Some("fixes.js") => (JAVASCRIPT, include_bytes!("../web/fixes.js")),
+        Some("keys.js") => (JAVASCRIPT, include_bytes!("../web/keys.js")),
         Some("main.js") => (JAVASCRIPT, include_bytes!("../web/main.js")),
         Some("join.js") => (JAVASCRIPT, include_bytes!("../web/join.js")),
         Some("page.js") => (JAVASCRIPT, include_bytes!("../web/page.js")),

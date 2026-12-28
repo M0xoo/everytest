@@ -1,6 +1,7 @@
 // Every page of the server is this one. The address says which it is.
 import { allRuns, fixes } from './fixes.js';
 import { join, newTeam } from './join.js';
+import { keys } from './keys.js';
 import { ask, h, header, logo, Refused, show } from './page.js';
 import { people } from './people.js';
 import { run } from './run.js';
@@ -19,7 +20,7 @@ async function open() {
   if (first === 'join' && rest.length === 2) return join(server, me, ...rest);
   if (first === 'new-team' && !rest.length) return newTeam(server, me, own);
   const account = first === undefined ? own : me.accounts.find(account => account.id === first);
-  const view = { undefined: fixes, runs: allRuns, people: account?.own ? undefined : people }[rest[0]];
+  const view = { undefined: fixes, runs: allRuns, keys, people: account?.own ? undefined : people }[rest[0]];
   if (!account || !view || rest.length > 1) return nothing(header(me, own), 'There is no such page', 'It may be gone, or you may not see it with this account.');
   localStorage.setItem(LAST, account.id);
   return view(server, me, account);

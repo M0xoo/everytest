@@ -63,6 +63,8 @@ dialog { margin: auto; border: 0; padding: 28px; width: min(640px, 100vw - 32px)
 dialog::backdrop { background: #0009; }
 dialog h2 { font-size: 26px; margin-bottom: 10px; }
 dialog p { color: var(--soft); margin: 16px 0; }
+dialog .stops { margin: -8px 0 20px; }
+.stops li { padding: 10px 0; border-top: 1px solid var(--line); font-weight: 600; overflow-wrap: anywhere; }
 dialog form { display: flex; justify-content: flex-end; }
 
 /* the top of every page */
@@ -70,7 +72,7 @@ body > header { border-bottom: 1px solid var(--line); }
 header .wide { display: flex; align-items: center; height: 72px; gap: 40px; }
 .logo { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; font-weight: 500; font-size: 17.6px; letter-spacing: -.015em; }
 .logo svg { width: 26px; height: 26px; }
-nav { display: flex; gap: 28px; }
+nav { display: flex; gap: 28px; white-space: nowrap; }
 nav a { text-decoration: none; color: var(--soft); padding: 8px 0; }
 nav a:hover, nav [aria-current] { color: var(--ink); }
 nav [aria-current] { font-weight: 600; }
@@ -220,7 +222,7 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
 @media (max-width: 900px) {
   .wide { width: calc(100% - 32px); }
   header .wide { flex-wrap: wrap; height: auto; padding: 14px 0 6px; gap: 4px 20px; }
-  nav { order: 3; width: 100%; gap: 22px; }
+  nav { order: 3; width: 100%; gap: 0 18px; flex-wrap: wrap; }
   .lead { padding: 44px 0 36px; }
   .lead p { font-size: 19px; }
   .button.big { width: 100%; justify-content: center; }
@@ -250,6 +252,8 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
 input:not([type=range]), select { background: var(--bg); border: 0; border-bottom: 2px solid var(--ink); padding: 2px 8px; font-weight: 600; max-width: 100%; border-radius: 0; }
 .chapter { border-top: 2px solid var(--ink); padding: 44px 0 64px; }
 .chapter > h2 { font-size: clamp(28px, 3.3vw, 46px); margin-bottom: 24px; }
+.chapter .bad { color: var(--bad); font-weight: 600; margin-top: 12px; }
+.chapter .intro { margin: -8px 0 28px; font-size: 18px; max-width: 70ch; }
 .chapter > .button { margin-top: 20px; }
 .sentences li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 40px; padding: 22px 0; border-top: 1px solid var(--line); align-items: center; }
 .sentences p { font-size: 23px; line-height: 1.5; letter-spacing: -.012em; overflow-wrap: anywhere; }

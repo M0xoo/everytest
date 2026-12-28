@@ -1,34 +1,6 @@
 // Teams in the browser, on the real server without anything in between: making one, inviting, joining, roles and leaving.
-import { expect, test as base } from '../server/team';
 import { looksGood, SCHEMES, SIZES } from './looks';
-
-const test = base.extend<{ enter: (name: string, path: string, options?: object) => Promise<any> }>({
-  /** A browser of somebody who signs in with their name at the service, and is at `path` then. */
-  enter: async ({ browser, server }, use) => {
-    const contexts: any[] = [];
-    const problems: string[] = [];
-    await use(async (name, path, options = {}) => {
-      const context = await browser.newContext({ ...options, extraHTTPHeaders: { 'x-person': name } });
-      contexts.push(context);
-      const page = await context.newPage();
-      page.on('pageerror', (error: Error) => problems.push(`${name}: ${error.message}`));
-      await page.goto(`${server.address}/sign-in?page=${encodeURIComponent(path)}`);
-      await page.getByRole('link', { name: 'Go on with The stand-in' }).click();
-      await page.waitForURL(server.address + path);
-      return page;
-    });
-    for (const context of contexts) await context.close();
-    expect(problems).toEqual([]);
-  },
-});
-
-const title = page => page.getByRole('heading', { level: 1 });
-
-async function makeTeam(page, id: string) {
-  await page.getByLabel('The name of the team').fill(id);
-  await page.getByRole('button', { name: 'Make the team' }).click();
-  await expect(title(page)).toHaveText(`${id} is made`);
-}
+import { expect, makeKey, makeProject, makeTeam, test, title } from './people';
 
 /** Makes a link as an owner who is at the page of the team. */
 async function invite(page, who: string, role = 'member', how = 'The stand-in'): Promise<string> {
@@ -42,8 +14,8 @@ async function invite(page, who: string, role = 'member', how = 'The stand-in'):
 
 const path = (link: string) => new URL(link).pathname;
 
-test('makes a team, and says so', async ({ enter }) => {
-  const page = await enter('page-ada', '/new-team');
+test('makes a team, and says so', async ({ visit }) => {
+  const page = await visit('page-ada', '/new-team');
   await makeTeam(page, 'page-looms');
   await expect(title(page)).toBeFocused();
   await expect(page.getByLabel('The name of the team')).toBeHidden();
@@ -60,27 +32,27 @@ test('makes a team, and says so', async ({ enter }) => {
   await expect(title(page)).toHaveText('You have made a team already');
 });
 
-test('says why a team cannot be called this', async ({ enter }) => {
-  const page = await enter('page-lin', '/new-team');
+test('says why a team cannot be called this', async ({ visit }) => {
+  const page = await visit('page-lin', '/new-team');
   await page.getByLabel('The name of the team').fill('runs');
   await page.getByRole('button', { name: 'Make the team' }).click();
   await expect(page.getByRole('alert')).toContainText('a team cannot be called "runs"');
   await expect(page.getByRole('button', { name: 'Make the team' })).toBeEnabled();
 });
 
-test('invites somebody, who joins with the link once', async ({ enter }) => {
-  const owner = await enter('page-ines', '/new-team');
+test('invites somebody, who joins with the link once', async ({ visit }) => {
+  const owner = await visit('page-ines', '/new-team');
   await makeTeam(owner, 'page-party');
   await owner.getByRole('link', { name: 'Invite people' }).click();
   const link = await invite(owner, 'page-ben', 'viewer');
   await expect(title(owner)).toHaveText('1 person, 1 invited');
 
-  const wrong = await enter('page-eve', path(link));
+  const wrong = await visit('page-eve', path(link));
   await wrong.getByRole('button', { name: 'Join as page-eve' }).click();
   await expect(wrong.getByRole('alert')).toContainText('this invitation is for page-ben');
   await expect(wrong.getByRole('button', { name: 'Sign in as somebody else' })).toBeVisible();
 
-  const guest = await enter('page-ben', path(link));
+  const guest = await visit('page-ben', path(link));
   await expect(title(guest)).toHaveText('page-ines invites you to page-party');
   await expect(guest.getByText('You will be a viewer.')).toBeVisible();
   await expect(guest.getByText('This invitation is for page-ben, with The stand-in.')).toBeVisible();
@@ -98,12 +70,12 @@ test('invites somebody, who joins with the link once', async ({ enter }) => {
   await expect(title(guest)).toHaveText('You are in page-party');
 });
 
-test('takes an invitation back', async ({ enter }) => {
-  const owner = await enter('page-mary', '/new-team');
+test('takes an invitation back', async ({ visit }) => {
+  const owner = await visit('page-mary', '/new-team');
   await makeTeam(owner, 'page-back');
   await owner.getByRole('link', { name: 'Invite people' }).click();
   const link = await invite(owner, 'somebody@tinmug.example', 'member', 'anywhere');
-  const guest = await enter('page-pat', path(link));
+  const guest = await visit('page-pat', path(link));
   await expect(title(guest)).toHaveText('page-mary invites you to page-back');
   await owner.getByRole('button', { name: 'Take back the invitation of somebody@tinmug.example' }).click();
   await expect(title(owner)).toHaveText('1 person');
@@ -111,11 +83,11 @@ test('takes an invitation back', async ({ enter }) => {
   await expect(title(guest)).toHaveText('This invitation is over');
 });
 
-test('changes a role, takes somebody out, and deletes the team', async ({ enter, server }) => {
-  const owner = await enter('page-joan', '/new-team');
+test('changes a role, takes somebody out, and deletes the team', async ({ visit, server }) => {
+  const owner = await visit('page-joan', '/new-team');
   await makeTeam(owner, 'page-crew');
   await owner.getByRole('link', { name: 'Invite people' }).click();
-  const guest = await enter('page-theo', path(await invite(owner, 'page-theo')));
+  const guest = await visit('page-theo', path(await invite(owner, 'page-theo')));
   await guest.getByRole('button', { name: 'Join as page-theo' }).click();
   await expect(title(guest)).toHaveText('2 people');
 
@@ -145,19 +117,24 @@ test('changes a role, takes somebody out, and deletes the team', async ({ enter,
 
 for (const [width, height] of SIZES) {
   for (const colorScheme of SCHEMES) {
-    test(`the pages of a team fit ${width} pixels, ${colorScheme}`, async ({ enter }) => {
+    test(`the pages of a team fit ${width} pixels, ${colorScheme}`, async ({ visit }) => {
       const id = `page-${colorScheme}-${width}`;
       const options = { viewport: { width, height }, colorScheme };
-      const owner = await enter(`${id}-mara`, '/new-team', options);
+      const owner = await visit(`${id}-mara`, '/new-team', options);
       await looksGood(owner, 'new-team');
       await makeTeam(owner, id);
       await looksGood(owner, 'team-made');
       await owner.getByRole('link', { name: 'Invite people' }).click();
       const link = await invite(owner, `${id}-theo`);
       await looksGood(owner, 'team');
-      const guest = await enter(`${id}-theo`, path(link), options);
+      const guest = await visit(`${id}-theo`, path(link), options);
       await expect(title(guest)).toContainText('invites you to');
       await looksGood(guest, 'invited');
+
+      await owner.goto(new URL(`/${id}/keys`, owner.url()).href);
+      await makeProject(owner, 'shop-web');
+      await makeKey(owner, 'nightly-agent');
+      await looksGood(owner, 'keys');
     });
   }
 }

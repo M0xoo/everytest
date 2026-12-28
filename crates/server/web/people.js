@@ -3,9 +3,9 @@ import { $, ask, command, date, doing, h, header, say, show, sure } from './page
 import { count } from './fixes.js';
 
 export const MAY = {
-  viewer: 'see runs and replay them, and copy a failure for an agent',
-  member: 'also run tests, and make projects and keys',
-  owner: 'also decide who is in the team',
+  viewer: 'see projects and runs, replay them, and copy a failure for an agent',
+  member: 'also run tests, make projects, make keys for them and end their own keys',
+  owner: 'also delete projects, end the keys of others and decide who is in the team',
 };
 const ROLES = Object.keys(MAY);
 export const a = role => (role === 'owner' ? 'an' : 'a');
@@ -21,10 +21,9 @@ export async function people(server, me, account) {
 
   const redraw = async () => draw(await ask(`${path}/members`));
 
-  function person({ id, name, role, since }, isOwner, isLast) {
+  function person({ id, name, role, since, keys = [] }, isOwner, isLast) {
     const isMe = id === me.id;
-    const change = doing(async event => {
-      const to = event.target.value;
+    const become = async to => {
       try {
         await ask(`${path}/members/${encodeURIComponent(id)}`, { method: 'PATCH', body: { role: to } });
         say(`${name} is now ${a(to)} ${to}`);
@@ -32,7 +31,13 @@ export async function people(server, me, account) {
         // Also when it is refused: what is shown is what the server says.
         await redraw();
       }
-    });
+    };
+    const change = event => {
+      const to = event.target.value;
+      if (to !== 'viewer' || !keys.length) return doing(() => become(to))(event);
+      event.target.value = role;
+      sure(`Make ${name} a viewer?`, 'A viewer has no keys.', 'Make a viewer', () => become(to), keys);
+    };
     const remove = () => sure(isMe ? `Leave ${account.name}?` : `Remove ${name}?`,
       isMe ? 'You do not see its runs any more. An owner can invite you again.' : `${name} does not see the runs of ${account.name} any more, at once.`,
       isMe ? 'Leave' : 'Remove', async () => {
@@ -41,10 +46,10 @@ export async function people(server, me, account) {
         await redraw();
         $('h1').focus();
         say(`${name} is removed`);
-      });
+      }, keys);
     return h('li', {},
       h('p', {}, h('b', {}, name), ` is ${a(role)} `, isOwner && !isLast ? choice(role, { 'aria-label': `What ${name} is`, onchange: change }) : h('b', {}, role), ` since ${date(since)}.`),
-      isMe && h('small', {}, isLast ? 'you, the only owner' : 'you'),
+      h('small', {}, [isMe && (isLast ? 'you, the only owner' : 'you'), keys.length > 0 && `made the ${keys.length === 1 ? 'key' : 'keys'} ${keys.map(key => key.name).join(', ')}`].filter(Boolean).join(', ')),
       (isMe || isOwner) && !isLast && h('button', { class: 'link', 'aria-label': isMe ? undefined : `Remove ${name}`, onclick: remove }, isMe ? 'Leave' : 'Remove'));
   }
 

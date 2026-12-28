@@ -285,11 +285,17 @@ async fn refused(end: Instant) -> Result<()> {
 }
 
 /// Swipes until what was selected can be seen, or nothing moves any more.
-async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direction>, end: Instant) -> Result<()> {
+async fn scroll_to<D: Driver>(driver: &D, usage: &Usage, direction: Option<Direction>, end: Instant) -> Result<()> {
     let mut in_vain = 0;
     let mut is_new = true;
+    // Where scrolling is over at once, what showed that something moved is what there is to see next.
+    let mut seen: Option<Screen> = None;
+    let keep = |now: &Screen| (!D::TOUCHES_PLACES).then(|| now.clone());
     loop {
-        let screen = driver.look().await?;
+        let screen = match seen.take() {
+            Some(screen) => screen,
+            None => driver.look().await?,
+        };
         let found = find(&screen, &usage.target)?;
         let is_in_sight = |element: &usize| {
             let Element { is_visible, area, .. } = &screen.elements[*element];
@@ -304,9 +310,14 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
             && let Some(element) = found.first()
             && driver.show(*element).await?
         {
-            let moved = |now: &Screen| Ok(if now.elements == screen.elements { Err("nothing moved".to_owned()) } else { Ok(()) });
+            let moved =
+                |now: &Screen| Ok(if now.elements == screen.elements { Err("nothing moved".to_owned()) } else { Ok(keep(now)) });
             match until(driver, soon, moved).await {
-                Err(PluginError { code: ErrorCode::Timeout, .. }) | Ok(()) => continue,
+                Ok(now) => {
+                    seen = now;
+                    continue;
+                }
+                Err(PluginError { code: ErrorCode::Timeout, .. }) => continue,
                 Err(error) => return Err(error),
             }
         }
@@ -330,15 +341,15 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
         let towards = found.first().map(|element| Direction::towards(&area, &screen.elements[*element].area));
         // What is further down comes up when the finger moves up.
         let finger = direction.or(towards).unwrap_or(Direction::Down).opposite();
-        touch(driver, &stroke(&area, finger, 0.6), end).await?;
+        touch(driver, &stroke(&area, finger, if D::TOUCHES_PLACES { 0.6 } else { 0.9 }), end).await?;
         // An app that is busy moves later, and one swipe can be lost to a keyboard that just came up.
         let soon = end.min(Instant::now() + SCROLLS_WITHIN);
         let moved = until(driver, soon, |now| {
             let is_same = now.elements == screen.elements && now.above_keyboard(area) == area;
-            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(()) })
+            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(keep(now)) })
         });
         match moved.await {
-            Ok(()) => in_vain = 0,
+            Ok(now) => (in_vain, seen) = (0, now),
             Err(PluginError { code: ErrorCode::Timeout, .. }) => in_vain += 1,
             Err(error) => return Err(error),
         }

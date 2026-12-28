@@ -19,7 +19,7 @@ test('writes a note', async ({ desktop }) => {
 });
 ```
 
-Apps stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can use many apps at once.
+Apps stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can use many apps at once. On a Mac, a menu that a button opens is still on the screen for a moment.
 
 ## Menus and shortcuts
 

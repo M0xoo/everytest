@@ -16,7 +16,9 @@ export function judge(theirs, mine) {
   for (const name of names) {
     counts.tests++;
     const [expected, got] = [verdicts(theirs, name), verdicts(mine, name)];
-    if (new Set(expected).size > 1) {
+    // what Playwright passes at times and EveryTest never is more than bad luck
+    const isNeverPassed = expected.includes('passed') && !got.includes('passed');
+    if (new Set(expected).size > 1 && !isNeverPassed) {
       counts.unsteady++;
       unsteady.push({ name, playwright: expected, everytest: got, reasons: reasons(theirs, name) });
     } else if (got.every((verdict) => verdict === expected[0])) {

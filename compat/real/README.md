@@ -9,7 +9,7 @@ suites of open source projects.
 - `machine.sh` does all of that for one project on a bare Linux machine that is thrown away, Node included, and always
   leaves one JSON file: `machine.sh <everytest> <name> <result.json> [minutes]`.
 - `api.mjs` counts the calls of Playwright's API that real suites make; [API.md](API.md) has the result.
-- `judge.mjs` compares. A test that Playwright itself judges in two ways counts as flaky by itself, and proves nothing.
+- `judge.mjs` compares. A test that Playwright itself judges in two ways counts as flaky by itself, and proves nothing. If EveryTest never passes it, it counts as different.
 - `table.mjs` makes one table of all projects.
 - `USE-CASES.md` lists what people do in end-to-end tests, and which project proves each.
 

@@ -3,3 +3,4 @@ node_modules
 .everytest
 *-snapshots
 test-results/
+/results

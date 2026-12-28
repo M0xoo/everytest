@@ -1,0 +1,91 @@
+// Gets a suite ready for some tools, and runs it with one of them.
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const LIMIT = 180_000;
+
+const must = (command, args, cwd, env = process.env) => {
+  const { status, error } = spawnSync(command, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'] });
+  if (status !== 0) throw new Error(`${command} ${args.join(' ')}: ${error?.message ?? `exit code ${status}`}`);
+};
+
+const plain = (text) => text.toLowerCase().replaceAll(/&\w+;|[^a-z0-9]+/g, ' ').trim();
+/** What a tool said about every test, from its JUnit report, which all of them can write. */
+function verdictsOf(folder, tests) {
+  const cases = [];
+  for (const file of readdirSync(folder, { recursive: true }).filter((file) => file.endsWith('.xml'))) {
+    let group = '';
+    const text = readFileSync(join(folder, file), 'utf8');
+    for (const [, opened, attributes, , inside = ''] of text.matchAll(/<testsuite\b([^>]*)>|<testcase\b((?:[^>"]|"[^"]*")*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
+      const called = / name="([^"]*)"/.exec(opened ?? attributes)?.[1] ?? '';
+      if (opened !== undefined) group = called;
+      else cases.push({ called: ` ${plain(`${group} ${called}`)} `, passed: !/<(failure|error|skipped)\b/.test(inside) });
+    }
+  }
+  return Object.fromEntries(tests.map((title) => {
+    const own = cases.filter(({ called }) => called.includes(` ${plain(title)} `));
+    return [title, own.length ? own.every(({ passed }) => passed) : null];
+  }));
+}
+
+export async function prepare(name, choose) {
+  const source = join(import.meta.dirname, 'suites', name);
+  const { default: suite } = await import(join(source, 'suite.mjs'));
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'bench-')));
+  const tools = choose(suite.tools);
+  // Warm modes switch themselves off in CI, and colours are for people.
+  const environment = { ...process.env, NO_COLOR: '1' };
+  for (const variable of ['CI', 'GITHUB_ACTIONS', 'FORCE_COLOR']) delete environment[variable];
+
+  for (const [index, tool] of tools.entries()) {
+    tool.at = join(work, `${index}-${tool.name.replaceAll(/\W/g, '-').toLowerCase()}`);
+    tool.cache = join(work, `cache-${index}`); // so that two builds never share a session
+    cpSync(join(source, tool.folder), tool.at, { recursive: true });
+    if (tool.binary) tool.version = spawnSync(tool.binary, ['--version'], { encoding: 'utf8' }).stdout.trim().split(' ').at(-1);
+    else if (existsSync(join(tool.at, 'package.json'))) must('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'], tool.at);
+  }
+  Object.assign(environment, await suite.prepare?.({ work, source, tools, must }));
+  const servers = (suite.servers ?? []).map((script) => spawn(process.execPath, [join(source, script)], { stdio: 'inherit' }));
+  if (servers.length) await suite.ready();
+
+  let number = 0;
+  return {
+    suite,
+    tools,
+    /** Runs the suite once, after a pause: warm tools get ready for the next run after a run has ended. */
+    async run(tool, { pause = 1000, ...how }) {
+      const report = join(work, 'reports', String(number++));
+      mkdirSync(report, { recursive: true });
+      const { command, env } = tool.run({ everytest: tool.binary, report, at: tool.at, ...how });
+      const log = join(report, 'log');
+      const written = openSync(log, 'w');
+      await sleep(pause);
+      const began = performance.now();
+      const child = spawn(command[0], command.slice(1), {
+        cwd: tool.at, env: { ...environment, ...(tool.binary && { XDG_CACHE_HOME: tool.cache }), ...env }, stdio: ['ignore', written, written],
+      });
+      const timer = setTimeout(() => child.kill('SIGKILL'), LIMIT);
+      const code = await new Promise((done, failed) => child.on('exit', done).on('error', failed));
+      const seconds = (performance.now() - began) / 1000;
+      clearTimeout(timer);
+      closeSync(written);
+      return { seconds, code, said: () => readFileSync(log, 'utf8'), verdicts: verdictsOf(report, suite.tests) };
+    },
+    /** Breaks a test of a tool on purpose, and answers what puts it right again. */
+    breakTest(tool) {
+      const file = join(tool.at, tool.edit.file);
+      const right = readFileSync(file, 'utf8');
+      if (right.split(tool.edit.right).length !== 2) throw new Error(`${tool.edit.file} should have ${tool.edit.right} once`);
+      writeFileSync(file, right.replace(tool.edit.right, () => tool.edit.wrong));
+      return () => writeFileSync(file, right);
+    },
+    end() {
+      for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop'], { env: { ...environment, XDG_CACHE_HOME: cache } });
+      for (const server of servers) server.kill();
+      rmSync(work, { recursive: true, force: true });
+    },
+  };
+}

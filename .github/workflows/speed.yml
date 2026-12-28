@@ -1,0 +1,73 @@
+name: Speed board
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: Which suites, separated by spaces
+        default: web terminal commands api database
+      rounds:
+        description: How often each tool runs each suite
+        default: "7"
+      tools:
+        description: Only these rivals, separated by commas; all if empty
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: speed-${{ github.ref }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      suites: ${{ steps.suites.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: suites
+        run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
+        env:
+          SUITES: ${{ inputs.suites || 'web terminal commands api database' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: programs.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.build.outputs.suites) }}
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+      - run: node bench/measure.mjs "$SUITE" target/release/everytest --rounds "$ROUNDS" ${TOOLS:+--tools "$TOOLS"} --out results
+        env:
+          SUITE: ${{ matrix.suite }}
+          ROUNDS: ${{ inputs.rounds || '7' }}
+          TOOLS: ${{ inputs.tools }}
+          MACHINE: linux
+      - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-${{ matrix.suite }}
+          path: results

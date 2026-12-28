@@ -1,0 +1,43 @@
+# How fast EveryTest is
+
+[`board.json`](board.json) has every comparison with another tool, also those we lose. `node bench/board.mjs` prints it as a table,
+and the Compare page of the site reads it.
+
+| File | What it does |
+|---|---|
+| `measure.mjs` | Times one suite in EveryTest and its rivals, by turns |
+| `board.mjs` | Prints the board, and takes new results over: `node bench/board.mjs add results/*.json` |
+| `gate.mjs` | Compares two builds of EveryTest and fails when the second is clearly slower |
+| `suites/` | The suites, each written in every tool the way its own users would write it |
+
+[Speed board](../.github/workflows/speed.yml) measures every Monday and by hand. [Speed](../.github/workflows/speed-gate.yml) runs the gate
+for pull requests.
+
+## When a comparison counts
+
+- Every test has the same result in both tools, in every round. If not, the row says "does not count".
+- The tools take turns on one machine, at least five rounds. The table has the median, the fastest and the slowest.
+- It is "faster" or a "LOSS" only when neither median is among the rounds of the other tool. Otherwise it is "about the same".
+- The other tool runs in the fastest way that its users would use, and `how` says which.
+- In every round one test is broken on purpose. Both tools have to notice.
+
+The bar is met when EveryTest is faster and its own time, without that of the app, is at most half.
+
+## The kinds of run
+
+| Run | EveryTest | Others |
+|---|---|---|
+| First | Nothing is ready, as in CI (`--no-session`) | As they always start |
+| Later | Its session is ready | As they always start, unless they can keep something ready too |
+| After a repair | One test failed, was repaired, and runs again | The same test alone |
+
+## A suite
+
+`suites/<name>/suite.mjs` says which tests there are, by title, and how each tool runs them. Every tool has a folder with its own tests and
+the exact versions in its `package.json`. All of them write a JUnit report, and `prepare.mjs` compares those.
+
+```sh
+cargo build --release
+node bench/measure.mjs terminal target/release/everytest --rounds 7
+node bench/board.mjs show results/terminal.json
+```

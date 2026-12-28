@@ -1,0 +1,87 @@
+// Times the same suite in EveryTest and in its rivals, taking turns, and says whether they came to the same results.
+// usage: node bench/measure.mjs <suite> <everytest> [--rounds 7] [--tools playwright,cypress] [--out results]
+//
+// A suite is a folder in bench/suites with a suite.mjs; bench/README.md says what is in it.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { availableParallelism, loadavg } from 'node:os';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { range, rowId } from './board.mjs';
+import { prepare } from './prepare.mjs';
+
+const AT_ONCE = [1, 4];
+
+const { values: options, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { rounds: { type: 'string', default: '7' }, tools: { type: 'string' }, out: { type: 'string', default: 'results' } },
+});
+const [name, binary] = positionals;
+const rounds = Number(options.rounds);
+const wanted = options.tools?.split(',');
+const out = resolve(options.out);
+mkdirSync(out, { recursive: true });
+
+const { suite, tools, run, breakTest, end } = await prepare(name, (all) => {
+  const chosen = all.filter((tool) => tool.name === 'EveryTest' || !wanted || wanted.includes(tool.name.toLowerCase()));
+  chosen.find((tool) => tool.name === 'EveryTest').binary = realpathSync(binary);
+  return chosen;
+});
+
+const seen = [];
+const told = new Set();
+function keep(round, tool, mode, atOnce, result, expected) {
+  const wrong = expected.filter((title) => result.verdicts[title] !== true);
+  if (wrong.length || result.code !== 0) {
+    const key = `${tool.name} ${mode} ${atOnce}`;
+    if (!told.has(key)) console.log(`${key}: exit code ${result.code}, not passed: ${wrong.join(', ') || 'none'}\n${result.said().slice(-3000)}`);
+    told.add(key);
+  }
+  if (round) seen.push({ round, tool: tool.name, mode, atOnce, seconds: result.seconds, code: result.code, verdicts: result.verdicts, load: loadavg()[0] });
+}
+
+const turns = (round, all) => all.map((_, i) => all[(i + round) % all.length]);
+const isWarm = (tool) => Boolean(tool.binary);
+/** How many rounds each tool noticed that a test was broken on purpose. */
+const noticed = Object.fromEntries(tools.map((tool) => [tool.name, 0]));
+
+const began = Date.now();
+for (let round = 0; round <= rounds; round++) { // the first one fills caches and does not count
+  for (const atOnce of AT_ONCE) {
+    const runs = tools.flatMap((tool) => (isWarm(tool) ? [[tool, 'first'], [tool, 'next']] : [[tool, 'first']]));
+    for (const [tool, mode] of turns(round, runs)) {
+      keep(round, tool, mode, atOnce, await run(tool, { atOnce, warm: mode === 'next' }), suite.tests);
+    }
+  }
+  for (const tool of turns(round, tools)) {
+    const repair = breakTest(tool);
+    const broken = await run(tool, { atOnce: 1, warm: isWarm(tool), only: true });
+    if (round && broken.code !== 0 && broken.verdicts[suite.repaired] === false) noticed[tool.name]++;
+    repair();
+    keep(round, tool, 'failure', 1, await run(tool, { atOnce: 1, warm: isWarm(tool), only: true }), [suite.repaired]);
+  }
+  console.log(`round ${round} of ${rounds} done after ${((Date.now() - began) / 60_000).toFixed(1)} min, load ${loadavg()[0].toFixed(1)}`);
+}
+end();
+
+const commit = spawnSync('git', ['rev-parse', '--short=7', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).stdout.trim();
+const of = (tool, mode, atOnce) => seen.filter((run) => run.tool === tool && run.mode === mode && run.atOnce === atOnce);
+const results = [];
+const us = tools.find((tool) => tool.binary);
+for (const tool of tools.filter((tool) => tool !== us)) {
+  for (const [mode, atOnce] of [...AT_ONCE.flatMap((atOnce) => [['first', atOnce], ['next', atOnce]]), ['failure', 1]]) {
+    const theirs = of(tool.name, mode === 'next' ? 'first' : mode, atOnce);
+    const mine = of('EveryTest', mode, atOnce);
+    const judged = mode === 'failure' ? [suite.repaired] : suite.tests;
+    const isSame = (title) => [...theirs, ...mine].every((run) => run.verdicts[title] === true);
+    const row = {
+      platform: suite.platform, suite: suite.name, tool: tool.name, mode, atOnce, how: tool.how, count: judged.length,
+      versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
+      date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
+      same: [judged.filter(isSame).length, judged.length], planted: [Math.min(noticed[tool.name], noticed.EveryTest), rounds],
+      total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest: range(mine.map(({ seconds }) => seconds)) }, app: null,
+    };
+    results.push({ id: rowId(row), ...row });
+  }
+}
+writeFileSync(join(out, `${name}.json`), JSON.stringify({ processors: availableParallelism(), results, runs: seen }, null, 1));

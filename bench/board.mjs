@@ -1,0 +1,76 @@
+// The board: how long EveryTest and its rivals take, on every platform. The numbers are in board.json, which the site reads too.
+// usage: node bench/board.mjs                      prints the tables
+//        node bench/board.mjs add <results>...     takes over what measure.mjs wrote, and prints them
+//        node bench/board.mjs show <results>...    only prints what measure.mjs wrote
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const FILE = join(import.meta.dirname, 'board.json');
+const PLATFORMS = ['web', 'android', 'iphone', 'mac', 'windows', 'linux', 'electron', 'terminal', 'api', 'database'];
+const MODES = { first: 'first run', next: 'later runs', failure: 'after a repair' };
+
+export const rowId = ({ platform, suite, tool, mode, atOnce }) =>
+  [platform, suite, tool, mode, atOnce].join(' ').toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
+
+export function median(values) {
+  const sorted = values.toSorted((a, b) => a - b);
+  return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
+}
+
+export function range(seconds) {
+  const [middle, low, high] = [median(seconds), Math.min(...seconds), Math.max(...seconds)].map((value) => Number(value.toFixed(3)));
+  return { rounds: seconds.length, median: middle, low, high };
+}
+
+/**
+ * What a row says. It counts only when every result is the same. A difference is one when the median of neither tool is
+ * among the rounds of the other. The bar: all rounds counted, five or more of them, faster, and our own time at most half.
+ */
+export function judge({ same, app, total: { tool, everytest } }) {
+  if (same[0] !== same[1]) return { word: 'does not count', isMet: false };
+  const isAmong = (value, { low, high }) => value >= low && value <= high;
+  const isEven = isAmong(tool.median, everytest) || isAmong(everytest.median, tool);
+  const word = isEven ? 'about the same' : everytest.median > tool.median ? 'LOSS' : 'faster';
+  const isEnough = Math.min(tool.rounds, everytest.rounds) >= 5;
+  const isMet = isEnough && word === 'faster' && everytest.median - (app ?? 0) <= (tool.median - (app ?? 0)) / 2;
+  return { word: isEnough ? word : `${word}, but too few rounds`, isMet };
+}
+
+const seconds = (value) => `${value.toFixed(value < 10 ? 2 : 1)} s`;
+const total = ({ median, low, high, rounds }) => `${seconds(median)}${low === undefined ? '' : ` (${low.toFixed(2)}–${high.toFixed(2)})`}, ${rounds}×`;
+
+export function table(rows, machines) {
+  const lines = [];
+  const known = rows.toSorted((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform));
+  for (const [platform, all] of Map.groupBy(known, (row) => row.platform)) {
+    lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | App | Same | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(12)}`);
+    for (const row of all) {
+      const { word, isMet } = judge(row);
+      const times = row.total.tool.median / row.total.everytest.median;
+      const where = `${machines[row.machine] ?? row.machine}, ${row.commit}${row.run ? `, [${row.date}](https://github.com/M0xoo/everytest/actions/runs/${row.run})` : ''}`;
+      lines.push(`| ${[
+        `${row.suite}, ${row.count}`, MODES[row.mode], row.atOnce ?? 'not known', `${row.tool} ${row.versions.tool}${row.how ? `, ${row.how}` : ''}`,
+        total(row.total.tool), total(row.total.everytest), row.app === null ? 'not measured' : seconds(row.app), row.same.join(' of '),
+        row.planted ? row.planted.join(' of ') : 'not tried', `${word}, ${times.toFixed(times < 10 ? 2 : 0)}x`, isMet ? 'met' : 'no', where,
+      ].join(' | ')} |`);
+    }
+  }
+  return lines.join('\n');
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
+  const [command, ...files] = process.argv.slice(2);
+  const board = JSON.parse(readFileSync(FILE, 'utf8'));
+  const read = files.flatMap((file) => JSON.parse(readFileSync(file, 'utf8')).results);
+  if (command === 'add') {
+    const rows = new Map([...board.results, ...read].map((row) => [row.id, row]));
+    board.results = [...rows.values()];
+    writeFileSync(FILE, `${JSON.stringify(board, null, 2)}\n`);
+  }
+  // `show` prints what was just measured, without the board.
+  console.log(table(command === 'show' ? read : board.results, board.machines));
+  if (command !== 'show') {
+    console.log('\n### No rival can do it\n');
+    for (const [platform, what] of board.noRival) console.log(`- **${platform}**: ${what}`);
+  }
+}

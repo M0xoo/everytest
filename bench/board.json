@@ -1,0 +1,375 @@
+{
+  "machines": {
+    "linux": "GitHub Actions, Ubuntu 24.04, 4 processors",
+    "linux-small": "GitHub Actions, Ubuntu 24.04, 2 processors",
+    "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
+    "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6"
+  },
+  "results": [
+    {
+      "id": "web",
+      "platform": "web",
+      "suite": "Maestro's web flows, own pages",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process",
+      "count": 8,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "4a9b9dc",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52388199741,
+      "same": [
+        8,
+        8
+      ],
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 34.63
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 5.89
+        }
+      },
+      "app": null,
+      "parts": [
+        [
+          "Tap by CSS selector",
+          3.518,
+          0.656
+        ],
+        [
+          "Date input",
+          3.106,
+          0.511
+        ],
+        [
+          "Flutter",
+          2.591,
+          0.34
+        ],
+        [
+          "Iframe, other origin",
+          5.177,
+          0.845
+        ],
+        [
+          "Iframe, same origin",
+          7.64,
+          1.048
+        ],
+        [
+          "Screenshot",
+          2.286,
+          1.137
+        ],
+        [
+          "Page changes",
+          2.571,
+          0.409
+        ],
+        [
+          "Text area",
+          4.797,
+          0.845
+        ]
+      ]
+    },
+    {
+      "id": "shop",
+      "platform": "web",
+      "suite": "Maestro's web flows, a public shop",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process",
+      "count": 7,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "4a9b9dc",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52388199741,
+      "same": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 95.42
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 11.77
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "android",
+      "platform": "android",
+      "suite": "Maestro's Wikipedia flows",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process",
+      "count": 2,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "105ae39",
+      "machine": "android",
+      "date": "2026-12-28",
+      "run": 52392987006,
+      "same": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 48.37
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 21.02
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "android-each",
+      "platform": "android",
+      "suite": "Maestro's Wikipedia flows",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "a start for every flow",
+      "count": 2,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "105ae39",
+      "machine": "android",
+      "date": "2026-12-28",
+      "run": 52392987006,
+      "same": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 55.99
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 21.11
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "iphone",
+      "platform": "iphone",
+      "suite": "Maestro's Wikipedia flows",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process",
+      "count": 2,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "4a9b9dc",
+      "machine": "iphone",
+      "date": "2026-12-28",
+      "run": 52388199741,
+      "same": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 262.14
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 80.65
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "iphone-each",
+      "platform": "iphone",
+      "suite": "Maestro's Wikipedia flows",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "a start for every flow",
+      "count": 2,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "4a9b9dc",
+      "machine": "iphone",
+      "date": "2026-12-28",
+      "run": 52388199741,
+      "same": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 342.46
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 56.47
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "bulletproof-react",
+      "platform": "web",
+      "suite": "bulletproof-react",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "as the project sets it",
+      "count": 3,
+      "versions": {
+        "tool": "1.59.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "2c397ae",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52397562321,
+      "same": [
+        3,
+        3
+      ],
+      "planted": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 3,
+          "median": 27.45,
+          "low": 26.21,
+          "high": 27.77
+        },
+        "everytest": {
+          "rounds": 3,
+          "median": 19.35,
+          "low": 18.52,
+          "high": 19.5
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "quill",
+      "platform": "web",
+      "suite": "quill",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "as the project sets it",
+      "count": 29,
+      "versions": {
+        "tool": "1.54.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "2c397ae",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52397562321,
+      "same": [
+        29,
+        29
+      ],
+      "planted": [
+        4,
+        4
+      ],
+      "total": {
+        "tool": {
+          "rounds": 3,
+          "median": 19.91,
+          "low": 19.84,
+          "high": 20.04
+        },
+        "everytest": {
+          "rounds": 3,
+          "median": 22.04,
+          "low": 21.76,
+          "high": 22.06
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "never",
+      "platform": "web",
+      "suite": "Waits for what never comes",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "one flow",
+      "count": 1,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "4a9b9dc",
+      "machine": "linux",
+      "date": "2026-12-28",
+      "run": 52388199741,
+      "same": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 1,
+          "median": 18.365
+        },
+        "everytest": {
+          "rounds": 1,
+          "median": 17.004
+        }
+      },
+      "app": null
+    }
+  ],
+  "noRival": [
+    [
+      "every platform",
+      "one test that drives a page, a phone, a terminal program and a database together"
+    ],
+    [
+      "web",
+      "going on from the step that failed, with the page as it was"
+    ]
+  ]
+}

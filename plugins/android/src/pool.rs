@@ -199,3 +199,82 @@ async fn boot(adb: &Adb, avd: &str, process: &mut Child) -> Result<()> {
         sleep(Duration::from_millis(200)).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NAMES: [&str; 4] =
+        ["window_animation_scale", "transition_animation_scale", "animator_duration_scale", "hide_error_dialogs"];
+    /// Two that the user chose, and two that were never set.
+    const CHOSEN: [&str; 4] = ["0.5", "1.0", "null", "null"];
+    const FOR_TESTS: [&str; 4] = ["0", "0", "0", "1"];
+
+    async fn settings(adb: &Adb) -> Vec<String> {
+        let ask = NAMES.map(|name| format!("settings get global {name}")).join("; ");
+        adb.shell(&ask).await.unwrap().lines().map(ToOwned::to_owned).collect()
+    }
+
+    /// The settings once they are as chosen, or as they still are after a while.
+    async fn settled(adb: &Adb) -> Vec<String> {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let now = settings(adb).await;
+            if now == CHOSEN || Instant::now() >= end {
+                return now;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// As another run of the tests would see it.
+    async fn session(serial: &str) -> Device {
+        let device = Device::new(serial.to_owned(), None);
+        device.prepare().await.unwrap();
+        assert_eq!(settings(&device.adb).await, FOR_TESTS);
+        device
+    }
+
+    #[tokio::test]
+    #[ignore = "starts an emulator"]
+    async fn the_settings_come_back_however_sessions_end() {
+        let pool = Pool::default();
+        let own = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
+        let (adb, serial) = (&own.adb, &own.adb.serial);
+        let choose = NAMES.iter().zip(CHOSEN).map(|(name, value)| match value {
+            "null" => format!("settings delete global {name}"),
+            value => format!("settings put global {name} {value}"),
+        });
+        let choose = choose.collect::<Vec<_>>().join("; ");
+        let mut wrong = Vec::new();
+        for case in ["first in, first out", "first in, last out", "the first is killed", "both are killed", "no time to restore"]
+        {
+            adb.shell(&choose).await.unwrap();
+            let first = session(serial).await;
+            let second = session(serial).await;
+            let (ends, stays) = if case == "first in, last out" { (second, first) } else { (first, second) };
+            match case {
+                "first in, first out" | "first in, last out" => ends.restore().await,
+                // Its connections are closed, as those of a process that is gone.
+                _ => drop(ends),
+            }
+            let with_one_left = settings(adb).await;
+            match case {
+                "both are killed" => drop(stays),
+                "no time to restore" => {
+                    // As when the device loses its power.
+                    adb.run("pkill -9 -f 'everytest-setting[s]'").await.unwrap();
+                    drop(stays);
+                    session(serial).await.restore().await;
+                }
+                _ => stays.restore().await,
+            }
+            let after = settled(adb).await;
+            if with_one_left != FOR_TESTS || after != CHOSEN {
+                wrong.push(format!("{case}: {with_one_left:?} with one left, {after:?} after both"));
+            }
+        }
+        pool.stop().await;
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}

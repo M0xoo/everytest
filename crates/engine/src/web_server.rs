@@ -35,6 +35,32 @@ pub struct WebServer {
     /// What the server prints once it is ready, on each of its outputs.
     out_when_ready: Option<Pattern>,
     err_when_ready: Option<Pattern>,
+    /// How the server is asked to end. Without it, it is ended at once.
+    shutdown: Option<Shutdown>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Shutdown {
+    signal: Ending,
+    /// Milliseconds until it is ended after all; 0 for never.
+    timeout: u64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+enum Ending {
+    #[serde(rename = "SIGINT")]
+    Interrupt,
+    #[serde(rename = "SIGTERM")]
+    Terminate,
+}
+
+impl Ending {
+    fn number(self) -> i32 {
+        match self {
+            Self::Interrupt => libc::SIGINT,
+            Self::Terminate => libc::SIGTERM,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,12 +86,13 @@ type Kind = fn(String) -> Output;
 pub struct Running {
     process: Child,
     address: Option<String>,
+    shutdown: Option<Shutdown>,
     pub told: Told,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        signal(self.process.id(), libc::SIGTERM);
+        signal(self.process.id(), self.shutdown.as_ref().map_or(libc::SIGKILL, |shutdown| shutdown.signal.number()));
     }
 }
 
@@ -82,13 +109,16 @@ impl Running {
         const PATIENCE: Duration = Duration::from_secs(5);
         // Once the leader has ended it no longer has an id, but others of its group may go on.
         let group = self.process.id();
-        signal(group, libc::SIGTERM);
-        if timeout(PATIENCE, self.ended()).await.is_err() {
-            signal(group, libc::SIGKILL);
-            let _ = timeout(PATIENCE, self.ended()).await;
+        if let Some(Shutdown { signal: ending, timeout: limit }) = self.shutdown {
+            signal(group, ending.number());
+            if limit == 0 {
+                return self.ended().await;
+            }
+            let _ = timeout(Duration::from_millis(limit), self.ended()).await;
         }
         // Some may have closed the port and still be there.
         signal(group, libc::SIGKILL);
+        let _ = timeout(PATIENCE, self.ended()).await;
     }
 
     /// The command runs in a shell, which may end before the server it started.
@@ -135,7 +165,7 @@ impl WebServer {
             tokio::spawn(follow(out, compile(&self.out_when_ready)?, listen(Output::Out, self.prints_out)));
             tokio::spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
         }
-        let mut running = Running { process, address: address.clone(), told: Told::new() };
+        let mut running = Running { process, address: address.clone(), shutdown: self.shutdown.clone(), told: Told::new() };
         if address.is_none() && !waits_for_text {
             return Ok(Some(running));
         }
@@ -263,7 +293,7 @@ mod tests {
 
     use tokio::time::sleep;
 
-    use super::{Pattern, WebServer, accepts, address_of, without_colors};
+    use super::{Ending, Pattern, Shutdown, WebServer, accepts, address_of, without_colors};
     use crate::output::Console;
 
     #[tokio::test]
@@ -303,6 +333,7 @@ while True: listener.accept()";
             by_port: true,
             timeout: 10_000,
             env: std::env::vars().collect(),
+            shutdown: Some(Shutdown { signal: Ending::Terminate, timeout: 0 }),
             ..WebServer::default()
         };
         server.start(Console::default()).await.unwrap().unwrap().stop().await;
@@ -328,6 +359,27 @@ while True: listener.accept()";
         sleep(Duration::from_millis(300)).await;
         assert_eq!(size(), before);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn asks_a_server_to_end_only_if_the_config_says_so() {
+        for (shutdown, said) in [(None, ""), (Some(Shutdown { signal: Ending::Interrupt, timeout: 5000 }), "bye")] {
+            let kind = if shutdown.is_some() { "asked" } else { "ended" };
+            let file = std::env::temp_dir().join(format!("everytest-{kind}-{}", std::process::id()));
+            std::fs::write(&file, "").unwrap();
+            let server = WebServer {
+                command: format!("trap 'printf bye > {}; exit' INT; printf ready; while :; do sleep 0.05; done", file.display()),
+                cwd: std::env::temp_dir(),
+                timeout: 10_000,
+                env: std::env::vars().collect(),
+                out_when_ready: Some(Pattern { source: "ready".to_owned(), flags: String::new() }),
+                shutdown,
+                ..WebServer::default()
+            };
+            server.start(Console::default()).await.unwrap().unwrap().stop().await;
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), said);
+            std::fs::remove_file(&file).unwrap();
+        }
     }
 
     #[test]

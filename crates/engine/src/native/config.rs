@@ -183,6 +183,13 @@ fn pattern(value: &Value) -> Option<Json> {
     Some(json!({ "source": &*regex.source, "flags": &*regex.flags }))
 }
 
+/// How a server is asked to end.
+fn shutdown(given: &Value) -> Option<Json> {
+    given
+        .is_true()
+        .then(|| json!({ "signal": given.field("signal").to_text(), "timeout": whole(&given.field("timeout")).unwrap_or(0) }))
+}
+
 /// What a config says, with the variables that were there once it was read.
 pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> {
     let projects = match config.field("projects") {
@@ -261,6 +268,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             "prints_err": !is("stderr", "ignore"),
             "out_when_ready": pattern(&server.field("wait").field("stdout")),
             "err_when_ready": pattern(&server.field("wait").field("stderr")),
+            "shutdown": shutdown(&server.field("gracefulShutdown")),
         });
         serde_json::from_value(described).map_err(|error| Stop::error(format!("the `webServer` of the config: {error}")))
     });

@@ -79,6 +79,7 @@ function settle(config, root) {
       prints_err: (server.stderr ?? 'pipe') === 'pipe',
       out_when_ready: pattern(server.wait?.stdout),
       err_when_ready: pattern(server.wait?.stderr),
+      shutdown: server.gracefulShutdown ? { timeout: 0, ...server.gracefulShutdown } : null,
     })),
   };
 }

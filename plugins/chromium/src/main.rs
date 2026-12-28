@@ -841,11 +841,16 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 target: Option<&'a RawValue>,
             }
             let Press { key, target } = from_borrowed(params)?;
+            let mut typed = None;
             if let Some(target) = target {
                 page.focus(target, deadline).await?;
                 page.before_input(None, Some(target)).await;
+                if key.chars().count() == 1 || key.contains('+') {
+                    typed = Some(page.types_secret(deadline).await?);
+                }
             }
-            to_json(&page.press(&key, deadline).await?)
+            page.press(&key, deadline).await?;
+            to_json(&typed)
         }
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),

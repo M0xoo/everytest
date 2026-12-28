@@ -44,6 +44,13 @@ pub struct Console {
     worker: Option<usize>,
 }
 
+struct Hidden {
+    text: String,
+    instead: String,
+    /// Whether it is known to be secret, and not only may be.
+    is_sure: bool,
+}
+
 #[derive(Default)]
 struct Shared {
     reader: Mutex<Option<mpsc::UnboundedSender<Output>>>,
@@ -57,8 +64,8 @@ struct Shared {
     record: Mutex<Option<Record>>,
     /// When the run began, and the root of its project.
     run: Mutex<Option<(Instant, PathBuf)>>,
-    /// Texts that must not be in events, and what is there instead.
-    hidden: Mutex<Vec<(String, String)>>,
+    /// What must not be in events.
+    hidden: Mutex<Vec<Hidden>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
 }
@@ -103,7 +110,7 @@ impl Console {
         self.shared.is_watched.store(options.watch, Ordering::Relaxed);
         self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
-        self.shared.hidden.lock().unwrap().clear();
+        self.shared.hidden.lock().unwrap().retain(|hidden| goes_on && hidden.is_sure);
         if !goes_on {
             *self.shared.record.lock().unwrap() = None;
         }
@@ -140,23 +147,36 @@ impl Console {
         }
     }
 
-    /// Keeps a title that has something typed in it out of events, and the typed text itself if that is a password.
-    pub fn hide(&self, title: &str, shown: &str, secret: Option<&String>) {
+    /// Keeps a title that has something typed in it out of events, until `know` says that it is no secret.
+    pub fn hide(&self, title: &str, instead: &str) {
+        if self.is_followed() {
+            let hidden = Hidden { text: title.to_owned(), instead: instead.to_owned(), is_sure: false };
+            self.shared.hidden.lock().unwrap().push(hidden);
+        }
+    }
+
+    /// Settles what `hide` began.
+    pub fn know(&self, title: &str, is_secret: bool) {
+        let mut hidden = self.shared.hidden.lock().unwrap();
+        let Some(at) = hidden.iter().rposition(|hidden| !hidden.is_sure && hidden.text == title) else { return };
+        if is_secret && !hidden.iter().any(|hidden| hidden.is_sure && hidden.text == title) {
+            hidden[at].is_sure = true;
+        } else {
+            hidden.remove(at);
+        }
+    }
+
+    /// Keeps a password out of events, wherever it turns up.
+    pub fn hide_secret(&self, secret: &str) {
+        /// Less than that is part of other words.
         const SHORTEST: usize = 4;
-        if !self.is_followed() {
+        let secret = secret.trim_matches(['\t', '\n']);
+        if !self.is_followed() || secret.chars().count() < SHORTEST {
             return;
         }
         let mut hidden = self.shared.hidden.lock().unwrap();
-        let mut add = |text: &str, instead: &str| {
-            if !hidden.iter().any(|(known, _)| known == text) {
-                hidden.push((text.to_owned(), instead.to_owned()));
-            }
-        };
-        add(title, shown);
-        // Less than that is part of other words.
-        if let Some(secret) = secret.filter(|secret| secret.chars().count() >= SHORTEST) {
-            add(secret, HIDDEN);
-            add(&url::form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>(), HIDDEN);
+        if !hidden.iter().any(|hidden| hidden.is_sure && hidden.text == secret) {
+            hidden.push(Hidden { text: secret.to_owned(), instead: HIDDEN.to_owned(), is_sure: true });
         }
     }
 
@@ -184,8 +204,8 @@ impl Console {
         if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
             event::localize(&mut event, root);
         }
-        for (text, instead) in &*self.shared.hidden.lock().unwrap() {
-            event::replace(&mut event, text, instead);
+        for hidden in &*self.shared.hidden.lock().unwrap() {
+            event::replace(&mut event, &hidden.text, &hidden.instead);
         }
         if self.is_watched() {
             self.tell(Output::Event(Box::new(event.clone())));

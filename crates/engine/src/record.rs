@@ -124,6 +124,9 @@ impl Writer {
                         self.is_locked = false;
                     }
                     let _ = told.send(());
+                    if let Some(runs) = self.folder.parent() {
+                        let _ = make_room(runs, MOST);
+                    }
                 }
             }
         }
@@ -203,7 +206,13 @@ impl Writer {
 
 /// Removes the oldest runs until the rest takes no more than `most`. The last one stays.
 fn make_room(runs: &Path, most: u64) -> io::Result<()> {
-    let mut folders: Vec<_> = fs::read_dir(runs)?.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    // Whatever else is there belongs to someone else.
+    let is_run = |path: &PathBuf| {
+        let name = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.split_once('-'));
+        path.is_dir()
+            && name.is_some_and(|(started, _)| started.len() == 13 && started.bytes().all(|digit| digit.is_ascii_digit()))
+    };
+    let mut folders: Vec<_> = fs::read_dir(runs)?.flatten().map(|entry| entry.path()).filter(is_run).collect();
     folders.sort();
     let mut taken = 0;
     for folder in folders.iter().rev() {
@@ -310,15 +319,16 @@ mod tests {
     #[test]
     fn removes_the_oldest_runs() {
         let runs = project("room").join(RUNS);
-        for name in ["1", "2", "3"] {
+        let names = ["0000000000001-a", "0000000000002-b", "0000000000003-c", "mine"];
+        for name in names {
             fs::create_dir_all(runs.join(name)).unwrap();
             fs::write(runs.join(name).join(EVENTS), [0; 10]).unwrap();
         }
-        let left = || ["1", "2", "3"].map(|name| runs.join(name).exists());
+        let left = || names.map(|name| runs.join(name).exists());
         make_room(&runs, 20).unwrap();
-        assert_eq!(left(), [false, true, true]);
+        assert_eq!(left(), [false, true, true, true]);
         make_room(&runs, 5).unwrap();
-        assert_eq!(left(), [false, false, true]);
+        assert_eq!(left(), [false, false, true, true]);
         fs::remove_dir_all(runs.parent().unwrap().parent().unwrap()).unwrap();
     }
 }

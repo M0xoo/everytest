@@ -131,11 +131,14 @@ pub fn localize(event: &mut Event, root: &Path) {
     }
 }
 
-/// Puts `instead` where `event` says `text`.
+/// Puts `instead` where `event` says `text`, also as an address spells it.
 pub fn replace(event: &mut Event, text: &str, instead: &str) {
     let replace = |said: &mut String| {
         if said.contains(text) {
             *said = said.replace(text, instead);
+        }
+        if said.contains(['%', '+']) {
+            replace_encoded(said, text, instead);
         }
     };
     match event {
@@ -153,6 +156,41 @@ pub fn replace(event: &mut Event, text: &str, instead: &str) {
         Event::Finished { problem, .. } => problem.iter_mut().for_each(replace),
         _ => {}
     }
+}
+
+fn replace_encoded(said: &mut String, text: &str, instead: &str) {
+    let mut clean = String::new();
+    let (mut at, mut from) = (0, 0);
+    while at < said.len() {
+        if let Some(length) = encoded(&said.as_bytes()[at..], text) {
+            clean += &said[from..at];
+            clean += instead;
+            at += length;
+            from = at;
+        } else {
+            at += 1;
+        }
+    }
+    if from > 0 {
+        clean += &said[from..];
+        *said = clean;
+    }
+}
+
+/// How long `text` is at the start of `said`, where any part of it may be percent-encoded. Browsers, forms and scripts each
+/// choose others.
+fn encoded(said: &[u8], text: &str) -> Option<usize> {
+    let hex = |digits: &[u8]| u8::from_str_radix(str::from_utf8(digits).ok()?, 16).ok();
+    let mut at = 0;
+    for byte in text.bytes() {
+        at += match said.get(at)? {
+            b'%' if said.get(at + 1..at + 3).and_then(hex) == Some(byte) => 3,
+            b'+' if byte == b' ' => 1,
+            found if *found == byte => 1,
+            _ => return None,
+        };
+    }
+    (at > 0).then_some(at)
 }
 
 fn local(file: &Path, root: &Path) -> PathBuf {
@@ -202,5 +240,18 @@ mod tests {
         replace(&mut event, "hunter2", "•••");
         let Event::Request { url, error, .. } = event else { unreachable!() };
         assert_eq!((&*url, error.as_deref()), ("/login?password=•••", Some("••• is wrong")));
+    }
+
+    #[test]
+    fn replaces_what_an_address_spells_in_its_own_way() {
+        let secret = "p@ß 1!";
+        for spelled in ["p@ß 1!", "p%40%C3%9F%201!", "p%40%c3%9f+1%21", "p@%C3%9F%201!"] {
+            let mut said = format!("/é?a=1+1&password={spelled}&b=%20ü");
+            replace_encoded(&mut said, secret, "•••");
+            assert_eq!(said, "/é?a=1+1&password=•••&b=%20ü", "{spelled}");
+        }
+        let mut other = "100%, p%40 and +".to_owned();
+        replace_encoded(&mut other, secret, "•••");
+        assert_eq!(other, "100%, p%40 and +");
     }
 }

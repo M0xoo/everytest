@@ -620,7 +620,7 @@ async fn receive(
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
             message => drop(inbox.send((id, Notice::Message(Box::new(message.with_output(console)))))),
         }
     }

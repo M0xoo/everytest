@@ -107,12 +107,12 @@ async fn answer(terminal: &Terminal, action: &str, usage: &Usage) -> Result<Valu
             terminal.run(&command_line(first)?, shown_command(first)?, &Options::parse(second)?)?;
         }
         "exec" => return exec(terminal, first, second, limit).await,
-        "type" => return Ok(json!(terminal.send_text(|_| Ok(keys::typed(text()?))).await?)),
+        "type" => return Ok(json!(terminal.send_text(text()?, |_| Ok(keys::typed(text()?))).await?)),
         "submit" => {
             let text = if first.is_null() { "" } else { text()? };
-            return Ok(json!(terminal.send_text(|_| Ok([keys::typed(text), b"\r".to_vec()].concat())).await?));
+            return Ok(json!(terminal.send_text(text, |_| Ok([keys::typed(text), b"\r".to_vec()].concat())).await?));
         }
-        "paste" => return Ok(json!(terminal.send_text(|screen| Ok(keys::pasted(text()?, &screen.modes))).await?)),
+        "paste" => return Ok(json!(terminal.send_text(text()?, |screen| Ok(keys::pasted(text()?, &screen.modes))).await?)),
         "press" => terminal.send(|screen| keys::press(text()?, &screen.modes)).await?,
         "click" | "hover" => {
             let place = terminal.until(limit, |state| only_one(state, usage)).await?;

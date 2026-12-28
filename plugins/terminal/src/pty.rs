@@ -26,6 +26,16 @@ impl From<Size> for libc::winsize {
     }
 }
 
+/// Who shows what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Echo {
+    Terminal,
+    /// The program, if it wants to: it gets every key as it is pressed.
+    Program,
+    /// Lines are edited but do not show, as when a password is asked for.
+    Nobody,
+}
+
 /// Our end of the terminal of a program.
 pub struct Pty(AsyncFd<OwnedFd>);
 
@@ -125,17 +135,21 @@ impl Pty {
         Ok(())
     }
 
-    /// Whether what is typed does not show although lines are edited, as when a password is asked for.
-    pub fn is_secret(&self) -> bool {
+    /// Who shows what is typed right now.
+    pub fn echo(&self) -> Echo {
         let mut settings = MaybeUninit::<libc::termios>::uninit();
         // SAFETY: the descriptor is open, the pointer is valid, and what it points to is only read once it is written.
         let settings = unsafe {
             if libc::tcgetattr(self.0.as_raw_fd(), settings.as_mut_ptr()) != 0 {
-                return false;
+                return Echo::Terminal;
             }
             settings.assume_init()
         };
-        settings.c_lflag & libc::ICANON != 0 && settings.c_lflag & libc::ECHO == 0
+        match settings.c_lflag {
+            flags if flags & libc::ECHO != 0 => Echo::Terminal,
+            flags if flags & libc::ICANON != 0 => Echo::Nobody,
+            _ => Echo::Program,
+        }
     }
 
     pub fn resize(&self, size: Size) -> io::Result<()> {

@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use everytest_language::Name;
 use everytest_protocol::{
-    Action, ActionKind, Hello, Json, Manifest, Method, PROTOCOL_VERSION, Selected, SessionId, Setup, TYPING, Usage, VIEW,
+    Action, ActionKind, Hello, Json, Manifest, Method, PROTOCOL_VERSION, Selected, SessionId, Setup, TYPING, Typed, Usage, VIEW,
     event::HIDDEN,
 };
 use serde_json::json;
@@ -182,7 +182,7 @@ impl Subject {
         let is_typing = action.kind == ActionKind::Act && TYPING.contains(&&*action.name);
         let typing = arguments.first().and_then(Value::as_text).filter(|_| is_typing).map(|text| {
             let hidden = [&[Value::from(HIDDEN)], &arguments[1..]].concat();
-            Typing::new(text, self.show_call(&action.name, &hidden))
+            Typing::new(world, text, self.show_call(&action.name, &hidden))
         });
         let separator = if action.kind == ActionKind::Expect { " failed\n\n" } else { ": " };
         let work = async {
@@ -199,7 +199,8 @@ impl Subject {
             let answer = answer.map_err(|error| failed(&title(), &error))?;
             if let Some(typing) = &typing {
                 // A plugin that says nothing has no such places.
-                typing.went(answer.and_then(|answer| serde_json::from_value(answer).ok()).unwrap_or_default());
+                let typed: Typed = answer.and_then(|answer| serde_json::from_value(answer).ok()).unwrap_or_default();
+                typing.went(&arguments[0].to_text(), &typed);
                 return Ok(Value::Undefined);
             }
             Ok(answer.filter(|answer| !answer.is_null()).map_or(Value::Undefined, |answer| Value::from_json(&answer)))

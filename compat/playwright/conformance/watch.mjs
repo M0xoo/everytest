@@ -131,12 +131,12 @@ try {
   // The code that is kept is not taken for tests.
   assert.equal(events(await check('--list', '--watch'))[1].tests.length, 2);
 
-  // No password gets into it, wherever it was typed.
-  if (!byNode) {
-    writeFileSync(at('b.spec.ts'), `import { test, expect } from '@playwright/test';
+  // No password gets into it, wherever it was typed. The second test fails, so its report says all steps.
+  writeFileSync(at('b.spec.ts'), `import { test, expect } from '@playwright/test';
+const secret = process.env.SHOP_SECRET;
+const FORM = '<input aria-label="Name"><input type="password" aria-label="Password"><p></p>';
 test('signs in', async ({ page }) => {
-  const secret = process.env.SHOP_SECRET;
-  await page.setContent('<input aria-label="Name"><input type="password" aria-label="Password"><p></p>');
+  await page.setContent(FORM);
   await page.getByLabel('Name').fill('Ada');
   await page.getByLabel('Password').fill(secret);
   await page.getByLabel('Password').pressSequentially(secret);
@@ -146,15 +146,36 @@ test('signs in', async ({ page }) => {
   await page.goto('/?password=' + encodeURIComponent(secret));
   await expect(page.getByRole('heading')).toHaveText(secret);
 });
+test('signs in by keys', async ({ page }) => {
+  await page.setContent(FORM);
+  await page.getByLabel('Name').focus();
+  await page.keyboard.type('Grace\\t' + secret);
+  await page.getByLabel('Password').press('7');
+  await page.keyboard.press('8');
+  await page.keyboard.down('9');
+  await page.keyboard.up('9');
+  await page.getByLabel('Name').press('x');
+  await page.getByLabel('Password').press('End');
+  await page.getByLabel('Password').fill('123');
+  await Promise.all([page.getByLabel('Password').pressSequentially(secret, { delay: 100 }), page.waitForTimeout(150).then(() => { throw new Error('Enough'); })]);
+});
 `);
-    env.SHOP_SECRET = 'hunter 2&';
-    const { stdout } = await check('--watch', 'b.spec.ts');
-    const said = readFileSync(join(runs, kept().at(-1), 'events.jsonl'), 'utf8');
-    for (const text of [stdout, said]) assert.doesNotMatch(text, /hunter/);
+  env.SHOP_SECRET = 'hunter 2&!';
+  const { stdout } = await check('--watch', 'b.spec.ts');
+  const said = readFileSync(join(runs, kept().at(-1), 'events.jsonl'), 'utf8');
+  for (const text of [stdout, said]) {
+    const leaks = text.split('\n').filter((line) => /hunter|(?:press|down|up|fill)\('(?:7|8|9|123)'\)/.test(line));
+    assert.deepEqual(leaks.map((line) => line.slice(0, 500)), []);
+    assert.match(text, /press\('x'\)/);
+  }
+  if (!byNode) {
     const [begun, ended] = ['step_began', 'step_ended'].map((name) => events({ stdout }).filter(({ event }) => event === name));
-    const titles = begun.map(({ step, title }) => ended.find((end) => end.step === step).title ?? title).filter((title) => /fill|keyboard/.test(title));
-    assert.deepEqual(titles.map((title) => title.replace(/^.*\.(?=fill|type|insertText)/, '')),
-      ["fill('Ada')", "fill('•••')", "type('•••')", "insertText('•••')", "type(' Lovelace')"]);
+    const titles = begun.map(({ test, step, title }) => ended.find((end) => end.test === test && end.step === step)?.title ?? title)
+      .filter((title) => /\.(fill|press|type|insertText|down|up)\(/.test(title));
+    assert.deepEqual(titles.map((title) => title.replace(/^.*\.(?=(fill|press|type|insertText|down|up)\()/, '')), [
+      "fill('Ada')", "fill('•••')", "type('•••')", "insertText('•••')", "type(' Lovelace')",
+      "type('•••')", "press('•••')", "press('•••')", "down('•••')", "up('•••')", "press('x')", "press('End')", "fill('•••')", "type('•••')",
+    ]);
   }
   console.log('watch.mjs: all is told and kept');
 } finally {

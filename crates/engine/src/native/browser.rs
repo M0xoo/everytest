@@ -2105,13 +2105,26 @@ impl Host for Locator {
                 "clear" => done(self.act(&world, "clear", "fill", params([("text", "".into())]), &own, "").await?),
                 "fill" => {
                     let text = first.to_text();
-                    let typing = Typing::new(&text, format!("{}.fill('{HIDDEN}')", self.title));
+                    let typing = Typing::new(&world, &text, format!("{}.fill('{HIDDEN}')", self.title));
                     let title = || format!("{}.fill({shown})", self.title);
-                    let (asked, timeout) = self.asked(params([("text", text.into())]), &second);
+                    let (asked, timeout) = self.asked(params([("text", text.as_str().into())]), &second);
                     let work = async {
                         let answer = self.page.ask(&world, "fill", asked, timeout).await;
                         let typed = answer.and_then(|typed| parsed(typed.as_ref())).map_err(|error| failed(&title(), &error))?;
-                        typing.went(typed);
+                        typing.went(&text, &typed);
+                        Ok(Value::Undefined)
+                    };
+                    record_typing(&world, title, "call", Some(&typing), work).await?
+                }
+                "press" if is_character(&first.to_text()) => {
+                    let key = first.to_text();
+                    let typing = Typing::new(&world, &key, format!("{}.press('{HIDDEN}')", self.title));
+                    let title = || format!("{}.press({shown})", self.title);
+                    let (asked, timeout) = self.asked(params([("key", key.as_str().into())]), &second);
+                    let work = async {
+                        let answer = self.page.ask(&world, "press", asked, timeout).await;
+                        let typed = answer.and_then(|typed| parsed(typed.as_ref())).map_err(|error| failed(&title(), &error))?;
+                        typing.went(&key, &typed);
                         Ok(Value::Undefined)
                     };
                     record_typing(&world, title, "call", Some(&typing), work).await?
@@ -2198,21 +2211,51 @@ impl Host for Locator {
     }
 }
 
+/// Whether a key, or the last one of a chord, types a character.
+fn is_character(chord: &str) -> bool {
+    let mut rest = chord.chars();
+    rest.next_back().is_some() && (rest.as_str().is_empty() || rest.as_str().ends_with('+'))
+}
+
 struct Keyboard(Rc<Page>);
 
 impl Keyboard {
     async fn write(&self, world: &World, text: &str, delay: Option<f64>) -> Flow<Value> {
-        self.type_text(world, "type", text, self.0.press(world, text, delay)).await
+        let is_followed = world.console.is_followed();
+        // These two may go on to another field, which is a password field or not for itself.
+        let parts: Vec<_> =
+            if is_followed && text.contains(['\t', '\n']) { text.split_inclusive(['\t', '\n']).collect() } else { vec![text] };
+        let title = || format!("keyboard.type('{text}')");
+        let typing = Typing::new(world, text, format!("keyboard.type('{HIDDEN}')"));
+        let work = async {
+            for (at, part) in parts.iter().enumerate() {
+                if is_followed {
+                    let typed = self.types_secret(world).await;
+                    // That one part is no secret says nothing about those to come.
+                    if typed.is_secret || at + 1 == parts.len() {
+                        typing.went(part, &typed);
+                    }
+                }
+                self.0.press(world, part, delay).await.map_err(|error| failed(&title(), &error))?;
+            }
+            Ok(Value::Undefined)
+        };
+        record_typing(world, title, "call", Some(&typing), work).await
+    }
+
+    async fn types_secret(&self, world: &World) -> Typed {
+        let typed = self.0.ask(world, "types_secret", Params::new(), None).await;
+        typed.and_then(|typed| parsed(typed.as_ref())).unwrap_or(Typed { is_secret: true })
     }
 
     /// Records `work`, which types `text` into whatever has the focus.
     async fn type_text(&self, world: &World, method: &str, text: &str, work: impl Future<Output = Reply>) -> Flow<Value> {
         let title = || format!("keyboard.{method}('{text}')");
-        let typing = Typing::new(text, format!("keyboard.{method}('{HIDDEN}')"));
+        let typing = Typing::new(world, text, format!("keyboard.{method}('{HIDDEN}')"));
         let work = async {
-            if world.console.is_followed() {
-                let typed = self.0.ask(world, "types_secret", Params::new(), None).await;
-                typing.went(typed.and_then(|typed| parsed(typed.as_ref())).unwrap_or(Typed { is_secret: true }));
+            // By the time a key goes up, the focus may be somewhere else.
+            if world.console.is_followed() && method != "up" {
+                typing.went(text, &self.types_secret(world).await);
             }
             work.await.map(drop).map_err(|error| failed(&title(), &error))
         };
@@ -2255,6 +2298,9 @@ impl Host for Keyboard {
             let delay = argument(&arguments, 1).field("delay").as_number().filter(|delay| *delay > 0.0);
             let (action, field) = match &*method {
                 "type" => return self.write(&world, &text, delay).await,
+                "press" if let Some(delay) = delay.filter(|_| is_character(&text)) => {
+                    return self.type_text(&world, &method, &text, self.hold(&world, &text, delay)).await;
+                }
                 "press" if let Some(delay) = delay => {
                     let title = || format!("keyboard.press('{text}')");
                     let work = async { self.hold(&world, &text, delay).await.map_err(|error| failed(&title(), &error)) };
@@ -2270,6 +2316,10 @@ impl Host for Keyboard {
                 }
                 _ => return Err(Stop::gap(format_args!("keyboard.{method}()"))),
             };
+            if is_character(&text) {
+                let asked = params([(field, text.as_str().into())]);
+                return self.type_text(&world, &method, &text, self.0.ask(&world, action, asked, None)).await;
+            }
             let title = || format!("keyboard.{method}('{text}')");
             self.0.step(&world, title, action, params([(field, text.as_str().into())]), None).await?;
             Ok(Value::Undefined)

@@ -22,7 +22,7 @@ use super::{
     tracing,
     value::{Flow, Stop, Value},
 };
-use crate::{Event, worker::Step};
+use crate::{Event, output::Console, worker::Step};
 
 tokio::task_local! {
     /// The steps that whatever runs right now adds to.
@@ -82,17 +82,22 @@ pub struct Typing {
     text: String,
     /// The title of the step without it.
     title: String,
-    is_plain: Cell<bool>,
+    console: Console,
+    /// Unknown until the plugin says where it went.
+    is_secret: Cell<Option<bool>>,
 }
 
 impl Typing {
-    pub fn new(text: &str, title: String) -> Self {
-        Self { text: text.to_owned(), title, is_plain: Cell::default() }
+    pub fn new(world: &World, text: &str, title: String) -> Self {
+        Self { text: text.to_owned(), title, console: world.console.clone(), is_secret: Cell::default() }
     }
 
-    /// Takes in what the plugin said about where the text went.
-    pub fn went(&self, typed: Typed) {
-        self.is_plain.set(!typed.is_secret);
+    /// Takes in what the plugin said about where `text`, all of it or a part, went.
+    pub fn went(&self, text: &str, typed: &Typed) {
+        if typed.is_secret {
+            self.console.hide_secret(text);
+        }
+        self.is_secret.set(Some(typed.is_secret || self.is_secret.get() == Some(true)));
     }
 }
 
@@ -128,6 +133,10 @@ pub async fn record_typing<T>(
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
     let place = world.calling.borrow().clone();
+    if let Some(typing) = typing {
+        // The step may never end, and a report still says its title.
+        world.console.hide(&entry.title, &typing.title);
+    }
     world.console.happened(|| Event::StepBegan {
         test: test.id.clone(),
         step: call,
@@ -150,16 +159,21 @@ pub async fn record_typing<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
-    let plain = typing.filter(|typing| typing.is_plain.get());
-    if let Some(typing) = typing.filter(|_| plain.is_none()) {
-        // Where it was to go is not known when that failed.
-        world.console.hide(&entry.title, &typing.title, outcome.is_ok().then_some(&typing.text));
+    let is_plain = typing.is_some_and(|typing| typing.is_secret.get() == Some(false));
+    if let Some(typing) = typing {
+        if typing.is_secret.get().is_none() && outcome.is_ok() {
+            typing.went(&typing.text, &Typed { is_secret: true });
+        }
+        // Where it was to go stays unknown when that failed.
+        if let Some(is_secret) = typing.is_secret.get() {
+            world.console.know(&entry.title, is_secret);
+        }
     }
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),
         step: call,
         duration: entry.duration.get().unwrap_or_default(),
-        title: plain.map(|_| entry.title.clone()),
+        title: is_plain.then(|| entry.title.clone()),
         error: entry.error.borrow().clone(),
         kept: entry.is_kept.get(),
     });

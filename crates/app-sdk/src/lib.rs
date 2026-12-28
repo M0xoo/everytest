@@ -410,7 +410,10 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 if action == "type" {
                     driver.ready_for_keys().await?;
                 }
-                driver.look().await?.elements.iter().any(|element| element.is_focused && element.is_secret)
+                let screen = driver.look().await?;
+                let mut focused = screen.elements.iter().filter(|element| element.is_focused).peekable();
+                // Nobody knows about a field that cannot be seen.
+                focused.peek().is_none() || focused.any(|element| element.is_secret)
             };
             if action == "type" {
                 driver.type_text(text).await?
@@ -629,6 +632,16 @@ mod tests {
         let (answer, typed) = types(2, 5000).await;
         answer.unwrap();
         assert_eq!(typed, " x");
+    }
+
+    #[tokio::test]
+    async fn a_field_nobody_can_see_may_be_for_a_password() {
+        for is_focused in [true, false] {
+            let app = App { is_focused: Mutex::new(is_focused), ..App::default() };
+            let usage = Usage { target: Vec::new(), args: vec![json!("x")], not: false, timeout: 5000 };
+            let typed = answer(&app, "type", &usage, std::path::Path::new(".")).await.unwrap();
+            assert_eq!(typed["is_secret"], !is_focused);
+        }
     }
 
     #[tokio::test]

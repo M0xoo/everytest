@@ -6,7 +6,7 @@ on:
     inputs:
       suites:
         description: Which suites, separated by spaces; `web-long@selenium` is the long one against Selenium only
-        default: web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android
+        default: web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android ios
       rounds:
         description: How often each tool runs each suite
         default: "7"
@@ -27,7 +27,7 @@ jobs:
       - id: suites
         run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
         env:
-          SUITES: ${{ inputs.suites || 'web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android' }}
+          SUITES: ${{ inputs.suites || 'web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android ios' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
@@ -44,8 +44,8 @@ jobs:
       matrix:
         suite: ${{ fromJSON(needs.build.outputs.suites) }}
     name: ${{ matrix.suite }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.suite == 'android-long' && 240 || 90 }}
+    runs-on: ${{ startsWith(matrix.suite, 'ios') && 'macos-26' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (matrix.suite == 'android-long' || matrix.suite == 'ios-long') && 350 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,9 +54,15 @@ jobs:
         with:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.os == 'Linux'
         with:
           name: programs
-      - run: tar -xzf programs.tar.gz
+      - if: runner.os == 'Linux'
+        run: tar -xzf programs.tar.gz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.os == 'macOS'
+      - if: runner.os == 'macOS'
+        run: cargo build --release --locked
       - name: Start a virtual phone
         if: startsWith(matrix.suite, 'android')
         run: |
@@ -80,8 +86,8 @@ jobs:
           node bench/measure.mjs "${SUITE%%@*}" target/release/everytest --rounds "$ROUNDS" ${tools:+--tools "$tools"} --out results
         env:
           SUITE: ${{ matrix.suite }}
-          ROUNDS: ${{ matrix.suite == 'android-long' && '5' || inputs.rounds || '7' }}
-          MACHINE: ${{ startsWith(matrix.suite, 'android') && 'android-34' || 'linux' }}
+          ROUNDS: ${{ (matrix.suite == 'android-long' || matrix.suite == 'ios-long') && '5' || inputs.rounds || '7' }}
+          MACHINE: ${{ startsWith(matrix.suite, 'android') && 'android-34' || startsWith(matrix.suite, 'ios') && 'iphone' || 'linux' }}
       - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

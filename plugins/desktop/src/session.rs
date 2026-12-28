@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     env,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -12,19 +12,17 @@ use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, to_json,
 };
 use serde::Deserialize;
-use serde_json::Value;
-use tokio::{process::Command, sync::RwLock};
+use tokio::sync::RwLock;
 
-use crate::{
-    app::{App, Start},
-    ax,
-};
+use crate::{app::App, ax, process::Start};
 
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "launch", "End the app and start it again"),
     (ActionKind::Act, "stop", "End the app"),
     (ActionKind::Act, "menu", "Choose something in the menu bar, such as menu('File', 'New')"),
     (ActionKind::Act, "openMenu", "Open the context menu of what was selected, as the right button does"),
+    (ActionKind::Act, "setClipboard", "Put a text on the clipboard that this app has for itself"),
+    (ActionKind::Read, "clipboard", "The text on the clipboard that this app has for itself"),
     (ActionKind::Read, "logs", "What the app wrote to its output since it began"),
 ];
 
@@ -36,13 +34,15 @@ struct Options {
     app: Option<PathBuf>,
     args: Vec<String>,
     env: HashMap<String, String>,
+    /// Whether its windows are on the screen, behind the one in front.
+    shown: bool,
 }
 
 pub struct Desktop;
 
 pub struct Session {
     directory: PathBuf,
-    program: PathBuf,
+    path: PathBuf,
     options: Options,
     app: RwLock<Option<App>>,
 }
@@ -76,8 +76,11 @@ impl Plugin for Desktop {
         let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
         let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         let app = options.app.as_ref().ok_or_else(|| PluginError::invalid("desktopOptions needs an `app`"))?;
-        let program = program_of(&setup.directory.join(app)).await?;
-        let session = Session { directory: setup.directory, program, options, app: RwLock::default() };
+        let app = setup.directory.join(app);
+        if !app.exists() {
+            return Err(PluginError::invalid(format!("there is no app at {}", app.display())));
+        }
+        let session = Session { directory: setup.directory, path: app, options, app: RwLock::default() };
         session.launch().await?;
         Ok(session)
     }
@@ -97,6 +100,13 @@ impl Plugin for Desktop {
         match action {
             VIEW => to_json(&session.view(app).await?),
             "logs" => to_json(&app.logs()),
+            "clipboard" => to_json(&*app.clipboard.lock().unwrap()),
+            "setClipboard" => {
+                let text = usage.args.first().and_then(|text| text.as_str());
+                let text = text.ok_or_else(|| PluginError::invalid("setClipboard() needs a text"))?;
+                text.clone_into(&mut app.clipboard.lock().unwrap());
+                to_json(&())
+            }
             "menu" => {
                 let path: Option<Vec<_>> = usage.args.iter().map(|name| name.as_str().map(ToOwned::to_owned)).collect();
                 let path = path.filter(|path| !path.is_empty());
@@ -107,8 +117,8 @@ impl Plugin for Desktop {
                 answer(app, "toBeVisible", &usage, &session.directory).await?;
                 let screen = app.look().await?;
                 let found = find(&screen, &usage.target)?;
-                let place = found.first().map(|element| screen.elements[*element].area.middle());
-                to_json(&app.open_menu(place.ok_or_else(|| PluginError::closed("it is gone"))?).await?)
+                let element = found.first().ok_or_else(|| PluginError::closed("it is gone"))?;
+                to_json(&app.open_menu(*element).await?)
             }
             _ => to_json(&answer(app, action, &usage, &session.directory).await?),
         }
@@ -131,12 +141,14 @@ impl Session {
         static LAUNCHED: AtomicU64 = AtomicU64::new(0);
         self.stop().await;
         let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
+        let log = env::temp_dir().join(format!("everytest-desktop-{}-{number}.log", std::process::id()));
         let start = Start {
-            program: &self.program,
+            app: &self.path,
             args: &self.options.args,
             env: &self.options.env,
             directory: &self.directory,
-            log: env::temp_dir().join(format!("everytest-desktop-{}-{number}.log", std::process::id())),
+            log: &log,
+            shown: self.options.shown,
         };
         *self.app.write().await = Some(App::start(start).await?);
         Ok(())
@@ -156,20 +168,4 @@ impl Session {
         }
         Ok(seen)
     }
-}
-
-/// What to run of an app.
-async fn program_of(app: &Path) -> Result<PathBuf> {
-    if !app.exists() {
-        return Err(PluginError::invalid(format!("there is no app at {}", app.display())));
-    }
-    if !app.is_dir() {
-        return Ok(app.to_owned());
-    }
-    let about =
-        Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(app.join("Contents/Info.plist")).output();
-    let about: Value = serde_json::from_slice(&about.await.map_err(PluginError::internal)?.stdout).unwrap_or_default();
-    let name = about["CFBundleExecutable"].as_str();
-    let name = name.ok_or_else(|| PluginError::invalid(format!("{} does not say what to run", app.display())))?;
-    Ok(app.join("Contents/MacOS").join(name))
 }

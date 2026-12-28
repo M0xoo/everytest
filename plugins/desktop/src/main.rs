@@ -8,6 +8,8 @@ mod ax;
 #[cfg(target_os = "macos")]
 mod keys;
 #[cfg(target_os = "macos")]
+mod process;
+#[cfg(target_os = "macos")]
 mod session;
 
 #[cfg(target_os = "macos")]

@@ -20,10 +20,26 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 /// How a platform does what every app needs.
 pub trait Driver: Send + Sync {
+    /// Whether it touches places, so that what moves has to come to rest first.
+    const TOUCHES_PLACES: bool = true;
     fn look(&self) -> impl Future<Output = Result<Screen>> + Send;
     /// Answers once something happened after `changes`, or after `limit`.
     fn wait(&self, changes: u64, limit: Duration) -> impl Future<Output = Result<()>> + Send;
     fn touch(&self, finger: &Finger) -> impl Future<Output = Result<()>> + Send;
+    fn double_touch(&self, finger: &Finger) -> impl Future<Output = Result<()>> + Send {
+        async {
+            self.touch(finger).await?;
+            self.touch(finger).await
+        }
+    }
+    /// Takes what is under the finger along, where that is something else than to scroll.
+    fn drag(&self, finger: &Finger) -> impl Future<Output = Result<()>> + Send {
+        self.touch(finger)
+    }
+    /// Brings an element of the last look into sight at once, or answers false where that takes swipes.
+    fn show(&self, _: usize) -> impl Future<Output = Result<bool>> + Send {
+        async { Ok(false) }
+    }
     /// Waits until the field that has the focus takes keys. The app may move the focus in the meantime.
     fn ready_for_keys(&self) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
@@ -167,13 +183,13 @@ fn only_one(screen: &Screen, usage: &Usage) -> Result<Outcome<usize>> {
 }
 
 enum Found {
-    At(Point),
+    At(Point, usize),
     OutOfSight,
     UnderKeyboard,
 }
 
 /// Where to put a finger on what was selected, once that works.
-async fn reach(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<Point> {
+async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Finger> {
     let position = usage.args.iter().find_map(|options| {
         let position = options.get("position")?;
         Some(Point { x: position["x"].as_f64()?, y: position["y"].as_f64()? })
@@ -197,15 +213,17 @@ async fn reach(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<Poin
                 return Ok(Ok(Found::OutOfSight));
             }
             Ok(match screen.covering(index, point) {
-                None => Ok(Found::At(point)),
+                None => Ok(Found::At(point, index)),
                 window if window == screen.keyboard => Ok(Found::UnderKeyboard),
                 _ => Err(format!("{} is covered by another window", screen.describe(index))),
             })
         })
         .await?;
         match found {
-            Found::At(point) if before.replace(point) == Some(point) => return Ok(point),
-            Found::At(_) => sleep(STILL_FOR).await,
+            Found::At(point, element) if before.replace(point) == Some(point) || (!D::TOUCHES_PLACES && position.is_none()) => {
+                return Ok(Finger { on: position.is_none().then_some(element), ..Finger::tap(point) });
+            }
+            Found::At(..) => sleep(STILL_FOR).await,
             Found::OutOfSight => scroll_to(driver, usage, None, end).await?,
             Found::UnderKeyboard => {
                 if !driver.hide_keyboard().await? {
@@ -225,6 +243,7 @@ async fn reach(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<Poin
 /// Swipes until what was selected can be seen, or nothing moves any more.
 async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direction>, end: Instant) -> Result<()> {
     let mut in_vain = 0;
+    let mut is_new = true;
     loop {
         let screen = driver.look().await?;
         let found = find(&screen, &usage.target)?;
@@ -235,6 +254,17 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
         };
         if found.iter().any(is_in_sight) {
             return Ok(());
+        }
+        let soon = end.min(Instant::now() + SCROLLS_WITHIN);
+        if std::mem::take(&mut is_new)
+            && let Some(element) = found.first()
+            && driver.show(*element).await?
+        {
+            let moved = |now: &Screen| Ok(if now.elements == screen.elements { Err("nothing moved".to_owned()) } else { Ok(()) });
+            match until(driver, soon, moved).await {
+                Err(PluginError { code: ErrorCode::Timeout, .. }) | Ok(()) => continue,
+                Err(error) => return Err(error),
+            }
         }
         let is_scroller = |index: &usize| screen.elements[*index].is_scrollable && screen.elements[*index].is_visible;
         let around = found.first().and_then(|element| screen.around(*element).find(is_scroller));
@@ -296,15 +326,11 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
     let text = || first.as_str().ok_or_else(|| PluginError::invalid("expected a text"));
     let has_target = !usage.target.is_empty();
     match action {
-        "tap" | "click" => driver.touch(&Finger::tap(reach(driver, usage, end).await?)).await?,
-        "doubleTap" => {
-            let tap = Finger::tap(reach(driver, usage, end).await?);
-            driver.touch(&tap).await?;
-            driver.touch(&tap).await?;
-        }
+        "tap" | "click" => driver.touch(&reach(driver, usage, end).await?).await?,
+        "doubleTap" => driver.double_touch(&reach(driver, usage, end).await?).await?,
         "longPress" => {
             let duration = Duration::from_millis(first["duration"].as_u64().unwrap_or(600));
-            driver.touch(&Finger { held: duration, ..Finger::tap(reach(driver, usage, end).await?) }).await?;
+            driver.touch(&Finger { held: duration, ..reach(driver, usage, end).await? }).await?;
         }
         "tapAt" => {
             let (x, y) = place(first)?;
@@ -352,7 +378,7 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 true => Point { y: start.y, ..goal },
                 false => goal,
             };
-            driver.touch(&gesture::line(start, goal, duration)).await?;
+            driver.drag(&gesture::line(start, goal, duration)).await?;
         }
         "eraseText" => {
             let count = first.as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or(usize::MAX);
@@ -505,7 +531,7 @@ async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool
             return Err(PluginError::timeout("the app takes the focus away from it".to_owned()));
         }
         is_ready = !for_keys;
-        driver.touch(&Finger::tap(reach(driver, usage, end).await?)).await?;
+        driver.touch(&reach(driver, usage, end).await?).await?;
         // What moved right then was missed.
         let soon = end.min(Instant::now() + Duration::from_secs(1));
         let focused = until(driver, soon, |screen| {

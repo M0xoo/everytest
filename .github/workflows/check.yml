@@ -8,7 +8,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -34,29 +34,22 @@ jobs:
         working-directory: compat/playwright/conformance
         env:
           EVERYTEST_RUNTIME: node
-      # and every option of the command line understood in the same way
-      - run: node options.mjs "$GITHUB_WORKSPACE/target/release/everytest"
-        working-directory: compat/playwright/conformance
       # one spec per feature, which Rust runs without any help from Node
       - run: node features.mjs "$GITHUB_WORKSPACE/target/release/everytest"
-        working-directory: compat/playwright/conformance
-      # and the same reports for other programs
-      - run: node reporters.mjs "$GITHUB_WORKSPACE/target/release/everytest"
-        working-directory: compat/playwright/conformance
-      # what a coding agent gets to see
-      - run: node mcp.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance
       # frames of other sites in processes of their own, as in a full Chrome
       - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         working-directory: compat/playwright/conformance
         env:
           EVERYTEST_CHROMIUM_FLAGS: --site-per-process
-      - run: node carry-on.mjs "$GITHUB_WORKSPACE/target/release/everytest"
-        working-directory: compat/playwright/conformance
-      - run: node carry-on.mjs "$GITHUB_WORKSPACE/target/release/everytest"
-        working-directory: compat/playwright/conformance
-        env:
-          EVERYTEST_RUNTIME: node
+      # EveryTest, tested with EveryTest: a build that is known to work judges this one
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: site
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - run: node selftest/run.mjs
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

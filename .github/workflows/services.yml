@@ -50,6 +50,12 @@ jobs:
           (cd /tmp/runner && cargo build --release --locked -p everytest -p everytest-terminal)
           mkdir -p "target/selftest/$commit"
           cp /tmp/runner/target/release/everytest /tmp/runner/target/release/everytest-terminal "target/selftest/$commit"
+      # Not from the cache, which may lose it before the last job has begun.
+      - run: tar -czf runner.tar.gz target/selftest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner
+          path: runner.tar.gz
   postgres:
     needs: [build, runner]
     name: postgres (${{ matrix.image }})
@@ -70,13 +76,8 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: programs
-      - run: tar -xzf programs.tar.gz
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: services-runner-${{ hashFiles('selftest/runner') }}
-          fail-on-cache-miss: true
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: docker run -d --name running -e POSTGRES_USER=owner -e POSTGRES_PASSWORD=not-to-be-seen -p 5499:5432 "$SELFTEST_POSTGRES_IMAGE"
       - run: ../../target/release/everytest check --no-session
         working-directory: examples/postgres

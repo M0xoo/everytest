@@ -7,15 +7,16 @@ const files = readdirSync(folder, { recursive: true }).filter((file) => /(^|\/)[
 const all = files.map((file) => JSON.parse(readFileSync(join(folder, file), 'utf8'))).filter((found) => found.repo).sort((a, b) => a.name.localeCompare(b.name));
 const middle = (values = []) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
 const cell = (text) => String(text).replace(/[|\n<>`]/g, ' ').slice(0, 300);
+const most = (found, tool) => (found.usage ? Math.max(...found.usage[tool].map(({ together }) => together)) : '-');
 const row = (cells) => console.log(`| ${cells.join(' | ')} |`);
 
-row(['Project', 'Listed (both)', 'Run', 'Passed (Playwright)', 'Passed (EveryTest)', 'Same', 'Different', 'Flaky by itself', 'Fail in both', 'Planted failures seen', 'Files in Rust', 'Files in Node', 'Playwright', 'EveryTest', 'Times']);
-row(Array(15).fill('---'));
+row(['Project', 'Listed (both)', 'Run', 'Passed (Playwright)', 'Passed (EveryTest)', 'Same', 'Different', 'Flaky by itself', 'Fail in both', 'Planted failures seen', 'Files in Rust', 'Files in Node', 'Tests at the same time', 'Playwright', 'EveryTest', 'Times']);
+row(Array(16).fill('---'));
 const totals = { tests: 0, same: 0, different: 0, unsteady: 0, rust: 0, node: 0 };
-for (const found of all) {
+for (const found of all.filter(({ workers }) => !workers)) {
   const { name, counts, list, node, seconds, flipped, problem } = found;
   if (!counts) {
-    row([name, list ? `${list.playwright} / ${list.everytest}` : '-', cell(problem ?? 'stopped early'), ...Array(12).fill('-')]);
+    row([name, list ? `${list.playwright} / ${list.everytest}` : '-', cell(problem ?? 'stopped early'), ...Array(13).fill('-')]);
     continue;
   }
   const inNode = Math.min(list.files, node.files + node.during.length);
@@ -26,12 +27,27 @@ for (const found of all) {
   totals.rust += list.files - inNode;
   totals.node += inNode;
   row([name, `${list.playwright} / ${list.everytest}`, counts.tests, found.passed?.playwright.join(', ') ?? '-', found.passed?.everytest.join(', ') ?? '-', counts.same, counts.different, counts.unsteady, counts.failed,
-    flipped ? `${flipped.seen} of ${flipped.failed}` : '-', list.files - inNode, inNode, ...times]);
+    flipped ? `${flipped.seen} of ${flipped.failed}` : '-', list.files - inNode, inNode, `${most(found, 'playwright')} / ${most(found, 'everytest')}`, ...times]);
 }
-row(['**All**', '', totals.tests, '', '', totals.same, totals.different, totals.unsteady, '', '', totals.rust, totals.node, '', '', '']);
+row(['**All**', '', totals.tests, '', '', totals.same, totals.different, totals.unsteady, '', '', totals.rust, totals.node, '', '', '', '']);
 console.log(`\nMedians of whole runs, with the start of the project's own server, on ${all[0]?.processors} processors of GitHub.`);
 
-for (const found of all) {
+const compared = all.filter(({ workers }) => workers);
+if (compared.length) {
+  console.log('\n## With more workers\n\nMedians. Memory is the most that all programs together needed, the project\'s server included.\n');
+  row(['Project', 'Workers', 'Tool', 'Tests at the same time', 'Same', 'Different', 'Flaky by itself', 'Time', 'Processors busy', 'Memory']);
+  row(Array(10).fill('---'));
+  for (const { name, workers } of compared) {
+    for (const { workers: count, counts, usage } of workers) {
+      for (const [tool, title] of [['playwright', 'Playwright'], ['everytest', 'EveryTest']]) {
+        const value = (key) => middle(usage[tool].map((round) => round[key]));
+        row([name, count, title, value('together'), counts.same, counts.different, counts.unsteady, counts.different ? '-' : `${value('seconds').toFixed(1)} s`, `${value('busy')} %`, `${value('memory')} MB`]);
+      }
+    }
+  }
+}
+
+for (const found of all.filter(({ workers }) => !workers)) {
   const missed = found.flipped?.missed ?? [];
   const problems = [...(found.problems ?? []), ...(found.list?.error ? [found.list.error] : []), ...(found.list?.differ ?? []), ...(found.list?.notes ?? [])];
   const left = found.left?.everytest ?? [];

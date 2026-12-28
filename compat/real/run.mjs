@@ -1,5 +1,6 @@
 // Runs the suite of one real project with Playwright and with EveryTest, and writes down every test they judge differently.
-// usage: node run.mjs <recipe.json> <folder to work in> <everytest binary> <folder for results>
+// usage: node run.mjs <recipe.json> <folder to work in> <everytest binary> <folder for results> [1,2,4]
+// With numbers of workers at the end it only compares how both use the machine with each of them.
 // It runs code of other people, so it belongs on a machine that is thrown away.
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,7 +9,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { read } from '../playwright/conformance/report.mjs';
 import { failures, flip, judge, listed } from './judge.mjs';
 
-const [recipeFile, work, everytest, results] = process.argv.slice(2).map((path) => resolve(path));
+const [recipeFile, work, everytest, results] = process.argv.slice(2, 6).map((path) => resolve(path));
+const workerCounts = process.argv[6]?.split(',') ?? [];
 const recipe = JSON.parse(readFileSync(recipeFile, 'utf8'));
 const name = basename(recipeFile, '.json');
 const checkout = join(work, name);
@@ -37,6 +39,22 @@ const processes = () => {
   const lines = spawnSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' }).stdout.split('\n');
   return new Map(lines.map((line) => line.trim().match(/^(\d+)\s+\d+\s+(.*)$/)).filter(Boolean).map(([, pid, args]) => [pid, args]));
 };
+
+/** How busy the processors were and how much memory was needed at most, all programs together. Only on Linux. */
+function watch() {
+  if (process.platform !== 'linux') return () => ({});
+  const times = () => readFileSync('/proc/stat', 'utf8').split('\n')[0].trim().split(/\s+/).slice(1, 9).map(Number);
+  const free = () => Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))[1]) / 1024;
+  const [before, most] = [times(), free()];
+  let least = most;
+  const timer = setInterval(() => (least = Math.min(least, free())), 250);
+  return () => {
+    clearInterval(timer);
+    const spent = times().map((time, at) => time - before[at]);
+    const all = spent.reduce((sum, time) => sum + time, 0);
+    return { busy: Math.round((100 * (all - spent[3] - spent[4])) / all), memory: Math.round(most - least) };
+  };
+}
 
 /** Runs a command, ends whatever it leaves behind, and says what that was. */
 const run = (command, args, { cwd = folder, env = {}, limit = 10 * minutes, log } = {}) =>
@@ -105,15 +123,17 @@ const tools = {
   playwright: [playwright, 'test'],
   everytest: [everytest, 'check'],
 };
-const once = async (tool, tests, log) => {
+const once = async (tool, tests, log, extra = []) => {
   for (const command of steps(recipe.reset)) await shell(command, folder);
   const report = join(results, `${name}.${log}.json`);
   rmSync(report, { force: true });
   const [command, verb] = tools[tool];
-  const args = [verb, ...tests, ...config, ...projects, '--retries', '0', '--reporter', 'json', ...steps(recipe.options)];
+  const args = [verb, ...tests, ...config, ...projects, '--retries', '0', '--reporter', 'json', ...steps(recipe.options), ...extra];
   const env = { PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report };
   const [first, ...more] = [...steps(recipe.wrap), command, ...args];
+  const watched = watch();
   const ran = await run(first, more, { env, log, limit: (recipe.minutes ?? 8) * minutes });
+  const machine = watched();
   const text = existsSync(report) ? readFileSync(report, 'utf8') : '';
   let tests_ = new Map();
   let problem = ran.timedOut ? 'took too long' : undefined;
@@ -126,8 +146,8 @@ const once = async (tool, tests, log) => {
   const lastRun = resolve(folder, dirname(recipe.config ?? '.'), '.everytest/last-run.json');
   if (tool === 'everytest' && existsSync(lastRun)) copyFileSync(lastRun, join(results, `${name}.${log}.steps.json`));
   const load = loadavg()[0];
-  console.log(`${log}: ${tests_.size} tests in ${ran.seconds.toFixed(1)}s, load ${load.toFixed(1)}${problem ? `, ${problem}` : ''}`);
-  return { tool, seconds: ran.seconds, load, tests: tests_, problem, left: ran.left, output: ran.output };
+  console.log(`${log}: ${tests_.size} tests in ${ran.seconds.toFixed(1)}s, load ${load.toFixed(1)}, ${tests_.together ?? 0} at the same time, processors ${machine.busy ?? '?'} % busy, ${machine.memory ?? '?'} MB${problem ? `, ${problem}` : ''}`);
+  return { tool, seconds: ran.seconds, load, ...machine, tests: tests_, problem, left: ran.left, output: ran.output };
 };
 
 // What both find in all of the suite, which costs little and covers the tests that are too many to run.
@@ -144,6 +164,25 @@ save();
 
 const rounds = recipe.rounds ?? 3;
 const tests = steps(recipe.tests);
+const usage = (rounds) => rounds.map(({ seconds, busy, memory, tests }) => ({ seconds: Number(seconds.toFixed(2)), busy, memory, together: tests.together ?? 0 }));
+
+if (workerCounts.length) {
+  const all = workerCounts.map((workers) => ({ workers, playwright: [], everytest: [] }));
+  for (let round = 1; round <= rounds; round++) {
+    for (const ran of round % 2 ? all : all.toReversed()) {
+      for (const tool of round % 2 ? ['playwright', 'everytest'] : ['everytest', 'playwright']) {
+        ran[tool].push(await once(tool, tests, `${tool}-w${ran.workers}-${round}`, ['--workers', ran.workers]));
+      }
+    }
+    found.workers = all.map(({ workers, playwright, everytest }) => {
+      const { counts, differences, unsteady } = judge(playwright, everytest);
+      return { workers, counts, differences, unsteady, usage: { playwright: usage(playwright), everytest: usage(everytest) } };
+    });
+    save();
+  }
+  process.exit(0);
+}
+
 const ran = { playwright: [], everytest: [] };
 for (let round = 1; round <= rounds; round++) {
   for (const tool of round % 2 ? ['playwright', 'everytest'] : ['everytest', 'playwright']) {
@@ -154,6 +193,7 @@ const seconds = (tool) => ran[tool].map((round) => Number(round.seconds.toFixed(
 found.seconds = { playwright: seconds('playwright'), everytest: seconds('everytest') };
 const passed = (tool) => ran[tool].map((round) => [...round.tests.values()].filter(({ verdict }) => verdict === 'passed').length);
 found.passed = { playwright: passed('playwright'), everytest: passed('everytest') };
+found.usage = { playwright: usage(ran.playwright), everytest: usage(ran.everytest) };
 found.load = [...ran.playwright, ...ran.everytest].map((round) => Number(round.load.toFixed(1)));
 found.left = { playwright: ran.playwright.flatMap((round) => round.left), everytest: ran.everytest.flatMap((round) => round.left) };
 found.problems = Object.entries(ran).flatMap(([tool, all]) => all.flatMap((round, at) => (round.problem ? [`${tool} ${at + 1}: ${round.problem}`] : [])));

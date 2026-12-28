@@ -38,13 +38,14 @@
   }
 
   function queryCss(root, css) {
+    if (ADDITIONS.test(css)) return new CssQuery(root, css).run();
     if (/^\s*[>+~]/.test(css)) return queryRelative(root, css);
     const found = [];
     const visit = (scope) => {
       try {
         found.push(...scope.querySelectorAll(css));
       } catch {
-        throw new Invalid(`"${css}" is not a valid CSS selector`);
+        throw invalid(css);
       }
       const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.shadowRoot) visit(node.shadowRoot);
@@ -60,7 +61,164 @@
     try {
       return [...from(root.shadowRoot, ':host'), ...from(root, ':scope')];
     } catch {
-      throw new Invalid(`"${css}" is not a valid CSS selector`);
+      throw invalid(css);
+    }
+  }
+
+  // --- CSS with Playwright's additions ---
+
+  const ADDITIONS = /:(?:has-text|text-is|text-matches|text|visible|nth-match|light|right-of|left-of|above|below|near)(?![\w-])/;
+
+  function invalid(css) {
+    return new Invalid(`"${css}" is not a valid CSS selector`);
+  }
+
+  /** The position behind the bracket, quote or escape that begins at `at`, or behind the character there. */
+  function skip(css, at) {
+    const closing = { '(': ')', '[': ']' }[css[at]];
+    if (css[at] === '\\') return at + 2;
+    if (css[at] === '"' || css[at] === "'") {
+      let end = at + 1;
+      while (end < css.length && css[end] !== css[at]) end += css[end] === '\\' ? 2 : 1;
+      if (end >= css.length) throw invalid(css);
+      return end + 1;
+    }
+    if (!closing) return at + 1;
+    let end = at + 1;
+    while (end < css.length && css[end] !== closing) end = skip(css, end);
+    if (end >= css.length) throw invalid(css);
+    return end + 1;
+  }
+
+  function splitList(css) {
+    const pieces = [''];
+    for (let at = 0; at < css.length; ) {
+      const end = skip(css, at);
+      if (css[at] === ',') pieces.push('');
+      else pieces[pieces.length - 1] += css.slice(at, end);
+      at = end;
+    }
+    return pieces.map((piece) => piece.trim());
+  }
+
+  const unquoted = (text) => (/^(["']).*\1$/s.test(text) ? text.slice(1, -1).replace(/\\(.)/gs, '$1') : text);
+
+  /** One selector without commas: what each element in the chain has to be, and how it relates to the one before. */
+  function parseChain(css) {
+    const chain = [{ relation: '', plain: '', added: [] }];
+    for (let at = 0; at < css.length; ) {
+      const [relation, sign] = /^\s*([>+~])\s*|^\s+/.exec(css.slice(at)) ?? [];
+      if (relation) {
+        chain.push({ relation: sign ?? ' ', plain: '', added: [] });
+        at += relation.length;
+        continue;
+      }
+      const last = chain[chain.length - 1];
+      const name = /^:([\w-]+)/.exec(css.slice(at))?.[1];
+      const end = name ? at + name.length + 1 : skip(css, at);
+      const behind = name && css[end] === '(' ? skip(css, end) : end;
+      const whole = css.slice(at, behind);
+      if (name && ADDITIONS.test(whole)) {
+        last.added.push({ name, given: behind > end ? splitList(css.slice(end + 1, behind - 1)) : [] });
+      } else {
+        last.plain += whole;
+      }
+      at = behind;
+    }
+    if (chain[0].relation === '' && !chain[0].plain && !chain[0].added.length && chain.length > 1) chain.shift();
+    return chain;
+  }
+
+  const DISTANCES = {
+    'right-of': (a, b) => [a.left - b.right, Math.max(b.bottom - a.bottom, 0) + Math.max(a.top - b.top, 0)],
+    'left-of': (a, b) => [b.left - a.right, Math.max(b.bottom - a.bottom, 0) + Math.max(a.top - b.top, 0)],
+    above: (a, b) => [b.top - a.bottom, Math.max(a.left - b.left, 0) + Math.max(b.right - a.right, 0)],
+    below: (a, b) => [a.top - b.bottom, Math.max(a.left - b.left, 0) + Math.max(b.right - a.right, 0)],
+    near: (a, b) => [[a.left - b.right, b.left - a.right, b.top - a.bottom, a.top - b.bottom].reduce((sum, gap) => sum + Math.max(gap, 0), 0), 0],
+  };
+
+  /** Finds what one selector describes, remembering what it has worked out on the way. */
+  class CssQuery {
+    constructor(root, css) {
+      [this.root, this.css] = [root, css];
+      this.lists = new Map();
+      this.found = new Map();
+      this.distances = new Map();
+    }
+
+    list(css) {
+      if (!this.lists.has(css)) this.lists.set(css, splitList(css).map(parseChain));
+      return this.lists.get(css);
+    }
+
+    all(css, root = this.root) {
+      if (root !== this.root) return new CssQuery(root, css).all(css);
+      if (!this.found.has(css)) {
+        const candidates = this.list(css).flatMap((chain) =>
+          queryCss(root, chain.at(-1).plain || '*').filter((element) => this.fits(element, chain, chain.length - 1)));
+        this.found.set(css, [...new Set(candidates)].sort(documentOrder));
+      }
+      return this.found.get(css);
+    }
+
+    is(element, css) {
+      return this.list(css).some((chain) => this.fits(element, chain, chain.length - 1));
+    }
+
+    fits(element, chain, at) {
+      const { relation, plain, added } = chain[at];
+      try {
+        if (plain && !element.matches(plain)) return false;
+      } catch {
+        throw invalid(this.css);
+      }
+      if (!added.every((one) => this.satisfies(element, one))) return false;
+      if (at === 0) return relation === '' || this.isRelated(element, relation, (other) => other === this.root);
+      return this.isRelated(element, relation, (other) => this.fits(other, chain, at - 1));
+    }
+
+    isRelated(element, relation, accepts) {
+      const next = relation === '+' || relation === '~' ? (from) => from.previousElementSibling : parentOf;
+      let other = next(element);
+      if (relation === '>' || relation === '+') return other !== null && accepts(other);
+      while (other && !accepts(other)) other = next(other);
+      return other !== null;
+    }
+
+    satisfies(element, { name, given }) {
+      const text = () => unquoted(given[0] ?? '');
+      const innermost = (matches) =>
+        !SILENT.has(element.nodeName) && matches(textOf(element)) && ![...childrenOf(element)].some((child) => matches(textOf(child)));
+      switch (name) {
+        case 'visible': return isVisible(element);
+        case 'light': return this.is(element, given.join(','));
+        case 'has-text': return !SILENT.has(element.nodeName) && textMatcher(text())(textOf(element));
+        case 'text': return innermost(textMatcher(text()));
+        case 'text-is': return innermost(textMatcher(text(), true));
+        case 'text-matches': return innermost(textMatcher({ regex: text(), flags: unquoted(given[1] ?? '') }));
+        case 'nth-match': return this.all(given.slice(0, -1).join(','))[Number(given.at(-1)) - 1] === element;
+        case 'is': case 'where': return this.is(element, given.join(','));
+        case 'not': return !this.is(element, given.join(','));
+        case 'has': return new CssQuery(element, this.css).all(given.join(',')).length > 0;
+      }
+      if (!DISTANCES[name]) throw invalid(this.css);
+      const isLimited = /^[\d.]+$/.test(given.at(-1));
+      const most = isLimited ? Number(given.at(-1)) : name === 'near' ? 50 : Infinity;
+      const others = (isLimited ? given.slice(0, -1) : given).join(',');
+      const box = element.getBoundingClientRect();
+      const distances = this.all(others).filter((other) => other !== element).map((other) => {
+        const [distance, offset] = DISTANCES[name](box, other.getBoundingClientRect());
+        return distance < 0 || distance > most ? Infinity : distance + offset;
+      });
+      const nearest = Math.min(...distances);
+      if (nearest < Infinity) this.distances.set(element, nearest);
+      return nearest < Infinity;
+    }
+
+    run() {
+      const found = this.all(this.css);
+      const distance = (element) => this.distances.get(element) ?? 0;
+      return this.distances.size ? [...found].sort((a, b) => distance(a) - distance(b)) : found;
     }
   }
 
@@ -392,6 +550,25 @@
     });
   }
 
+  /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
+  function whenDrawn(then) {
+    let isOver = false;
+    const once = () => {
+      if (!isOver) then();
+      isOver = true;
+    };
+    requestAnimationFrame(() => setTimeout(once));
+    setTimeout(once, 100); // a page in the background is not drawn
+  }
+
+  /** Elements came or went since the page was drawn. */
+  let isTreeFresh = false;
+  new MutationObserver(() => {
+    if (isTreeFresh) return;
+    isTreeFresh = true;
+    whenDrawn(() => (isTreeFresh = false));
+  }).observe(document, { childList: true, subtree: true });
+
   // --- pointer actions ---
 
   /** An element still being moved by an animation would be missed. */
@@ -503,7 +680,6 @@
 
   // --- the caret ---
 
-  const whenDrawn = (then) => requestAnimationFrame(() => setTimeout(then));
 
   /** Something got the focus since the page was drawn, by a test or by the page itself. */
   let isFocusFresh = false;
@@ -600,71 +776,180 @@
 
   // --- aria snapshots ---
 
-  function ariaTree(element) {
-    const collect = (node, into) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        const text = normalize(node.data);
-        if (text) into.push({ role: 'text', name: text, children: [] });
-        return;
+  const STATES = {
+    checked: ['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem'],
+    disabled: null,
+    expanded: ['application', 'button', 'checkbox', 'combobox', 'gridcell', 'link', 'listbox', 'menuitem', 'row', 'rowheader', 'tab', 'treeitem'],
+    level: ['heading', 'listitem', 'row', 'treeitem'],
+    pressed: ['button'],
+    selected: ['columnheader', 'gridcell', 'option', 'row', 'rowheader', 'tab', 'treeitem'],
+  };
+  const threeWay = (value) => (value === 'mixed' ? 'mixed' : value === 'true');
+
+  function stateOf(element, role, state) {
+    if (STATES[state] && !STATES[state].includes(role)) return undefined;
+    switch (state) {
+      case 'checked': return element.indeterminate || element.getAttribute('aria-checked') === 'mixed' ? 'mixed' : isChecked(element);
+      case 'disabled': return isDisabled(element);
+      case 'expanded': {
+        if (element.nodeName === 'DETAILS') return element.open;
+        const expanded = element.getAttribute('aria-expanded');
+        return expanded === null ? undefined : expanded === 'true';
       }
-      if (node.nodeType !== Node.ELEMENT_NODE || hiddenFromAccessibility(node)) return;
-      const role = roleOf(node);
-      const skipped = !role || ['presentation', 'document'].includes(role);
-      const item = skipped ? null : { role, name: nameOf(node), children: [] };
-      if (item) into.push(item);
-      if (item && 'value' in node && ['INPUT', 'TEXTAREA'].includes(node.nodeName)) {
-        if (role === 'textbox' && node.value) item.children.push({ role: 'text', name: node.value, children: [] });
-        return;
-      }
-      for (const child of node.childNodes) collect(child, item ? item.children : into);
-    };
-    const root = [];
-    collect(element, root);
-    return root;
+      case 'level': return Number(/^H(\d)$/.exec(element.nodeName)?.[1] ?? element.getAttribute('aria-level')) || undefined;
+      case 'pressed': return threeWay(element.getAttribute('aria-pressed'));
+      case 'selected': return element.nodeName === 'OPTION' ? element.selected : element.getAttribute('aria-selected') === 'true';
+    }
   }
 
-  const ariaText = (item) => (item.role === 'text' ? item.name : normalize(item.children.map(ariaText).join(' ')));
+  const generated = (element, place) => {
+    const { content, display } = getComputedStyle(element, place);
+    const text = /^"(.*)"$/s.exec(content)?.[1].replace(/\\(.)/gs, '$1') ?? '';
+    return display === 'inline' ? text : ` ${text} `;
+  };
+
+  /** What an element shows to people who cannot see it: nested items, and texts in between. */
+  function ariaTree(root) {
+    const collect = (node, into) => {
+      if (node.nodeType === Node.TEXT_NODE) return void into.push(node.data);
+      if (node.nodeType !== Node.ELEMENT_NODE || hiddenFromAccessibility(node)) return;
+      const role = roleOf(node);
+      const isPlain = !role || ['presentation', 'document', 'generic'].includes(role);
+      const item = isPlain ? null : { role, name: nameOf(node), states: {}, props: {}, children: [] };
+      if (item) {
+        for (const state of Object.keys(STATES)) item.states[state] = stateOf(node, role, state);
+        if (role === 'link' && node.hasAttribute('href')) item.props.url = node.getAttribute('href');
+        if (role === 'textbox' && node.placeholder && node.placeholder !== item.name) item.props.placeholder = node.placeholder;
+        into.push(item);
+      }
+      const inside = item ? item.children : into;
+      const isApart = !item && getComputedStyle(node).display !== 'inline' || node.nodeName === 'BR';
+      if (isApart) inside.push(' ');
+      inside.push(generated(node, '::before'));
+      if (['INPUT', 'TEXTAREA'].includes(node.nodeName)) {
+        if (!['checkbox', 'radio', 'file'].includes(node.type)) inside.push(node.type === 'password' ? '' : node.value);
+      } else {
+        const nodes = node.nodeName === 'SLOT' && node.assignedNodes().length ? node.assignedNodes() : (node.shadowRoot ?? node).childNodes;
+        for (const child of nodes) if (node.nodeName === 'SLOT' || !child.assignedSlot || node.shadowRoot) collect(child, inside);
+      }
+      inside.push(generated(node, '::after'));
+      if (isApart) inside.push(' ');
+      if (item) item.children = joinTexts(item.children);
+      // The name says it already.
+      if (item?.children.length === 1 && item.children[0] === item.name) item.children = [];
+    };
+    const found = [];
+    collect(root, found);
+    return joinTexts(found);
+  }
+
+  /** Makes one text of those side by side. */
+  function joinTexts(children) {
+    const joined = [];
+    let text = '';
+    const finish = () => {
+      if (normalize(text)) joined.push(normalize(text));
+      text = '';
+    };
+    for (const child of children) {
+      if (typeof child === 'string') text += child;
+      else {
+        finish();
+        joined.push(child);
+      }
+    }
+    finish();
+    return joined;
+  }
+
+  const inYaml = (text) =>
+    /^[\s"'#%&*!|>@`{}[\],?-]|: |:$|\s$|\s#|^(true|false|null|yes|no|on|off|~|[\d.+-]+)$|^$/i.test(text) || /[\n\r\t]/.test(text) ? JSON.stringify(text) : text;
 
   function renderAria(items, depth = 0) {
-    return items
-      .map((item) => {
-        const head = `${'  '.repeat(depth)}- ${item.role}${item.role === 'text' ? `: ${item.name}` : item.name ? ` ${JSON.stringify(item.name)}` : ''}`;
-        return item.children.length ? `${head}:\n${renderAria(item.children, depth + 1)}` : head;
-      })
-      .join('\n');
+    const lines = [];
+    for (const item of items) {
+      const indent = '  '.repeat(depth);
+      if (typeof item === 'string') {
+        lines.push(`${indent}- text: ${inYaml(item)}`);
+        continue;
+      }
+      let key = item.role + (item.name ? ` ${JSON.stringify(item.name)}` : '');
+      for (const state of Object.keys(STATES)) {
+        const value = item.states[state];
+        if (value) key += value === true ? ` [${state}]` : ` [${state}=${value}]`;
+      }
+      if (/: |:$| #/.test(key)) key = `'${key.replaceAll("'", "''")}'`;
+      const props = Object.entries(item.props).map(([name, value]) => `${indent}  - /${name}: ${inYaml(value)}`);
+      if (!props.length && !item.children.length) lines.push(`${indent}- ${key}`);
+      else if (!props.length && item.children.length === 1 && typeof item.children[0] === 'string') lines.push(`${indent}- ${key}: ${inYaml(item.children[0])}`);
+      else lines.push(`${indent}- ${key}:`, ...props, ...(item.children.length ? [renderAria(item.children, depth + 1)] : []));
+    }
+    return lines.join('\n');
+  }
+
+  const fromYaml = (text) => {
+    if (text.startsWith('"')) return JSON.parse(text);
+    return /^'.*'$/s.test(text) ? text.slice(1, -1).replaceAll("''", "'") : text;
+  };
+  const ariaPattern = (text) => (/^\/.+\/$/s.test(text) ? { regex: text.slice(1, -1), flags: '' } : text);
+
+  /** Reads `role "name" [state]` or `/property`. */
+  function parseAriaKey(key, line) {
+    const parsed = /^(\/?[\w-]+)(?:\s+("(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/))?((?:\s*\[[^\]]*\])*)$/.exec(key);
+    if (!parsed) throw new Invalid(`cannot read this aria snapshot line: ${line}`);
+    const [, role, name, states] = parsed;
+    const item = { role, name: name && (name.startsWith('"') ? JSON.parse(name) : ariaPattern(name)), states: {}, props: {}, children: [] };
+    for (const [, state, value] of states.matchAll(/\[\s*([\w-]+)\s*(?:=\s*"?([\w-]+)"?\s*)?\]/g)) {
+      if (!(state in STATES)) throw new Invalid(`unknown state [${state}] in this aria snapshot line: ${line}`);
+      item.states[state] = value === undefined || value === 'true' ? true : value === 'false' ? false : value === 'mixed' ? value : Number(value);
+    }
+    return item;
   }
 
   function parseAria(source) {
-    const root = { depth: -1, children: [] };
+    const root = { depth: -1, children: [], props: {} };
     const stack = [root];
-    for (const line of source.split('\n')) {
-      if (!line.trim()) continue;
-      const parsed = /^(\s*)- (\w+)(?:\s+("(?:[^"\\]|\\.)*"|\/.*?\/))?\s*(?::\s*(.*))?$/.exec(line);
-      if (!parsed) throw new Invalid(`cannot read this aria snapshot line: ${line.trim()}`);
-      const [, indent, role, name, value] = parsed;
-      const pattern = (text) => (/^\/.*\/$/.test(text) ? { regex: text.slice(1, -1), flags: '' } : text.startsWith('"') ? JSON.parse(text) : text);
-      const item = { depth: indent.length, role, name: name && pattern(name), text: value ? pattern(value) : undefined, children: [] };
-      while (stack.at(-1).depth >= item.depth) stack.pop();
-      stack.at(-1).children.push(item);
-      stack.push(item);
+    for (const whole of source.split('\n')) {
+      const line = whole.trim();
+      if (!line || line.startsWith('#')) continue;
+      const [, indent, quoted, plain, after = ''] =
+        /^(\s*)- (?:('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?=:|\s*$)|(\/\w+(?=:)|(?:"(?:[^"\\]|\\.)*"|\/(?:[^/\\]|\\.)+\/|[^:"/])+))(?::\s*(.*))?$/.exec(whole) ?? [];
+      if (indent === undefined) throw new Invalid(`cannot read this aria snapshot line: ${line}`);
+      while (stack.at(-1).depth >= indent.length) stack.pop();
+      const parent = stack.at(-1);
+      const item = { depth: indent.length, ...parseAriaKey(quoted ? fromYaml(quoted) : plain.trim(), line) };
+      const value = after && fromYaml(after.trim());
+      if (item.role.startsWith('/')) parent.props[item.role.slice(1)] = value;
+      else if (item.role === 'text') parent.children.push({ text: ariaPattern(value) });
+      else {
+        if (value) item.children.push({ text: ariaPattern(value) });
+        parent.children.push(item);
+        stack.push(item);
+      }
     }
-    return root.children;
+    return root;
   }
 
-  function ariaContains(received, expected) {
-    const matches = (item, wanted) => {
+  function ariaContains(received, wanted) {
+    const isText = (pattern, text) => textEquals(pattern, {})(text);
+    const matches = (item, wanted, isDeep) => {
+      if (wanted.text !== undefined) return typeof item === 'string' && isText(wanted.text, item);
       if (item.role !== wanted.role) return false;
-      if (wanted.role === 'text') return textMatcher(wanted.text, true)(item.name);
-      if (wanted.name !== undefined && !textMatcher(wanted.name, true)(item.name)) return false;
-      if (wanted.text !== undefined && !textMatcher(wanted.text, true)(ariaText(item))) return false;
-      return inOrder(item.children, wanted.children);
+      if (wanted.name !== undefined && !isText(wanted.name, item.name)) return false;
+      if (Object.entries(wanted.states).some(([state, value]) => (item.states[state] ?? false) !== value)) return false;
+      const { children: mode, ...props } = wanted.props;
+      if (Object.entries(props).some(([name, value]) => !isText(ariaPattern(value), item.props[name] ?? ''))) return false;
+      return fits(item.children, wanted.children, mode, isDeep);
     };
-    const inOrder = (items, wanted) => {
+    const fits = (items, wanted, mode, isDeep) => {
+      if (isDeep || mode === 'equal' || mode === 'deep-equal') {
+        return items.length === wanted.length && items.every((item, at) => matches(item, wanted[at], isDeep || mode === 'deep-equal'));
+      }
       let next = 0;
-      for (const item of items) if (next < wanted.length && matches(item, wanted[next])) next++;
+      for (const item of items) if (next < wanted.length && matches(item, wanted[next], false)) next++;
       return next === wanted.length;
     };
-    const search = (items) => inOrder(items, expected) || items.some((item) => search(item.children));
+    const search = (items) => fits(items, wanted.children, wanted.props.children, false) || items.some((item) => typeof item !== 'string' && search(item.children));
     return search(received);
   }
 
@@ -776,13 +1061,22 @@
   // --- entry points ---
 
   const FUNCTIONS = {
-    aim: (wanted, timeout) =>
-      until(() => {
+    aim: async (wanted, timeout) => {
+      const end = performance.now() + timeout;
+      let attempts = 0;
+      const attempt = () => {
+        attempts++;
         const aimed = aimAt(wanted);
         if (typeof aimed === 'string') return aimed;
         press = wanted.press ? { element: aimed.element, landed: undefined } : null;
         return { value: aimed.point };
-      }, timeout),
+      };
+      const found = await until(attempt, timeout);
+      // Many apps only listen to what they show once it is drawn.
+      if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
+      await new Promise(whenDrawn);
+      return until(attempt, Math.max(end - performance.now(), 0));
+    },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */
     watch_drag: () => {
@@ -940,7 +1234,7 @@
     /** Reads now for `count` and `state`; other properties wait for the element. */
     read: ({ target, property, name }, timeout) => {
       const READ = {
-        text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
+        aria: (e) => renderAria(ariaTree(e)), text: (e) => e.textContent, inner_text: (e) => e.innerText, html: (e) => e.innerHTML, value: (e) => controlOf(e).value,
         attribute: (e) => e.getAttribute(name), checked: (e) => isChecked(controlOf(e)), disabled: isDisabled, enabled: (e) => !isDisabled(e), editable: isEditable,
         box: (e) => {
           const { x, y, width, height } = e.getBoundingClientRect();

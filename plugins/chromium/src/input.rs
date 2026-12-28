@@ -8,7 +8,7 @@ use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
 
 use crate::{
-    cdp::Pending,
+    cdp::{Pending, SESSION_GONE},
     keys::{self, Key},
     page::Page,
 };
@@ -124,20 +124,35 @@ impl Page {
     /// Clicks once the element can take it. The page checks where the press landed: if something
     /// moved in between, it swallows the click and we aim again.
     pub async fn click(&self, target: &RawValue, aim: &Aim, options: &ClickOptions, deadline: Instant) -> Result<()> {
-        let modifiers = modifier_bits(&options.modifiers)?;
+        let modifiers = wanted_modifiers(&options.modifiers)?;
         let press = !aim.force && !aim.trial;
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press };
         loop {
             let (point, frame) = self.aim(&aimed, deadline).await?;
             if aim.trial {
-                return self.move_once(point, modifiers, deadline).await;
+                return self.move_with(point, modifiers, deadline).await;
             }
-            self.click_at(point, options, modifiers).await?;
-            let asked = to_json(&json!({ "inFrame": frame != self.root() }))?;
-            // When the document is gone, the click landed and navigated.
-            if !press || self.inject_in(&frame, "landed", &asked, deadline).await?.unwrap_or(true) {
-                return self.settle(&frame, deadline).await;
+            let has_landed = async {
+                self.click_at(point, options, modifiers).await?;
+                let asked = to_json(&json!({ "inFrame": frame != self.root() }))?;
+                // When the document is gone, the click landed and navigated.
+                let has_landed = !press || self.inject_in(&frame, "landed", &asked, deadline).await?.unwrap_or(true);
+                if has_landed {
+                    self.settle(&frame, deadline).await?;
+                }
+                Ok(has_landed)
+            };
+            if self.unless_closed(has_landed.await)?.unwrap_or(true) {
+                return Ok(());
             }
+        }
+    }
+
+    /// The outcome of input that may have closed the page, which is then all there is to say about it.
+    fn unless_closed<T>(&self, outcome: Result<T>) -> Result<Option<T>> {
+        match outcome {
+            Err(error) if self.tab.state.borrow().closed || error.message.contains(SESSION_GONE) => Ok(None),
+            outcome => outcome.map(Some),
         }
     }
 
@@ -154,16 +169,18 @@ impl Page {
         }
     }
 
-    async fn click_at(&self, point: Point, options: &ClickOptions, modifiers: u8) -> Result<()> {
+    async fn click_at(&self, point: Point, options: &ClickOptions, modifiers: Option<u8>) -> Result<()> {
         self.held().pointer = point;
-        let mut sent = vec![self.mouse("mouseMoved", None, 0, modifiers)];
+        let (before, mut sent) = self.hold_modifiers(modifiers)?;
+        sent.push(self.mouse("mouseMoved", None, 0));
         for count in 1..=options.click_count {
-            sent.push(self.mouse("mousePressed", Some(options.button), count, modifiers));
+            sent.push(self.mouse("mousePressed", Some(options.button), count));
             if options.delay > 0 {
                 sleep(Duration::from_millis(options.delay)).await;
             }
-            sent.push(self.mouse("mouseReleased", Some(options.button), count, modifiers));
+            sent.push(self.mouse("mouseReleased", Some(options.button), count));
         }
+        sent.extend(self.hold_modifiers(before)?.1);
         for reply in sent {
             reply.await?;
         }
@@ -171,10 +188,19 @@ impl Page {
     }
 
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
-        let modifiers = modifier_bits(modifiers)?;
+        let modifiers = wanted_modifiers(modifiers)?;
         let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: false, press: false };
         let (point, _) = self.aim(&aimed, deadline).await?;
-        self.move_once(point, modifiers, deadline).await
+        self.move_with(point, modifiers, deadline).await
+    }
+
+    async fn move_with(&self, point: Point, modifiers: Option<u8>, deadline: Instant) -> Result<()> {
+        let (before, pressed) = self.hold_modifiers(modifiers)?;
+        self.move_once(point, deadline).await?;
+        for reply in pressed.into_iter().chain(self.hold_modifiers(before)?.1) {
+            reply.await?;
+        }
+        Ok(())
     }
 
     pub async fn move_to(&self, point: Point, steps: u32, deadline: Instant) -> Result<()> {
@@ -182,14 +208,14 @@ impl Page {
         for step in 1..=steps.max(1) {
             let part = f64::from(step) / f64::from(steps.max(1));
             let between = |from: f64, to: f64| from + (to - from) * part;
-            self.move_once(Point { x: between(from.x, point.x), y: between(from.y, point.y) }, 0, deadline).await?;
+            self.move_once(Point { x: between(from.x, point.x), y: between(from.y, point.y) }, deadline).await?;
         }
         Ok(())
     }
 
     /// Moving with the left button down can start a drag and drop. The system would take that over, so we ask
     /// the browser to hand it to us, and move what is dragged ourselves.
-    async fn move_once(&self, point: Point, modifiers: u8, deadline: Instant) -> Result<()> {
+    async fn move_once(&self, point: Point, deadline: Instant) -> Result<()> {
         let (dragging, pressed) = {
             let mut held = self.held();
             held.pointer = point;
@@ -199,12 +225,12 @@ impl Page {
             return self.drag_event("dragOver").await;
         }
         if !pressed {
-            return self.mouse("mouseMoved", None, 0, modifiers).await.map(drop);
+            return self.mouse("mouseMoved", None, 0).await.map(drop);
         }
         self.send("Input.setInterceptDrags", json!({ "enabled": true })).await?;
         self.tab.state.send_modify(|state| state.drag = None);
         self.inject::<()>("watch_drag", &(), deadline).await?;
-        self.mouse("mouseMoved", Some(Button::Left), 0, modifiers).await?;
+        self.mouse("mouseMoved", Some(Button::Left), 0).await?;
         let started = self.inject::<bool>("drag_started", &(), deadline).await?;
         if started {
             self.wait(deadline, || "the browser did not hand over what is dragged".into(), |s| s.drag.is_some()).await?;
@@ -219,7 +245,7 @@ impl Page {
         if self.held().drag.is_some() {
             return Ok(());
         }
-        let sent = self.mouse("mousePressed", Some(button), count, 0);
+        let sent = self.mouse("mousePressed", Some(button), count);
         self.held().buttons.insert(button);
         sent.await.map(drop)
     }
@@ -231,7 +257,7 @@ impl Page {
             self.held().drag = None;
             dropped?;
         } else {
-            self.mouse("mouseReleased", Some(button), count, 0).await?;
+            self.mouse("mouseReleased", Some(button), count).await?;
         }
         self.settle(&self.root(), deadline).await
     }
@@ -248,9 +274,12 @@ impl Page {
             self.send("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points, "modifiers": modifiers }))
         };
         let (start, end) = (touch("touchStart", &[point]), touch("touchEnd", &[]));
-        start.await?;
-        end.await?;
-        self.settle(&self.root(), deadline).await
+        let done = async {
+            start.await?;
+            end.await?;
+            self.settle(&self.root(), deadline).await
+        };
+        self.unless_closed(done.await).map(drop)
     }
 
     pub async fn wheel(&self, x: f64, y: f64) -> Result<()> {
@@ -266,7 +295,7 @@ impl Page {
         let aimed = |target, position| Aimed { target, position, force: drag.force, enabled: false, press: false };
         let (start, _) = self.aim(&aimed(drag.target, drag.from_position), deadline).await?;
         if !drag.trial {
-            self.move_once(start, 0, deadline).await?;
+            self.move_once(start, deadline).await?;
             self.mouse_down(Button::Left, 1).await?;
         }
         let end = self.aim(&aimed(drag.to, drag.to_position), deadline).await;
@@ -281,8 +310,25 @@ impl Page {
         moved.and(released)
     }
 
-    /// Sends a mouse event at the pointer. `modifiers` are added to the ones held.
-    fn mouse(&self, kind: &str, button: Option<Button>, count: u32, modifiers: u8) -> Pending {
+    /// Presses and releases modifier keys until exactly the wanted ones are down, if any are wanted.
+    /// Answers which ones were down before.
+    fn hold_modifiers(&self, wanted: Option<u8>) -> Result<(Option<u8>, Vec<Pending>)> {
+        let Some(wanted) = wanted else { return Ok((None, Vec::new())) };
+        let before = self.held().modifiers;
+        let mut sent = Vec::new();
+        for name in ["Alt", "Control", "Meta", "Shift"] {
+            let bit = keys::modifier_bit(name).unwrap_or(0);
+            match (wanted & bit != 0, before & bit != 0) {
+                (true, false) => sent.push(self.key_down(name)?),
+                (false, true) => sent.push(self.key_up(name)?),
+                _ => {}
+            }
+        }
+        Ok((Some(before), sent))
+    }
+
+    /// Sends a mouse event at the pointer.
+    fn mouse(&self, kind: &str, button: Option<Button>, count: u32) -> Pending {
         let event = {
             let mut held = self.held();
             held.is_ahead |= kind == "mouseReleased";
@@ -293,7 +339,7 @@ impl Page {
             json!({
                 "type": kind, "x": held.pointer.x, "y": held.pointer.y, "clickCount": count,
                 "button": button.map_or(json!("none"), |button| json!(button)), "buttons": buttons,
-                "modifiers": held.modifiers | modifiers,
+                "modifiers": held.modifiers,
             })
         };
         self.send("Input.dispatchMouseEvent", event)
@@ -362,10 +408,13 @@ impl Page {
         for modifier in modifiers.iter().rev() {
             sent.push(self.key_up(modifier)?);
         }
-        for reply in sent {
-            reply.await?;
-        }
-        self.settle(&self.root(), deadline).await
+        let done = async {
+            for reply in sent {
+                reply.await?;
+            }
+            self.settle(&self.root(), deadline).await
+        };
+        self.unless_closed(done.await).map(drop)
     }
 
     pub fn key_down(&self, name: &str) -> Result<Pending> {
@@ -428,6 +477,12 @@ impl Page {
 
 fn unknown_key(name: &str) -> PluginError {
     PluginError::invalid(format!("unknown key `{name}`"))
+}
+
+/// The modifiers an action asks for. One that names none leaves the held ones alone.
+fn wanted_modifiers(names: &[String]) -> Result<Option<u8>> {
+    let bits = modifier_bits(names)?;
+    Ok((!names.is_empty()).then_some(bits))
 }
 
 fn modifier_bits(names: &[impl AsRef<str>]) -> Result<u8> {

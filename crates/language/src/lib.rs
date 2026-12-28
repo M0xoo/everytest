@@ -88,6 +88,8 @@ pub enum StmtKind {
         condition: Option<Expr>,
         after: Option<Expr>,
         body: Block,
+        /// Every turn has the variables of the block around it to itself, as those of a `for (let …)`.
+        counts: bool,
     },
     Block(Block),
     Return(Option<Expr>),
@@ -207,6 +209,8 @@ pub enum ExprKind {
     Function(Arc<Function>),
     /// JavaScript that does not run here but in the page it is given to.
     InPage(Name),
+    /// Something the language has no words for, which matters only if it is reached.
+    Gap(Name),
     Name(Name),
     Member {
         object: Box<Expr>,

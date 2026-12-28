@@ -9,7 +9,7 @@ use everytest_language::{
 use super::{
     World,
     bridge::{self, Remote},
-    builtins,
+    browser, builtins,
     events::Blame,
     value::{ClassValue, Closure, Fields, Flow, Local, Object, Promise, Scope, Stop, Value},
     web::Address,
@@ -280,19 +280,25 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
             }
             Ok(())
         }
-        StmtKind::Loop { condition, after, body } => loop {
-            if let Some(condition) = condition
-                && !evaluate(world, condition, scope).await?.is_true()
-            {
-                return Ok(());
+        StmtKind::Loop { condition, after, body, counts } => {
+            let mut scope = Rc::clone(scope);
+            loop {
+                if let Some(condition) = condition
+                    && !evaluate(world, condition, &scope).await?.is_true()
+                {
+                    return Ok(());
+                }
+                if !turn(world, body, &scope).await? {
+                    return Ok(());
+                }
+                if *counts {
+                    scope = scope.next_turn();
+                }
+                if let Some(after) = after {
+                    evaluate(world, after, &scope).await?;
+                }
             }
-            if !turn(world, body, scope).await? {
-                return Ok(());
-            }
-            if let Some(after) = after {
-                evaluate(world, after, scope).await?;
-            }
-        },
+        }
         StmtKind::Block(body) => block(world, body, scope).await,
         StmtKind::Return(value) => {
             let value = match value {
@@ -488,7 +494,11 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                     None => Err(Stop::type_error(format!("{name} is not a function"))),
                 }
             }
-            Value::Host(host) => Rc::clone(host).call(Rc::clone(world), Arc::clone(name), arguments).await,
+            Value::Host(host) => {
+                let answer = Rc::clone(host).call(Rc::clone(world), Arc::clone(name), arguments).await?;
+                browser::slow_down(world, host.kind(), name).await;
+                Ok(answer)
+            }
             Value::Class(class) => {
                 let mut class = Some(class);
                 while let Some(here) = class {
@@ -605,6 +615,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         }
         ExprKind::Function(function) => closure(function, scope),
         ExprKind::InPage(source) => Value::InPage(Arc::clone(source)),
+        ExprKind::Gap(what) => return Err(Stop::gap(what)),
         ExprKind::Name(name) => match scope.get(name) {
             Some(value) => value,
             None => return Err(Stop::named("ReferenceError", format!("{name} is not defined"))),
@@ -825,7 +836,7 @@ async fn evaluate_call(
         let found = remote.invoke(world, &name, Some(&name), &arguments, awaited).await?;
         return Ok(bridge::as_promise(world, found).await);
     }
-    if matches!(object, Value::Host(_)) && !awaited {
+    if matches!(&object, Value::Host(host) if host.takes_time()) && !awaited {
         world.is_answer_used.set(true);
         // What takes time goes on while the test does something else.
         let (world, object) = (Rc::clone(world), object.clone());

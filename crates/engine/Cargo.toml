@@ -14,6 +14,7 @@ flate2.workspace = true
 httpdate.workspace = true
 hyper.workspace = true
 indexmap.workspace = true
+jiff.workspace = true
 libc.workspace = true
 regress.workspace = true
 reqwest.workspace = true

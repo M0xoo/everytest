@@ -44,6 +44,7 @@ pub struct Credentials {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Settings {
     viewport: Option<Viewport>,
+    screen: Option<Viewport>,
     device_scale_factor: Option<f64>,
     is_mobile: bool,
     has_touch: bool,
@@ -67,8 +68,9 @@ pub struct Settings {
 impl Settings {
     pub async fn apply(&self, page: &Page, context: &str) -> Result<()> {
         let mut sent = Vec::new();
-        if let Some(Viewport { width, height }) = self.viewport {
-            page.set_viewport(width, height, self.device_scale_factor.unwrap_or(1.0), self.is_mobile).await?;
+        if let Some(viewport) = &self.viewport {
+            page.set_screen(self.device_scale_factor.unwrap_or(1.0), self.is_mobile);
+            page.set_viewport(viewport, self.screen.as_ref()).await?;
         }
         if self.has_touch {
             sent.push(page.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
@@ -78,7 +80,8 @@ impl Settings {
                 Some(agent) => agent.clone(),
                 None => page.user_agent().await?,
             };
-            let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale });
+            let details = self.user_agent.as_deref().map(|agent| describe_agent(agent, self.is_mobile));
+            let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale, "userAgentMetadata": details });
             sent.push(page.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));
         }
         if let Some(timezone) = &self.timezone_id {
@@ -171,3 +174,29 @@ const PERMISSIONS: &[(&str, &str)] = &[
     ("payment-handler", "paymentHandler"),
     ("storage-access", "storageAccess"),
 ];
+
+/// What a browser with this user agent says when a page asks for its parts.
+fn describe_agent(agent: &str, is_mobile: bool) -> Value {
+    const SYSTEMS: &[(&str, &str)] = &[
+        ("Android ", "Android"),
+        ("iPhone OS ", "iOS"),
+        ("iPad; CPU OS ", "iOS"),
+        ("Mac OS X ", "macOS"),
+        ("Windows ", "Windows"),
+    ];
+    let found = SYSTEMS.iter().find_map(|(mark, name)| Some((*name, agent.split_once(mark)?.1)));
+    let (platform, version) = match found {
+        Some((name, rest)) => {
+            let rest = rest.trim_start_matches(|character: char| !character.is_ascii_digit());
+            let end =
+                rest.find(|character: char| !(character.is_ascii_digit() || "._".contains(character))).unwrap_or(rest.len());
+            (name, &rest[..end])
+        }
+        None if agent.to_lowercase().contains("linux") => ("Linux", ""),
+        None => ("", ""),
+    };
+    let architecture = if agent.contains("ARM") || matches!(platform, "Android" | "iOS") { "arm" } else { "x86" };
+    json!({
+        "mobile": is_mobile, "model": "", "platform": platform, "platformVersion": version, "architecture": architecture,
+    })
+}

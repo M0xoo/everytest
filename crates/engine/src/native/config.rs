@@ -7,12 +7,11 @@ use std::{
     time::Duration,
 };
 
-use everytest_language::Name;
 use serde_json::json;
 
 use super::{
-    World, selector,
-    value::{Fields, Flow, Host, Local, Regex, Stop, Value},
+    selector,
+    value::{Fields, Flow, Regex, Stop, Value},
 };
 use crate::{web_server::WebServer, worker};
 
@@ -223,49 +222,10 @@ impl Config {
     }
 }
 
-/// `devices`: presets for the devices projects commonly name.
-struct Devices;
-
+/// `devices`: what to set for a page to look as it does on each of them.
 pub fn devices() -> Value {
-    Value::Host(Rc::new(Devices))
-}
-
-impl Host for Devices {
-    fn kind(&self) -> &'static str {
-        "devices"
-    }
-
-    fn get(&self, name: &str) -> Option<Value> {
-        let desktop = |browser: &str, scale: f64| {
-            json!({
-                "viewport": { "width": 1280, "height": 720 }, "deviceScaleFactor": scale, "isMobile": false, "hasTouch": false,
-                "defaultBrowserType": browser,
-            })
-        };
-        let phone = |browser: &str, width: u32, height: u32, scale: f64| {
-            json!({
-                "viewport": { "width": width, "height": height }, "deviceScaleFactor": scale, "isMobile": true, "hasTouch": true,
-                "defaultBrowserType": browser,
-            })
-        };
-        let device = match name {
-            "Desktop Chrome" | "Desktop Edge" => desktop("chromium", 1.0),
-            "Desktop Chrome HiDPI" => desktop("chromium", 2.0),
-            "Desktop Firefox" => desktop("firefox", 1.0),
-            "Desktop Safari" => desktop("webkit", 2.0),
-            "Pixel 5" => phone("chromium", 393, 727, 2.75),
-            "Pixel 7" => phone("chromium", 412, 839, 2.625),
-            "iPhone 12" | "iPhone 13" | "iPhone 14" => phone("webkit", 390, 664, 3.0),
-            "iPad Pro 11" => phone("webkit", 834, 1194, 2.0),
-            // Reading it as a function that cannot be used would hide the reason.
-            _ => return Some(Value::Undefined),
-        };
-        Some(Value::from_json(&device))
-    }
-
-    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
-        Box::pin(std::future::ready(Err(Stop::missing(&method))))
-    }
+    serde_json::from_str(include_str!("../../../../compat/playwright/devices.json"))
+        .map_or(Value::Undefined, |known: serde_json::Value| Value::from_json(&known))
 }
 
 /// The project as tests see it.

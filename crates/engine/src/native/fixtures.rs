@@ -17,6 +17,7 @@ use super::{
 
 /// Options that change how tests run or what a page sees.
 pub const OPTIONS: &[&str] = &[
+    "acceptDownloads",
     "actionTimeout",
     "baseURL",
     "browserName",
@@ -39,6 +40,7 @@ pub const OPTIONS: &[&str] = &[
     "offline",
     "permissions",
     "reducedMotion",
+    "screen",
     "storageState",
     "testIdAttribute",
     "timezoneId",
@@ -50,7 +52,7 @@ pub const OPTIONS: &[&str] = &[
 pub const HARMLESS_OPTIONS: &[&str] = &["channel", "contextOptions", "headless", "launchOptions", "screenshot", "trace", "video"];
 
 /// Options that change what a page sees, which are not built yet. Ignoring one would test something else.
-pub const UNSUPPORTED_OPTIONS: &[&str] = &["acceptDownloads", "clientCertificates", "proxy"];
+pub const UNSUPPORTED_OPTIONS: &[&str] = &["clientCertificates", "proxy"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {

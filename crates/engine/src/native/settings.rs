@@ -7,6 +7,7 @@ use super::value::{Fields, Value};
 /// Options the plugin takes as they are.
 const SETTINGS: &[&str] = &[
     "viewport",
+    "screen",
     "deviceScaleFactor",
     "isMobile",
     "hasTouch",

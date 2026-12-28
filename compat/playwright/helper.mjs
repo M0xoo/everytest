@@ -199,6 +199,7 @@ const operations = {
     return { ok: null };
   },
   list: ({ id }) => ({ ok: pack([...things.get(id)]) }),
+  date: ({ time, method, args }) => ({ ok: new Date(time)[method](...args.map((given) => given ?? undefined)) }),
   text: ({ id }) => ({ ok: `${things.get(id)}` }),
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
   async call({ id, name, args, is_new, awaited }) {

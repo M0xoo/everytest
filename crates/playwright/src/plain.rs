@@ -7,11 +7,21 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::scope::ScopeFlags;
 
-/// The function given as an argument, or nothing if it needs more than losing its types.
+/// The function that `source` is, as JavaScript, or nothing if it needs more than losing its types.
+pub fn function_for_page(source: &str) -> Option<String> {
+    let allocator = Allocator::default();
+    let function = Parser::new(&allocator, source, SourceType::ts()).parse_expression().ok()?;
+    without_types(source, function.span(), |types| types.visit_expression(&function))
+}
+
+/// The function given as an argument.
 pub fn javascript(source: &str, function: &ast::Argument) -> Option<String> {
+    without_types(source, function.span(), |types| types.visit_argument(function))
+}
+
+fn without_types(source: &str, whole: Span, visit: impl FnOnce(&mut Types)) -> Option<String> {
     let mut types = Types { source, spans: Vec::new(), statements: Vec::new() };
-    types.visit_argument(function);
-    let whole = function.span();
+    visit(&mut types);
     let mut text = source[whole.start as usize..whole.end as usize].to_owned();
     for (start, end) in types.spans {
         let (start, end) = ((start - whole.start) as usize, (end - whole.start) as usize);

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_language::Name;
+use everytest_language::{Imported, Name};
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep, timeout},
@@ -184,9 +184,9 @@ impl Worker {
             _ if start.settled.is_some() => unpack(start.settled.as_ref()),
             Some(file) => {
                 no_gaps(&self.world.modules.read(file)?)?;
+                let default = Imported::Name("default".into());
                 let exports = self.world.modules.exports(&self.world, file).await?;
-                let config = exports.borrow().get("default").cloned();
-                config.unwrap_or_default()
+                exports.get(&default).unwrap_or_default()
             }
             None => Value::object(Fields::new()),
         };
@@ -217,7 +217,7 @@ impl Worker {
         for file in files {
             let file = modules::find(file);
             let exports = self.world.modules.exports(&self.world, &file).await?;
-            let work = exports.borrow().get("default").cloned().unwrap_or_default();
+            let work = exports.get(&Imported::Name("default".into())).unwrap_or_default();
             let after = call_and_wait(&self.world, &work, vec![config.value.clone()]).await?;
             if after.is_function() {
                 self.teardowns.push(after);

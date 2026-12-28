@@ -4,6 +4,8 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+use std::io::ErrorKind;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -141,14 +143,19 @@ pub fn from_json<T: DeserializeOwned>(json: Option<&RawValue>) -> Result<T, Plug
     serde_json::from_str(json.map_or("null", RawValue::get)).map_err(|e| PluginError::invalid(format!("invalid parameters: {e}")))
 }
 
-/// Reads one frame; `None` at end of stream. `buffer` is reused between calls.
+/// Reads one frame; `None` at end of stream, also if that cuts a frame off. `buffer` is reused between calls.
 pub async fn read_frame<T, R>(reader: &mut R, buffer: &mut String) -> std::io::Result<Option<T>>
 where
     T: DeserializeOwned,
     R: AsyncBufRead + Unpin,
 {
     buffer.clear();
-    if reader.read_line(buffer).await? == 0 {
+    match reader.read_line(buffer).await {
+        // Whoever ends without having read everything resets the connection on Linux.
+        Err(error) if error.kind() == ErrorKind::ConnectionReset => return Ok(None),
+        read => read?,
+    };
+    if !buffer.ends_with('\n') {
         return Ok(None);
     }
     serde_json::from_str(buffer).map(Some).map_err(std::io::Error::other)
@@ -190,5 +197,11 @@ mod tests {
         assert_eq!((back.id, back.method, back.session), (7, Method::Call, Some(3)));
         assert_eq!(back.params.unwrap().get(), payload);
         assert!(read_frame::<Request, _>(&mut reader, &mut buffer).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_was_cut_off_is_the_end() {
+        let mut reader = &b"{\"id\":7,\"met"[..];
+        assert!(read_frame::<Request, _>(&mut reader, &mut String::new()).await.unwrap().is_none());
     }
 }

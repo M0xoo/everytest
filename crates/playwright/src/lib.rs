@@ -3,6 +3,8 @@
 mod plain;
 mod translate;
 
+pub use plain::function_for_page;
+
 use std::{collections::HashSet, path::Path};
 
 use everytest_language::{Module, Name, Position};

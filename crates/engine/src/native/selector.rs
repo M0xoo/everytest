@@ -66,7 +66,7 @@ fn unquoted(text: &str) -> Option<&str> {
 
 fn engine(name: &str, value: &str) -> Flow<Vec<Part>> {
     Ok(vec![match name {
-        "css" => return parse_css(value),
+        "css" => css(value),
         "xpath" => json!({ "kind": "xpath", "value": value }),
         "text" => {
             let regex = value.strip_prefix('/').and_then(|rest| rest.rsplit_once('/'));
@@ -83,59 +83,29 @@ fn engine(name: &str, value: &str) -> Flow<Vec<Part>> {
     }])
 }
 
-/// Playwright's additions to CSS that narrow the element they are attached to: where one is, and what it says.
-fn pseudo(css: &str) -> Option<(std::ops::Range<usize>, &str, Option<String>)> {
-    const NAMES: [&str; 5] = [":has-text", ":text-is", ":nth-match", ":visible", ":text"];
-    css.match_indices(':').find_map(|(start, _)| {
-        let name = NAMES.into_iter().find(|name| css[start..].starts_with(name))?;
-        let rest = &css[start + name.len()..];
-        if let Some(inside) = rest.strip_prefix('(') {
-            let inside = inside.trim_start();
-            let quote = inside.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
-            let (mut text, mut characters) = (String::new(), inside.char_indices().skip(1));
-            while let Some((at, character)) = characters.next() {
-                if character == quote {
-                    let end = at + 1 + inside[at + 1..].find(')')? + 1;
-                    let whole = css.len() - inside.len() + end;
-                    return Some((start..whole, &name[1..], Some(text)));
-                }
-                text.push(if character == '\\' { characters.next()?.1 } else { character });
+/// The pieces between the `>>` that no quotes enclose.
+fn pieces(selector: &str) -> Vec<&str> {
+    let (mut pieces, mut start, mut quote) = (Vec::new(), 0, None);
+    let mut characters = selector.char_indices();
+    while let Some((at, character)) = characters.next() {
+        match character {
+            '\\' => drop(characters.next()),
+            '"' | '\'' | '`' if quote == Some(character) => quote = None,
+            '"' | '\'' | '`' if quote.is_none() && selector[at + 1..].contains(character) => quote = Some(character),
+            '>' if quote.is_none() && at >= start && selector[at..].starts_with(">>") => {
+                pieces.push(selector[start..at].trim());
+                start = at + 2;
             }
-            return None;
+            _ => {}
         }
-        let ends_here = !rest.starts_with(|next: char| next.is_alphanumeric() || next == '-' || next == '_');
-        ends_here.then(|| (start..start + name.len(), &name[1..], None))
-    })
-}
-
-fn parse_css(whole: &str) -> Flow<Vec<Part>> {
-    let mut parts = Vec::new();
-    let mut rest = whole;
-    while let Some((range, name, text)) = pseudo(rest) {
-        let (before, after) = (rest[..range.start].trim(), &rest[range.end..]);
-        let is_descendant = after.starts_with(char::is_whitespace) && !after.trim_start().starts_with(['>', '+', '~']);
-        if whole.contains(',') || !(after.is_empty() || is_descendant || after.starts_with(':')) {
-            return Err(Stop::gap(format_args!("the selector '{whole}', where \":{name}\" is combined with other CSS,")));
-        }
-        if !before.is_empty() {
-            parts.push(css(before));
-        }
-        parts.push(match name {
-            "visible" => json!({ "kind": "filter", "visible": true }),
-            "has-text" => json!({ "kind": "filter", "hasText": text }),
-            _ => return Err(Stop::gap(format_args!("\":{name}\" in selectors"))),
-        });
-        rest = after;
     }
-    if !rest.trim().is_empty() {
-        parts.push(css(rest.trim()));
-    }
-    Ok(parts)
+    pieces.push(selector[start..].trim());
+    pieces
 }
 
 pub fn parse(selector: &str) -> Flow<Vec<Part>> {
     let mut parts = Vec::new();
-    for piece in selector.split(">>").map(str::trim) {
+    for piece in pieces(selector) {
         let is_name = |name: &str| {
             !name.is_empty() && name.chars().all(|character| character.is_alphanumeric() || "-_".contains(character))
         };
@@ -144,7 +114,7 @@ pub fn parse(selector: &str) -> Flow<Vec<Part>> {
         } else if let Some((name, value)) = piece.split_once('=').filter(|(name, _)| is_name(name)) {
             parts.extend(engine(name, value)?);
         } else {
-            parts.extend(parse_css(piece)?);
+            parts.push(css(piece));
         }
     }
     Ok(parts)
@@ -267,16 +237,12 @@ mod tests {
     #[test]
     fn reads_selectors() {
         assert_eq!(parts("li.done"), r#"[{"kind":"css","value":"li.done"}]"#);
-        assert_eq!(
-            parts("li:has-text(\"it's\") a"),
-            r#"[{"kind":"css","value":"li"},{"kind":"filter","hasText":"it's"},{"kind":"css","value":"a"}]"#
-        );
         assert_eq!(parts("ul >> text='Milk'"), r#"[{"kind":"css","value":"ul"},{"kind":"text","value":"Milk","exact":true}]"#);
         assert_eq!(
-            parts("a[href='x=y']:visible"),
-            r#"[{"kind":"css","value":"a[href='x=y']"},{"kind":"filter","visible":true}]"#
+            parts("a:text-is('b >> c') > i >> nth=1"),
+            r#"[{"kind":"css","value":"a:text-is('b >> c') > i"},{"kind":"nth","index":1}]"#
         );
-        assert!(parse("a:has-text('b') > c").is_err());
+        assert_eq!(parts("text=it's >> b"), r#"[{"kind":"text","value":"it's"},{"kind":"css","value":"b"}]"#);
     }
 
     #[test]

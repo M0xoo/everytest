@@ -5,6 +5,7 @@ mod browser;
 mod builtins;
 mod cdp;
 mod config;
+mod date;
 mod declare;
 mod events;
 mod expect;
@@ -16,6 +17,7 @@ mod journal;
 mod line;
 mod modules;
 mod network;
+mod promises;
 mod request;
 mod run;
 mod scripts;
@@ -25,6 +27,7 @@ mod steps;
 mod value;
 mod values;
 mod web;
+mod windows;
 
 use std::{
     cell::{Cell, RefCell},

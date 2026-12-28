@@ -13,6 +13,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     cdp::{Cdp, Pending, SESSION_GONE},
     input::Held,
+    settings::Viewport,
     tab::{LoadState, Reporter, State, Tab},
 };
 
@@ -25,6 +26,8 @@ pub struct Page {
     held: Mutex<Held>,
     /// What the test added to run in new documents.
     init_scripts: Mutex<Vec<String>>,
+    /// How many dots a pixel has, and whether it is that of a phone or tablet.
+    screen: Mutex<(f64, bool)>,
 }
 
 #[derive(Deserialize)]
@@ -43,11 +46,35 @@ impl Page {
         }
         let created: Created =
             cdp.request(None, "Target.createTarget", json!({ "url": "about:blank", "browserContextId": context })).await?;
-        let attached: Attached =
-            cdp.request(None, "Target.attachToTarget", json!({ "targetId": created.target_id, "flatten": true })).await?;
+        // The browser attaches us to new tabs before it says that they are there.
+        let session = match cdp.take_tab(&created.target_id) {
+            Some(session) => session,
+            None => {
+                let asked = json!({ "targetId": created.target_id, "flatten": true });
+                cdp.request::<Attached>(None, "Target.attachToTarget", asked).await?.session_id
+            }
+        };
+        let tab = Tab::follow(cdp, &created.target_id, session).await?;
+        Ok(Self::of(created.target_id, tab))
+    }
 
-        let tab = Tab::follow(cdp, &created.target_id, attached.session_id).await?;
-        Ok(Self { target: created.target_id, tab, held: Mutex::default(), init_scripts: Mutex::default() })
+    /// A tab that a page opened, which waits for [`Self::begin`].
+    pub fn waiting(cdp: &Arc<Cdp>, target: String, session: String) -> Self {
+        let tab = Tab::hold(cdp, &target, session);
+        Self::of(target, tab)
+    }
+
+    fn of(target: String, tab: Arc<Tab>) -> Self {
+        Self { target, tab, held: Mutex::default(), init_scripts: Mutex::default(), screen: Mutex::new((1.0, false)) }
+    }
+
+    /// Lets the page load what it was opened for, and answers whether it is still there when that begins to show.
+    pub async fn begin(&self, deadline: Instant) -> Result<bool> {
+        let mut state = self.tab.state.subscribe();
+        self.tab.let_go();
+        let begun = state.wait_for(|state| state.closed || !state.main().url.is_empty());
+        let begun = timeout_at(deadline, begun).await.map_err(|_| PluginError::timeout("the new page did not load"))?;
+        Ok(begun.is_ok_and(|state| !state.closed))
     }
 
     /// Reports address changes, console errors and uncaught exceptions from here on.
@@ -55,9 +82,22 @@ impl Page {
         *self.tab.reporter.lock().unwrap() = Some(Reporter { events, page });
     }
 
-    pub async fn set_viewport(&self, width: u32, height: u32, scale: f64, mobile: bool) -> Result<()> {
-        let metrics = json!({ "width": width, "height": height, "deviceScaleFactor": scale, "mobile": mobile });
+    /// Makes the page this big, on the screen it was given with [`Self::set_screen`].
+    pub async fn set_viewport(&self, viewport: &Viewport, screen: Option<&Viewport>) -> Result<()> {
+        let (scale, is_mobile) = *self.screen.lock().unwrap();
+        let Viewport { width, height } = viewport;
+        let screen = screen.unwrap_or(viewport);
+        let kind = if is_mobile && height >= width { "portraitPrimary" } else { "landscapePrimary" };
+        let metrics = json!({
+            "width": width, "height": height, "deviceScaleFactor": scale, "mobile": is_mobile,
+            "screenWidth": screen.width, "screenHeight": screen.height,
+            "screenOrientation": { "type": kind, "angle": if is_mobile && height < width { 90 } else { 0 } },
+        });
         self.send("Emulation.setDeviceMetricsOverride", metrics).await.map(drop)
+    }
+
+    pub fn set_screen(&self, scale: f64, is_mobile: bool) {
+        *self.screen.lock().unwrap() = (scale, is_mobile);
     }
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {
@@ -287,8 +327,9 @@ impl Page {
             identifier: String,
         }
         let added = self.tab.add_to_all("Page.addScriptToEvaluateOnNewDocument", json!({ "source": source })).await?;
-        let Added { identifier } = from_json(Some(&*added))?;
-        self.init_scripts.lock().unwrap().push(identifier);
+        // A page that waits answers nothing, and is not reset either.
+        let added: Option<Added> = from_json(Some(&*added))?;
+        self.init_scripts.lock().unwrap().extend(added.map(|added| added.identifier));
         Ok(())
     }
 

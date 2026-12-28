@@ -34,7 +34,8 @@ fn number(value: usize) -> u32 {
 }
 
 pub fn program(program: &ast::Program, lines: Lines) -> Translation {
-    let mut translator = Translator { imports: Vec::new(), lines, out: Translation::default(), used: HashSet::new() };
+    let mut translator =
+        Translator { imports: Vec::new(), lines, out: Translation::default(), used: HashSet::new(), is_for_page: false };
     let mut module = Module::default();
     module.body = translator.block(&program.body, &mut module.imports, &mut module.exports);
     // An import that is only used as a type is none at all.
@@ -54,6 +55,16 @@ struct Translator<'s> {
     out: Translation,
     /// Names something refers to as a value.
     used: HashSet<Name>,
+    /// The function that is being translated uses something only a page has.
+    is_for_page: bool,
+}
+
+/// What a file still needed when a function in it began.
+struct Before {
+    is_for_page: bool,
+    obstacles: usize,
+    globals: usize,
+    methods: usize,
 }
 
 fn bytes(span: Span) -> everytest_language::Span {
@@ -65,6 +76,22 @@ const NOTHING: ExprKind = ExprKind::Undefined;
 /// Methods that hand their function to the page.
 const IN_PAGE_METHODS: &[&str] =
     &["evaluate", "evaluateAll", "evaluateHandle", "$eval", "$$eval", "waitForFunction", "addInitScript"];
+
+/// Global names that only pages have. A function that uses one is meant to be given to a page.
+const OF_PAGES: &[&str] = &[
+    "DOMParser",
+    "HTMLElement",
+    "HTMLInputElement",
+    "MutationObserver",
+    "document",
+    "getComputedStyle",
+    "getSelection",
+    "localStorage",
+    "location",
+    "requestAnimationFrame",
+    "sessionStorage",
+    "window",
+];
 
 /// Methods of a promise, which a call must have become before they mean anything.
 const PROMISE_METHODS: &[&str] = &["then", "catch", "finally"];
@@ -105,6 +132,7 @@ impl Translator<'_> {
     }
 
     fn refer(&mut self, name: &str, span: Span) -> Name {
+        self.is_for_page |= OF_PAGES.contains(&name) && !self.out.declared.contains(name);
         let name = Name::from(name);
         if self.used.insert(Arc::clone(&name)) {
             self.out.globals.push((Arc::clone(&name), self.at(span)));
@@ -265,6 +293,7 @@ impl Translator<'_> {
                 condition: Some(self.expression(&statement.test)),
                 after: None,
                 body: self.body(&statement.body),
+                counts: false,
             },
             ast::Statement::ForStatement(statement) => return self.counting_loop(statement, at, out),
             ast::Statement::ForOfStatement(statement) => {
@@ -306,6 +335,7 @@ impl Translator<'_> {
                     condition: Some(Expr { at, kind: ExprKind::Logical(Logical::Or, is_first.clone(), condition) }),
                     after: Some(Expr { at, kind: ExprKind::Assign { target: is_first, value: expr(ExprKind::Bool(false)) } }),
                     body: self.body(&statement.body),
+                    counts: false,
                 }
             }
             ast::Statement::LabeledStatement(_) | ast::Statement::BreakStatement(_) | ast::Statement::ContinueStatement(_) => {
@@ -331,7 +361,8 @@ impl Translator<'_> {
         }
         let condition = statement.test.as_ref().map(|value| self.expression(value));
         let after = statement.update.as_ref().map(|value| self.expression(value));
-        block.push(Stmt { at, kind: StmtKind::Loop { condition, after, body: self.body(&statement.body) } });
+        let counts = matches!(&statement.init, Some(ast::ForStatementInit::VariableDeclaration(declaration)) if declaration.kind.is_lexical());
+        block.push(Stmt { at, kind: StmtKind::Loop { condition, after, body: self.body(&statement.body), counts } });
         out.push(Stmt { at, kind: StmtKind::Block(block) });
     }
 
@@ -395,15 +426,42 @@ impl Translator<'_> {
 
     // --- functions and classes ---
 
+    fn begin_function(&mut self) -> Before {
+        Before {
+            is_for_page: std::mem::take(&mut self.is_for_page),
+            obstacles: self.out.obstacles.len(),
+            globals: self.out.globals.len(),
+            methods: self.out.methods.len(),
+        }
+    }
+
+    /// What a function for the page needs does not matter here, unless it is called here all the same.
+    fn end_function(&mut self, before: &Before, body: &mut Block) {
+        if std::mem::replace(&mut self.is_for_page, before.is_for_page) {
+            if let Some(obstacle) = self.out.obstacles.drain(before.obstacles..).next() {
+                *body = vec![Stmt {
+                    at: obstacle.at,
+                    kind: StmtKind::Expr(Expr { at: obstacle.at, kind: ExprKind::Gap(obstacle.what.into()) }),
+                }];
+            }
+            for (name, _) in self.out.globals.drain(before.globals..) {
+                self.used.remove(&name);
+            }
+            self.out.methods.truncate(before.methods);
+        }
+    }
+
     fn function(&mut self, function: &ast::Function) -> Option<Function> {
         // Only its types.
         let body = function.body.as_ref()?;
+        let before = self.begin_function();
         if function.generator {
             self.obstacle(function.span, "a generator function");
         }
         let name = function.id.as_ref().map(|id| self.declare(&id.name));
         let (parameters, rest, mut start) = self.parameters(&function.params);
         start.extend(self.inner_block(&body.statements));
+        self.end_function(&before, &mut start);
         Some(Function {
             name,
             parameters,
@@ -416,8 +474,9 @@ impl Translator<'_> {
     }
 
     fn arrow(&mut self, function: &ast::ArrowFunctionExpression) -> Function {
+        let before = self.begin_function();
         let (parameters, rest, _) = self.parameters(&function.params);
-        let body = match &function.body {
+        let mut body = match &function.body {
             ast::ArrowFunctionBody::FunctionBody(body) => self.inner_block(&body.statements),
             other => other
                 .as_expression()
@@ -427,6 +486,7 @@ impl Translator<'_> {
                 })
                 .unwrap_or_default(),
         };
+        self.end_function(&before, &mut body);
         Function { name: None, parameters, rest, body, has_this: false, is_async: function.r#async, span: bytes(function.span) }
     }
 
@@ -548,6 +608,7 @@ impl Translator<'_> {
                 ExprKind::Regex { source: value.regex.pattern.text.as_str().into(), flags: value.regex.flags.to_string().into() }
             }
             ast::Expression::TemplateLiteral(template) => self.template(template),
+            ast::Expression::TaggedTemplateExpression(tagged) => self.tagged(tagged),
             ast::Expression::Identifier(name) if name.name == "undefined" => ExprKind::Undefined,
             ast::Expression::Identifier(name) => ExprKind::Name(self.refer(&name.name, name.span)),
             ast::Expression::ThisExpression(_) => ExprKind::Name("this".into()),
@@ -596,7 +657,13 @@ impl Translator<'_> {
                 UnaryOperator::LogicalNot => ExprKind::Unary(Unary::Not, Box::new(self.expression(&unary.argument))),
                 UnaryOperator::UnaryNegation => ExprKind::Unary(Unary::Negative, Box::new(self.expression(&unary.argument))),
                 UnaryOperator::UnaryPlus => ExprKind::Unary(Unary::Number, Box::new(self.expression(&unary.argument))),
-                UnaryOperator::Typeof => ExprKind::Unary(Unary::TypeOf, Box::new(self.expression(&unary.argument))),
+                UnaryOperator::Typeof => {
+                    let is_for_page = self.is_for_page;
+                    let value = self.expression(&unary.argument);
+                    // Asking whether something is there works anywhere.
+                    self.is_for_page = is_for_page;
+                    ExprKind::Unary(Unary::TypeOf, Box::new(value))
+                }
                 UnaryOperator::Void => ExprKind::Unary(Unary::Nothing, Box::new(self.expression(&unary.argument))),
                 UnaryOperator::BitwiseNot => ExprKind::Unary(Unary::Flip, Box::new(self.expression(&unary.argument))),
                 UnaryOperator::Delete => match unary.argument.as_member_expression() {
@@ -902,14 +969,26 @@ impl Translator<'_> {
         ExprKind::Object(entries)
     }
 
+    /// A function called with the texts of a template and the values between them.
+    fn tagged(&mut self, tagged: &ast::TaggedTemplateExpression) -> ExprKind {
+        let template = &tagged.quasi;
+        if tagged.tag.as_member_expression().is_some_and(|tag| tag.is_specific_member_access("String", "raw")) {
+            let texts = template.quasis.iter().map(|part| part.value.raw.as_str().into()).collect();
+            return ExprKind::Template {
+                texts,
+                values: template.expressions.iter().map(|value| self.expression(value)).collect(),
+            };
+        }
+        let at = self.at(template.span);
+        let callee = Box::new(self.expression(&tagged.tag));
+        let texts = texts_of(template).into_iter().map(|text| Item::One(Expr { at, kind: ExprKind::Text(text) }));
+        let texts = Item::One(Expr { at, kind: ExprKind::List(texts.collect()) });
+        let values = template.expressions.iter().map(|value| Item::One(self.expression(value)));
+        ExprKind::Call { callee, arguments: [texts].into_iter().chain(values).collect(), optional: false }
+    }
+
     fn template(&mut self, template: &ast::TemplateLiteral) -> ExprKind {
-        let texts = template
-            .quasis
-            .iter()
-            .map(|part| {
-                part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
-            })
-            .collect();
+        let texts = texts_of(template);
         ExprKind::Template { texts, values: template.expressions.iter().map(|value| self.expression(value)).collect() }
     }
 
@@ -984,4 +1063,11 @@ fn binary_operator(operator: BinaryOperator) -> Option<Binary> {
         BinaryOperator::ShiftRightZeroFill => Binary::ShiftRightUnsigned,
         _ => return None,
     })
+}
+
+fn texts_of(template: &ast::TemplateLiteral) -> Vec<Name> {
+    let text = |part: &ast::TemplateElement| {
+        part.value.cooked.map_or_else(|| part.value.raw.as_str().into(), |text| Name::from(text.display().to_string()))
+    };
+    template.quasis.iter().map(text).collect()
 }

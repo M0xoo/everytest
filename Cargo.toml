@@ -20,6 +20,7 @@ flate2 = "1"
 httpdate = "1"
 hyper = "1"
 indexmap = "2"
+jiff = "1"
 libc = "0.2"
 regress = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }

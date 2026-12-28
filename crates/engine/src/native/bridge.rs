@@ -20,7 +20,7 @@ use tokio::{
 };
 
 use super::{
-    World, builtins,
+    World, builtins, date,
     interpret::{call_and_wait, start},
     journal::perform,
     steps::record,
@@ -100,6 +100,12 @@ impl Bridge {
     /// What `specifier` exports when `from` imports it.
     pub async fn load(&self, world: &Rc<World>, from: &Path, specifier: &str) -> Flow<Value> {
         self.helper(world).await?.ask(world, "load", json!({ "from": from, "specifier": specifier })).await
+    }
+
+    /// Writes a date as `method` does, by the rules of a language and a country.
+    pub async fn format_date(&self, world: &Rc<World>, time: f64, method: &str, arguments: Vec<Value>) -> Flow<Value> {
+        let arguments: Vec<_> = arguments.iter().map(Value::to_json).collect();
+        self.helper(world).await?.ask(world, "date", json!({ "time": time, "method": method, "args": arguments })).await
     }
 
     pub async fn global(&self, world: &Rc<World>, name: &str) -> Flow<Value> {
@@ -303,7 +309,7 @@ impl Helper {
             Value::Host(_) => {
                 if let Some(remote) = value.as_host::<Remote>() {
                     json!({ "$": "ref", "id": remote.id })
-                } else if let Some(time) = builtins::time_of(value) {
+                } else if let Some(time) = date::time_of(value) {
                     json!({ "$": "date", "value": time })
                 } else if let Some((kind, items)) = builtins::items_of(value) {
                     json!({ "$": kind, "items": all(&items)? })

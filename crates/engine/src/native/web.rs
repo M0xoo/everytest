@@ -345,9 +345,9 @@ impl Host for Query {
                 }),
                 "sort" => self.change(|pairs| pairs.sort_by(|a, b| a.0.cmp(&b.0))),
                 "toString" => self.describe().into(),
-                "entries" => Value::list(self.items()),
-                "keys" => Value::list(self.now().into_iter().map(|(name, _)| name.into())),
-                "values" => Value::list(self.now().into_iter().map(|(_, value)| value.into())),
+                "entries" => super::builtins::Cursor::over(self.items()),
+                "keys" => super::builtins::Cursor::over(self.now().into_iter().map(|(name, _)| name.into())),
+                "values" => super::builtins::Cursor::over(self.now().into_iter().map(|(_, value)| value.into())),
                 "forEach" => {
                     for (name, value) in self.now() {
                         super::interpret::call(&world, &argument(&arguments, 0), None, vec![value.into(), name.into()]).await?;

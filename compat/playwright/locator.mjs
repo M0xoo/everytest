@@ -24,34 +24,11 @@ const ENGINES = {
   visible: (value) => ({ kind: 'filter', visible: value === 'true' }),
 };
 
-// Playwright's additions to CSS that narrow the element they are attached to.
-const PSEUDO = /:(has-text|text-is|text|visible|nth-match)(?:\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\s*\)|(?![\w(-]))/;
-
-function parseCss(css) {
-  const parts = [];
-  let rest = css;
-  for (let found = PSEUDO.exec(rest); found; found = PSEUDO.exec(rest)) {
-    const before = rest.slice(0, found.index);
-    const after = rest.slice(found.index + found[0].length);
-    if (/,/.test(css) || (after && !/^\s+[^>+~\s]/.test(after) && !after.startsWith(':'))) {
-      throw new Error(`EveryTest cannot read the selector ${show(css)} yet: ":${found[1]}" is combined with other CSS`);
-    }
-    const text = (found[2] ?? found[3])?.replace(/\\(.)/g, '$1');
-    if (before.trim()) parts.push(ENGINES.css(before.trim()));
-    if (found[1] === 'visible') parts.push({ kind: 'filter', visible: true });
-    else if (found[1] === 'has-text') parts.push({ kind: 'filter', hasText: text });
-    else throw new Error(`EveryTest does not support ":${found[1]}" in selectors yet`);
-    rest = after;
-  }
-  if (rest.trim()) parts.push(ENGINES.css(rest.trim()));
-  return parts;
-}
-
 export function parseSelector(selector) {
   return selector.split(/\s*>>\s*/).flatMap((piece) => {
     if (/^(\/\/|\.\.|\(\/\/)/.test(piece)) return ENGINES.xpath(piece);
     const engine = /^([\w-]+)=(.*)$/s.exec(piece);
-    if (!engine) return parseCss(piece);
+    if (!engine) return ENGINES.css(piece);
     if (!ENGINES[engine[1]]) throw new Error(`EveryTest does not support the selector engine "${engine[1]}" yet`);
     return ENGINES[engine[1]](engine[2]);
   });
@@ -231,6 +208,9 @@ export class Locator extends Finders(Object) {
   }
   textContent(options) {
     return this.#read('textContent', 'text', options);
+  }
+  ariaSnapshot(options) {
+    return this.#read('ariaSnapshot', 'aria', options);
   }
   innerText(options) {
     return this.#read('innerText', 'inner_text', options);

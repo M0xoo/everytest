@@ -50,3 +50,19 @@ test('uses modules of Node as a whole', () => {
   expect(fs.existsSync(path.resolve('playwright.config.ts'))).toBe(true);
   expect(JSON.parse(fs.readFileSync('package.json', 'utf8')).private).toBe(true);
 });
+
+test('goes through things one by one', () => {
+  const map = new Map([['a', 1], ['b', 2]]);
+  const keys = map.keys();
+  expect(keys.next()).toEqual({ value: 'a', done: false });
+  expect([...keys]).toEqual(['b']);
+  expect(keys.next().done).toBe(true);
+  expect(Array.from(map.values()).concat(3)).toEqual([1, 2, 3]);
+  const seen: string[] = [];
+  for (const [index, item] of ['x', 'y'].entries()) seen.push(index + item);
+  for (const [key, value] of new URLSearchParams('q=tea&n=2')) seen.push(key + value);
+  for (const [, digit] of 'a1b2'.matchAll(/[a-z](\d)/g)) seen.push(digit);
+  expect(seen).toEqual(['0x', '1y', 'qtea', 'n2', '1', '2']);
+  map.delete(map.keys().next().value!);
+  expect(map.size).toBe(1);
+});

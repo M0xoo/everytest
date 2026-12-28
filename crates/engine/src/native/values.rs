@@ -6,7 +6,7 @@ use everytest_protocol::Json;
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::{
-    builtins,
+    builtins, date,
     handles::JsHandle,
     value::{Fields, Flow, Stop, Value},
     web::{self, Address, Bytes},
@@ -43,6 +43,7 @@ pub fn pack_with(value: &Value, handles: &mut Vec<Rc<JsHandle>>) -> JsonValue {
                 object.fields.borrow().iter().map(|(name, value)| json!([&**name, pack_with(value, handles)])).collect();
             json!({ "$": "object", "id": 0, "entries": entries })
         }
+        Value::Host(_) if let Some(time) = date::time_of(value) => json!({ "$": "date", "value": time }),
         Value::Host(_) if value.as_host::<Address>().is_some() => json!({ "$": "url", "value": value.to_text() }),
         _ => json!({ "$": "undefined" }),
     }
@@ -79,7 +80,7 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
             let id = fields.get("id").and_then(JsonValue::as_u64).and_then(|id| usize::try_from(id).ok());
             id.and_then(|id| seen.get(id).cloned()).unwrap_or_default()
         }
-        "date" => builtins::date(fields.get("value").and_then(JsonValue::as_f64).unwrap_or(f64::NAN)),
+        "date" => date::date(fields.get("value").and_then(JsonValue::as_f64).unwrap_or(f64::NAN)),
         "regexp" => builtins::regex(text("source").into(), text("flags").into())?,
         "url" => Address::value(Address::parse(&text("value").into(), &Value::Undefined)?),
         "bytes" => Bytes::value(web::from_base64(text("value"))),

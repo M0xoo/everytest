@@ -1,0 +1,34 @@
+# Releasing
+
+1. In a pull request, set `version` in `Cargo.toml` (`[workspace.package]`), run `cargo update --workspace`, and rename
+   `## [Unreleased]` in `CHANGELOG.md` to `## [0.1.0] - 2027-01-15`, with a new `## [Unreleased]` above it.
+2. Merge it, then push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+
+[release.yml](../../.github/workflows/release.yml) does the rest. Started by hand on GitHub it does everything but publish.
+
+## On your own Mac
+
+It needs [zig](https://ziglang.org) and [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) for the Linux programs.
+
+```sh
+for system in macos-arm64 macos-x86_64 linux-arm64 linux-x86_64; do scripts/release/build.sh $system; done
+NOTARY_PROFILE=everytest scripts/release/sign.sh target/dist/everytest-macos-*.tar.gz
+for archive in target/dist/everytest-macos-*.tar.gz; do scripts/release/check-signature.sh $archive; done
+scripts/release/checksums.sh
+node scripts/release/formula.mjs
+(cd npm && npm ci --ignore-scripts) && node npm/build.mjs && (cd npm && npm test)
+(cd selftest/install && ../../target/dist/everytest-macos-arm64/everytest check)
+```
+
+`NOTARY_PROFILE` is a name that `xcrun notarytool store-credentials` saved. `sign.sh --no-notarize` only signs.
+
+## What is in a release
+
+- `everytest-<system>.tar.gz`: `everytest` and the plugins that work there. A plugin that works only on some systems says so in
+  its `Cargo.toml`: `[package.metadata.everytest]`, `systems = ["macos"]`.
+- `SHA256SUMS`, which `install.sh` checks, and `everytest.rb`, a formula for a Homebrew tap.
+- On npm, `everytest`, and one version of it per system (`0.1.0-darwin-arm64`) with the program for that system.
+
+Another system is a line in `systems` of [workspace.mjs](workspace.mjs), in `build.sh` and in the jobs `build`, `try` and `npm` of
+`release.yml`. On Windows, the launcher `npm/everytest/bin/everytest` must become a script for Node: npm runs a file that begins
+with `#!/bin/sh` through `sh` there.

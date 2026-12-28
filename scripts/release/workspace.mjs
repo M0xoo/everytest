@@ -1,5 +1,5 @@
 // What a release is made of, read from Cargo.toml: `workspace.mjs version`, `programs <system>`, `triple <name>`,
-// `licenses <triple>`.
+// `licenses <triple>`, and `notes <version>` from CHANGELOG.md.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -53,6 +53,15 @@ export function licenses(triple) {
   return [...texts].map(([text, users]) => `${users.join('\n')}\n\n${text}\n`).join(`\n${'-'.repeat(80)}\n\n`);
 }
 
+/** What CHANGELOG.md says about a version. */
+export function notes(release) {
+  const sections = readFileSync(join(root, 'CHANGELOG.md'), 'utf8').split(/^## /m);
+  const section = sections.find((one) => one.startsWith(`[${release}]`));
+  const text = section?.slice(section.indexOf('\n')).replace(/^\[.*\]: .*$/gm, '').trim();
+  if (!text) throw new Error(`CHANGELOG.md says nothing about ${release}: it needs a section "## [${release}] - <date>"`);
+  return text;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [what, given] = process.argv.slice(2);
   const answers = {
@@ -60,6 +69,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     programs: () => programs(given).join('\n'),
     triple: () => systems[given]?.triple ?? '',
     licenses: () => licenses(given),
+    notes: () => notes(given),
   };
   console.log(answers[what]());
 }

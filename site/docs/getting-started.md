@@ -1,6 +1,6 @@
 ---
 title: Getting started
-description: Ask your agent to set it up, or build it and run your tests yourself.
+description: Ask your agent to set it up, or install it with one line and write a first test.
 ---
 
 ## Ask your agent
@@ -11,19 +11,63 @@ Paste this into your coding agent, in the project you want to test:
 Set up EveryTest from https://github.com/M0xoo/everytest and read its skill. Then run this project's tests with it, or write a first one if there are none.
 ```
 
-The [skill](https://github.com/M0xoo/everytest/blob/main/skills/everytest/SKILL.md) tells it how to build EveryTest, run your tests, fix failures and write new tests. To do it yourself, follow the steps below.
+The [skill](https://github.com/M0xoo/everytest/blob/main/skills/everytest/SKILL.md) tells it how to install EveryTest, run your tests, fix failures and write new tests. To do it yourself, follow the steps below.
 
-## Build it
+## Install
 
-EveryTest is written in Rust. You need [Rust](https://rustup.rs) to build it.
+On a Mac or on Linux, with an Intel, AMD or Arm processor:
 
 ```sh
-git clone https://github.com/M0xoo/everytest
-cd everytest
-cargo build --release
+curl -fsSL https://raw.githubusercontent.com/M0xoo/everytest/main/install.sh | sh
 ```
 
-This makes `everytest` and its plugins in `target/release`. Keep them in one folder, or put that folder on your `PATH`.
+This puts `everytest` and its plugins into `~/.everytest/bin`, without `sudo`, and adds that folder to your `PATH`. Open a new terminal, or run the line it shows you. Run it again to update.
+
+In a project with a `package.json` you can use npm instead, so that everyone who works on it has the same version. Your editor then knows the types too:
+
+```sh
+npm i -D everytest
+npx everytest check
+```
+
+pnpm, yarn and bun work as well.
+
+## Write a first test
+
+A test asks for what it needs by name. These ask for a `terminal` and a `page`:
+
+```ts tests/hello.spec.ts
+import { test, expect } from 'everytest';
+
+test('says hello', async ({ terminal }) => {
+  await terminal.run('echo "Hello Ada"');
+  await expect(terminal.getByText('Hello Ada')).toBeVisible();
+  await expect(terminal).toHaveExitCode(0);
+});
+
+test('has a button', async ({ page }) => {
+  await page.setContent('<button>Buy milk</button>');
+  await expect(page.getByRole('button')).toHaveText('Buy milk');
+});
+```
+
+Run it:
+
+```out
+$ everytest check
+  ✓ tests/hello.spec.ts:3 › says hello 15ms
+  ✓ tests/hello.spec.ts:9 › has a button 2.1s
+
+  2 passed (2.11s)
+```
+
+Tests of web pages use Google Chrome, or the browser that Playwright downloaded. If you have neither, the test fails and names the command that downloads one:
+
+```sh
+npx playwright install chromium-headless-shell
+```
+
+Add `.everytest/` to your `.gitignore`: it keeps what the next run needs to know about the last one.
 
 ## Run a Playwright suite
 
@@ -36,37 +80,6 @@ everytest check
 
 EveryTest reads your `playwright.config.ts` and runs the tests as they are. See [Playwright suites](/docs/playwright/).
 
-## Write a first test
-
-A test asks for what it needs by name. This one asks for a `terminal`:
-
-```ts tests/hello.spec.ts
-import { test, expect } from 'everytest';
-
-test('says hello', async ({ terminal }) => {
-  await terminal.run('echo "Hello Ada"');
-  await expect(terminal.getByText('Hello Ada')).toBeVisible();
-  await expect(terminal).toHaveExitCode(0);
-});
-```
-
-A config says where your tests are:
-
-```ts everytest.config.ts
-import { defineConfig } from 'everytest';
-
-export default defineConfig({ testDir: 'tests' });
-```
-
-Run it:
-
-```out
-$ everytest check
-  ✓ tests/hello.spec.ts:3 › says hello 21ms
-
-  1 passed (0.03s)
-```
-
 ## What you can ask for
 
 | Name | What it is |
@@ -78,3 +91,22 @@ $ everytest check
 | your own | [A plugin](/docs/write-a-plugin/) you write |
 
 One test can ask for several, for example a `page` and an `android` app that talk to the same server.
+
+## Install another version, or remove it
+
+These variables go in front of `sh`, for example `curl … | EVERYTEST_VERSION=0.1.0 sh`:
+
+| Variable | What it does |
+|---|---|
+| `EVERYTEST_VERSION` | Installs this version instead of the newest |
+| `EVERYTEST_INSTALL` | Installs into `bin` of this folder instead of `~/.everytest` |
+| `EVERYTEST_NO_MODIFY_PATH=1` | Leaves the files of your shell alone |
+
+To remove it, run this, and delete the line that ends in `# everytest` from the file of your shell, such as `~/.zshrc`:
+
+```sh
+everytest stop
+rm -rf ~/.everytest ~/.cache/everytest
+```
+
+To build it yourself you need [Rust](https://rustup.rs). `cargo build --release` in a clone of the [repository](https://github.com/M0xoo/everytest) makes `everytest` and its plugins in `target/release`. Keep them in one folder.

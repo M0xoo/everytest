@@ -225,7 +225,7 @@ impl Worker {
             None => Value::object(Fields::new()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
-        let config = config::settle(&config::replaced(&value, &start.overrides), root)?;
+        let config = config::settle(&config::replaced(&value, &start.overrides), root, &self.world.environment)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));
         Ok(announced)
@@ -394,7 +394,10 @@ impl Worker {
     fn config(&self) -> Rc<Config> {
         self.config.clone().unwrap_or_else(|| {
             let nothing = Value::object(Fields::new());
-            Rc::new(config::settle(&nothing, &self.directory).unwrap_or_else(|_| unreachable!("an empty config is a valid one")))
+            Rc::new(
+                config::settle(&nothing, &self.directory, &nothing)
+                    .unwrap_or_else(|_| unreachable!("an empty config is a valid one")),
+            )
         })
     }
 

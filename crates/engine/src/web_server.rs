@@ -2,29 +2,63 @@
 
 use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
 
+use reqwest::{Client, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
     net::TcpStream,
     process::{Child, Command},
+    sync::mpsc,
     time::{Instant, sleep, timeout},
 };
 
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    output::{Console, Output},
+};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct WebServer {
     command: String,
     cwd: PathBuf,
     url: Option<String>,
+    /// Whether an open port is enough. Otherwise the URL has to answer.
+    by_port: bool,
+    ignore_https_errors: bool,
     reuse: bool,
     timeout: u64,
+    /// All variables of the server.
     env: HashMap<String, String>,
+    name: Option<String>,
+    prints_out: bool,
+    prints_err: bool,
+    /// What the server prints once it is ready, on each of its outputs.
+    out_when_ready: Option<Pattern>,
+    err_when_ready: Option<Pattern>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+struct Pattern {
+    source: String,
+    flags: String,
+}
+
+impl Pattern {
+    fn compile(&self) -> Result<regress::Regex> {
+        let flags: String = self.flags.chars().filter(|flag| !matches!(flag, 'g' | 'y' | 'd')).collect();
+        regress::Regex::with_flags(&self.source, flags.as_str())
+            .map_err(|error| Error::Setup(format!("the `wait` of a web server: {error}")))
+    }
+}
+
+/// The variables that what a server printed gives to the tests.
+type Told = HashMap<String, String>;
 
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
     process: Child,
     address: Option<String>,
+    pub told: Told,
 }
 
 impl Drop for Running {
@@ -65,8 +99,8 @@ impl Running {
 }
 
 impl WebServer {
-    /// Starts the server and waits until it accepts connections; `None` when one already does.
-    pub async fn start(self) -> Result<Option<Running>> {
+    /// Starts the server and waits until it is ready; `None` when one already runs.
+    pub async fn start(self, console: Console) -> Result<Option<Running>> {
         let address = self.url.as_deref().map(address_of).transpose()?;
         if let Some(address) = &address
             && accepts(address).await
@@ -76,29 +110,129 @@ impl WebServer {
             }
             return Err(Error::Setup(format!("{address} is already in use; stop that server or set reuseExistingServer")));
         }
-        let process = Command::new("sh")
+        let mut process = Command::new("sh")
             .args(["-c", &self.command])
             .current_dir(&self.cwd)
+            .env_clear()
             .envs(&self.env)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .process_group(0)
             .spawn()
             .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
-        let mut running = Running { process, address: address.clone() };
-        let Some(address) = address else { return Ok(Some(running)) };
+        let (ready, mut is_ready) = mpsc::unbounded_channel();
+        let title = self.name.clone().unwrap_or_else(|| "WebServer".to_owned());
+        let waits_for_text = self.out_when_ready.is_some() || self.err_when_ready.is_some();
+        if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
+            let compile = |pattern: &Option<Pattern>| pattern.as_ref().map(Pattern::compile).transpose();
+            let listen = |kind, prints: bool| (kind, prints.then(|| console.clone()), title.clone(), ready.clone());
+            tokio::spawn(follow(out, compile(&self.out_when_ready)?, listen(Output::Out, self.prints_out)));
+            tokio::spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
+        }
+        let mut running = Running { process, address: address.clone(), told: Told::new() };
+        if address.is_none() && !waits_for_text {
+            return Ok(Some(running));
+        }
         let deadline = Instant::now() + Duration::from_millis(self.timeout);
-        while !accepts(&address).await {
+        let late = |what: &str| Error::Setup(format!("`{}` {what} within {}ms", self.command, self.timeout));
+        // Whatever comes first: that it answers, or that it says so.
+        loop {
+            if let Ok(told) = is_ready.try_recv() {
+                running.told = told;
+                return Ok(Some(running));
+            }
+            if let Some(address) = &address
+                && self.answers(address).await
+            {
+                return Ok(Some(running));
+            }
             if let Ok(Some(status)) = running.process.try_wait() {
                 return Err(Error::Setup(format!("`{}` stopped before it was ready ({status})", self.command)));
             }
             if Instant::now() > deadline {
-                return Err(Error::Setup(format!("`{}` did not listen on {address} within {}ms", self.command, self.timeout)));
+                return Err(match &self.url {
+                    Some(url) if !self.by_port => late(&format!("did not answer at {url}")),
+                    Some(_) => late(&format!("did not listen on {}", address.unwrap_or_default())),
+                    None => late("did not print what `wait` looks for"),
+                });
             }
             sleep(Duration::from_millis(20)).await;
         }
-        Ok(Some(running))
     }
+
+    /// Whether the server is there: it listens, and its URL answers with something other than an error.
+    async fn answers(&self, address: &str) -> bool {
+        if self.by_port || !accepts(address).await {
+            return self.by_port && accepts(address).await;
+        }
+        let Some(Ok(mut url)) = self.url.as_deref().map(Url::parse) else { return false };
+        let client =
+            Client::builder().redirect(Policy::none()).no_proxy().tls_danger_accept_invalid_certs(self.ignore_https_errors);
+        let Ok(client) = client.build() else { return false };
+        // A server may take its time for the first page, while it could also end or say that it is ready.
+        let ask = async |url: &Url| {
+            let answer = timeout(Duration::from_secs(5), client.get(url.clone()).send()).await;
+            answer.ok()?.ok().map(|answer| answer.status())
+        };
+        let mut status = ask(&url).await;
+        if status == Some(StatusCode::NOT_FOUND) && url.path() == "/" {
+            url.set_path("/index.html");
+            status = ask(&url).await;
+        }
+        status.is_some_and(|status| (200..404).contains(&status.as_u16()))
+    }
+}
+
+/// Reads what a server prints, which it could not go on without, and looks for the sign that it is ready.
+async fn follow(
+    from: impl AsyncRead + Unpin,
+    mut pattern: Option<regress::Regex>,
+    (kind, console, title, ready): (fn(String) -> Output, Option<Console>, String, mpsc::UnboundedSender<Told>),
+) {
+    // Text without an end of line may be all it says.
+    const PAUSE: Duration = Duration::from_millis(50);
+    let mut reader = BufReader::new(from);
+    let (mut line, mut all) = (Vec::new(), String::new());
+    loop {
+        let read = match &pattern {
+            Some(_) => timeout(PAUSE, reader.read_until(b'\n', &mut line)).await,
+            None => Ok(reader.read_until(b'\n', &mut line).await),
+        };
+        let is_over = matches!(read, Ok(Ok(0) | Err(_)));
+        if let Some(wanted) = &pattern {
+            let seen = all.len();
+            all.push_str(&without_colors(&String::from_utf8_lossy(&line)));
+            if let Some(found) = wanted.find(&all) {
+                let named = found.named_groups().filter_map(|(name, range)| Some((name.to_uppercase(), all[range?].to_owned())));
+                let _ = ready.send(named.collect());
+                pattern = None;
+            } else if read.is_err() {
+                all.truncate(seen);
+            }
+        }
+        if read.is_ok() && !line.is_empty() {
+            if let Some(console) = &console {
+                console.send(kind(format!("[{title}] {}\n", String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']))));
+            }
+            line.clear();
+        }
+        if is_over {
+            return;
+        }
+    }
+}
+
+/// Text without the sequences that color it.
+fn without_colors(text: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("\u{1b}[") {
+        plain.push_str(before);
+        rest = after.trim_start_matches(|character: char| !character.is_ascii_alphabetic());
+        rest = rest.get(1..).unwrap_or_default();
+    }
+    plain + rest
 }
 
 async fn accepts(address: &str) -> bool {
@@ -120,9 +254,28 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use super::{Pattern, WebServer, accepts, address_of, without_colors};
+    use crate::output::Console;
 
-    use super::{WebServer, accepts, address_of};
+    #[tokio::test]
+    async fn waits_for_what_the_server_prints() {
+        let server = WebServer {
+            command: "printf 'starting\\n'; sleep 0.2; printf '\\033[32mready\\033[0m on port 4711'; sleep 30".to_owned(),
+            cwd: std::env::temp_dir(),
+            timeout: 10_000,
+            env: std::env::vars().collect(),
+            out_when_ready: Some(Pattern { source: r"ready on port (?<my_port>\d+)".to_owned(), flags: "i".to_owned() }),
+            ..WebServer::default()
+        };
+        let running = server.start(Console::default()).await.unwrap().unwrap();
+        assert_eq!(running.told["MY_PORT"], "4711");
+        running.stop().await;
+    }
+
+    #[test]
+    fn leaves_out_colors() {
+        assert_eq!(without_colors("\u{1b}[1;32mready\u{1b}[0m in 3s"), "ready in 3s");
+    }
 
     #[tokio::test]
     async fn waits_for_what_the_shell_started() {
@@ -138,11 +291,12 @@ while True: listener.accept()";
             command: format!("python3 -c \"{server}\" & wait"),
             cwd: std::env::temp_dir(),
             url: Some("http://127.0.0.1:47319".to_owned()),
-            reuse: false,
+            by_port: true,
             timeout: 10_000,
-            env: HashMap::new(),
+            env: std::env::vars().collect(),
+            ..WebServer::default()
         };
-        server.start().await.unwrap().unwrap().stop().await;
+        server.start(Console::default()).await.unwrap().unwrap().stop().await;
         assert!(!accepts("127.0.0.1:47319").await);
     }
 

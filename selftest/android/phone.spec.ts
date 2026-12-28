@@ -44,10 +44,10 @@ class Phone {
     }
   }
 
-  write(options: object, body: string) {
+  write(options: object, body: string, use: object = {}) {
     const all = JSON.stringify({ serial: address, ...options });
     this.project.write({
-      'everytest.config.ts': `export default { timeout: 90_000, expect: { timeout: 20_000 }, use: { androidOptions: ${all} } };\n`,
+      'everytest.config.ts': `export default { timeout: 90_000, expect: { timeout: 20_000 }, use: { ...${JSON.stringify(use)}, androidOptions: ${all} } };\n`,
       'a.spec.ts': `import { test, expect } from 'everytest';\ntest('one', async ({ android }) => {\n${body}\n});\n`,
     });
   }
@@ -76,7 +76,7 @@ test('a run leaves the phone as it was', async ({ project, phone }) => {
 
 test('so does one that is killed', async ({ project, phone }) => {
   const before = await phone.state();
-  phone.write({ app: phone.apk }, `${CHANGES}\n  await new Promise((resolve) => setTimeout(resolve, 80_000));`);
+  phone.write({ app: phone.apk }, `${CHANGES}\n  await new Promise((resolve) => setTimeout(resolve, 80_000));`, { video: 'on' });
   const isDark = `${adb} -s ${address} shell cmd uimode night | grep -q yes`;
   const kill = `${everytest} check --no-session > run.log 2>&1 & run=$!
     for i in $(seq 160); do ${isDark} && break; sleep 0.5; done
@@ -86,6 +86,7 @@ test('so does one that is killed', async ({ project, phone }) => {
   expect(said).toBe('');
   expect(exitCode).toBe(0);
   expect(await phone.settled(before)).toBe(before);
+  expect(await phone.shell('pgrep screenrecord')).toBe('');
 });
 
 test('an app that was there keeps what it stored', async ({ project, phone }) => {

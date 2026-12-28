@@ -68,4 +68,12 @@ EveryTest leaves the phone as it was, also when a run is killed: the app and the
 - An app that was there before is not replaced, emptied or given permissions. To test that one, use `package` with `keepData: true`.
 - `logs()` has only what your app logged.
 
+## Pictures and videos
+
+```ts
+use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
+```
+
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces): the files are in `test-results`, and reports name them. Videos are MP4. Their longest side has 1280 pixels, unless you ask for another `size`: `video: { mode: 'on', size: { width: 720, height: 1600 } }`.
+
 > Everything an Android test can do is on the [plugin page](/plugins/android/).

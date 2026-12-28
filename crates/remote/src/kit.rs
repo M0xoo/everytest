@@ -4,7 +4,6 @@ use std::{
     cell::RefCell,
     env, fs,
     path::{Path, PathBuf},
-    process,
     sync::Arc,
     time::Duration,
 };
@@ -28,7 +27,6 @@ use crate::{
     plugin::{Plugin, locate},
     stream::Way,
 };
-
 const EXAMPLE: &str = include_str!("connection.mjs");
 
 /// How long anything small may take.
@@ -74,6 +72,10 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
         return Err(Error::Setup(format!("its `kinds` do not have \"{KIND}\", and there are no checks for other kinds yet")));
     }
     let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
+    let opened = plugin.open(&*target).await;
+    let (session, _events) =
+        opened.map_err(|error| Error::Setup(format!("the plugin {name} does not open a session: {error}")))?;
+    plugin.tell(Method::Close, session);
     let way = Way::Plugin { plugin: Arc::new(plugin), target };
     let machine = Machine {
         name: name.to_owned(),
@@ -258,7 +260,7 @@ async fn closes(way: &Way) -> Checked {
 
 /// Runs a test whose connection breaks several times, and sees that each line comes once.
 async fn broken_run(machine: Machine) -> Checked {
-    let folder = cache().unwrap_or_else(env::temp_dir).join(format!("remote/check-{}", process::id()));
+    let folder = cache().unwrap_or_else(env::temp_dir).join("remote/check");
     let result = try_broken_run(machine, &folder).await;
     let _ = fs::remove_dir_all(&folder);
     result

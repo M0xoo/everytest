@@ -338,7 +338,8 @@ impl<'a> Report<'a> {
         }
         text.extend(result.views.iter().map(sight));
         let file = test.file.strip_prefix(self.config.root.as_path()).unwrap_or(&test.file);
-        let _ = write!(text, "\n    Run it again: everytest check {}:{}", file.display(), test.line);
+        let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
+        let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
             text += "\n    It is kept where it stopped: the same command again carries on from there.";
         }

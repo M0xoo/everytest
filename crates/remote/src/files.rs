@@ -47,9 +47,11 @@ pub fn list(root: &Path) -> Result<Listing> {
     let mut secrets = Vec::new();
     if collect(root, "", &mut paths, &mut secrets).is_err() {
         paths = walk(root, None);
-        paths.retain(|path| !path.starts_with(".everytest/") && !path.starts_with("test-results/"));
+        paths.retain(|path| !path.starts_with("test-results/"));
         secrets.extend(paths.extract_if(.., |path| is_secret(path)));
     }
+    // What EveryTest keeps for itself, each computer has its own.
+    paths.retain(|path| !path.split('/').any(|name| name == ".everytest"));
     paths.sort_unstable();
     paths.dedup();
     // One that is still in Git but no longer there is simply left out.

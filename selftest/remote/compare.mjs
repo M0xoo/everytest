@@ -7,10 +7,10 @@ import { basename, dirname, join, resolve } from 'node:path';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
-const plain = text => (text ?? '').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
+const plain = (text, project) => (text ?? '').replaceAll(project, '.').replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME').replaceAll('127.0.0.1', 'localhost').replace(/localhost:\d+/g, 'localhost');
 
 async function run(command, args, cwd, env = {}) {
-  const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', EVERYTEST_RUNTIME: 'native', ...env } });
+  const child = spawn(command, args, { cwd, env: { ...process.env, NO_COLOR: '1', ...env } });
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', text => (said += text));
   const code = await new Promise(done => child.on('close', done));
@@ -32,10 +32,10 @@ function outcomes(report, project) {
           });
           found.set(name, {
             status,
-            errors: errors.map(error => plain(error.message)),
+            errors: errors.map(error => plain(error.message, project)),
             files: files.sort(),
-            stdout: plain(stdout.map(({ text }) => text).join('')),
-            stderr: plain(stderr.map(({ text }) => text).join('')),
+            stdout: plain(stdout.map(({ text }) => text).join(''), project),
+            stderr: plain(stderr.map(({ text }) => text).join(''), project),
           });
         }
       }

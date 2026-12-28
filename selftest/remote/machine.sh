@@ -6,6 +6,12 @@ folder=$2
 case $1 in
 start)
   mkdir -p "$folder/home"
+  # It has the browsers this user has.
+  for cache in Library/Caches .cache; do
+    [ -d "$HOME/$cache/ms-playwright" ] || continue
+    mkdir -p "$folder/home/$cache"
+    ln -s "$HOME/$cache/ms-playwright" "$folder/home/$cache/ms-playwright"
+  done
   ssh-keygen -q -t ed25519 -N '' -f "$folder/host"
   ssh-keygen -q -t ed25519 -N '' -f "$folder/key"
   cp "$folder/key.pub" "$folder/authorized"

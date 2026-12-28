@@ -14,8 +14,8 @@ use std::{
 
 use everytest_engine::{Error, Result};
 use everytest_protocol::{
-    Hello, Json, Manifest, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame, to_json,
-    write_frame,
+    ErrorCode, Hello, Json, Manifest, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame,
+    to_json, write_frame,
 };
 use serde::Serialize;
 use tokio::{
@@ -103,7 +103,10 @@ impl Plugin {
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;
-        let answer = answer.map_err(|error| failed(format!("refuses `hello`: {error}")))?;
+        let answer = answer.map_err(|error| match error.code {
+            ErrorCode::Closed => failed("stopped before it answered `hello`".into()),
+            _ => failed(format!("refuses `hello`: {error}")),
+        })?;
         plugin.manifest = from_json(answer.as_deref()).map_err(|error| failed(format!("answers `hello` wrongly: {error}")))?;
         if plugin.manifest.protocol != PROTOCOL_VERSION {
             let theirs = plugin.manifest.protocol;

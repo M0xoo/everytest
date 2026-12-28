@@ -43,7 +43,7 @@ pub const EXECUTABLE: &str = "EVERYTEST_EXECUTABLE";
 
 /// Our own folder in the user's cache.
 pub fn cache() -> Option<PathBuf> {
-    let caches = env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let caches = env::var_os("XDG_CACHE_HOME").filter(|path| !path.is_empty()).map(PathBuf::from);
     Some(caches.or_else(|| Some(env::home_dir()?.join(".cache")))?.join("everytest"))
 }
 

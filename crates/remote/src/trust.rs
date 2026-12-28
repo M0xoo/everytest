@@ -112,6 +112,9 @@ fn write(file: &Path, content: &impl Serialize) -> Result<()> {
 
 /// Outside of the project, so that a project cannot agree with itself.
 fn store() -> Option<PathBuf> {
-    let settings = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(env::home_dir()?.join(".config")))?;
+    let settings = env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(env::home_dir()?.join(".config")))?;
     Some(settings.join("everytest/agreed.json"))
 }

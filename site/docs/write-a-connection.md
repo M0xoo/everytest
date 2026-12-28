@@ -18,7 +18,7 @@ The first command writes a plugin in JavaScript that connects to your own comput
 
 A plugin can be in any language. Name it in one of two ways:
 
-- **By its path**, such as `./tools/our-tunnel.mjs`. It is a program that can be started; files that end in `.mjs` or `.js` are run with Node.
+- **By its path**, such as `./tools/our-tunnel.mjs`. It is a program that can be started (`chmod +x`); files that end in `.mjs` or `.js` are run with Node.
 - **By its name**, such as `tunnel`. That is a program called `everytest-tunnel` in a folder on your `PATH`.
 
 ## The messages
@@ -35,7 +35,17 @@ Every request has an `id`. The answer has the same `id`, and either a `result` o
 { "id": 4, "error": { "code": "closed", "message": "build-box is gone" } }
 ```
 
-The `message` is what the user reads. The `code` is one of `timeout`, `invalid`, `unsupported`, `closed` and `internal`.
+The `message` is what the user reads. Say in it what they can do. The `code` is for programs:
+
+| Code | When |
+|---|---|
+| `invalid` | An option is missing or wrong |
+| `unsupported` | There is no such action |
+| `closed` | The session or the connection is over |
+| `timeout` | Something took too long |
+| `internal` | Anything else |
+
+They are all handled alike: if the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops.
 
 Requests can come before earlier ones are answered, and you may answer in any order. A request that takes long must not hold up the others.
 
@@ -50,14 +60,14 @@ The first request. Say what you are:
 
 ### open
 
-Starts a session: one program on the machine. `options` has everything that `connection` has in `machines.yml`, except `plugin`. `directory` is the folder of that file.
+Starts a session: one program on the machine. `options` has everything that `connection` has in `machines.yml`, except `plugin`. `directory` is the folder of that file, or the current folder in `everytest plugin check`.
 
 ```json
 { "id": 2, "method": "open", "params": { "directory": "/work/shop", "options": { "host": "build-box.our-net" } } }
 { "id": 2, "result": 1 }
 ```
 
-Answer with a number that no other session has. It comes back as `session` in what follows. Several sessions can be open at once.
+Check the options here. You may connect here or in `start`. Answer with a number that no other session has. It comes back as `session` in what follows. Several sessions can be open at once.
 
 ### call: start
 
@@ -68,7 +78,9 @@ Comes once in a session. `command` is one line for the shell of the machine. Pas
 { "id": 3, "result": null }
 ```
 
-Answer when the program is on its way. You need not wait until it runs.
+Answer when the program is on its way. You need not wait until it runs. If you find out later that it cannot be reached, send `ended` with `lost`.
+
+If you write the other side yourself too: start the command in the home folder of the user, with the `HOME` and `PATH` that they have there, as an SSH server does.
 
 ### call: write
 
@@ -85,7 +97,9 @@ Answer any other action with the code `unsupported`.
 
 ### close
 
-The program is no longer needed. End it, on the other machine too, and forget the session. For most programs it is enough to close their stdin or the connection.
+The program is no longer needed. End it, on the other machine too, and forget the session. For most programs it is enough to close their stdin or the connection. You may also kill it with its process group: the tests run in a process of their own, which stays.
+
+Send nothing about the session from then on, not even `ended`. A `write` that still waits can be answered with the code `closed`.
 
 ```json
 { "id": 5, "method": "close", "session": 1 }
@@ -98,7 +112,7 @@ End your program. No answer is needed. Do the same when stdin ends.
 
 ## The events
 
-Events have no `id`. They say which session they are about:
+Events have no `id`. They say which session they are about. Pieces can have any size and need not end with a line:
 
 | Event | `data` | When |
 |---|---|---|
@@ -112,13 +126,15 @@ Events have no `id`. They say which session they are about:
 { "event": "ended", "session": 1, "data": { "code": 0 } }
 ```
 
+A program that was ended by a signal has the code 128 + the number of the signal, as in a shell. If something that it started still holds its stdout open, do not wait for that: send `ended` a second after the program ended.
+
 If the program is not there, the machine's shell says so on its stderr. Pass that on as `said`, and then `ended`: EveryTest uses it to find out what the machine runs.
 
 ## When the connection breaks
 
 You need not connect again. Send `ended` with `lost`, and EveryTest opens a new session, or starts your program again if it stopped. The tests go on in the meantime, and nothing of their output is lost or shown twice.
 
-Notice it when the other side is gone, as a cable that was pulled out says nothing. If your tunnel can send something by itself every few seconds, let it. EveryTest gives up on a connection that is silent for 15 seconds.
+A cable that was pulled out says nothing. You need not notice that: the program over there sends a sign of life every 2 seconds, and EveryTest closes a session in which no `data` came for 15 seconds. If your tunnel can check its own connection, let it, as it can say better what is wrong.
 
 ## Check it
 

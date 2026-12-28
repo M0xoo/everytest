@@ -243,6 +243,7 @@ impl<'s> Run<'s> {
     /// Goes on with it, however often the connection is lost.
     async fn persist(&mut self) -> Result<Ending> {
         let mut lost_at: Option<Instant> = None;
+        let mut told = 0;
         loop {
             let why = match self.go_on().await {
                 Ok(ending) => return Ok(ending),
@@ -254,7 +255,7 @@ impl<'s> Run<'s> {
             if was_connected {
                 let goes_on = if self.is_ordered { "The run goes on there" } else { "Nothing runs there yet" };
                 eprintln!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…");
-                lost_at = None;
+                (lost_at, told) = (None, 0);
             }
             let since = *lost_at.get_or_insert_with(Instant::now);
             if since.elapsed() > PERSISTENCE {
@@ -263,6 +264,14 @@ impl<'s> Run<'s> {
                     "no connection to {name} for {} minutes: {why}{hint}",
                     PERSISTENCE.as_secs() / 60
                 )));
+            }
+            let minutes = since.elapsed().as_secs() / 60;
+            if minutes > told {
+                told = minutes;
+                eprintln!(
+                    "  ! No connection to {name} for {minutes} min: {why}. Trying on, for up to {} min",
+                    PERSISTENCE.as_secs() / 60
+                );
             }
             if !was_connected {
                 sleep(Duration::from_secs(1).max(since.elapsed() / 10).min(Duration::from_secs(10))).await;
@@ -366,6 +375,7 @@ impl<'s> Run<'s> {
         options
             .env
             .retain(|name, _| TOLD.contains(&name.as_str()) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family)));
+        options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
         if let Some(reference) = &options.only_changed {
             options.changed = Some(changed_since(reference, &self.directory)?);
         }

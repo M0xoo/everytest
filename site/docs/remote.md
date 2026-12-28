@@ -21,6 +21,8 @@ All of EveryTest runs on that machine, with its browsers, terminals and servers.
 
 Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 
+`linux`, `mac` and `windows` say what the machine is. You can leave `machines` out if the `connection` says enough.
+
 ## What the machine needs
 
 - An SSH key that lets you in. EveryTest asks for no passwords. Run `ssh build-box` once first, so that your computer knows the machine.
@@ -39,13 +41,13 @@ EveryTest copies itself over the first time, and again when you have another ver
 
 If a test fails and asked for something that stayed, the end of the output says so.
 
-Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs.
+Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
 
 Reports, traces, pictures and new snapshots come back. A file that you changed in the meantime is not overwritten.
 
 ## When the connection breaks
 
-The run goes on. EveryTest connects again and shows the output from where it stopped. If you closed the laptop or the terminal:
+The run goes on. EveryTest connects again, for up to 10 minutes, and shows the output from where it stopped. If you closed the laptop or the terminal:
 
 ```sh
 everytest attach

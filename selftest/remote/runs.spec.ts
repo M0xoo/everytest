@@ -7,6 +7,7 @@ const AFAR = ['check', '--on', 'office'];
 const essence = (said: string) =>
   said
     .replace(/^ {2}Setting up EveryTest.*\n/gm, '')
+    .replace('everytest check --on office', 'everytest check')
     .replace(/\d+(\.\d+)?\s?m?s\b/g, 'TIME')
     .replace(/ +/g, ' ');
 
@@ -33,6 +34,7 @@ test('fails', async ({}, info) => {
   const there = await office.run([...AFAR, '--reporter=list,json'], { PLAYWRIGHT_JSON_OUTPUT_NAME: 'there.json' });
   expect(there.exitCode).toBe(1);
   expect(essence(there.stdout)).toBe(essence(here.stdout));
+  expect(there.stdout).toContain('Run it again: everytest check --on office tests/fails.spec.ts:3');
   const files = async (folder: string) => (await office.here(`cd ${folder} && find . -type f | sort`)).trim();
   expect(await files('test-results')).toBe(await files('here-results'));
   expect(await office.here('cat test-results/*/note.txt')).toBe('left here');

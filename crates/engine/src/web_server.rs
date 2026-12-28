@@ -212,6 +212,7 @@ while True: listener.accept()";
     #[tokio::test]
     async fn ends_what_the_shell_started() {
         use super::{WebServer, accepts};
+        use crate::output::Console;
 
         let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
         let server = WebServer {
@@ -221,8 +222,11 @@ while True: listener.accept()";
             reuse: false,
             timeout: 20_000,
             env: std::collections::HashMap::new(),
+            name: "WebServer".to_owned(),
+            shows_stdout: false,
+            shows_stderr: false,
         };
-        let running = server.start().await.unwrap().unwrap();
+        let running = server.start(Console::default(), false).await.unwrap().unwrap();
         assert!(accepts("127.0.0.1:47319").await);
         running.stop().await;
         assert!(!accepts("127.0.0.1:47319").await);

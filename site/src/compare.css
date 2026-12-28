@@ -8,6 +8,10 @@
 .race .ways{flex-wrap:wrap;margin-left:-16px}.race .ways button{color:var(--dock-soft)}.race .ways button:hover{background:#ffffff14}
 .race .ways [aria-pressed=true],.race .ways [aria-pressed=true]:hover{background:#eff1f4;color:#17191d}
 .race :focus-visible{outline-color:#eff1f4}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.tools p{font-weight:550;margin-right:10px}
+.tools button{display:flex;align-items:center;gap:9px;min-height:44px;padding:0 15px;border-radius:10px;box-shadow:inset 0 0 0 1.5px var(--dock-them);font-weight:550}.tools button:hover{background:#ffffff14}.tools .waits{box-shadow:none;border:1.5px dashed var(--dock-them);color:var(--dock-soft)}
+.tools button::before{content:"";width:11px;height:11px;border-radius:3px;box-shadow:inset 0 0 0 1.5px var(--dock-them)}.tools [aria-pressed=true]{color:#eff1f4}.tools [aria-pressed=true]::before{background:#eff1f4;box-shadow:none}
+#hidden{color:var(--dock-soft);margin:10px 0 18px}#nobody{color:var(--dock-soft);padding:40px 0}.lanes .absent{color:var(--dock-soft);margin-top:12px}.absent:empty{display:none}
 .lanes{position:relative;margin-top:22px}.lane{margin-bottom:18px}
 .who{display:flex;align-items:baseline;gap:18px;font-size:1.15rem}.who b{font-weight:600}.of{color:var(--dock-soft)}
 .clock{font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -47,9 +51,11 @@
 .again{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 64px;margin-top:52px}.again h3{font-size:1.2rem;font-weight:600;letter-spacing:-.01em;margin-bottom:8px}.again p{color:var(--soft)}.again .code{margin:14px 0 0}
 .names{color:var(--dock-soft);margin-top:64px;font-size:.95rem;max-width:80ch}
 .compare .end .wrap>footer{margin-top:28px}
+.kinds td>div+div{margin-top:24px}.kinds td:has([data-tool]:not([hidden])) .none{display:none}
 @media(max-width:1100px){.compare h1{min-height:3.15em}}
 @media(max-width:860px){
  .compare h1{font-size:2.35rem;min-height:3.15em}.compare main>.race{margin-top:22px;padding:12px 0 24px}.race .ways{margin:0 -10px}.race .ways button{padding:0 10px;font-size:.95rem}
+ .tools{gap:6px}.tools p{width:100%}.tools button{padding:0 11px;font-size:.95rem}#hidden{margin-bottom:10px}
  .who{gap:10px;font-size:1rem}.who .clock{font-size:2.2rem}.of{white-space:nowrap}
  .lanes{margin-top:12px}.lane{margin-bottom:12px}.track{height:44px;margin-top:4px}.track em{line-height:44px}.track i{padding-right:1px}
  .results li,.again{grid-template-columns:minmax(0,1fr)}.empty li{grid-template-columns:104px 1fr;gap:12px}.duo{--room:180px}.duo span{min-width:0}.duo small{white-space:normal}

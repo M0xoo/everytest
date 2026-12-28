@@ -1,0 +1,118 @@
+//! What a page sees of the world around it: its screen, language, place, permissions and connection.
+
+use everytest_plugin_sdk::{PluginError, Result};
+use everytest_web::params::{Media, Settings, Viewport};
+use serde_json::{Value, json};
+
+use crate::page::Page;
+
+/// The preferences that say what happens when a page asks for something.
+const PERMISSIONS: &[(&str, &str)] = &[
+    ("camera", "permissions.default.camera"),
+    ("geolocation", "permissions.default.geo"),
+    ("microphone", "permissions.default.microphone"),
+    ("notifications", "permissions.default.desktop-notification"),
+];
+/// Pages may do these without asking.
+const GRANTED: &[&str] = &["clipboard-read", "clipboard-write"];
+
+const GRANT: &str = "(_, [all, granted]) => {
+    for (const name of all) {
+        if (granted.includes(name)) Services.prefs.setIntPref(name, 1);
+        else Services.prefs.clearUserPref(name);
+    }
+}";
+
+impl Page {
+    /// Applies `settings` to this page, or to all pages of the user context `user`, also those to come.
+    pub async fn apply(&self, settings: &Settings, user: Option<&str>) -> Result<()> {
+        if settings.is_mobile {
+            return Err(PluginError::invalid("options.isMobile is not supported in Firefox"));
+        }
+        let of = |mut asked: Value| {
+            match user {
+                Some(user) => asked["userContexts"] = json!([user]),
+                None => asked["contexts"] = json!([self.tab.root]),
+            }
+            asked
+        };
+        let bidi = &self.tab.bidi;
+        let mut sent = Vec::new();
+        if let Some(viewport) = settings.viewport {
+            let dots = settings.device_scale_factor.unwrap_or(1.0);
+            *self.dots.lock().unwrap() = dots;
+            *self.viewport.lock().unwrap() = Some(viewport);
+            let mut size = json!({ "viewport": size_of(viewport), "devicePixelRatio": dots });
+            match user {
+                Some(user) => size["userContexts"] = json!([user]),
+                None => size["context"] = self.tab.root.as_str().into(),
+            }
+            sent.push(bidi.send("browsingContext.setViewport", size));
+            let screen = json!({ "screenArea": size_of(settings.screen.unwrap_or(viewport)) });
+            sent.push(bidi.send("emulation.setScreenSettingsOverride", of(screen)));
+        }
+        if let Some(agent) = &settings.user_agent {
+            sent.push(bidi.send("emulation.setUserAgentOverride", of(json!({ "userAgent": agent }))));
+        }
+        if let Some(locale) = &settings.locale {
+            sent.push(bidi.send("emulation.setLocaleOverride", of(json!({ "locale": locale }))));
+        }
+        if let Some(timezone) = &settings.timezone_id {
+            let unknown = |_| PluginError::invalid(format!("unknown time zone `{timezone}`"));
+            bidi.send("emulation.setTimezoneOverride", of(json!({ "timezone": timezone }))).await.map_err(unknown)?;
+        }
+        if let Some(Media { features, .. }) = &settings.media {
+            let features: Vec<_> = features.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
+            sent.push(bidi.send("emulation.setMediaFeaturesOverride", of(json!({ "features": features }))));
+        }
+        if let Some(place) = &settings.geolocation {
+            sent.push(bidi.send("emulation.setGeolocationOverride", of(json!({ "coordinates": place }))));
+        }
+        if let Some(offline) = settings.offline {
+            let conditions = if offline { json!({ "type": "offline" }) } else { Value::Null };
+            sent.push(bidi.send("emulation.setNetworkConditions", of(json!({ "networkConditions": conditions }))));
+        }
+        for reply in sent {
+            reply.await?;
+        }
+        if let Some(kind) = settings.media.as_ref().and_then(|media| media.r#type.as_ref()) {
+            self.chrome("(page, type) => { page.mediumOverride = type; }", &json!(kind)).await?;
+        }
+        if settings.has_touch {
+            self.chrome("(page) => { page.touchEventsOverride = 'enabled'; }", &Value::Null).await?;
+        }
+        if settings.java_script_disabled {
+            self.chrome("(page) => { page.allowJavascript = false; }", &Value::Null).await?;
+        }
+        if settings.bypass_csp {
+            return Err(PluginError::unsupported("bypassCSP"));
+        }
+        if let Some(names) = &settings.permissions {
+            self.grant(names).await?;
+        }
+        if let Some(credentials) = &settings.http_credentials {
+            self.sign_in_with(credentials.clone());
+        }
+        Ok(())
+    }
+
+    /// The whole browser belongs to the session, so what it is allowed holds for every page and origin.
+    async fn grant(&self, names: &[String]) -> Result<()> {
+        let mut granted = Vec::new();
+        for name in names.iter().filter(|name| !GRANTED.contains(&name.as_str())) {
+            let known = PERMISSIONS.iter().find(|(ours, _)| ours == name);
+            granted.push(known.ok_or_else(|| PluginError::invalid(format!("Unknown permission: {name}")))?.1);
+        }
+        let all: Vec<_> = PERMISSIONS.iter().map(|(_, preference)| *preference).collect();
+        self.chrome(GRANT, &json!([all, granted])).await
+    }
+
+    pub async fn set_viewport(&self, viewport: Viewport) -> Result<()> {
+        *self.viewport.lock().unwrap() = Some(viewport);
+        self.send("browsingContext.setViewport", json!({ "viewport": size_of(viewport) })).await.map(drop)
+    }
+}
+
+fn size_of(viewport: Viewport) -> Value {
+    json!({ "width": viewport.width, "height": viewport.height })
+}

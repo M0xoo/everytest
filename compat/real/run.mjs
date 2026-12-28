@@ -13,6 +13,10 @@ const name = basename(recipeFile, '.json');
 const checkout = join(work, name);
 const folder = join(checkout, recipe.folder ?? '');
 const environment = { ...process.env, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0', ...recipe.env };
+// What `npx` and `npm run` do: programs of the project are found by their names.
+const programs = [];
+for (let at = folder; at.startsWith(checkout); at = dirname(at)) programs.push(join(at, 'node_modules/.bin'));
+environment.PATH = [...programs, environment.PATH].join(':');
 const minutes = 60_000;
 mkdirSync(results, { recursive: true });
 mkdirSync(work, { recursive: true });
@@ -74,11 +78,8 @@ await shell(
 for (const [index, command] of steps(recipe.install).entries()) await shell(command, folder, `install-${index}`);
 
 const playwright = (() => {
-  for (let at = folder; at.startsWith(checkout); at = dirname(at)) {
-    const program = join(at, 'node_modules/.bin/playwright');
-    if (existsSync(program)) return program;
-  }
-  return stop('the project has no Playwright after its installation');
+  const found = programs.map((folder) => join(folder, 'playwright')).find(existsSync);
+  return found ?? stop('the project has no Playwright after its installation');
 })();
 found.playwright = spawnSync(playwright, ['--version'], { cwd: folder, encoding: 'utf8', env: environment }).stdout.trim();
 await shell(`'${playwright}' install ${recipe.browsers ?? 'chromium'}`, folder);
@@ -124,12 +125,14 @@ const once = async (tool, tests, log) => {
 
 // What both find in all of the suite, which costs little and covers the tests that are too many to run.
 const all = [...config, ...projects];
+const list = join(results, `${name}.list-playwright.json`);
 const [theirs, mine, native] = [
-  await run(playwright, ['test', '--list', ...all], { log: 'list-playwright' }),
+  await run(playwright, ['test', '--list', '--reporter=json', ...all], { log: 'list-playwright', env: { PLAYWRIGHT_JSON_OUTPUT_NAME: list, PLAYWRIGHT_JSON_OUTPUT_FILE: list } }),
   await run(everytest, ['check', '--list', ...all], { log: 'list-everytest' }),
   await run(everytest, ['check', '--list', ...all], { log: 'list-native', env: { EVERYTEST_RUNTIME: 'native' } }),
 ];
-found.list = listed(theirs.output, mine.output, native.output);
+if (!existsSync(list)) stop(`Playwright does not list its tests\n${theirs.output.slice(-3000)}`);
+found.list = listed(read(JSON.parse(readFileSync(list, 'utf8'))), mine.output, native.output, resolve(folder, dirname(recipe.config ?? '.')));
 save();
 
 const rounds = recipe.rounds ?? 3;

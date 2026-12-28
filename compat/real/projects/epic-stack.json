@@ -1,7 +1,22 @@
 {
   "repo": "epicweb-dev/epic-stack",
   "commit": "2a2880835b5bc93daf9bfff9912980cdf8b945a8",
-  "node": "24",
-  "install": ["cp .env.example .env", "npm ci --no-audit --no-fund", "npx prisma migrate deploy", "npx prisma generate --sql", "npm run build"],
-  "useCases": ["sign-in", "fixtures", "database", "uploads", "passkeys", "local-mail", "api-requests", "path-aliases"]
+  "node": "22",
+  "install": [
+    "cp .env.example .env",
+    "npm ci --no-audit --no-fund",
+    "npx prisma migrate deploy",
+    "npx prisma generate --sql",
+    "npm run build"
+  ],
+  "useCases": [
+    "sign-in",
+    "fixtures",
+    "database",
+    "uploads",
+    "passkeys",
+    "local-mail",
+    "api-requests",
+    "path-aliases"
+  ]
 }

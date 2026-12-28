@@ -1,5 +1,6 @@
 // What two reports of the same suite say, compared test by test.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
 
 const VERDICTS = { expected: 'passed', unexpected: 'failed', flaky: 'flaky', skipped: 'skipped' };
 const plain = (text) => text.replace(/\u001b\[[\d;]*m/g, '');
@@ -61,13 +62,14 @@ export function judge(theirs, mine) {
 }
 
 /** The tests both find, and which files need Node and why. */
-export function listed(theirs, mine, native) {
-  const places = (text) => {
+export function listed(theirs, mine, native, folder) {
+  const count = (places) => {
     const found = new Map();
-    for (const [, place] of plain(text).matchAll(/^ {2}(?:\[[^\n]*?\] › )?([^\n›]+?:\d+)(?::\d+)? › /gm)) found.set(place, (found.get(place) ?? 0) + 1);
+    for (const place of places) found.set(place, (found.get(place) ?? 0) + 1);
     return found;
   };
-  const [expected, got] = [places(theirs), places(mine)];
+  const expected = count([...theirs.values()].map(({ file, line }) => `${relative(folder, resolve(theirs.root, file))}:${line}`));
+  const got = count([...plain(mine).matchAll(/^ {2}([^\n›!]+?:\d+) › /gm)].map(([, place]) => place));
   const differ = [...new Set([...expected.keys(), ...got.keys()])].filter((place) => expected.get(place) !== got.get(place));
   const sum = (found) => [...found.values()].reduce((all, count) => all + count, 0);
   const files = new Set([...expected.keys()].map((place) => place.replace(/:\d+$/, ''))).size;

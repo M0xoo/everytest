@@ -73,7 +73,10 @@ fn ran(state: &mut State) {
 /// The same with the first of its earlier runs open.
 fn opened(state: &mut State) {
     ran(state);
+    // Without the app nothing is looked for in the background.
+    let handle = state.handle.take();
     state.toggle_runs();
+    state.handle = handle;
     let first = state.runs.as_ref().and_then(|runs| runs.last()).cloned();
     if let Some(first) = first {
         state.open_run(first);

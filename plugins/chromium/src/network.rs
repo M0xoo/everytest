@@ -3,39 +3,11 @@
 use std::collections::BTreeSet;
 
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
+use everytest_web::params::{Credentials, Decision, Topic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cdp::Event, page::Page, settings::Credentials};
-
-/// Kinds of events a test can ask for. Each costs messages, so none is on from the start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Topic {
-    Network,
-    Sockets,
-    Console,
-    Dialog,
-    FileChooser,
-    Lifecycle,
-}
-
-/// How a held request goes on.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Decision {
-    Continue {
-        #[serde(flatten)]
-        changes: serde_json::Map<String, Value>,
-    },
-    Fulfill {
-        #[serde(flatten)]
-        answer: serde_json::Map<String, Value>,
-    },
-    Abort {
-        reason: String,
-    },
-}
+use crate::{cdp::Event, page::Page};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

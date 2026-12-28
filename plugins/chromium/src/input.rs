@@ -3,42 +3,20 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use everytest_plugin_sdk::{Json, PluginError, Result, to_json};
-use serde::{Deserialize, Serialize};
+use everytest_web::{
+    keys::{self, Key},
+    params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
+};
+use serde::Serialize;
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
 
 use crate::{
     cdp::{Pending, SESSION_GONE},
-    keys::{self, Key},
+    keys::mac_commands,
     page::Page,
     trace,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Button {
-    #[default]
-    Left,
-    Middle,
-    Right,
-}
-
-impl Button {
-    /// Its place in the DOM's `MouseEvent.buttons`.
-    fn bit(self) -> u8 {
-        match self {
-            Self::Left => 1,
-            Self::Right => 2,
-            Self::Middle => 4,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
 
 /// What is pressed right now, and where the pointer is.
 #[derive(Default)]
@@ -61,67 +39,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 /// How long it may also take to load the fonts of what it shows.
 const FONTS_TIMEOUT: Duration = Duration::from_millis(600);
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ClickOptions {
-    button: Button,
-    click_count: u32,
-    /// Milliseconds between pressing and releasing.
-    delay: u64,
-    modifiers: Vec<String>,
-}
-
-impl Default for ClickOptions {
-    fn default() -> Self {
-        Self { button: Button::Left, click_count: 1, delay: 0, modifiers: Vec::new() }
-    }
-}
-
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
-
-/// Where to point at an element, and what to check before.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Aim {
-    /// Relative to the element's corner; its centre when missing.
-    position: Option<Point>,
-    /// Skips every check but that the element is visible.
-    force: bool,
-    /// Does all the checks and moves the pointer there, without clicking.
-    trial: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Drag<'a> {
-    #[serde(borrow)]
-    target: &'a RawValue,
-    #[serde(borrow)]
-    to: &'a RawValue,
-    #[serde(default)]
-    from_position: Option<Point>,
-    #[serde(default)]
-    to_position: Option<Point>,
-    #[serde(default)]
-    force: bool,
-    #[serde(default)]
-    trial: bool,
-    #[serde(default = "one")]
-    steps: u32,
-}
-
-pub fn one() -> u32 {
-    1
-}
-
-#[derive(Serialize)]
-struct Aimed<'a> {
-    target: &'a RawValue,
-    position: Option<Point>,
-    force: bool,
-    enabled: bool,
-    press: bool,
-}
 
 impl Page {
     // --- mouse ---
@@ -457,7 +376,7 @@ impl Page {
         if modifiers & !keys::SHIFT != 0 {
             key.text = None;
         }
-        let commands = if cfg!(target_os = "macos") { keys::mac_commands(modifiers, &key.code) } else { &[] };
+        let commands = if cfg!(target_os = "macos") { mac_commands(modifiers, &key.code) } else { &[] };
         let kind = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
         Ok(self.key_event(kind, modifiers, &key, repeats, commands))
     }

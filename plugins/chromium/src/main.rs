@@ -34,16 +34,14 @@ use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
 use everytest_plugin_sdk::{
     Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json,
 };
+use everytest_web::{
+    params::{Button, Call, ClickOptions, Credentials, Decision, Elements, LoadState, Point, Settings, Topic, one},
+    picture::Area,
+};
 use film::Film;
-use input::{Button, ClickOptions, Point, one};
-use network::{Decision, Topic};
 use page::Page;
-use picture::Area;
-use scripts::{Call, Elements};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
-use settings::{Credentials, Settings};
-use tab::LoadState;
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc},
     task::JoinHandle,
@@ -457,7 +455,7 @@ impl Session {
             let password = proxy.password.clone();
             page.sign_in_at_proxy(Credentials { username: username.clone(), password, origin: None }).await?;
         }
-        self.config.settings.apply(page, &self.context).await?;
+        page.apply(&self.config.settings, &self.context).await?;
         Ok(())
     }
 
@@ -691,7 +689,7 @@ impl Plugin for Chromium {
             }
             session.is_altered.store(true, Ordering::Relaxed);
             let Changed { settings } = from_json(params)?;
-            return to_json(&settings.apply(&page, &session.context).await?);
+            return to_json(&page.apply(&settings, &session.context).await?);
         }
         if action == "trace" {
             session.is_altered.store(true, Ordering::Relaxed);

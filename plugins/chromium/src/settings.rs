@@ -201,3 +201,44 @@ fn describe_agent(agent: &str, is_mobile: bool) -> Value {
         "mobile": is_mobile, "model": "", "platform": platform, "platformVersion": version, "architecture": architecture,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdp::Cdp;
+
+    #[tokio::test]
+    async fn settings_do_not_wait_for_each_other() {
+        let (cdp, mut commands) = Cdp::new();
+        let page = Page::waiting(&cdp, "tab".to_owned(), "session".to_owned());
+        page.tab.let_go();
+        while commands.try_recv().is_ok() {}
+
+        let settings: Settings = serde_json::from_value(json!({
+            "viewport": { "width": 800, "height": 600 }, "hasTouch": true, "userAgent": "Some browser",
+            "timezoneId": "Europe/Paris", "locale": "fr-FR", "media": { "type": "print" },
+        }))
+        .unwrap();
+        let context = ContextId::default();
+        tokio::select! {
+            biased;
+            _ = settings.apply(&page, &context) => panic!("nothing has answered yet"),
+            () = std::future::ready(()) => {}
+        }
+
+        let mut sent = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            let command: Value = serde_json::from_slice(&command).unwrap();
+            sent.push(command["method"].as_str().unwrap().to_owned());
+        }
+        let expected = [
+            "Emulation.setDeviceMetricsOverride",
+            "Emulation.setTouchEmulationEnabled",
+            "Emulation.setUserAgentOverride",
+            "Emulation.setTimezoneOverride",
+            "Emulation.setLocaleOverride",
+            "Emulation.setEmulatedMedia",
+        ];
+        assert_eq!(sent, expected);
+    }
+}

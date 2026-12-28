@@ -76,7 +76,7 @@ export const test = base.extend<{ project: Project }>({
   project: async ({ terminal }, use) => {
     const project = new Project(terminal);
     await use(project);
-    await project.stop();
+    await project.run([everytest, 'stop', '--all']);
     rmSync(project.directory, { recursive: true, force: true });
   },
 });

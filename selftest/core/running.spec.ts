@@ -104,8 +104,8 @@ test('a session runs what changed, and stays until it is stopped', async ({ proj
   expect((await project.checkAgain()).stdout).toContain('first\n');
   project.edit('a.spec.ts', 'first', 'second');
   expect((await project.checkAgain()).stdout).toContain('second\n');
-  expect((await project.stop()).stdout).toBe('  stopped 1 sessions\n');
-  expect((await project.stop()).stdout).toBe('  stopped 0 sessions\n');
+  expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
+  expect((await project.stop()).stdout).toBe('  no session\n');
 });
 
 test('interrupted, and run again at once', async ({ project }) => {
@@ -172,4 +172,18 @@ createServer((_, response) => response.end()).listen(${port});`,
       expect(await heard(project, `stdout: 'pipe'`, given)).toEqual([[], []]);
     });
   }
+});
+
+test('everytest stop ends the sessions of this folder, and --all those of every folder', async ({ project }) => {
+  const passes = `import { test } from '@playwright/test'; test('passes', () => {});`;
+  project.write({ 'one/a.spec.ts': passes, 'one/inside/a.spec.ts': passes, 'two/a.spec.ts': passes });
+  const within = (folder: string, command: string) => project.run(['sh', '-c', `cd ${folder} && exec "$0" ${command}`, everytest]);
+  for (const folder of ['one', 'one/inside', 'two']) expect((await within(folder, 'check')).exitCode).toBe(0);
+
+  expect((await within('.', 'stop')).stdout).toBe('  no session in this folder; 3 in others, which --all stops\n');
+  expect((await within('one', 'stop')).stdout).toBe(`  stopped 1 session:\n    ${project.at('one')}\n`);
+  expect((await within('one', 'stop')).stdout).toBe('  no session in this folder; 2 in others, which --all stops\n');
+  const all = [project.at('one/inside'), project.at('two')].map((folder) => `    ${folder}\n`);
+  expect((await within('one', 'stop --all')).stdout).toBe(`  stopped 2 sessions:\n${all.join('')}`);
+  expect((await within('one', 'stop --all')).stdout).toBe('  no session\n');
 });

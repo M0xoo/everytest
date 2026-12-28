@@ -180,7 +180,7 @@ for (const runtime of ['', 'node']) {
     test('stopping cleans up', async ({ project, shop }) => {
       await shop.run();
       expect(shop.log()).toEqual(FAILED_RUN);
-      expect((await project.stop()).stdout).toBe('  stopped 1 sessions\n');
+      expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
       expect(shop.log()).toEqual(WHOLE_RUN);
     });
 
@@ -197,7 +197,7 @@ test('in CI nothing waits', async ({ project, shop }) => {
   const { said, log } = await shop.run('--continue', 'always');
   expect(said).not.toContain('carries on');
   expect(log).toEqual(WHOLE_RUN);
-  expect((await project.stop()).stdout).toBe('  stopped 0 sessions\n');
+  expect((await project.stop()).stdout).toBe('  no session\n');
 });
 
 test('with tests side by side, none waits, and the next run does them all', async ({ project, shop }) => {
@@ -235,7 +235,7 @@ test('a test is kept, however long the path of the home directory is', async ({ 
   project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
   Object.assign(project.env, { XDG_CACHE_HOME: null, HOME: project.at('long/'.repeat(30)) });
   expect((await project.checkAgain('--continue=always')).stdout).toContain('carries on from there');
-  expect((await project.stop()).stdout).toBe('  stopped 1 sessions\n');
+  expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
 });
 
 test('it says when nothing can be kept', async ({ project }) => {

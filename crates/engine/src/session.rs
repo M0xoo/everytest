@@ -41,7 +41,10 @@ const IDLE: Duration = Duration::from_secs(600);
 #[serde(rename_all = "snake_case")]
 enum Request {
     Run(Box<Options>),
-    Stop {},
+    /// Ends the session if it belongs to this directory, or if none is given.
+    Stop {
+        directory: Option<PathBuf>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +58,14 @@ enum Reply {
     Busy {},
     /// The session is about to end. The next one can run it.
     Ending {},
+}
+
+/// What a session says to [`Request::Stop`].
+#[derive(Serialize, Deserialize)]
+struct Stopping {
+    directory: PathBuf,
+    /// Not when another directory was meant.
+    is_ending: bool,
 }
 
 /// How a session answered a run.
@@ -153,20 +164,34 @@ fn start(directory: &Path) -> io::Result<Child> {
     command.spawn()
 }
 
-/// Stops every session and answers how many there were.
-pub async fn stop_all() -> usize {
-    let mut stopped = 0;
-    let Some(entries) = folder().ok().and_then(|folder| fs::read_dir(folder).ok()) else { return 0 };
-    for entry in entries.flatten() {
-        if let Ok(mut stream) = UnixStream::connect(entry.path()).await
-            && write_frame(&mut stream, &Request::Stop {}).await.is_ok()
-        {
+/// The folders of sessions, by what `everytest stop` did.
+#[derive(Default)]
+pub struct Stopped {
+    pub ended: Vec<PathBuf>,
+    pub left: Vec<PathBuf>,
+}
+
+/// Stops the sessions of `directory`, or of every folder.
+pub async fn stop(directory: Option<&Path>) -> Result<Stopped> {
+    let folder = folder()?;
+    let mut stopped = Stopped::default();
+    for entry in fs::read_dir(&folder).map_err(Error::io(format!("cannot read {}", folder.display())))?.flatten() {
+        let Ok(mut stream) = UnixStream::connect(entry.path()).await else { continue };
+        if write_frame(&mut stream, &Request::Stop { directory: directory.map(ToOwned::to_owned) }).await.is_err() {
+            continue;
+        }
+        let mut reader = BufReader::new(stream);
+        let Ok(Some(answer)) = read_frame::<Stopping, _>(&mut reader, &mut String::new()).await else { continue };
+        if answer.is_ending {
             // It hangs up when it is gone.
-            let _ = timeout(Duration::from_secs(10), stream.read(&mut [0])).await;
-            stopped += 1;
+            let _ = timeout(Duration::from_secs(10), reader.read(&mut [0])).await;
+            stopped.ended.push(answer.directory);
+        } else {
+            stopped.left.push(answer.directory);
         }
     }
-    stopped
+    stopped.ended.sort_unstable();
+    Ok(stopped)
 }
 
 /// Serves runs of `directory` until nobody has asked for one in a while.
@@ -177,14 +202,14 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
     }
     let failed = || Error::io(format!("cannot listen on {}", address.display()));
     let _ = fs::remove_file(&address);
-    let engine = Engine::new(directory)?;
+    let engine = Engine::new(directory.clone())?;
     let listener = UnixListener::bind(&address).map_err(failed())?;
     // Whoever started it reads until here.
     let nothing = fs::File::options().write(true).open("/dev/null").map_err(failed())?;
     // SAFETY: both are open files of ours.
     unsafe { libc::dup2(nothing.as_raw_fd(), libc::STDERR_FILENO) };
     let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
-    let turn = Arc::new(Turn::default());
+    let (turn, directory) = (Arc::new(Turn::default()), Arc::new(directory));
     loop {
         let accepted = tokio::select! {
             () = stop.notified() => break,
@@ -193,8 +218,9 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
         match accepted {
             Ok(Ok((stream, _))) => {
                 let (engine, stop, turn) = (Arc::clone(&engine), Arc::clone(&stop), Arc::clone(&turn));
+                let directory = Arc::clone(&directory);
                 tokio::spawn(async move {
-                    if !answer(stream, &engine, &turn).await {
+                    if !answer(stream, &directory, &engine, &turn).await {
                         stop.notify_one();
                     }
                 });
@@ -227,12 +253,17 @@ struct Turn {
 }
 
 /// Handles one connection and answers whether the session can go on.
-async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Turn) -> bool {
+async fn answer(stream: UnixStream, directory: &Path, engine: &Mutex<Engine>, turn: &Turn) -> bool {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let options = match read_frame(&mut reader, &mut String::new()).await {
         Ok(Some(Request::Run(options))) => options,
-        Ok(Some(Request::Stop {})) => {
+        Ok(Some(Request::Stop { directory: wanted })) => {
+            let is_ending = wanted.is_none_or(|wanted| wanted == directory);
+            let _ = write_frame(&mut writer, &Stopping { directory: directory.to_owned(), is_ending }).await;
+            if !is_ending {
+                return true;
+            }
             turn.is_ending.store(true, Ordering::Relaxed);
             let _taken = turn.taken.try_lock();
             let_go(engine).await;
@@ -332,7 +363,7 @@ mod tests {
             write_frame(&mut caller, &Request::Run(Box::default())).await.unwrap();
             let (mut reader, mut buffer) = (BufReader::new(caller), String::new());
             tokio::select! {
-                _ = answer(session, &engine, &turn) => {}
+                _ = answer(session, Path::new("/"), &engine, &turn) => {}
                 () = sleep(Duration::from_millis(200)) => return None,
             }
             read_frame::<Reply, _>(&mut reader, &mut buffer).await.unwrap()

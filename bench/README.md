@@ -46,6 +46,9 @@ of the time is that of starting Node.
 `suites/<name>/suite.mjs` says which tests there are, by title, and how each tool runs them. Every tool has a folder with its own tests and
 the exact versions in its `package.json`. All of them write a JUnit report, and `prepare.mjs` compares those.
 
+`isHeldByOne` says that only one tool at a time can hold what is tested, as with an Android phone: each tool then gets it free, and a warm
+one runs once uncounted before it is measured.
+
 `effect` in `suite.mjs` reads what a run did, from the folder `$EFFECTS`. The app or its server writes there, never a tool or a test.
 
 ```sh

@@ -22,6 +22,7 @@ test('leaves things behind', async ({ page, context }) => {
     localStorage.left = sessionStorage.left = 'yes';
     document.cookie = 'left=yes';
   });
+  await context.addCookies([{ name: 'left', value: 'yes', url: 'http://never-visited.test' }]);
   if (process.env.LEAVES_MORE) {
     await page.setViewportSize({ width: 300, height: 300 });
     await context.addInitScript(() => { (window as any).left = 'yes'; });
@@ -35,6 +36,7 @@ test('finds none of them', async ({ page, context }) => {
   await page.goto(url);
   const found = await page.evaluate(() => [localStorage.left, sessionStorage.left, document.cookie, (window as any).left, innerWidth]);
   expect(found).toEqual([undefined, undefined, '', undefined, 1280]);
+  expect(await context.cookies()).toEqual([]);
   expect(context.pages()).toHaveLength(1);
 });
 `;

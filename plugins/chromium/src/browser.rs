@@ -20,7 +20,7 @@ use tokio::{
     net::unix::pipe,
     process::{Child, Command},
     sync::Mutex,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use crate::{cdp::Cdp, socket::Remote};
@@ -97,6 +97,8 @@ pub struct Launch {
     remote: Option<Remote>,
     /// One session gets the browser as a whole. Launches with different numbers have nothing to do with each other.
     pub number: Option<u64>,
+    /// Others use it too, and what they do in it is none of our business.
+    pub is_public: bool,
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
@@ -174,6 +176,9 @@ struct Process {
 /// How long a browser may take to write down what it has to keep.
 const FAREWELL: Duration = Duration::from_secs(10);
 
+/// How long a browser may take to say where it can be joined.
+const ANNOUNCEMENT: Duration = Duration::from_secs(30);
+
 impl Browser {
     pub async fn launch(launch: &Launch) -> Result<Self> {
         if let Some(remote) = &launch.remote {
@@ -189,6 +194,28 @@ impl Browser {
             spawn(&executable, launch, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
         let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
         Ok(Self { cdp, process: Some(process) })
+    }
+
+    /// Where others can join it, and the number of its process.
+    pub async fn endpoint(&self) -> Result<(String, Option<u32>)> {
+        let private = || PluginError::invalid("nobody else can join this browser");
+        let Process { child, profile, .. } = self.process.as_ref().ok_or_else(private)?;
+        let file = profile.join("DevToolsActivePort");
+        let written = async {
+            loop {
+                // Its second line comes last.
+                if let Ok(text) = fs::read_to_string(&file)
+                    && let Some((port, path)) = text.split_once('\n')
+                    && !path.is_empty()
+                {
+                    return format!("ws://127.0.0.1:{port}{path}");
+                }
+                sleep(Duration::from_millis(2)).await;
+            }
+        };
+        let late = |_| PluginError::timeout("the browser did not say where it can be joined");
+        let address = timeout(ANNOUNCEMENT, written).await.map_err(late)?;
+        Ok((address, child.lock().await.id()))
     }
 
     pub async fn stop(&self) {

@@ -232,6 +232,13 @@ impl Desk {
     async fn open(self: &Arc<Self>, config: Config, events: Events) -> Result<Session> {
         let cdp = self.connection().await?;
         if config.whole {
+            if self.launch.is_public {
+                // No context has this name, so all it hears is that the browser is gone.
+                let news = cdp.watch("");
+                let session = Session::new(self, cdp, ContextId::default(), config, events);
+                tokio::spawn(session.watch().run(news));
+                return Ok(session);
+            }
             keep_downloads(&cdp, &ContextId::default(), config.downloads.as_deref());
             return Ok(Session::new(self, cdp, ContextId::default(), config, events));
         }
@@ -269,7 +276,7 @@ impl Desk {
         self.used.lock().unwrap().clear();
         let launched = Browser::launch(&self.launch).await?;
         let cdp = Arc::clone(&launched.cdp);
-        let is_whole = self.launch.number.is_some();
+        let is_whole = self.launch.number.is_some() && !self.launch.is_public;
         if is_whole {
             *self.rest.lock().unwrap() = Some(cdp.watch_rest());
         }
@@ -423,6 +430,7 @@ impl Scope {
 }
 
 const ACTIONS: &[(&str, &str)] = &[
+    ("endpoint", "Where others can join the browser of a session that has a whole public one"),
     ("meet", "Begin with a session that has a whole browser; answers the pages it shows already"),
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
@@ -547,6 +555,12 @@ impl Plugin for Chromium {
         #[derive(Deserialize)]
         struct Stored {
             cookies: Vec<serde_json::Value>,
+        }
+        if action == "endpoint" {
+            let browser = session.desk.browser.lock().await;
+            let browser = browser.as_ref().ok_or_else(|| PluginError::closed("the browser is gone"))?;
+            let (address, pid) = browser.endpoint().await?;
+            return to_json(&json!({ "address": address, "pid": pid }));
         }
         if action == "meet" {
             return to_json(&session.meet().await?);

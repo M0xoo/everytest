@@ -7,12 +7,13 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::Method;
+use everytest_protocol::{Method, SessionId};
+use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::{
     World,
-    browser::{Context, PLUGIN, Page, argument, diverged, failed, options},
+    browser::{Context, PLUGIN, Page, argument, diverged, failed, options, parsed},
     cdp::CdpSession,
     events::{self, Emitter, Listeners},
     fixtures::{OPTIONS, UNSUPPORTED_OPTIONS, add_context_options},
@@ -30,6 +31,44 @@ pub struct Browser {
     contexts: RefCell<Vec<Weak<Context>>>,
     is_closed: Cell<bool>,
     listeners: Listeners,
+    /// What keeps the connection to one that others use too.
+    hold: Option<Hold>,
+}
+
+/// A session that is there for the browser itself, not for a context.
+struct Hold(SessionId);
+
+impl Hold {
+    async fn open(world: &World, title: &str, launch: &Json) -> Flow<Self> {
+        // It ends with the attempt that has it.
+        world.cannot_repeat();
+        let config = json!({ "whole": true, "launch": launch });
+        let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
+        let opened = perform(world, || format!("{title} {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
+        opened.and_then(|session| parsed(session.as_ref())).map(Self).map_err(|error| failed(title, &error))
+    }
+
+    /// Has `holder` hear when the browser goes.
+    fn tell(&self, world: &World, holder: Weak<dyn Holder>) {
+        world.line.holders.borrow_mut().insert(self.0, holder);
+    }
+
+    async fn end(&self, world: &World) -> Flow<()> {
+        world.line.holders.borrow_mut().remove(&self.0);
+        let closed = world.line.request(PLUGIN, Method::Close, Some(self.0), None, &Json::Null).await;
+        closed.map(drop).map_err(|error| failed("closing the browser", &error))
+    }
+}
+
+pub trait Holder {
+    /// The browser is gone, whoever ended it.
+    fn lose(self: Rc<Self>, world: &Rc<World>);
+}
+
+/// Tells one launch that is for the test alone from all others.
+fn next_number() -> u64 {
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    TAKEN.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Browser {
@@ -63,10 +102,9 @@ impl Browser {
 
     /// A browser that nothing else uses, with the context it has from the start.
     async fn take(world: &Rc<World>, launch: Fields, mut alone: Json, options: Fields) -> Flow<(Rc<Self>, Rc<Context>)> {
-        static TAKEN: AtomicU64 = AtomicU64::new(0);
         // It ends with the attempt that has it.
         world.cannot_repeat();
-        alone["number"] = TAKEN.fetch_add(1, Ordering::Relaxed).into();
+        alone["number"] = next_number().into();
         let browser = Rc::new(Self { launch: Some(launch), alone: Some(alone), ..Self::default() });
         let context = Context::open(&browser, world, options, true).await?;
         Ok((browser, context))
@@ -129,6 +167,9 @@ impl Browser {
         for context in self.known().into_iter().rev() {
             context.end(world).await?;
         }
+        if let Some(hold) = self.hold.as_ref().filter(|_| !self.is_closed.get()) {
+            hold.end(world).await?;
+        }
         if self.launch.is_some() {
             self.lose(world);
             tokio::task::yield_now().await;
@@ -136,6 +177,12 @@ impl Browser {
             self.listeners.emit(world, "disconnected", &Value::Host(Rc::clone(self) as _));
         }
         Ok(())
+    }
+}
+
+impl Holder for Browser {
+    fn lose(self: Rc<Self>, world: &Rc<World>) {
+        Self::lose(&self, world);
     }
 }
 
@@ -207,6 +254,8 @@ impl Host for BrowserType {
                 "launch" => Value::Host(launch(&world, options(Some(&first))).await?),
                 "launchPersistentContext" => Value::Host(keep_profile(&world, &first, options(Some(&second))).await?),
                 "connectOverCDP" => Value::Host(join(&world, &first, &second).await?),
+                "launchServer" => Value::Host(BrowserServer::start(&world, options(Some(&first))).await?),
+                "connect" => Value::Host(connect(&world, &first, &second).await?),
                 "name" => "chromium".into(),
                 _ => return Err(Stop::gap(format_args!("chromium.{method}()"))),
             })
@@ -254,27 +303,175 @@ async fn join(world: &Rc<World>, first: &Value, second: &Value) -> Flow<Rc<Brows
         Value::Text(address) => (address.to_string(), second),
         _ => (first.field("endpointURL").to_text(), first),
     };
-    let headers = given.field("headers").to_json().filter(Json::is_object).unwrap_or_else(|| json!({}));
-    let timeout = given.field("timeout").as_number().unwrap_or(30_000.0);
-    let alone = json!({ "remote": { "address": address, "headers": headers, "timeout": timeout as u64 } });
+    let alone = remote(address, given);
     let options = Fields::from_iter([("viewport".into(), Value::Null)]);
     Ok(Browser::take(world, Fields::new(), alone, options).await?.0)
+}
+
+/// Where a browser runs already, and what it wants to hear.
+fn remote(address: String, given: &Value) -> Json {
+    let headers = given.field("headers").to_json().filter(Json::is_object).unwrap_or_else(|| json!({}));
+    let timeout = given.field("timeout").as_number().unwrap_or(30_000.0);
+    json!({ "remote": { "address": address, "headers": headers, "timeout": timeout as u64 } })
+}
+
+/// A server that this or another run started, whose contexts are its own.
+async fn connect(world: &Rc<World>, first: &Value, second: &Value) -> Flow<Rc<Browser>> {
+    let (address, given) = match first {
+        Value::Text(address) => (address.to_string(), second),
+        _ => (first.field("wsEndpoint").to_text(), first),
+    };
+    if !given.field("exposeNetwork").is_nothing() {
+        return Err(Stop::gap("the option \"exposeNetwork\" of browserType.connect()"));
+    }
+    if !address.contains("/devtools/browser/") {
+        return Err(Stop::gap("browserType.connect() to a server that EveryTest did not start"));
+    }
+    let mut alone = remote(address, given);
+    alone["is_public"] = true.into();
+    alone["number"] = next_number().into();
+    let hold = Hold::open(world, "browserType.connect", &alone).await?;
+    let browser = Rc::new(Browser { launch: Some(Fields::new()), alone: Some(alone), hold: Some(hold), ..Browser::default() });
+    let holder: Weak<dyn Holder> = Rc::downgrade(&(Rc::clone(&browser) as Rc<dyn Holder>));
+    browser.hold.iter().for_each(|hold| hold.tell(world, Weak::clone(&holder)));
+    Ok(browser)
+}
+
+/// A browser that others join.
+struct BrowserServer {
+    hold: Hold,
+    address: String,
+    pid: Option<u32>,
+    is_closed: Cell<bool>,
+    listeners: Listeners,
+}
+
+impl BrowserServer {
+    async fn start(world: &Rc<World>, mut given: Fields) -> Flow<Rc<Self>> {
+        #[derive(Deserialize)]
+        struct Endpoint {
+            address: String,
+            pid: Option<u32>,
+        }
+        if let Some(name) = ["host", "wsPath"].into_iter().find(|name| given.get(*name).is_some_and(|value| !value.is_nothing()))
+        {
+            return Err(Stop::gap(format_args!("the option \"{name}\" of browserType.launchServer()")));
+        }
+        let port = given.shift_remove("port").and_then(|port| port.as_number()).unwrap_or_default();
+        let wanted = Browser { launch: Some(given), alone: Some(json!({})), ..Browser::default() };
+        let mut launch = wanted.config(world)?.unwrap_or_else(|| json!({}));
+        let mut flags = launch["args"].as_array().cloned().unwrap_or_default();
+        flags.push(format!("--remote-debugging-port={port}").into());
+        launch["args"] = flags.into();
+        launch["is_public"] = true.into();
+        launch["number"] = next_number().into();
+        let hold = Hold::open(world, "browserType.launchServer", &launch).await?;
+        let nothing = json!({});
+        let work = world.line.request(PLUGIN, Method::Call, Some(hold.0), Some("endpoint"), &nothing);
+        let told = perform(world, || "endpoint".to_owned(), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
+        let Endpoint { address, pid } =
+            told.and_then(|told| parsed(told.as_ref())).map_err(|error| failed("browserType.launchServer", &error))?;
+        let server = Rc::new(Self { hold, address, pid, is_closed: Cell::default(), listeners: Listeners::default() });
+        let holder: Weak<dyn Holder> = Rc::downgrade(&(Rc::clone(&server) as Rc<dyn Holder>));
+        server.hold.tell(world, holder);
+        Ok(server)
+    }
+
+    async fn close(self: &Rc<Self>, world: &Rc<World>) -> Flow<()> {
+        if !self.is_closed.get() {
+            self.hold.end(world).await?;
+            Rc::clone(self).lose(world);
+            // Listeners hear of it before the test goes on.
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+}
+
+impl Holder for BrowserServer {
+    fn lose(self: Rc<Self>, world: &Rc<World>) {
+        if !self.is_closed.replace(true) {
+            self.listeners.emit(world, "close", &Value::Null);
+        }
+    }
+}
+
+impl Emitter for BrowserServer {
+    fn listeners(&self) -> &Listeners {
+        &self.listeners
+    }
+
+    fn expect(self: &Rc<Self>, _: &Rc<World>, event: &str) -> Flow<()> {
+        if event == "close" { Ok(()) } else { Err(Stop::gap(format_args!("the event \"{event}\" of a browser server"))) }
+    }
+
+    fn patience(&self) -> Option<f64> {
+        None
+    }
+}
+
+impl Host for BrowserServer {
+    fn kind(&self) -> &'static str {
+        "browserServer"
+    }
+
+    fn takes_time(&self, method: &str) -> bool {
+        !matches!(method, "wsEndpoint" | "process")
+    }
+
+    fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move {
+            Ok(match &*method {
+                "wsEndpoint" => self.address.as_str().into(),
+                "process" => Value::Host(Rc::new(BrowserProcess(self.pid))),
+                "close" | "kill" => {
+                    self.close(&world).await?;
+                    Value::Undefined
+                }
+                _ => match events::call(&self, &world, &method, &arguments).await {
+                    Some(outcome) => outcome?,
+                    None => return Err(Stop::gap(format_args!("browserServer.{method}()"))),
+                },
+            })
+        })
+    }
+}
+
+struct BrowserProcess(Option<u32>);
+
+impl Host for BrowserProcess {
+    fn kind(&self) -> &'static str {
+        "childProcess"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        (name == "pid").then(|| self.0.map_or(Value::Undefined, |pid| f64::from(pid).into()))
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(async move { Err(Stop::gap(format_args!("{method}() of the process of a browser server"))) })
+    }
 }
 
 pub const METHODS: &[&str] = &[
     "browser",
     "browserType",
+    "connect",
     "connectOverCDP",
     "isConnected",
+    "kill",
     "launch",
     "launchPersistentContext",
+    "launchServer",
     "newBrowserCDPSession",
     "pdf",
+    "process",
     "startCSSCoverage",
     "startJSCoverage",
     "stopCSSCoverage",
     "stopJSCoverage",
     "version",
+    "wsEndpoint",
     "addLocatorHandler",
     "removeLocatorHandler",
 ];

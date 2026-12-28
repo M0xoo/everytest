@@ -229,6 +229,7 @@ pub fn launch(
             waiting: RefCell::default(),
             browser: Rc::default(),
             contexts: RefCell::default(),
+            holders: RefCell::default(),
         };
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             let world = World::new(directory.clone(), console.clone(), line);

@@ -10,3 +10,9 @@ url: http://127.0.0.1:8791/main.html
 - clearState
 - launchApp
 - assertVisible: "Remembered 0"
+- tapOn: "Remember"
+- assertVisible: "Remembered 1"
+- clearState:
+    appId: http://127.0.0.1:8791/main.html
+- launchApp
+- assertVisible: "Remembered 0"

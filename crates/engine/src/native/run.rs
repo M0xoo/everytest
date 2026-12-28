@@ -282,8 +282,8 @@ impl Worker {
         grep_invert: Option<&str>,
     ) -> Result<Collected, Refusal> {
         let config = self.config();
-        let pattern = |text: Option<&str>| Patterns::from_text(text);
-        let (grep, grep_invert) = (pattern(grep)?, pattern(grep_invert)?);
+        let grep = Patterns::from_option("--grep", grep)?;
+        let grep_invert = Patterns::from_option("--grep-invert", grep_invert)?;
         let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();

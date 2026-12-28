@@ -180,7 +180,9 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let mut options = options(args, &directory);
     if use_session && !options.list {
         // A run that starts there can also leave a failed test there to carry on with.
-        session::ensure(&directory).await;
+        if let Err(error) = session::ensure(&directory).await {
+            eprintln!("  ! {error}");
+        }
     }
     if use_session && let Some(outcome) = session::run(&directory, &options, |output| output.print()).await {
         return outcome;

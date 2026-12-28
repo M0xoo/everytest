@@ -230,3 +230,18 @@ test('the report says which steps were not done again', async ({ project }) => {
   expect(steps.map(({ kept }) => kept ?? false)).toEqual([true, true, false, false]);
   expect(steps[1].steps[0].kept).toBe(true);
 });
+
+test('a test is kept, however long the path of the home directory is', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
+  Object.assign(project.env, { XDG_CACHE_HOME: null, HOME: project.at('long/'.repeat(30)) });
+  expect((await project.checkAgain('--continue=always')).stdout).toContain('carries on from there');
+  expect((await project.stop()).stdout).toBe('  stopped 1 sessions\n');
+});
+
+test('it says when nothing can be kept', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS });
+  Object.assign(project.env, { XDG_CACHE_HOME: null, HOME: null });
+  const { stdout, stderr } = await project.checkAgain('--continue=always');
+  expect(stderr).toContain('no session could start, so nothing is kept for the next run: there is no home directory');
+  expect(stdout).toContain('1 failed');
+});

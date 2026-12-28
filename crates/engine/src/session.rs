@@ -6,8 +6,14 @@ use std::{
     env, fs,
     fs::DirBuilder,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
-    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    io::{self, Read},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{DirBuilderExt, MetadataExt},
+            process::CommandExt,
+        },
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -48,7 +54,7 @@ enum Reply {
 
 /// Runs in the session of `directory` and hands what it prints to `show`; `None` when there is none to use.
 pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Result<bool>> {
-    let stream = UnixStream::connect(address(directory)?).await.ok()?;
+    let stream = UnixStream::connect(address(directory).ok()?).await.ok()?;
     let (reader, mut writer) = stream.into_split();
     write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.ok()?;
     let mut reader = BufReader::new(reader);
@@ -66,25 +72,41 @@ pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> 
     }
 }
 
-/// Makes sure `directory` has a session, unless that takes too long.
-pub async fn ensure(directory: &Path) {
-    let Some(address) = address(directory) else { return };
+/// Makes sure `directory` has a session.
+pub async fn ensure(directory: &Path) -> Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(3);
+    let failed = |reason: &str| Error::Setup(format!("no session could start, so nothing is kept for the next run: {reason}"));
+    let address = address(directory).map_err(|error| failed(&error.to_string()))?;
     let is_up = async || UnixStream::connect(&address).await.is_ok();
     if is_up().await {
-        return;
+        return Ok(());
     }
-    let Ok(mut process) = start(directory) else { return };
+    let mut process = start(directory).map_err(|error| failed(&error.to_string()))?;
     let up = async {
-        while !is_up().await && matches!(process.try_wait(), Ok(None)) {
+        while !is_up().await {
+            if !matches!(process.try_wait(), Ok(None)) {
+                return false;
+            }
             sleep(Duration::from_millis(2)).await;
         }
+        true
     };
-    let _ = timeout(Duration::from_secs(3), up).await;
+    match timeout(PATIENCE, up).await {
+        Ok(true) => Ok(()),
+        // Another one may have been quicker.
+        Ok(false) if is_up().await => Ok(()),
+        Ok(false) => {
+            let mut said = String::new();
+            let _ = process.stderr.take().map(|mut errors| errors.read_to_string(&mut said));
+            Err(failed(said.trim().trim_start_matches("Error: ")))
+        }
+        Err(_) => Err(failed(&format!("it was not ready after {}s", PATIENCE.as_secs()))),
+    }
 }
 
 fn start(directory: &Path) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
-    command.arg("session").current_dir(directory).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.arg("session").current_dir(directory).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // SAFETY: `setsid` is async-signal-safe. It keeps the session alive when this terminal closes.
     unsafe {
         command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
@@ -95,7 +117,7 @@ fn start(directory: &Path) -> io::Result<Child> {
 /// Stops every session and answers how many there were.
 pub async fn stop_all() -> usize {
     let mut stopped = 0;
-    let Some(entries) = folder().and_then(|folder| fs::read_dir(folder).ok()) else { return 0 };
+    let Some(entries) = folder().ok().and_then(|folder| fs::read_dir(folder).ok()) else { return 0 };
     for entry in entries.flatten() {
         if let Ok(mut stream) = UnixStream::connect(entry.path()).await
             && write_frame(&mut stream, &Request::Stop {}).await.is_ok()
@@ -110,18 +132,18 @@ pub async fn stop_all() -> usize {
 
 /// Serves runs of `directory` until nobody has asked for one in a while.
 pub async fn serve(directory: PathBuf) -> Result<()> {
-    let address = address(&directory).ok_or_else(|| Error::Setup("there is no home directory for sessions".into()))?;
+    let address = address(&directory)?;
     if UnixStream::connect(&address).await.is_ok() {
         return Ok(());
     }
     let failed = || Error::io(format!("cannot listen on {}", address.display()));
-    if let Some(folder) = address.parent() {
-        // Whoever can connect runs code as this user.
-        DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(failed())?;
-    }
     let _ = fs::remove_file(&address);
     let engine = Engine::new(directory)?;
     let listener = UnixListener::bind(&address).map_err(failed())?;
+    // Whoever started it reads until here.
+    let nothing = fs::File::options().write(true).open("/dev/null").map_err(failed())?;
+    // SAFETY: both are open files of ours.
+    unsafe { libc::dup2(nothing.as_raw_fd(), libc::STDERR_FILENO) };
     let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
     let turn = Arc::new(Mutex::new(false));
     loop {
@@ -205,22 +227,42 @@ async fn relay(mut output: mpsc::UnboundedReceiver<Output>, mut writer: OwnedWri
 }
 
 /// A session belongs to a directory, to one build of EveryTest, and to what decides how processes start.
-fn address(directory: &Path) -> Option<PathBuf> {
-    let executable = env::current_exe().ok()?;
+fn address(directory: &Path) -> Result<PathBuf> {
+    let failed = || Error::io("cannot tell which build this is".to_owned());
+    let executable = env::current_exe().map_err(failed())?;
     let mut hasher = DefaultHasher::new();
     directory.hash(&mut hasher);
-    fs::metadata(&executable).ok()?.modified().ok()?.hash(&mut hasher);
+    fs::metadata(&executable).and_then(|found| found.modified()).map_err(failed())?.hash(&mut hasher);
     executable.hash(&mut hasher);
     let mut settings: Vec<_> = env::vars_os()
         .filter(|(name, _)| name == "PATH" || name == "NODE_OPTIONS" || name.to_string_lossy().starts_with("EVERYTEST_"))
         .collect();
     settings.sort_unstable();
     settings.hash(&mut hasher);
-    Some(folder()?.join(format!("{:016x}", hasher.finish())))
+    Ok(folder()?.join(format!("{:016x}", hasher.finish())))
 }
 
-fn folder() -> Option<PathBuf> {
-    Some(runtime::cache()?.join("sessions"))
+/// Where the sockets are. Their paths may have 104 bytes on a Mac, so they are not in the cache, whose path can be
+/// long. Each cache still has its own.
+fn folder() -> Result<PathBuf> {
+    let cache = runtime::cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?;
+    let mut hasher = DefaultHasher::new();
+    cache.hash(&mut hasher);
+    // SAFETY: only asks who we are.
+    let user = unsafe { libc::getuid() };
+    let ours = PathBuf::from(format!("/tmp/everytest-sessions-{user}"));
+    let folder = ours.join(format!("{:016x}", hasher.finish()));
+    // Whoever can connect runs code as this user, and whoever listens is told our environment.
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .map_err(Error::io(format!("cannot create {}", folder.display())))?;
+    let found = fs::symlink_metadata(&ours).map_err(Error::io(format!("cannot look at {}", ours.display())))?;
+    if !found.is_dir() || found.uid() != user || found.mode() & 0o077 != 0 {
+        return Err(Error::Setup(format!("others can use {}", ours.display())));
+    }
+    Ok(folder)
 }
 
 #[cfg(test)]

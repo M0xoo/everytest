@@ -365,6 +365,8 @@ impl Page {
     // --- keyboard ---
 
     pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
+        // Between selecting and typing, the page could set a value that the text then follows.
+        self.catch_up().await;
         if trace::is_on() {
             self.focus(target, deadline).await?;
             self.before_input(None, Some(target)).await;
@@ -376,7 +378,7 @@ impl Page {
             if text.is_empty() {
                 self.press("Delete", deadline).await?;
             } else {
-                self.insert_text(text).await?;
+                self.send("Input.insertText", json!({ "text": text })).await?;
             }
         }
         Ok(())

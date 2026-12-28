@@ -1,0 +1,73 @@
+# What selftest/android/farm/run.mjs sends to real phones, built for the Linux of AWS Device Farm and tried there on an emulator.
+name: Phone package
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - selftest/android/farm/**
+      - .github/workflows/phone-package.yml
+permissions:
+  contents: read
+concurrency:
+  group: phone-package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HOST: docker.io/library/amazonlinux:2023
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build for Amazon Linux 2023
+        run: |
+          rustup toolchain install
+          tools="$(dirname "$(which node)"):$HOME/.cargo/bin"
+          docker run --rm -v "$HOME:$HOME" -v "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE" -w "$PWD" -e HOME="$HOME" -e TOOLS="$tools" "$HOST" bash -c '
+            export PATH="$TOOLS:$PATH"
+            dnf install -q -y gcc gcc-c++ make git tar gzip perl-core
+            git config --system --add safe.directory "*"
+            cargo build --release --locked
+            node selftest/run.mjs android -- --list'
+          sudo chown -R "$(id -u)" target "$HOME/.cargo"
+      - name: Pack
+        run: |
+          mkdir -p built/everytest-address out
+          selftest/android/app/build.sh "$PWD/built/everytest-address"
+          tar -czf out/everytest.tgz --exclude='*.d' --transform 's,^,package/,' \
+            selftest built target/selftest/"$(cat selftest/runner)" $(ls -d target/release/everytest* | grep -v '\.d$')
+          cd out
+          tar -xOzf everytest.tgz package/selftest/run.mjs > /dev/null
+          zip -q package.zip everytest.tgz
+          cp ../built/everytest-address/address.apk .
+          ls -l
+      - uses: ./.github/actions/virtual-device
+      - name: The commands of spec.yml, on an emulator
+        run: |
+          mkdir -p "$RUNNER_TEMP/farm/package" "$RUNNER_TEMP/farm/log"
+          unzip -q out/package.zip -d "$RUNNER_TEMP/farm/package"
+          "$ANDROID_HOME/platform-tools/adb" -s localhost:5555 install out/address.apk
+          node -e '
+            const lines = require("node:fs").readFileSync("selftest/android/farm/spec.yml", "utf8").split("\n");
+            const commands = lines.filter((line) => line.startsWith("      - ")).map((line) => line.slice(8));
+            console.log(["set -e", "devicefarm-cli() { true; }", ...commands].join("\n"));' > "$RUNNER_TEMP/farm/commands.sh"
+          cat "$RUNNER_TEMP/farm/commands.sh"
+          docker run --rm --network host -v "$RUNNER_TEMP/farm:/farm" -v "$ANDROID_HOME:$ANDROID_HOME" -v "$RUNNER_TOOL_CACHE:$RUNNER_TOOL_CACHE" \
+            -e TOOLS="$(dirname "$(which node)")" -e ANDROID_HOME="$ANDROID_HOME" -e DEVICEFARM_DEVICE_UDID=localhost:5555 \
+            -e DEVICEFARM_TEST_PACKAGE_PATH=/farm/package -e DEVICEFARM_LOG_DIR=/farm/log \
+            "$HOST" bash -c 'export PATH="$TOOLS:$PATH"; dnf install -q -y tar gzip findutils procps-ng; bash /farm/commands.sh' || failed=1
+          cat "$RUNNER_TEMP/farm/log/everytest.log"
+          exit ${failed:-0}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-package
+          path: |
+            out/package.zip
+            out/address.apk
+          if-no-files-found: error
+          retention-days: 14

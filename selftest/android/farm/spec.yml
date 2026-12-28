@@ -1,0 +1,17 @@
+version: 0.1
+android_test_host: amazon_linux_2023
+phases:
+  install:
+    commands:
+      - devicefarm-cli use node 24
+      - cd "$DEVICEFARM_TEST_PACKAGE_PATH"
+      - if [ -e everytest.tgz ]; then tar -xzf everytest.tgz; fi
+      - cd "$(dirname "$(find "$DEVICEFARM_TEST_PACKAGE_PATH" -path '*/selftest/run.mjs' | head -1)")/.."
+  test:
+    commands:
+      # Device Farm installs the app itself, and the tests want to do that
+      - $ANDROID_HOME/platform-tools/adb -s "$DEVICEFARM_DEVICE_UDID" uninstall org.example.address || true
+      # ends before Device Farm cuts it off, so that the phone is put back
+      - RUNNER_TEMP="$PWD/built" EVERYTEST_ANDROID_DEVICE="$DEVICEFARM_DEVICE_UDID" timeout 420 node selftest/run.mjs android -- phone > "$DEVICEFARM_LOG_DIR/everytest.log" 2>&1
+artifacts:
+  - $DEVICEFARM_LOG_DIR

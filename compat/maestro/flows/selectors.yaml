@@ -1,0 +1,38 @@
+appId: com.android.settings
+---
+- launchApp
+- assertVisible:
+    text: "Connected devices"
+    below: "Network & internet"
+- assertVisible:
+    text: "Network & internet"
+    above: "Connected devices"
+- assertNotVisible:
+    text: "Network & internet"
+    below: "Connected devices"
+- copyTextFrom:
+    id: "android:id/title"
+    index: 0
+- evalScript: ${output.first = maestro.copiedText}
+- assertTrue: ${output.first.length > 0}
+- copyTextFrom:
+    id: "title"
+    below: "Network & internet"
+- assertTrue: ${maestro.copiedText == 'Connected devices'}
+- copyTextFrom:
+    id: "summary"
+    below: "Network & internet"
+- evalScript: ${output.summary = maestro.copiedText}
+- assertVisible: ${output.summary}
+- assertVisible:
+    containsDescendants:
+      - "Network & internet"
+      - text: "Mobile.*"
+- assertVisible:
+    text: "Apps"
+    childOf:
+      id: ".*recycler_view"
+- tapOn:
+    id: "title"
+    index: 1
+- assertNotVisible: "Search Settings"

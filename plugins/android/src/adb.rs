@@ -166,6 +166,19 @@ impl Adb {
         Err(PluginError::internal(format!("cannot write {path}: {}", String::from_utf8_lossy(&reason))))
     }
 
+    /// Tells an emulator something about the world around it.
+    pub async fn emulator(&self, command: &[&str]) -> Result<()> {
+        let adb = tool("platform-tools", "adb");
+        let said =
+            Command::new(adb).args(["-s", &self.serial, "emu"]).args(command).output().await.map_err(PluginError::internal)?;
+        let answer = String::from_utf8_lossy(&said.stdout);
+        if said.status.success() && !answer.contains("KO:") {
+            return Ok(());
+        }
+        let why = String::from_utf8_lossy(&said.stderr);
+        Err(PluginError::invalid(format!("{} is no emulator that can do this: {}{}", self.serial, answer.trim(), why.trim())))
+    }
+
     /// Lets `localhost:port` on the device lead to this computer.
     pub async fn reverse(&self, port: u16) -> Result<()> {
         let mut stream = self.open(&format!("reverse:forward:tcp:{port};tcp:{port}")).await?;

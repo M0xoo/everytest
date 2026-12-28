@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::Arc};
 use device::Device;
 use everytest_app_sdk::{Driver, actions, answer, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
+    Action, ActionKind, END_FILM, Events, FILM, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
 };
 use pool::{Pool, Wanted};
 use serde::Deserialize;
@@ -19,13 +19,29 @@ use tokio::sync::Mutex;
 
 /// What only Android has.
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
-    (ActionKind::Act, "launch", "Start the app anew; { clear } to empty it first, { url } to open that in it"),
-    (ActionKind::Act, "stop", "Stop the app"),
+    (ActionKind::Act, FILM, "Film the screen"),
+    (ActionKind::Act, END_FILM, "Stop filming, and write the video if there is a path for it"),
+    (
+        ActionKind::Act,
+        "launch",
+        "Start the app anew; { clear } to empty it first, { url } to open that in it. \
+         { package, permissions, arguments, stop } starts any app there is",
+    ),
+    (ActionKind::Act, "stop", "Stop the app, or the one with this package"),
+    (ActionKind::Act, "clearData", "Empty the app with this package"),
+    (
+        ActionKind::Act,
+        "allow",
+        "Give an app permissions, or take them: `allow('org.example', { camera: 'allow', location: 'deny' })`",
+    ),
+    (ActionKind::Act, "setLocation", "Where an emulator is; { latitude, longitude }"),
     (ActionKind::Act, "openUrl", "Open an address, in whatever app is for it"),
     (ActionKind::Act, "shell", "Run a command on the device; answers { stdout, stderr, exitCode }"),
-    (ActionKind::Act, "setOrientation", "`portrait` or `landscape`"),
+    (ActionKind::Act, "setOrientation", "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`"),
     (ActionKind::Act, "setColorScheme", "`light` or `dark`"),
     (ActionKind::Act, "setOffline", "Take the device off the network, or back on it"),
+    (ActionKind::Read, "colorScheme", "Which of them it is"),
+    (ActionKind::Read, "isOffline", "Whether it is off the network"),
     (ActionKind::Read, "activity", "The activity in front"),
     (ActionKind::Read, "logs", "What the device logged since the test began"),
 ];
@@ -48,6 +64,8 @@ struct Options {
     keep_data: bool,
     /// Whether the app is asked for its permissions instead of having them.
     ask_permissions: bool,
+    /// Whether the test starts the app itself.
+    waits: bool,
     /// Ports of this computer that are `localhost` on the device too.
     ports: Vec<u16>,
 }
@@ -130,6 +148,21 @@ impl Plugin for Android {
     }
 }
 
+/// The short names of permissions, and what those of Android have in them.
+const PERMISSIONS: &[(&str, &str)] = &[
+    ("location", "LOCATION"),
+    ("camera", "CAMERA"),
+    ("contacts", "CONTACTS"),
+    ("phone", "PHONE|CALL"),
+    ("microphone", "RECORD_AUDIO"),
+    ("bluetooth", "BLUETOOTH"),
+    ("storage", "EXTERNAL_STORAGE"),
+    ("medialibrary", "READ_MEDIA|EXTERNAL_STORAGE"),
+    ("notifications", "POST_NOTIFICATIONS"),
+    ("calendar", "CALENDAR"),
+    ("sms", "SMS"),
+];
+
 /// Makes one word of it for the shell on the device.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -155,7 +188,7 @@ impl Phone {
             since,
             is_closed: Mutex::default(),
         };
-        if phone.package.is_some() {
+        if phone.package.is_some() && !options.waits {
             phone.launch(!options.keep_data, None).await?;
         }
         Ok(phone)
@@ -188,6 +221,63 @@ impl Phone {
         Err(PluginError::invalid(format!("the app {package} did not start: {}", said.trim())))
     }
 
+    async fn clear(&self, package: &str) -> Result<()> {
+        let said = self.device.adb.run(&format!("pm clear {}", quoted(package))).await?;
+        if said.stdout.contains("Success") {
+            return Ok(());
+        }
+        Err(PluginError::invalid(format!("cannot clear {package}: {}", (said.stdout + &said.stderr).trim())))
+    }
+
+    /// Gives an app permissions, or takes them away: `{ all: 'allow', camera: 'deny' }`.
+    async fn allow(&self, package: &str, wanted: &Value) -> Result<()> {
+        let name = quoted(package);
+        let mut lines = Vec::new();
+        for (permission, state) in wanted.as_object().into_iter().flatten() {
+            let command = if state == "allow" { "grant" } else { "revoke" };
+            if permission == "all" && command == "grant" {
+                lines.push(format!("pm grant --all-permissions {name}"));
+                continue;
+            }
+            let known = if permission == "all" { "." } else { permission };
+            let known = PERMISSIONS.iter().find(|(short, _)| *short == known).map_or(known, |(_, pattern)| pattern);
+            lines.push(format!(
+                "dumpsys package {name} | grep -oE 'android.permission.[A-Z_]+: granted' | cut -d: -f1 | sort -u | grep -E {} | \
+                 while read p; do pm {command} {name} $p < /dev/null; done",
+                quoted(known)
+            ));
+        }
+        self.device.adb.run(&format!("({}) > /dev/null 2>&1; true", lines.join("; "))).await.map(drop)
+    }
+
+    async fn launch_other(&self, wanted: &Value) -> Result<()> {
+        let package = wanted["package"].as_str().unwrap_or_default();
+        let name = quoted(package);
+        if wanted["clear"] == true {
+            self.clear(package).await?;
+        }
+        self.allow(package, &wanted["permissions"]).await?;
+        let mut more = String::new();
+        for (key, value) in wanted["arguments"].as_object().into_iter().flatten() {
+            let (flag, value) = match value {
+                Value::Bool(is) => ("--ez", is.to_string()),
+                Value::Number(number) if number.is_i64() => ("--ei", number.to_string()),
+                Value::Number(number) => ("--ed", number.to_string()),
+                _ => ("--es", quoted(value.as_str().unwrap_or(&value.to_string()))),
+            };
+            more += &format!(" {flag} {} {value}", quoted(key));
+        }
+        self.device.touched();
+        let stop = if wanted["stop"] == false { "" } else { "-S " };
+        let activity = format!("$(cmd package resolve-activity --brief {name} | tail -n 1)");
+        let said = self.device.adb.run(&format!("am start {stop}-W -f 0x10000000 -n \"{activity}\"{more}")).await?;
+        let said = said.stdout + &said.stderr;
+        if said.contains("Status: ok") || said.contains("Status: timeout") {
+            return Ok(());
+        }
+        Err(PluginError::invalid(format!("the app {package} did not start; is it installed? {}", said.trim())))
+    }
+
     async fn stop(&self) -> Result<()> {
         match &self.package {
             Some(package) => self.device.adb.shell(&format!("am force-stop {}", quoted(package))).await.map(drop),
@@ -212,8 +302,17 @@ impl Phone {
         };
         let adb = &self.device.adb;
         match action {
+            "launch" if first["package"].is_string() => self.launch_other(first).await?,
             "launch" => self.launch(first["clear"] == true, first["url"].as_str()).await?,
+            "stop" if first.is_string() => drop(adb.shell(&format!("am force-stop {}", quoted(text()?))).await?),
             "stop" => self.stop().await?,
+            "clearData" => self.clear(text()?).await?,
+            "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await?,
+            "setLocation" => {
+                let side =
+                    |name: &str| first[name].as_f64().ok_or_else(|| PluginError::invalid("expected { latitude, longitude }"));
+                adb.emulator(&["geo", "fix", &side("longitude")?.to_string(), &side("latitude")?.to_string()]).await?;
+            }
             "openUrl" => {
                 adb.shell(&format!("am start -W -a android.intent.action.VIEW -d {}", quoted(text()?))).await?;
             }
@@ -222,7 +321,13 @@ impl Phone {
                 return Ok(json!({ "stdout": stdout, "stderr": stderr, "exitCode": code }));
             }
             "setOrientation" => {
-                let rotation = u8::from(either("landscape", "portrait")?);
+                let rotation = match text()? {
+                    "portrait" => 0,
+                    "landscape" | "landscape-left" => 1,
+                    "upside-down" => 2,
+                    "landscape-right" => 3,
+                    other => return Err(PluginError::invalid(format!("expected portrait or landscape, not {other}"))),
+                };
                 let settle = "settings put system accelerometer_rotation 0";
                 adb.shell(&format!("{settle}; settings put system user_rotation {rotation}")).await?;
             }
@@ -234,6 +339,11 @@ impl Phone {
                 let state = if first == &Value::Bool(false) { "disable" } else { "enable" };
                 adb.shell(&format!("cmd connectivity airplane-mode {state}")).await?;
             }
+            "colorScheme" => {
+                let is_dark = adb.shell("cmd uimode night").await?.contains("yes");
+                return Ok(if is_dark { "dark" } else { "light" }.into());
+            }
+            "isOffline" => return Ok((adb.shell("cmd connectivity airplane-mode").await?.trim() == "enabled").into()),
             "activity" => {
                 let said = adb.shell("dumpsys activity activities | grep -m 1 -E 'topResumedActivity|ResumedActivity:'").await?;
                 return Ok(said.split_whitespace().find(|word| word.contains('/')).map(|name| name.trim_end_matches('}')).into());

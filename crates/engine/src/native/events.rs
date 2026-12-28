@@ -26,12 +26,13 @@ pub fn topic_of(event: &str) -> Flow<Option<&'static str>> {
     Ok(Some(match event {
         "request" | "response" | "requestfinished" | "requestfailed" => "network",
         "console" | "pageerror" => "console",
-        "dialog" => "dialog",
+        "dialog" | "dialogclosed" => "dialog",
         "filechooser" => "filechooser",
-        "domcontentloaded" | "load" => "lifecycle",
+        "websocket" => "sockets",
+        "domcontentloaded" | "load" | "pageload" => "lifecycle",
         "weberror" => "console",
-        "close" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page" | "popup" | "serviceworker"
-        | "worker" => return Ok(None),
+        "close" | "crash" | "pageclose" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page"
+        | "popup" | "serviceworker" | "worker" => return Ok(None),
         _ => return Err(Stop::gap(format_args!("the event \"{event}\""))),
     }))
 }
@@ -91,6 +92,17 @@ impl Listeners {
         self.next.set(id + 1);
         self.list.borrow_mut().push(Listener { id, event: event.into(), purpose });
         id
+    }
+
+    /// Nothing waited for can come any more, except what `event` just told.
+    pub fn end_waits(&self, event: &str, stop: &Stop) {
+        for Listener { purpose, .. } in self.list.borrow().iter().filter(|listener| &*listener.event != event) {
+            if let Purpose::Await { found, .. } = purpose {
+                let (found, stop) = (found.clone(), stop.clone());
+                // After what was told before this.
+                spawn(async move { drop(found.send(Err(stop))) });
+            }
+        }
     }
 
     /// Has `function` told, like `on` does.
@@ -200,7 +212,7 @@ pub async fn call<E: Emitter>(emitter: &Rc<E>, world: &Rc<World>, method: &str, 
         return Some(Err(Stop::type_error("expected the name of an event")));
     };
     Some(match method {
-        "on" | "addListener" | "once" => {
+        "on" | "addListener" | "once" | "prependListener" => {
             if let Err(stop) = emitter.expect(world, event) {
                 return Some(Err(stop));
             }
@@ -208,6 +220,9 @@ pub async fn call<E: Emitter>(emitter: &Rc<E>, world: &Rc<World>, method: &str, 
             world.cannot_repeat();
             let purpose = Purpose::Tell { function: second, is_once: method == "once", blame: Blame::now(world) };
             emitter.listeners().add(event, purpose);
+            if method == "prependListener" {
+                emitter.listeners().list.borrow_mut().rotate_right(1);
+            }
             this()
         }
         "off" | "removeListener" => {
@@ -230,7 +245,8 @@ pub async fn call<E: Emitter>(emitter: &Rc<E>, world: &Rc<World>, method: &str, 
     })
 }
 
-const METHODS: &[&str] = &["addListener", "off", "on", "once", "removeAllListeners", "removeListener", "waitForEvent"];
+const METHODS: &[&str] =
+    &["addListener", "off", "on", "once", "prependListener", "removeAllListeners", "removeListener", "waitForEvent"];
 
 /// Accepts what a function of the test says yes to; anything without one.
 pub fn by_function(function: Value) -> Accepts {
@@ -451,7 +467,10 @@ pub fn thrown(sent: &Json) -> Value {
     let described = match (exception["description"].as_str(), exception.get("value")) {
         (Some(description), _) => description.to_owned(),
         (None, Some(value)) => Value::from_json(value).to_text(),
-        (None, None) => details["text"].as_str().unwrap_or_default().to_owned(),
+        (None, None) => {
+            let text = details["text"].as_str().unwrap_or_default();
+            text.strip_prefix("Uncaught ").unwrap_or(text).to_owned()
+        }
     };
     let named = described.split_once(": ").filter(|(name, _)| {
         name.ends_with("Error") && name.chars().all(|character| character.is_alphanumeric() || character == '_')

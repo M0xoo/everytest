@@ -829,7 +829,7 @@ impl Translator<'_> {
     }
 
     /// The file that `require('…')` names, unless the file says itself what `require` is.
-    fn required(&self, found: &ast::CallExpression) -> Option<Name> {
+    fn required(&mut self, found: &ast::CallExpression) -> Option<Name> {
         let ast::Expression::Identifier(callee) = &found.callee else { return None };
         let [ast::Argument::StringLiteral(from)] = &found.arguments[..] else { return None };
         let is_own =

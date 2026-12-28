@@ -1,0 +1,582 @@
+// Maestro's commands, on top of the fixtures for phones.
+import { expect, request, test } from "everytest";
+
+export { test };
+
+/** What the command line said about flows. */
+const told = { env: {}, ...JSON.parse(process.env.EVERYTEST_MAESTRO || "{}") };
+export const platform = told.platform || "android";
+
+const device = { keepData: true, waits: true, app: told.app };
+export const options =
+  platform === "ios"
+    ? { iosOptions: { ...device, udid: told.device } }
+    : { androidOptions: { ...device, serial: told.device } };
+
+/** How long something may take to show up, and how long if it does not have to. */
+const LOOKUP = 17_000;
+const OPTIONAL_LOOKUP = 7_000;
+/** Something is only gone if it stays so for a moment. */
+const GONE_FOR = 500;
+/** After something was done, nothing may move for a moment. */
+const SETTLED = { still: 150, limit: 3_000 };
+
+const DIRECTIONS = {
+  up: { from: { x: 0.5, y: 0.5 }, to: { x: 0.5, y: 0.1 } },
+  down: { from: { x: 0.5, y: 0.2 }, to: { x: 0.5, y: 0.9 } },
+  left: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } },
+  right: { from: { x: 0.1, y: 0.5 }, to: { x: 0.9, y: 0.5 } },
+};
+const CENTER = { x: 0.5, y: 0.5 };
+/** Where a finger goes that begins on an element. */
+const EDGES = { up: { x: 0.5, y: 0.1 }, down: { x: 0.5, y: 0.9 }, left: { x: 0.1, y: 0.5 }, right: { x: 0.9, y: 0.5 } };
+const OPPOSITES = { up: "down", down: "up", left: "right", right: "left" };
+
+const KEYS = {
+  enter: "Enter",
+  backspace: "Backspace",
+  tab: "Tab",
+  escape: "Escape",
+  back: "#4",
+  home: "#3",
+  lock: "#276",
+  power: "#26",
+  "volume up": "#24",
+  "volume down": "#25",
+  "remote dpad up": "#19",
+  "remote dpad down": "#20",
+  "remote dpad left": "#21",
+  "remote dpad right": "#22",
+  "remote dpad center": "#23",
+  "remote media play pause": "#85",
+  "remote media stop": "#86",
+  "remote media next": "#87",
+  "remote media previous": "#88",
+  "remote media rewind": "#89",
+  "remote media fast forward": "#90",
+  "remote system navigation up": "#280",
+  "remote system navigation down": "#281",
+  "remote button a": "#96",
+  "remote button b": "#97",
+  "remote menu": "#82",
+  "tv input": "#178",
+  "tv input hdmi 1": "#243",
+  "tv input hdmi 2": "#244",
+  "tv input hdmi 3": "#245",
+};
+
+/** What a command means that is only given a text. */
+const SHORT = {
+  addMedia: "files",
+  assertScreenshot: "path",
+  assertTrue: "condition",
+  clearState: "appId",
+  eraseText: "charactersToErase",
+  inputText: "text",
+  killApp: "appId",
+  launchApp: "appId",
+  openLink: "link",
+  pressKey: "key",
+  setAirplaneMode: "value",
+  setClipboard: "text",
+  setDarkMode: "value",
+  setOrientation: "orientation",
+  startRecording: "path",
+  stopApp: "appId",
+  takeScreenshot: "path",
+};
+const NOT_SELECTING = ["delay", "label", "optional", "point", "repeat", "retryTapIfNoChange", "waitToSettleTimeoutMs", "waitUntilVisible"];
+
+const FIRST_NAMES = ["Ada", "Alan", "Grace", "Linus", "Margaret", "Dennis", "Barbara", "Edsger"];
+const LAST_NAMES = ["Lovelace", "Turing", "Hopper", "Hamilton", "Ritchie", "Liskov", "Dijkstra", "Kay"];
+const CITIES = ["Lisbon", "Toronto", "Nairobi", "Osaka", "Bogota", "Oslo", "Chennai", "Perth"];
+const COUNTRIES = ["Portugal", "Canada", "Kenya", "Japan", "Colombia", "Norway", "India", "Australia"];
+const COLORS = ["red", "green", "blue", "orange", "purple", "teal", "gold", "silver"];
+
+const pause = (time) => new Promise((done) => setTimeout(done, time));
+const isTrue = (value) => String(value) === "true";
+/** How long to look for what a command is about. What happened since the last touch counts. */
+const patience = (given) => ({ timeout: isTrue(given.optional) ? OPTIONAL_LOOKUP : LOOKUP, sinceTouch: true });
+const oneOf = (list) => list[Math.floor(Math.random() * list.length)];
+const several = (letters, count) => Array.from({ length: count }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+const count = (value, missing) => (value === undefined ? missing : Math.max(1, Number(value) || missing));
+
+/** A place such as `50%,20%`, or `120,300` in pixels. */
+function point(text) {
+  const [x, y] = text.split(",").map((side) => Number(side.replace("%", "").trim()));
+  if (Number.isNaN(x) || Number.isNaN(y)) throw new Error(`"${text}" is no point; it looks like "50%,20%" or "120,300"`);
+  return text.includes("%") ? { x: x / 100, y: y / 100 } : { x, y, pixels: true };
+}
+
+/** What a selector says, without what is about the command. */
+function selector(given) {
+  if (typeof given !== "object") return { text: given };
+  return Object.fromEntries(
+    Object.entries(given)
+      .filter(([name, value]) => value !== undefined && !NOT_SELECTING.includes(name))
+      .map(([name, value]) => {
+        if (["above", "below", "leftOf", "rightOf", "childOf", "containsChild"].includes(name)) return [name, selector(value)];
+        if (name === "containsDescendants") return [name, value.map(selector)];
+        if (["enabled", "selected", "checked", "focused"].includes(name)) return [name, isTrue(value)];
+        if (["index", "width", "height", "tolerance"].includes(name)) return [name, Number(value)];
+        return [name, value];
+      }),
+  );
+}
+
+/** Whether what a flow calls `true` is. */
+function holds(text) {
+  const value = String(text).trim();
+  return !["", "undefined", "null"].includes(value) && value.toLowerCase() !== "false" && Number(value) !== 0;
+}
+
+function title(name, given) {
+  if (given.label) return given.label;
+  const about = Object.entries(given).filter(([key, value]) => value !== undefined && key !== "optional");
+  if (about.length === 0) return name;
+  const short = about.length === 1 && typeof about[0][1] === "string" ? about[0][1] : JSON.stringify(Object.fromEntries(about));
+  return `${name} ${short}`;
+}
+
+async function fetched(address, { method = "GET", headers = {}, body, multipartForm } = {}) {
+  const sender = await request.newContext();
+  try {
+    const response = await sender.fetch(address, { method, headers, data: body, multipart: multipartForm, timeout: 300_000 });
+    const lists = Object.entries(response.headers());
+    return { ok: response.ok(), status: response.status(), body: await response.text(), headers: Object.fromEntries(lists) };
+  } finally {
+    await sender.dispose();
+  }
+}
+
+/** Scripts wait for answers without saying so. */
+const http = waiting({
+  request: fetched,
+  get: (address, given) => fetched(address, { ...given, method: "GET" }),
+  post: (address, given) => fetched(address, { ...given, method: "POST" }),
+  put: (address, given) => fetched(address, { ...given, method: "PUT" }),
+  delete: (address, given) => fetched(address, { ...given, method: "DELETE" }),
+});
+
+/** What a flow finds before it gives its own variables. */
+export const variables = (file) => ({
+  ...told.env,
+  MAESTRO_FILENAME: file,
+  MAESTRO_SHARD_ID: "1",
+  MAESTRO_SHARD_INDEX: "0",
+  ...(told.device && { MAESTRO_DEVICE_UDID: told.device }),
+});
+
+export function begin(app) {
+  test.setTimeout(told.timeout || 0);
+  return new Maestro(app);
+}
+
+class Maestro {
+  constructor(app) {
+    this.app = app;
+    this.shared = {
+      output: {},
+      maestro: { platform, copiedText: undefined },
+      http,
+      json: (text) => JSON.parse(text),
+      relativePoint: (x, y) => `${Math.ceil(x * 100)}%,${Math.ceil(y * 100)}%`,
+    };
+  }
+
+  flow(appId) {
+    return new Flow(this, appId);
+  }
+}
+
+class Flow {
+  constructor(maestro, appId) {
+    this.app = maestro.app;
+    this.shared = maestro.shared;
+    this.appId = appId;
+  }
+
+  /** Runs the commands with what the config wants before and after them. */
+  async run(start, commands, complete) {
+    let failure;
+    try {
+      await start();
+      await commands();
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      await complete();
+    } catch (error) {
+      failure = failure || error;
+    }
+    if (failure) throw failure;
+  }
+
+  async do(name, asked, inner) {
+    const evaluated = asked();
+    const plain = typeof evaluated === "object" && !Array.isArray(evaluated) ? evaluated : { [SHORT[name] || "text"]: evaluated };
+    const given = evaluated === undefined ? {} : plain;
+    await test.step(title(name, given), async () => {
+      try {
+        await this[name](given, inner, asked);
+      } catch (error) {
+        if (!isTrue(given.optional)) throw error;
+        test.info().annotations.push({ type: "optional", description: `${title(name, given)}: ${error.message.split("\n")[0]}` });
+      }
+    });
+  }
+
+  find(given) {
+    return this.app.matching(selector(given));
+  }
+
+  async settle(given = {}) {
+    const limit = given.waitToSettleTimeoutMs === undefined ? SETTLED.limit : Math.min(Number(given.waitToSettleTimeoutMs), 30_000);
+    await this.app.waitUntilStill({ ...SETTLED, limit });
+  }
+
+  async expectVisible(given, timeout) {
+    await expect(this.find(given)).toBeVisible({ timeout, sinceTouch: true });
+  }
+
+  async expectGone(given, timeout) {
+    await expect(this.find(given)).toBeHidden({ timeout, for: GONE_FOR, sinceTouch: true });
+  }
+
+  /** Whether all of a condition is so. */
+  async meets(condition, limit = OPTIONAL_LOOKUP) {
+    if (condition === undefined) return true;
+    if (condition.platform !== undefined && condition.platform.toLowerCase() !== platform) return false;
+    if ("true" in condition && !holds(condition.true)) return false;
+    try {
+      if (condition.visible !== undefined) await this.expectVisible(condition.visible, limit);
+      if (condition.notVisible !== undefined) await this.expectGone(condition.notVisible, limit);
+    } catch (error) {
+      if (error.name === "TimeoutError") return false;
+      throw error;
+    }
+    return true;
+  }
+
+  // Commands that others are in.
+
+  async runFlow(given, inner) {
+    if (await this.meets(given.when)) await inner();
+  }
+
+  async runScript(given, inner) {
+    if (await this.meets(given.when)) await inner();
+  }
+
+  async evalScript(_, inner) {
+    await inner();
+  }
+
+  async repeat(given, inner, asked) {
+    const times = given.times === undefined || Number.isNaN(Number(given.times)) ? Infinity : Math.trunc(Number(given.times));
+    for (let run = 0; run < times && (await this.meets(asked().while)); run++) await inner();
+  }
+
+  async retry(given, inner) {
+    const most = Math.min(Number(given.maxRetries ?? 1) || 0, 3);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await inner();
+      } catch (error) {
+        if (attempt >= most) throw error;
+      }
+    }
+  }
+
+  // Apps.
+
+  async launchApp(given) {
+    const { appId = given.url ?? this.appId, clearState, permissions = { all: "allow" }, arguments: values, stopApp } = given;
+    const stop = stopApp === undefined || isTrue(stopApp);
+    await this.app.launch({ package: appId, clear: isTrue(clearState), permissions, arguments: values, stop });
+    await this.settle();
+  }
+
+  async stopApp({ appId = this.appId }) {
+    await this.app.stop(appId);
+  }
+
+  async killApp({ appId = this.appId }) {
+    // Which only ends an app in the background, as if the system needed its memory.
+    if (platform === "android") await this.app.shell(`am kill ${appId}`);
+    else await this.app.stop(appId);
+  }
+
+  async clearState({ appId = this.appId }) {
+    await this.app.clearData(appId);
+  }
+
+  async clearKeychain() {
+    if (platform === "ios") await this.app.clearKeychain();
+  }
+
+  async setPermissions({ appId = this.appId, permissions }) {
+    await this.app.allow(appId, permissions);
+  }
+
+  async openLink({ link }) {
+    await this.app.openUrl(link);
+    await this.settle();
+  }
+
+  // Touching.
+
+  async tap(given, held, taps) {
+    const { repeat, delay = 100, retryTapIfNoChange, ...rest } = given;
+    const selects = Object.keys(selector(rest)).length > 0;
+    const target = selects ? this.find(rest) : this.app;
+    const place = given.point === undefined ? CENTER : point(given.point);
+    const times = taps ?? count(repeat, 1);
+    const before = isTrue(retryTapIfNoChange) ? await this.app.outline() : undefined;
+    const touch = async () => {
+      for (let tap = 0; tap < times; tap++) {
+        if (tap > 0) await pause(Number(delay));
+        await target.tapAt({ ...place, held }, patience(given));
+      }
+      await this.settle(given);
+    };
+    await touch();
+    if (before !== undefined && before === (await this.app.outline())) await touch();
+  }
+
+  async tapOn(given) {
+    await this.tap(given, 0);
+  }
+
+  async doubleTapOn(given) {
+    await this.tap(given, 0, 2);
+  }
+
+  async longPressOn(given) {
+    await this.tap(given, 3_000);
+  }
+
+  async swipe({ direction, from, start, end, duration = 400, waitToSettleTimeoutMs, optional }) {
+    const time = Number(duration);
+    if (start !== undefined && end !== undefined) {
+      await this.app.drag({ from: point(start), to: point(end), duration: time });
+    } else if (direction === undefined) {
+      throw new Error("swipe needs a `direction`, or `start` and `end`");
+    } else if (from !== undefined) {
+      const towards = direction.toLowerCase();
+      await this.find(from).drag({ from: CENTER, to: EDGES[towards], duration: time }, patience({ optional }));
+    } else {
+      await this.app.drag({ ...DIRECTIONS[direction.toLowerCase()], duration: time });
+    }
+    await this.settle({ waitToSettleTimeoutMs });
+  }
+
+  async scroll() {
+    await this.swipe({ direction: "up" });
+  }
+
+  async scrollUntilVisible({ element, direction = "down", timeout = 20_000, speed = 40, centerElement, waitToSettleTimeoutMs }) {
+    const towards = OPPOSITES[direction.toLowerCase()];
+    const end = Date.now() + Number(timeout);
+    const duration = Math.trunc((1000 * (100 - Number(speed))) / 100) + 1;
+    let tries = 0;
+    for (;;) {
+      if (await this.find(element).isVisible()) {
+        if (!isTrue(centerElement) || tries > 4) return;
+        const area = await this.find(element).area();
+        const middle = ["up", "down"].includes(towards) ? (area.top + area.bottom) / 2 : (area.left + area.right) / 2;
+        if (["up", "left"].includes(towards) ? middle <= 0.5 : middle >= 0.5) return;
+        tries++;
+      }
+      if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
+      await this.app.drag({ from: CENTER, to: EDGES[towards], duration });
+      await this.settle({ waitToSettleTimeoutMs });
+    }
+  }
+
+  // Keys.
+
+  async inputText({ text }) {
+    await this.app.type(String(text));
+    await this.settle();
+  }
+
+  async inputRandomText({ length }) {
+    await this.inputText({ text: several("abcdefghijklmnopqrstuvwxyz", count(length, 8)) });
+  }
+
+  async inputRandomNumber({ length }) {
+    const size = count(length, 8);
+    await this.inputText({ text: several("123456789", 1) + several("0123456789", size - 1) });
+  }
+
+  async inputRandomEmail() {
+    await this.inputText({ text: `${several("abcdefghijklmnopqrstuvwxyz", 10)}@example.com` });
+  }
+
+  async inputRandomPersonName() {
+    await this.inputText({ text: `${oneOf(FIRST_NAMES)} ${oneOf(LAST_NAMES)}` });
+  }
+
+  async inputRandomCityName() {
+    await this.inputText({ text: oneOf(CITIES) });
+  }
+
+  async inputRandomCountryName() {
+    await this.inputText({ text: oneOf(COUNTRIES) });
+  }
+
+  async inputRandomColorName() {
+    await this.inputText({ text: oneOf(COLORS) });
+  }
+
+  async eraseText({ charactersToErase = 50 }) {
+    await this.app.eraseText(Number(charactersToErase));
+    await this.settle();
+  }
+
+  async pressKey({ key }) {
+    const known = KEYS[key.toLowerCase()];
+    if (known === undefined) throw new Error(`Unknown key name: ${key}`);
+    // An iPhone has no such keys, and Maestro passes over them.
+    if (platform === "ios" && known.startsWith("#")) {
+      test.info().annotations.push({ type: "warning", description: `pressKey: an iPhone has no key ${key}` });
+      return;
+    }
+    await this.app.press(known);
+    await this.settle();
+  }
+
+  async back() {
+    await this.pressKey({ key: "back" });
+  }
+
+  async hideKeyboard() {
+    await this.app.hideKeyboard();
+    await this.settle();
+  }
+
+  // The clipboard.
+
+  async copyTextFrom(given) {
+    const found = this.find(given);
+    this.shared.maestro.copiedText = await found.textContent(patience(given));
+  }
+
+  async setClipboard({ text }) {
+    this.shared.maestro.copiedText = text;
+  }
+
+  async pasteText() {
+    const text = this.shared.maestro.copiedText;
+    if (text !== undefined) await this.inputText({ text });
+  }
+
+  // Checks.
+
+  async assertVisible(given) {
+    await this.expectVisible(given, LOOKUP);
+  }
+
+  async assertNotVisible(given) {
+    await this.expectGone(given, LOOKUP);
+  }
+
+  async assertTrue({ condition }) {
+    if (!holds(condition ?? "")) throw new Error(`Assertion is false: ${condition} is true`);
+  }
+
+  async extendedWaitUntil({ visible, notVisible, timeout = LOOKUP }) {
+    if (visible !== undefined) await this.expectVisible(visible, Number(timeout));
+    if (notVisible !== undefined) await this.expectGone(notVisible, Number(timeout));
+  }
+
+  async waitForAnimationToEnd({ timeout = 15_000 }) {
+    await this.app.waitUntilStill({ limit: Number(timeout) });
+  }
+
+  async takeScreenshot({ path, cropOn }) {
+    if (cropOn !== undefined) throw new Error("takeScreenshot with cropOn is not supported yet");
+    const file = test.info().outputPath(`${path}.png`);
+    await this.app.screenshot({ path: file });
+    await test.info().attach(path, { path: file, contentType: "image/png" });
+  }
+
+  // The device.
+
+  async setLocation({ latitude, longitude }) {
+    await this.app.setLocation({ latitude: Number(latitude), longitude: Number(longitude) });
+  }
+
+  async travel({ points, speed }) {
+    const places = points.map((text) => text.split(",").map(Number));
+    for (const [at, [latitude, longitude]] of places.entries()) {
+      if (at > 0 && speed !== undefined) {
+        const [before, beside] = places[at - 1];
+        const across = (longitude - beside) * Math.cos((latitude * Math.PI) / 180);
+        await pause((Math.hypot(latitude - before, across) * 111_320 * 1000) / Number(speed));
+      }
+      await this.app.setLocation({ latitude, longitude });
+    }
+  }
+
+  async setOrientation({ orientation }) {
+    const known = { portrait: "portrait", landscapeleft: "landscape-left", landscaperight: "landscape-right", upsidedown: "upside-down" };
+    const wanted = known[orientation.toLowerCase().replaceAll("_", "")];
+    if (wanted === undefined) throw new Error(`Unknown orientation: ${orientation}`);
+    await this.app.setOrientation(wanted);
+    await this.settle();
+  }
+
+  async setAirplaneMode({ value }) {
+    await this.app.setOffline(value === "enabled");
+  }
+
+  async toggleAirplaneMode() {
+    await this.app.setOffline(!(await this.app.isOffline()));
+  }
+
+  async setDarkMode({ value }) {
+    await this.app.setColorScheme(value === "enabled" ? "dark" : "light");
+    await this.settle();
+  }
+
+  async toggleDarkMode() {
+    await this.setDarkMode({ value: (await this.app.colorScheme()) === "dark" ? "disabled" : "enabled" });
+  }
+
+  async assertDarkMode() {
+    if ((await this.app.colorScheme()) !== "dark") throw new Error("Assertion is false: dark mode is on");
+  }
+
+  async assertLightMode() {
+    if ((await this.app.colorScheme()) !== "light") throw new Error("Assertion is false: dark mode is off");
+  }
+
+  async startRecording() {
+    test.info().annotations.push({ type: "warning", description: "startRecording: EveryTest does not record videos of phones yet" });
+  }
+
+  async stopRecording() {}
+
+  async addMedia() {
+    throw new Error("addMedia is not supported yet");
+  }
+
+  async assertScreenshot() {
+    throw new Error("assertScreenshot is not supported yet");
+  }
+
+  async assertNoDefectsWithAI() {
+    throw new Error("assertNoDefectsWithAI is not supported yet");
+  }
+
+  async assertWithAI() {
+    throw new Error("assertWithAI is not supported yet");
+  }
+
+  async extractTextWithAI() {
+    throw new Error("extractTextWithAI is not supported yet");
+  }
+}

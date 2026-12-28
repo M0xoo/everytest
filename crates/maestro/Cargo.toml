@@ -1,0 +1,14 @@
+[package]
+name = "everytest-maestro"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+everytest-language.workspace = true
+everytest-playwright.workspace = true
+granit-parser = "2.1"
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -155,12 +155,15 @@ pub fn replaced(config: &Value, overrides: &Json) -> Value {
     Value::object(fields)
 }
 
-/// The address tests start from when the config names none: the one server that is known by its port.
+/// The address tests start from when the config names none: the one server that is known by its port. The server and the
+/// tests find it in the environment, too.
 fn usual_address(config: &Value, environment: &Value) -> Fields {
-    let given = match config.field("webServer").field("port") {
-        port @ Value::Number(_) => format!("http://localhost:{}", port.to_text()).as_str().into(),
-        _ => environment.field("PLAYWRIGHT_TEST_BASE_URL"),
-    };
+    const NAME: &str = "PLAYWRIGHT_TEST_BASE_URL";
+    if let (port @ Value::Number(_), Value::Object(variables)) = (config.field("webServer").field("port"), environment) {
+        let address = format!("http://localhost:{}", port.to_text());
+        variables.fields.borrow_mut().insert(NAME.into(), address.as_str().into());
+    }
+    let given = environment.field(NAME);
     if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
 }
 

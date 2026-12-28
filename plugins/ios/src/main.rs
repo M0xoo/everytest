@@ -111,6 +111,9 @@ impl Plugin for Ios {
         let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         let wanted =
             Wanted { udid: options.udid.as_deref(), model: options.device.as_deref(), at_most: options.devices.unwrap_or(1) };
+        if let Some(app) = options.app.as_ref().map(|app| setup.directory.join(app)).filter(|app| !app.exists()) {
+            return Err(PluginError::invalid(format!("there is no app at {}", app.display())));
+        }
         let device = self.pool.take(&wanted).await?;
         let phone = Phone::begin(&device, &self.pool, setup.directory, options).await;
         if phone.is_err() {

@@ -16,6 +16,7 @@ everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 base64 = "0.22"
 brotli = "9"
+core-foundation = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 httpdate = "1"

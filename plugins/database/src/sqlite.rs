@@ -103,7 +103,7 @@ impl Database {
 
     pub fn query(&self, sql: &str, values: &[Value]) -> Result<Vec<Row>> {
         let read_all = |statement: &mut rusqlite::Statement<'_>| {
-            let names: Vec<_> = statement.column_names().into_iter().map(ToOwned::to_owned).collect();
+            let names: Vec<_> = statement.column_names().map(ToOwned::to_owned).collect();
             let read_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
                 names
                     .iter()

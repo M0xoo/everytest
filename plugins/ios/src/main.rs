@@ -31,13 +31,26 @@ use crate::{
 };
 
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
-    (ActionKind::Act, "launch", "Start the app again; { clear } also deletes what it stored, { url } opens it with a link"),
-    (ActionKind::Act, "stop", "End the app"),
+    (
+        ActionKind::Act,
+        "launch",
+        "Start the app again; { clear } also deletes what it stored, { url } opens it with a link. \
+         { package, permissions, arguments, stop } starts any app there is",
+    ),
+    (ActionKind::Act, "stop", "End the app, or the one with this identifier"),
+    (ActionKind::Act, "clearData", "Delete what the app with this identifier stored"),
+    (ActionKind::Act, "clearKeychain", "Empty the keychain"),
+    (
+        ActionKind::Act,
+        "allow",
+        "Give an app permissions, or take them: `allow('org.example', { camera: 'allow', location: 'deny' })`",
+    ),
     (ActionKind::Act, "openUrl", "Open a link as another app would"),
-    (ActionKind::Act, "setOrientation", "`portrait` or `landscape`"),
+    (ActionKind::Act, "setOrientation", "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`"),
     (ActionKind::Act, "setColorScheme", "`light` or `dark`"),
     (ActionKind::Act, "setLocation", "Where the device is: { latitude, longitude }"),
     (ActionKind::Act, "notify", "Deliver a push notification to the app; takes its payload"),
+    (ActionKind::Read, "colorScheme", "Which of them it is"),
     (ActionKind::Read, "logs", "What the app logged since the test began"),
 ];
 
@@ -63,6 +76,8 @@ struct Options {
     keep_data: bool,
     /// Whether the app is asked for its permissions instead of having them.
     ask_permissions: bool,
+    /// Whether the test starts the app itself.
+    waits: bool,
 }
 
 #[derive(Default)]
@@ -111,6 +126,9 @@ impl Plugin for Ios {
         let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         let wanted =
             Wanted { udid: options.udid.as_deref(), model: options.device.as_deref(), at_most: options.devices.unwrap_or(1) };
+        if let Some(app) = options.app.as_ref().map(|app| setup.directory.join(app)).filter(|app| !app.exists()) {
+            return Err(PluginError::invalid(format!("there is no app at {}", app.display())));
+        }
         let device = self.pool.take(&wanted).await?;
         let phone = Phone::begin(&device, &self.pool, setup.directory, options).await;
         if phone.is_err() {
@@ -164,7 +182,7 @@ impl Phone {
         if let Some(app) = &phone.app {
             phone.bundle = Some(device.install(app, !options.keep_data, phone.grants).await?);
         }
-        if phone.bundle.is_some() {
+        if phone.bundle.is_some() && !options.waits {
             phone.launch().await?;
         }
         Ok(phone)
@@ -185,8 +203,44 @@ impl Phone {
     async fn launch(&self) -> Result<()> {
         let mut running = self.running.lock().await;
         *running = None;
-        *running = Some(self.device.launch(self.bundle()?).await?);
+        *running = Some(self.device.launch(self.bundle()?, true, &[]).await?);
         Ok(())
+    }
+
+    async fn launch_other(&self, wanted: &Value) -> Result<()> {
+        let bundle = wanted["package"].as_str().unwrap_or_default();
+        if wanted["clear"] == true {
+            self.device.clear(bundle).await?;
+        }
+        self.allow(bundle, &wanted["permissions"]).await;
+        let arguments = wanted["arguments"].as_object().into_iter().flatten().flat_map(|(name, value)| {
+            let value = value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned);
+            [format!("-{name}"), value]
+        });
+        let mut running = self.running.lock().await;
+        *running = None;
+        *running = Some(self.device.launch(bundle, wanted["stop"] != false, &arguments.collect::<Vec<_>>()).await?);
+        Ok(())
+    }
+
+    /// Gives an app permissions, or takes them away: `{ all: 'allow', camera: 'deny' }`.
+    async fn allow(&self, bundle: &str, wanted: &Value) {
+        for (permission, state) in wanted.as_object().into_iter().flatten() {
+            let service = match permission.as_str() {
+                "medialibrary" => "media-library",
+                other => other,
+            };
+            let (action, service) = match state.as_str() {
+                Some("deny") => ("revoke", service),
+                Some("unset") => ("reset", service),
+                Some("inuse") => ("grant", "location"),
+                Some("always") => ("grant", "location-always"),
+                Some("limited") => ("grant", "photos-add"),
+                _ => ("grant", service),
+            };
+            // There are some that the simulator has no switch for.
+            let _ = simctl::run(&["privacy", &self.device.udid, action, service, bundle]).await;
+        }
     }
 
     /// Why the app is gone, if it crashed.
@@ -235,6 +289,7 @@ impl Phone {
         };
         let udid = &*self.device.udid;
         match action {
+            "launch" if first["package"].is_string() => self.launch_other(first).await?,
             "launch" => {
                 if first["clear"] == true {
                     let app = self.app.as_ref().ok_or_else(|| PluginError::invalid("only an `app` can be cleared"))?;
@@ -245,11 +300,22 @@ impl Phone {
                     self.open(url).await?;
                 }
             }
+            // Which fails if it does not run.
+            "stop" if first.is_string() => drop(simctl::run(&["terminate", udid, text()?]).await),
             "stop" => self.stop().await,
+            "clearData" => self.device.clear(text()?).await?,
+            "clearKeychain" => drop(simctl::run(&["keychain", udid, "reset"]).await?),
+            "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await,
             "openUrl" => self.open(text()?).await?,
             "setOrientation" => {
                 // As `UIDeviceOrientation` counts them.
-                let orientation = if either("landscape", "portrait")? { 3 } else { 1 };
+                let orientation = match text()? {
+                    "portrait" => 1,
+                    "upside-down" => 2,
+                    "landscape" | "landscape-left" => 3,
+                    "landscape-right" => 4,
+                    other => return Err(PluginError::invalid(format!("expected portrait or landscape, not {other}"))),
+                };
                 self.device.ask(json!({ "do": "turn", "orientation": orientation })).await?;
             }
             "setColorScheme" => {
@@ -265,6 +331,10 @@ impl Phone {
             "notify" => {
                 let payload = if first.is_string() { json!({ "aps": { "alert": first } }) } else { first.clone() };
                 simctl::run_with(&["push", udid, self.bundle()?, "-"], payload.to_string().as_bytes()).await?;
+            }
+            "colorScheme" => {
+                let said = simctl::run(&["ui", udid, "appearance"]).await?;
+                return Ok(String::from_utf8_lossy(&said).trim().into());
             }
             "logs" => return Ok(self.logs().await?.into()),
             other => return Err(PluginError::unsupported(other)),

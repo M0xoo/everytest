@@ -3,7 +3,7 @@ import { defineConfig, devices, expect, test, type Locator } from 'everytest';
 
 declare module 'everytest' {
   interface Plugins {
-    database: { query(sql: string): Promise<{ name: string }[]> };
+    mail: { inbox(address: string): Promise<{ subject: string }[]> };
   }
 }
 
@@ -42,8 +42,26 @@ test('phones', async ({ android, ios }) => {
   await expect(ios.getByRole('switch')).toBeChecked();
 });
 
-test('a plugin of our own', async ({ database }) => {
-  expect(await database.query('select 1')).toEqual([{ name: 'Ada' }]);
+test('an app of the desktop', async ({ desktop }) => {
+  await desktop.menu('File', 'New');
+  await desktop.getByRole('row').first().openMenu();
+  await expect(desktop.getByText('Delete')).toBeVisible();
+  // @ts-expect-error only the app has a menu bar
+  await desktop.getByText('Delete').menu('File');
+});
+
+test('a database', async ({ database }) => {
+  await database.insert('customers', [{ name: 'Ada' }]);
+  await expect(database.table('customers', { name: 'Ada' })).toHaveCount(1);
+  await expect(database.query('SELECT name FROM customers WHERE id = ?', 1)).toHaveValue(/ada/i);
+  const count: number = await database.table('customers').count();
+  expect(count).toBe(1);
+  // @ts-expect-error rows are not to be seen
+  await expect(database.table('customers')).toBeVisible();
+});
+
+test('a plugin of our own', async ({ mail }) => {
+  expect(await mail.inbox('ada@studio')).toEqual([{ subject: 'Welcome' }]);
 });
 
 const signedIn = test.extend<{ user: string }>({

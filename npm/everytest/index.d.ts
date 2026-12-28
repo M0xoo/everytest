@@ -7,7 +7,24 @@ import {
   PlaywrightWorkerOptions,
   TestType,
 } from './types/test';
-import { Android, AndroidOptions, App, AppChecks, Ios, IosOptions, Terminal, TerminalChecks, TerminalOptions, TerminalPart } from './plugins';
+import {
+  Android,
+  AndroidOptions,
+  App,
+  AppChecks,
+  Database,
+  DatabaseOptions,
+  Desktop,
+  DesktopOptions,
+  Ios,
+  IosOptions,
+  Rows,
+  RowsChecks,
+  Terminal,
+  TerminalChecks,
+  TerminalOptions,
+  TerminalPart,
+} from './plugins';
 
 export * from './types/test';
 export * from './plugins';
@@ -17,12 +34,16 @@ export interface Plugins {
   terminal: Terminal;
   android: Android;
   ios: Ios;
+  desktop: Desktop;
+  database: Database;
 }
 
 export interface PluginOptions {
   terminalOptions: TerminalOptions;
   androidOptions: AndroidOptions;
   iosOptions: IosOptions;
+  desktopOptions: DesktopOptions;
+  databaseOptions: DatabaseOptions;
 }
 
 export type TestArgs = PlaywrightTestArgs & PlaywrightTestOptions & Plugins & PluginOptions;
@@ -38,6 +59,7 @@ type Told = string | { message?: string };
 type ExpectPlugins = {
   <T extends TerminalPart>(actual: Known<T>, messageOrOptions?: Told): TerminalChecks;
   <T extends App>(actual: Known<T>, messageOrOptions?: Told): AppChecks;
+  <T extends Rows>(actual: Known<T>, messageOrOptions?: Told): RowsChecks;
 };
 
 export type Expect<More = {}> = ExpectPlugins & { soft: ExpectPlugins } & PlaywrightExpect<More>;

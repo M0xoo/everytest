@@ -77,6 +77,18 @@ pub async fn ensure(directory: &Path) {
     let _ = timeout(Duration::from_secs(3), up).await;
 }
 
+/// Waits until the session that an interrupted run leaves behind is gone. It ends by itself, but until then it would
+/// turn the next run away or take it along.
+pub async fn ended(directory: &Path) {
+    let Some(address) = address(directory) else { return };
+    let gone = async {
+        while UnixStream::connect(&address).await.is_ok() {
+            sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let _ = timeout(Duration::from_secs(5), gone).await;
+}
+
 fn start(directory: &Path) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     command.arg("session").current_dir(directory).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

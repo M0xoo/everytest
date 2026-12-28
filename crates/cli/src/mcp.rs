@@ -171,7 +171,9 @@ impl Server {
             env: text_environment(),
             ..Options::default()
         };
-        answer(context, async |show| {
+        let cancelled = context.ct.clone();
+        let directory = asked.directory.clone();
+        let result = answer(context, async |show| {
             let directory = folder(asked.directory)?;
             if env::var_os("CI").is_none() {
                 session::ensure(&directory).await;
@@ -181,7 +183,13 @@ impl Server {
             }
             run_here(directory, Options { keep_after: None, ..options }, show).await
         })
-        .await
+        .await;
+        if cancelled.is_cancelled()
+            && let Ok(directory) = folder(directory)
+        {
+            session::ended(&directory).await;
+        }
+        result
     }
 
     #[tool(
@@ -209,7 +217,8 @@ impl Server {
     )]
     async fn try_steps(&self, Parameters(asked): Parameters<TrySteps>, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut live = self.live.lock().await;
-        answer(context, async |show| {
+        let cancelled = context.ct.clone();
+        let result = answer(context, async |show| {
             let next = self.next(live.take(), &asked)?;
             let source = source(&next, &asked.code);
             *live = Some(next.clone());
@@ -232,7 +241,13 @@ impl Server {
             outcome
                 .unwrap_or_else(|| Err(Error::Setup("another run is going on in this folder; try again once it is over".into())))
         })
-        .await
+        .await;
+        if cancelled.is_cancelled()
+            && let Some(interrupted) = &*live
+        {
+            session::ended(&interrupted.directory).await;
+        }
+        result
     }
 
     #[tool(

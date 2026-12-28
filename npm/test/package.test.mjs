@@ -26,10 +26,13 @@ test('its types fit what plugins and Playwright do', () => {
 
 test('every action of a plugin has a type', () => {
   const types = readFileSync(join(installed, 'plugins.d.ts'), 'utf8');
-  const folder = join(root, 'site/plugins');
-  for (const file of readdirSync(folder).filter((name) => name.endsWith('.actions.json'))) {
-    for (const { name } of JSON.parse(readFileSync(join(folder, file), 'utf8'))) {
-      assert.match(types, new RegExp(`^  ${name}\\(`, 'm'), `${name} of ${file} is not in plugins.d.ts`);
+  const folders = ['crates/app-sdk/src', ...['android', 'database', 'desktop', 'ios', 'terminal'].map((name) => `plugins/${name}/src`)];
+  for (const folder of folders) {
+    const files = readdirSync(join(root, folder)).map((file) => readFileSync(join(root, folder, file), 'utf8'));
+    const names = [...files.join('\n').matchAll(/\(\s*ActionKind::\w+,\s*"(\w+)"/g)].map(([, name]) => name);
+    assert.ok(names.length > 0, folder);
+    for (const name of names) {
+      assert.match(types, new RegExp(`^  ${name}\\(`, 'm'), `${name} of ${folder} is not in plugins.d.ts`);
     }
   }
 });

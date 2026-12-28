@@ -1,0 +1,40 @@
+name: App time
+on:
+  push:
+    branches: [app-time-trial]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  known:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: gh run download 52397562321 -n everytest && tar -xf real.tar built
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: npm install --no-audit --no-fund @playwright/test@1.66.1 && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/time/known
+      - run: |
+          node ../relay.mjs install
+          for tool in playwright everytest; do
+            export TIME_FOLDER="$GITHUB_WORKSPACE/results/$tool"
+            mkdir -p "$TIME_FOLDER"
+            if [ $tool = playwright ]; then npx playwright test --reporter=json > "$TIME_FOLDER/report.json" || tail -c 2000 "$TIME_FOLDER/report.json"
+            else "$GITHUB_WORKSPACE/built/everytest" check --no-session --reporter=json > "$TIME_FOLDER/report.json" || tail -c 2000 "$TIME_FOLDER/report.json"; fi
+            for i in $(seq 100); do [ "$(ls "$TIME_FOLDER"/*.said | wc -l)" = "$(ls "$TIME_FOLDER"/*.done 2> /dev/null | wc -l)" ] && break; sleep 0.2; done
+            ls -la "$TIME_FOLDER"
+          done
+        working-directory: compat/time/known
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: known
+          path: results
+          retention-days: 7

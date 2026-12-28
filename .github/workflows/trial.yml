@@ -1,0 +1,19 @@
+name: Trial
+on: { push: { branches: [electron-trial] } }
+permissions: { contents: read }
+concurrency: { group: electron-trial, cancel-in-progress: true }
+jobs:
+  crash:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with: { node-version: 24 }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo build --release --locked -p everytest -p everytest-chromium
+      - run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
+          xvfb-run --auto-servernum node crash.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        working-directory: compat/playwright/electron

@@ -29,7 +29,7 @@ const KEYS: &[(&str, i32)] = &[
 
 const MODIFIERS: &[(&str, i32)] = &[("Shift", 0x41), ("Alt", 0x12), ("Control", 0x3000), ("Meta", 0x3_0000)];
 
-/// The key and the modifiers of something like `Control+a`.
+/// The key and the modifiers of something like `Control+a`, or `#82` for a key without a name.
 pub fn parse(name: &str) -> Result<(i32, i32)> {
     let (modifiers, key) = name.rsplit_once('+').map_or(("", name), |(modifiers, key)| (modifiers, key));
     let mut meta = 0;
@@ -40,6 +40,7 @@ pub fn parse(name: &str) -> Result<(i32, i32)> {
     let code = match key.as_bytes() {
         [letter] if letter.is_ascii_alphabetic() => Some(29 + i32::from(letter.to_ascii_lowercase() - b'a')),
         [digit] if digit.is_ascii_digit() => Some(7 + i32::from(digit - b'0')),
+        [b'#', ..] => key[1..].parse().ok(),
         _ => KEYS.iter().find(|(name, _)| *name == key).map(|(_, code)| *code),
     };
     let names = || KEYS.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");

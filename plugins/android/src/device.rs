@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::PoisonError,
     time::Duration,
 };
 
@@ -31,6 +32,8 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, (String, String)>>,
     /// How it was set up before the tests.
     before: Mutex<Option<String>>,
+    /// When something was last done to it.
+    touched: std::sync::Mutex<Option<Instant>>,
     /// Only there if it was started for the tests.
     pub emulator: Option<Emulator>,
 }
@@ -103,7 +106,14 @@ impl Helper {
 
 impl Device {
     pub fn new(serial: String, emulator: Option<Emulator>) -> Self {
-        Self { adb: Adb { serial }, helper: Mutex::default(), installed: Mutex::default(), before: Mutex::default(), emulator }
+        Self {
+            adb: Adb { serial },
+            helper: Mutex::default(),
+            installed: Mutex::default(),
+            before: Mutex::default(),
+            touched: std::sync::Mutex::default(),
+            emulator,
+        }
     }
 
     /// Asks the helper, which is started when there is none.
@@ -140,7 +150,13 @@ impl Device {
         Ok(())
     }
 
+    /// Notes that something was just done to it.
+    pub fn touched(&self) {
+        *self.touched.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
     async fn key(&self, code: i32, meta: i32) -> Result<()> {
+        self.touched();
         self.ask(json!({ "do": "key", "code": code, "meta": meta })).await.map(drop)
     }
 
@@ -326,6 +342,7 @@ impl Driver for Device {
     }
 
     async fn touch(&self, finger: &Finger) -> Result<()> {
+        self.touched();
         let path: Vec<_> = finger.path.iter().map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
         self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(drop)
     }
@@ -356,6 +373,7 @@ impl Driver for Device {
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {
+        self.touched();
         if self.ask(json!({ "do": "type", "text": text })).await? == true {
             return Ok(());
         }
@@ -366,6 +384,7 @@ impl Driver for Device {
     }
 
     async fn set_text(&self, text: &str) -> Result<()> {
+        self.touched();
         if self.ask(json!({ "do": "fill", "text": text })).await? == true {
             return Ok(());
         }
@@ -380,6 +399,9 @@ impl Driver for Device {
 
     async fn press(&self, key: &str) -> Result<()> {
         let (code, meta) = keys::parse(key)?;
+        if key.starts_with('#') {
+            return self.key(code, meta).await;
+        }
         if code != BACK {
             self.ready_for_keys().await?;
         } else if self.is_typing().await? && self.keyboard_is(true, KEYBOARD_COMES_WITHIN).await? {
@@ -388,6 +410,10 @@ impl Driver for Device {
             self.keyboard_is(false, KEYBOARD_GOES_WITHIN).await?;
         }
         self.key(code, meta).await
+    }
+
+    fn idle(&self) -> Duration {
+        self.touched.lock().unwrap_or_else(PoisonError::into_inner).map_or(Duration::MAX, |touched| touched.elapsed())
     }
 
     async fn picture(&self) -> Result<Vec<u8>> {

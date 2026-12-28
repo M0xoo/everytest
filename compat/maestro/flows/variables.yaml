@@ -1,0 +1,34 @@
+appId: com.android.settings
+name: Variables of all kinds
+tags:
+  - variables
+env:
+  OWN: own
+  OUTER: ${GIVEN || 'nothing'}
+  BOTH: ${OWN}
+---
+- assertTrue: ${OWN == 'own'}
+- assertTrue: ${OUTER == 'given'}
+- assertTrue: ${typeof MISSING === 'undefined'}
+- assertTrue: ${MAESTRO_FILENAME == 'variables'}
+- runFlow:
+    env:
+      OWN: inner
+      MORE: ${OWN + '!'}
+    commands:
+      - assertTrue: ${OWN == 'inner' && MORE == 'inner!'}
+      - runFlow:
+          file: parts/variables.yaml
+          env:
+            PASSED: ${OWN}
+- runFlow:
+    env:
+      OWN: inner
+      MORE: ${OWN + '!'}
+    commands:
+      - assertTrue: ${OWN == 'inner' && MORE == 'own!'}
+- assertTrue: ${OWN == 'own'}
+- assertTrue: ${typeof MORE === 'undefined'}
+- assertTrue: ${output.seen == 'inner from the part'}
+- assertTrue: "yes"
+- assertTrue: 1

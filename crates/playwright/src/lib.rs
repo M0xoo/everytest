@@ -44,10 +44,19 @@ pub struct SyntaxError {
 
 /// Translates the file called `path`, whose name says whether it holds types.
 pub fn translate(source: &str, path: &Path) -> Result<Translation, SyntaxError> {
-    let allocator = Allocator::default();
     let kind = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    translate_as(source, kind, &[])
+}
+
+/// Translates TypeScript that was made from something else. `origins` says where each of its lines came from.
+pub fn translate_from(source: &str, origins: &[Position]) -> Result<Translation, SyntaxError> {
+    translate_as(source, SourceType::ts(), origins)
+}
+
+fn translate_as(source: &str, kind: SourceType, origins: &[Position]) -> Result<Translation, SyntaxError> {
+    let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, kind).parse();
-    let lines = translate::Lines::new(source);
+    let lines = translate::Lines::new(source, origins);
     if let Some(problem) = parsed.diagnostics.iter().next() {
         let offset = problem.labels.first().map_or(0, |label| label.offset() as usize);
         return Err(SyntaxError { at: lines.position(offset), message: problem.message.to_string() });

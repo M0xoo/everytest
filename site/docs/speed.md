@@ -38,9 +38,10 @@ One TodoMVC test with one worker, on three machines. Each number is the median o
 
 The machines were `ubuntu-24.04` runners of GitHub Actions with 2 processors. Measured on 28 December 2026 with Node 24, Chrome Headless Shell 161 and EveryTest at commit `c0cf93f`.
 
-To measure it yourself, in the EveryTest repository:
+To measure it yourself, run this in the EveryTest repository, with an empty folder for the copies of the suite:
 
 ```sh
+cargo build --release
 bench/prepare.sh /tmp/bench
 python3 bench/compare.py /tmp/bench "$PWD/target/release/everytest" 9
 ```

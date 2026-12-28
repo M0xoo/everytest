@@ -816,6 +816,11 @@ pub struct Collection {
 }
 
 impl Collection {
+    /// A `Map`.
+    pub fn map(entries: Vec<(Value, Value)>) -> Self {
+        Self { is_map: true, is_weak: false, entries: entries.into() }
+    }
+
     fn items(&self) -> Vec<Value> {
         let entries = self.entries.borrow();
         let entries =

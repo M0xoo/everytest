@@ -7,7 +7,8 @@
     "api",
     "terminal",
     "android",
-    "ios"
+    "ios",
+    "desktop"
   ] },
   { "title": "Coming from", "pages": [
     "playwright"

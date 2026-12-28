@@ -10,6 +10,7 @@ use serde_json::json;
 use super::{
     World,
     browser::{Locator, Page, Params, argument, failed, options, params, parsed},
+    builtins::Collection,
     frames::Frame,
     selector::{self, Part},
     value::{Flow, Host, Local, Stop, Value},
@@ -288,6 +289,17 @@ impl Host for JsHandle {
                     Value::Host(Self::read(&world, &self.page, kept.as_ref())?)
                 }
                 "jsonValue" => self.json(&world).await?,
+                "getProperties" => {
+                    let names = Value::InPage("(value) => Object.keys(value)".into());
+                    let names = unpack(self.evaluate(&world, &names, Value::Undefined, false).await?.as_ref());
+                    let names = if let Value::List(names) = names { names.borrow().clone() } else { Vec::new() };
+                    let mut members = Vec::new();
+                    for name in names {
+                        let member = self.property(&world, &name).await?;
+                        members.push((name, Value::Host(member as _)));
+                    }
+                    Value::Host(Rc::new(Collection::map(members)))
+                }
                 "getProperty" => Value::Host(self.property(&world, &first).await?),
                 "asElement" => {
                     if self.is_element {

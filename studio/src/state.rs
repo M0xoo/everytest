@@ -50,6 +50,8 @@ struct Shows {
     selected: Option<String>,
     took: Option<f64>,
     problem: Option<String>,
+    last_error: String,
+    has_failed: bool,
 }
 
 /// An earlier run that is open.
@@ -292,6 +294,8 @@ impl State {
         swap(&mut self.selected, &mut shows.selected);
         swap(&mut self.took, &mut shows.took);
         swap(&mut self.problem, &mut shows.problem);
+        swap(&mut self.last_error, &mut shows.last_error);
+        swap(&mut self.has_failed, &mut shows.has_failed);
     }
 
     /// Does something about what goes on now, whatever run is shown.
@@ -381,7 +385,7 @@ impl State {
                 event => self.happened(event),
             },
             News::Over { said, .. } => {
-                self.problem = Some(said.trim().to_owned()).filter(|said| !said.is_empty());
+                self.problem = Some(said.trim().to_owned()).filter(|said| !said.is_empty() && !self.has_failed);
                 self.settle_tests();
                 if let Some(opened) = &mut self.opened {
                     opened.is_loading = false;

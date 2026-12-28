@@ -47,6 +47,8 @@ pub enum End {
         all: usize,
         passed: usize,
         failed: Vec<String>,
+        /// Whether it failed as a whole, and the reason if there is one, such as a clean-up that went wrong.
+        problem: Option<String>,
     },
     Stopped {
         all: usize,
@@ -71,6 +73,10 @@ impl Past {
                 [only] => (format!("{only} failed"), from),
                 failed => (format!("{} of {all} failed", failed.len()), failed.join(", ")),
             },
+            End::Finished { passed, problem: Some(problem), .. } => {
+                let why = problem.trim().lines().next().map_or_else(|| format!("{passed} passed"), ToOwned::to_owned);
+                ("The run failed".into(), why)
+            }
             End::Finished { passed: 0, .. } => ("All were skipped".into(), from),
             End::Finished { passed, .. } => (format!("{passed} passed"), from),
             End::Stopped { all, ran } => (format!("Stopped after {ran} of {all}"), from),
@@ -82,7 +88,7 @@ impl Past {
     pub fn has_failed(&self) -> bool {
         match &self.end {
             End::Running => false,
-            End::Finished { failed, .. } => !failed.is_empty(),
+            End::Finished { failed, problem, .. } => !failed.is_empty() || problem.is_some(),
             End::Stopped { .. } | End::Problem(_) | End::Unreadable(_) => true,
         }
     }
@@ -151,7 +157,7 @@ impl Folder {
                     finished = None;
                 }
                 Event::Ended { test, status, .. } => ended.push((test, status)),
-                Event::Finished { problem, .. } => finished = Some(problem),
+                Event::Finished { passed, problem, .. } => finished = Some((passed, problem)),
                 _ => {}
             }
         }
@@ -160,12 +166,13 @@ impl Folder {
         let failed = ended.iter().filter(|(_, status)| status != "passed" && status != "skipped");
         let end = match finished {
             _ if is_running => End::Running,
-            Some(Some(problem)) => End::Problem(problem),
+            Some((_, Some(problem))) if ended.is_empty() => End::Problem(problem),
             None => End::Stopped { all: titles.len(), ran: ended.len() },
-            Some(None) => End::Finished {
+            Some((is_ok, problem)) => End::Finished {
                 all: titles.len() - skipped.min(titles.len()),
                 passed,
                 failed: failed.map(|(test, _)| titles.get(test).cloned().unwrap_or_default()).collect(),
+                problem: if is_ok { None } else { Some(problem.unwrap_or_default()) },
             },
         };
         let from = [run.agent.or(run.ci), run.branch.clone()].into_iter().flatten().collect::<Vec<_>>().join(" on ");

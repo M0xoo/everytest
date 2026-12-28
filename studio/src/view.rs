@@ -553,12 +553,17 @@ fn problem(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     };
     let is_past = state.opened.is_some();
     let is_gone = state.opened.as_ref().is_some_and(|opened| !matches!(opened.past.end, End::Problem(_) | End::Running));
+    let title = match () {
+        () if state.tests.iter().any(|test| matches!(test.status, Status::Passed | Status::Failed)) => "The run failed",
+        () if is_gone => "This run cannot be opened",
+        () => "The tests did not run",
+    };
     col().size(wide, high).center().fill(paint.stage).child(
         col()
             .w(620.0f32.min(wide - 64.0))
             .max_h(high - 64.0)
             .gap(10.0)
-            .child(label(if is_gone { "This run cannot be opened" } else { "The tests did not run" }, STRONG, paint.ink))
+            .child(label(title, STRONG, paint.ink))
             .child(text(problem.clone()).font(MONO.lh(18.0)).color(paint.soft).wrap().selectable(true))
             .child(if is_past {
                 el()

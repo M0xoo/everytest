@@ -354,3 +354,38 @@ fn a_run_goes_on_behind_an_earlier_one() {
     });
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn an_earlier_run_does_not_hide_what_is_wrong_now() {
+    let (mut window, root) = open();
+    keep(&root, 1, &fails(&root), &json!({}));
+    let engine = "#!/bin/sh\nsleep 0.5\necho 'no server' >&2\nexit 1\n";
+    fs::write(root.join("node_modules/.bin/everytest"), engine).unwrap();
+    list_runs(&mut window);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[0].clone();
+        state.start(&Goal::All);
+        state.open_run(past);
+        state.wait_for_opened();
+        assert!(state.problem.is_none() && state.is_running());
+        state.wait();
+        state.back_to_now();
+        assert_eq!(state.problem.as_deref(), Some("no server"));
+    });
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_run_can_fail_although_its_tests_passed() {
+    let (mut window, root) = open();
+    let passes = fs::read_to_string(root.join("passes")).unwrap();
+    let finished =
+        |problem: &str| format!("{passes}\n{{\"event\":\"finished\",\"passed\":false,\"duration\":9,\"problem\":{problem}}}");
+    keep(&root, 1, &finished("null"), &json!({}));
+    keep(&root, 2, &finished("\"the server did not stop\""), &json!({}));
+    list_runs(&mut window);
+    let of = |more: &str| ("The run failed".to_owned(), more.to_owned());
+    assert_eq!(says(&window), [of("1 passed"), of("the server did not stop")]);
+    assert!(window.state.runs.iter().flatten().all(Past::has_failed));
+    fs::remove_dir_all(root).unwrap();
+}

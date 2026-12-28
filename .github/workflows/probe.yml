@@ -1,0 +1,30 @@
+name: Probe
+on:
+  push:
+    branches: [iphone-slow]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: plugins/ios/device/build.sh && examples/ios/app/build.sh
+      - run: |
+          # the one the plugin takes
+          read -r runtime model < <(xcrun simctl list runtimes -j | python3 -c '
+          import json, sys
+          known = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["isAvailable"]]
+          chosen = max(known, key=lambda r: len(r["supportedDeviceTypes"]))
+          print(chosen["identifier"], next(d["identifier"] for d in chosen["supportedDeviceTypes"] if d["productFamily"] == "iPhone"))')
+          echo "$runtime $model, $(sysctl -n hw.ncpu) processors"
+          phone=$(xcrun simctl create probed "$model" "$runtime")
+          time xcrun simctl bootstatus "$phone" -b > /dev/null
+          python3 -u probe/probe.py "$PWD/plugins/ios/device/helper" "$PWD/examples/ios/app/build/Shopping.app" "$phone" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: probe-pictures
+          path: probe/pictures

@@ -1,0 +1,18 @@
+# Changelog
+
+What users notice, newest first. There is no release yet: everything is on `main`, as version 0.0.1.
+
+## Unreleased
+
+- Playwright suites run as they are. Their TypeScript is translated and runs in Rust; files that cannot be translated yet run in
+  Node, and the run says why.
+- Tests of web pages in Chromium, with frames, network routes, web sockets, workers, downloads, screenshots, videos and traces.
+- Tests of command line programs in a terminal, full-screen ones too.
+- Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
+- Tests of iPhone and iPad apps, in simulators.
+- Plugins, in any language, for everything else.
+- Failures with the closest matches, the steps so far and the page as text.
+- A failed test waits where it stopped, and the next run carries on from there.
+- A background session that makes the next run start faster, and `isolate: false` for tests that share a browser context.
+- The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json` and `junit`.
+- An MCP server and a skill for coding agents.

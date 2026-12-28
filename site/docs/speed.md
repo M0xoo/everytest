@@ -27,16 +27,18 @@ everytest check --isolate false
 
 ## What we measured
 
-One test of the TodoMVC suite, with one worker, on a GitHub Actions runner (`ubuntu-24.04`, 2 processors) with Playwright 1.66.1 and the same Chrome Headless Shell 161 for both:
+One TodoMVC test with one worker, on three machines. Each number is the median of 9 runs:
 
-| Runner | Median |
+| Runner | Median on each machine |
 |---|---|
-| Playwright | 1.57 s |
-| EveryTest, first run | 0.36 s |
-| EveryTest, after that | 0.11 s |
-| EveryTest, shared context | 0.06 s |
+| Playwright 1.66.1 | 1.21 s, 1.42 s, 1.57 s |
+| EveryTest, first run | 0.31 s, 0.33 s, 0.36 s |
+| EveryTest, after that | 0.08 s, 0.09 s, 0.11 s |
+| EveryTest, after that, shared context | 0.05 s, 0.06 s, 0.06 s |
 
-These are the medians of 9 rounds on the slowest of three runners, on 28 December 2026 with commit 58c1d77. To repeat them, run this in the folder of EveryTest, with an empty folder for the copies of the suite:
+The machines were `ubuntu-24.04` runners of GitHub Actions with 2 processors. Measured on 28 December 2026 with Node 24, Chrome Headless Shell 161 and EveryTest at commit `58c1d77`.
+
+To measure it yourself, run this in the EveryTest repository, with an empty folder for the copies of the suite:
 
 ```sh
 cargo build --release

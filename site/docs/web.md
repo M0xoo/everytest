@@ -15,6 +15,8 @@ test('places an order', async ({ page }) => {
 });
 ```
 
+EveryTest uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. `EVERYTEST_CHROMIUM=/path` names another one.
+
 Actions wait until an element can be used. Checks with `expect` wait until they are met.
 
 ## Start your server first
@@ -30,7 +32,7 @@ export default defineConfig({
 
 ## Videos, pictures and traces
 
-`video`, `screenshot` and `trace` in `use` leave the same files as in Playwright. The browser encodes videos itself, so there is nothing else to install. A `trace.zip` opens in the trace viewer of Playwright.
+`video`, `screenshot` and `trace` in `use` leave the same files as in Playwright, in `test-results`. The browser encodes videos itself, so there is nothing else to install. A `trace.zip` opens in the trace viewer of Playwright.
 
 ```ts
 use: { video: 'retain-on-failure', trace: 'on-first-retry' }

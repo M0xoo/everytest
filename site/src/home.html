@@ -4,7 +4,7 @@
 <div class="bays" role="group" aria-label="Choose what to test"></div>
 <div class="wrap demo"><div><pre id="code"></pre></div><div class="side"><ul class="runs"></ul><button class="plain" id="all">Run all five</button></div></div>
 
-<section class="ask" id="agent"><div class="wrap split"><div class="txt"><h2>Ask your agent</h2><p>Paste the prompt into your coding agent, in the project you want to test. It builds EveryTest and runs your tests.</p><p>To do it yourself, use the terminal commands.</p></div>
+<section class="ask" id="agent"><div class="wrap split"><div class="txt"><h2>Ask your agent</h2><p>Paste the prompt into your coding agent, in the project you want to test. It builds EveryTest and runs your tests.</p><p>The first release is on its way. Until then, you build EveryTest from source, which needs <a href="https://rustup.rs">Rust</a>. To do it yourself, use the terminal commands.</p></div>
 <div><div class="ways" role="group" aria-label="Set up with"><button aria-pressed="true" data-way="agent">Agent</button><button aria-pressed="false" data-way="terminal">Terminal</button></div>
 <figure class="code" data-way="agent"><pre class="prompt">Set up EveryTest from <span class="url">https://github.com/M0xoo/everytest</span> and read its skill. Then run this project's tests with it, or write a first one if there are none.</pre></figure>
 <figure class="code" data-way="terminal" hidden><pre class="sh">git clone https://github.com/M0xoo/everytest
@@ -14,7 +14,7 @@ cd ../your-project
 ../everytest/target/release/everytest check</pre></figure></div></div></section>
 
 <section class="plug" id="plugins"><div class="wrap">
-<div class="head"><h2>If a program can drive it, EveryTest can test it</h2><p>A plugin is a small program in any language. It lists what it can do, and each entry becomes a method in your tests.</p></div>
+<div class="head"><h2>Everything is a plugin, and you can write one alone</h2><p>If a program can drive it, EveryTest can test it. A plugin is a small program in any language. It lists what it can do, and each entry becomes a method in your tests.</p></div>
 <div class="join"><svg aria-hidden="true"></svg>
 <div class="cardk"><h3>What your plugin answers</h3><pre><span class="dim">everytest-redis</span>
 
@@ -36,41 +36,41 @@ cd ../your-project
 
   await expect(redis).<b data-b="2">toHaveKey</b>(<span class="st">'order:1042'</span>);
 });</pre></div></div>
-<div class="foot"><p>Plugins speak JSON over stdin and stdout. The web, terminal, Android and iPhone support is built the same way.</p><p>Its steps and failures show up like the built-in ones. <a href="{{root}}docs/write-a-plugin/">Write your first plugin</a> or <a href="{{root}}plugins/">browse the catalog</a>.</p></div>
+<div class="foot"><p>Plugins speak JSON over stdin and stdout. The web, terminal, Android and iPhone support is built the same way, so yours can do what ours can.</p><p>You need no change in EveryTest and nobody's permission. <a href="{{root}}docs/write-a-plugin/">Write your first plugin</a> or <a href="{{root}}plugins/">browse the catalog</a>.</p></div>
 </div></section>
 
-<section id="playwright"><div class="wrap split"><div class="txt"><h2>Your Playwright suite already runs</h2><p>Point EveryTest at your project and keep every file as it is. Your TypeScript tests run in Rust, without starting Node.</p><p>If a file still needs Node, it runs there, and you are told which line and why.</p></div>
+<section id="playwright"><div class="wrap split"><div class="txt"><h2>Your Playwright suite already runs</h2><p>Point EveryTest at your project and keep every file as it is. Your TypeScript tests run in Rust, without starting Node.</p><p>If a file still needs Node, it runs there, and you are told which line and why. Browsers are Chromium, Chrome and Edge for now.</p></div>
 <pre class="out"><span class="dim">$</span> <b>everytest check</b>
 
-  <span class="ok">✓</span> cart.spec.ts:4 › adds a mug <span class="dim">61ms</span>
-  <span class="ok">✓</span> cart.spec.ts:12 › changes the quantity <span class="dim">74ms</span>
-  <span class="ok">✓</span> checkout.spec.ts:3 › places an order <span class="dim">106ms</span>
-  <span class="ok">✓</span> login.spec.ts:8 › keeps the session <span class="dim">88ms</span>
-  <span class="ok">✓</span> search.spec.ts:5 › finds by colour <span class="dim">69ms</span>
+  <span class="ok">✓</span> checkout.spec.ts:3 › places an order <span class="dim">31ms</span>
+  <span class="ok">✓</span> search.spec.ts:3 › finds by colour <span class="dim">36ms</span>
+  <span class="ok">✓</span> cart.spec.ts:3 › adds a mug <span class="dim">47ms</span>
+  <span class="ok">✓</span> login.spec.ts:3 › keeps the session <span class="dim">49ms</span>
+  <span class="ok">✓</span> cart.spec.ts:9 › changes the quantity <span class="dim">101ms</span>
 
-  <span class="ok">5 passed</span> <span class="dim">(0.21s)</span></pre></div></section>
+  <span class="ok">5 passed</span> <span class="dim">(0.31s)</span></pre></div></section>
 
 <section id="speed"><div class="wrap"><div class="head"><h2>One test, done in a tenth of a second</h2><p>Quick enough to run after every edit, by you or by an agent.</p></div>
-<div class="bars"><div class="bar"><span>Playwright</span><div><i style="--n:1.57"></i><b>1.57 s</b></div></div><div class="bar us"><span>EveryTest, first run</span><div><i style="--n:.36"></i><b>0.36 s</b></div></div><div class="bar us"><span>EveryTest, after that</span><div><i style="--n:.11"></i><b>0.11 s</b></div></div></div>
-<p class="fine">One TodoMVC test with one worker on a GitHub Actions runner, median. After the first run, a session stays ready in the background.</p></div></section>
+<div class="bars"><div class="bar"><span>Playwright</span><div><i style="--n:1.42"></i><b>1.42 s</b></div></div><div class="bar us"><span>EveryTest, first run</span><div><i style="--n:.33"></i><b>0.33 s</b></div></div><div class="bar us"><span>EveryTest, after that</span><div><i style="--n:.09"></i><b>0.09 s</b></div></div></div>
+<p class="fine">One TodoMVC test with one worker: the median of 9 runs on a GitHub Actions runner with Ubuntu 24.04 and 2 processors, the middle one of three, with Playwright 1.66.1. After the first run, a session stays ready in the background. <a href="{{root}}docs/speed/">All numbers, and how to repeat them</a></p></div></section>
 
 <section><div class="wrap split rev"><pre class="out"><span class="bad">✗</span> <b>checkout.spec.ts:3 › places an order</b>
 
-<span class="bad">getByRole('button', { name: 'Buy now' }).click():</span>
+<span class="bad">page.getByRole('button', { name: 'Buy now' }).click():</span>
 <span class="bad">no element matches</span>
 
-The closest:
+Nothing on the page matches. The closest:
   <span class="y">button "Place order"</span>
 
-The page then:
+The page then: http://127.0.0.1:4391/cart "Tinmug"
   heading "Your cart"
   text "Enamel mug"
-  button "Place order"</pre><div class="txt"><h2>Failures say how to fix them</h2><p>You see the closest match, every step so far and the page as text. An agent can fix the test from that alone, without a screenshot or a second run.</p><p>Every plugin reports failures this way, yours too.</p></div></div></section>
+  button "Place order"</pre><div class="txt"><h2>Failures say how to fix them</h2><p>You see the closest match, every step so far and the page as text. An agent can fix the test from that alone, without a screenshot or a second run.</p><p>Every plugin can show what there was to see, yours too.</p></div></div></section>
 
-<section><div class="wrap split"><div class="txt"><h2>Fix it, then carry on from that step</h2><p>A failed test waits where it stopped, with its page and servers open. Run it again and it goes on from there.</p><p>Once it passes, the whole test runs once from the start to make sure.</p></div>
+<section><div class="wrap split"><div class="txt"><h2>Fix it, then carry on from that step</h2><p>Run one test. If it fails late, it waits where it stopped, with its page and servers open. Run it again and it goes on from there.</p><p>Once it passes, the whole test runs once from the start to make sure.</p></div>
 <div class="legs"><div><p>Step 6 fails</p><div><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span class="stop">6</span><span class="rest">7</span><span class="rest">8</span></div></div><div><p>After your fix, only the rest runs</p><div><span class="kept">1</span><span class="kept">2</span><span class="kept">3</span><span class="kept">4</span><span class="kept">5</span><span class="go">6</span><span class="go">7</span><span class="go">8</span></div></div></div></div></section>
 </main>
-<section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Try it on your project</h2><p>Build it once, then run it in a folder that has Playwright tests, or write your first test for a terminal program.</p></div><pre>git clone https://github.com/M0xoo/everytest
+<section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Try it on your project</h2><p>The first release is on its way. Until then, build it from source once, then run it in a folder that has Playwright tests, or write your first test for a terminal program.</p></div><pre>git clone https://github.com/M0xoo/everytest
 cd everytest &amp;&amp; cargo build --release
 
 cd ../your-project

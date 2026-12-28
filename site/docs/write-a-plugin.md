@@ -3,7 +3,15 @@ title: Write a plugin
 description: Build a plugin that tests an SQLite database, in Python, JavaScript, Go, Rust or Ruby.
 ---
 
-A plugin is a program named `everytest-<name>`, next to `everytest` or in a folder on your `PATH`. It reads one JSON request per line and answers each with one line. You can write it in any language that reads and prints lines. All the messages are in the [plugin protocol](/docs/protocol/).
+You can teach EveryTest to test anything, without changing EveryTest and without asking anyone. The web, terminal, Android and iPhone support are plugins too.
+
+A plugin is a program named `everytest-<name>`. It reads one JSON request per line and answers each with one line. You can write it in any language that reads and prints lines.
+
+1. Your program lists its actions. Each becomes a method in your tests.
+2. A test asks for `<name>`. EveryTest finds the program, next to `everytest` or on the `PATH`, and starts it.
+3. Its steps and failures show up in every report like those of a web page.
+
+All the messages are in the [plugin protocol](/docs/protocol/).
 
 ## The program
 
@@ -24,9 +32,13 @@ ACTIONS = [
 ]
 sessions = {}
 
+def rows(db, args):
+    values = args[1] if len(args) > 1 and isinstance(args[1], list) else []
+    return db.execute(args[0], values).fetchall()
+
 def has_row(db, usage):
     end = time.time() + usage["timeout"] / 1000
-    while bool(db.execute(*usage["args"]).fetchone()) == usage["not"]:
+    while bool(rows(db, usage["args"])) == usage["not"]:
         if time.time() > end:
             raise TimeoutError(f"{'a' if usage['not'] else 'no'} row matches {usage['args'][0]}")
         time.sleep(0.02)
@@ -45,7 +57,7 @@ def answer(request):
         db = sessions[request["session"]]
         if request["action"] == "toHaveRow":
             return has_row(db, params)
-        return db.execute(*params["args"]).fetchall()
+        return rows(db, params["args"])
 
 for line in sys.stdin:
     request = json.loads(line)
@@ -76,7 +88,8 @@ const actions = [
 ];
 const sessions = new Map();
 
-const rows = (db, [query, values = []]) => db.prepare(query).all(...values).map(Object.values);
+const rows = (db, [query, values]) =>
+  db.prepare(query).all(...(Array.isArray(values) ? values : [])).map(Object.values);
 
 async function hasRow(db, { args, not, timeout }) {
   const end = Date.now() + timeout;
@@ -376,9 +389,14 @@ ACTIONS = [
 ]
 SESSIONS = {}
 
+def rows(db, args)
+  query, values = args
+  db.execute(query, values.is_a?(Array) ? values : [])
+end
+
 def row?(db, usage)
   finish = Time.now + usage["timeout"] / 1000.0
-  while db.execute(*usage["args"]).any? == usage["not"]
+  while rows(db, usage["args"]).any? == usage["not"]
     raise Timeout::Error, "#{usage["not"] ? "a" : "no"} row matches #{usage["args"][0]}" if Time.now > finish
     sleep 0.02
   end
@@ -397,7 +415,7 @@ def answer(request)
     SESSIONS.delete(request["session"]).close
     nil
   when "call"
-    request["action"] == "toHaveRow" ? row?(db, params) : db.execute(*params["args"])
+    request["action"] == "toHaveRow" ? row?(db, params) : rows(db, params["args"])
   end
 end
 
@@ -433,6 +451,16 @@ test('stores the order', async ({ sqlite }) => {
 });
 ```
 
+Put the folder of your plugin on the `PATH` for the run:
+
+```sh
+PATH="/path/to/folder:$PATH" everytest check
+```
+
+After you change your plugin, the next run starts the new one.
+
+A test that needs two of them opens another one, with options of its own: `const other = await sqlite.newSession({ file: 'other.db' })`. It gets none of the options in the config.
+
 ## The four kinds of action
 
 | Kind | In a test |
@@ -442,21 +470,27 @@ test('stores the order', async ({ sqlite }) => {
 | `expect` | Checks something: `expect(sqlite).toHaveRow(...)` |
 | `select` | Narrows down what comes next, like `getByText(...)` |
 
+A `select` is never sent to you by itself. The next action has it in `target`: `sqlite.table('orders').count()` calls `count` with `"target": [{ "name": "table", "args": ["orders"] }]`.
+
 ## Wait in your checks
 
 A check gets `timeout`, the milliseconds it may take. Try until it is met, as `toHaveRow` does above. When time is up, answer with the code `timeout` and say what you saw:
 
 ```out
-✗ tests/orders.spec.ts:12 › fails
+✗ tests/orders.spec.ts:11 › fails
 
   TimeoutError: expect(sqlite).toHaveRow() failed
 
   no row matches select 1 from orders where id = 9
 ```
 
+EveryTest waits for your answer however long it takes, so keep to `timeout` yourself.
+
 `not` is true when the test says `expect(sqlite).not`.
 
-Tests that run at once share your program. The Python, Go and Ruby examples answer one request at a time, so a check that waits holds up the other tests. The JavaScript and Rust ones go on answering while they wait.
+A test can give a check its own time: `toHaveRow('select 1', { timeout: 300 })`. Your `timeout` is then 300, and the object is also the last of your `args`. Do not take it for a value.
+
+Tests that run at once share your program. The Python, Go and Ruby examples answer one request at a time, so a check that waits holds up the other tests. The JavaScript and Rust ones go on answering while they wait. To do the same in the others, answer each request in a thread of its own, and hold a lock while you print an answer.
 
 ## Options
 
@@ -468,4 +502,46 @@ import { defineConfig } from 'everytest';
 export default defineConfig({
   use: { sqliteOptions: { file: 'shop.db' } },
 });
+```
+
+Tests that run at once each open a session, all with the same options. If yours needs a port or a file for itself, choose a free one in `open`, or have the sessions share it.
+
+A path in an option is best read from the project's folder, which `open` gets as `directory`.
+
+## Show what there was to see
+
+Add an action named `view`, and a failed test shows the state of what you test. List it in `hello`:
+
+```json
+{ "name": "view", "kind": "read", "description": "What there is to see" }
+```
+
+It is called when a test fails. Answer at once with a `title` and `lines`:
+
+```json
+{ "title": "shop.db", "lines": ["orders: 1 row", "carts: 0 rows"] }
+```
+
+They become the end of the report:
+
+```out
+  The sqlite then: shop.db
+    orders: 1 row
+    carts: 0 rows
+```
+
+## Find out what goes wrong
+
+Print only answers to stdout. For everything else use stderr, and run without the background session to see it:
+
+```sh
+everytest check --no-session
+```
+
+A plugin that crashes only says `it stopped` in the report. The reason is in what it printed to stderr.
+
+You can also talk to your program without a test:
+
+```sh
+(echo '{"id":1,"method":"hello","params":{"protocol":1}}'; sleep 1) | everytest-sqlite
 ```

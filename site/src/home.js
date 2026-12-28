@@ -13,7 +13,6 @@ const tests = {
   ios: [`await <span class="fx">ios</span>.launch();`, `await <span class="fx">ios</span>.${role}.tap();`, see('ios')],
   redis: [`await <span class="fx">redis</span>.seed({ ${S("'cart:42'")}: ${S("'2 mugs'")} });`, `await placeOrder(${S("'cart:42'")});`, `await expect(<span class="fx">redis</span>).toHaveKey(${S("'order:1042'")});`],
 };
-const times = { page: '106 ms', terminal: '34 ms', android: '1.4 s', ios: '1.2 s', redis: '9 ms' };
 const steps = {}; let current = 'page', scene;
 function code() {
   $('#code').innerHTML = [open(current), ...tests[current].map(l => '  ' + l), '});'].map((l, i) => `<span class="cl${steps[current] === i - 1 && i && i < 4 ? ' now' : ''}" style="--i:${l.search(/\S/)}">${l.trim().replace(/\.(?=[a-z])/gi, '<wbr>.')}</span>`).join('');
@@ -27,7 +26,7 @@ function show(id) {
   for (const b of $('.bays').children) b.ariaPressed = b.dataset.id === id;
 }
 function pick(id) { show(id); scene?.play(id); $(`.bays [data-id=${id}]`).scrollIntoView({ block: 'nearest', inline: 'center' }); }
-function onStep(id, step) { steps[id] = step; const li = $(`.runs [data-id=${id}]`); li.dataset.s = step; li.lastChild.textContent = step === 2 ? times[id] : ''; if (id === current) code(); }
+function onStep(id, step) { steps[id] = step; const li = $(`.runs [data-id=${id}]`); li.dataset.s = step; li.lastChild.textContent = step === 2 ? 'passed' : ''; if (id === current) code(); }
 function onLayout(at, narrow) { $('.bays').classList.add('on'); if (narrow) return; const top = $('#stage').offsetTop, left = $('#stage').offsetLeft; for (const p of at) { const b = $(`.bays [data-id=${p.id}]`); b.style.transform = `translate(${left + p.x}px,${top + p.y}px) translate(-50%,-50%)`; } }
 const all = () => MODULES.forEach((m, i) => scene?.play(m.id, i * 170));
 $('#all').onclick = () => { all(); $('#stage').scrollIntoView({ block: 'center' }); };

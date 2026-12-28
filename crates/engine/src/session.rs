@@ -220,8 +220,8 @@ pub async fn serve(directory: PathBuf, is_afar: bool) -> Result<()> {
     Ok(())
 }
 
-/// Creates a folder that only this user can open: whoever can connect runs code as this user.
-fn create_private(folder: &Path) -> io::Result<()> {
+/// Creates a folder that only this user can open, such as that of the sessions: whoever can connect runs code as this user.
+pub fn create_private(folder: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

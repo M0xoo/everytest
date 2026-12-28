@@ -59,6 +59,8 @@ impl Home {
         let root = base.join(&project.name);
         let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
+        // Files and logs are nothing for others who use this machine.
+        session::create_private(&base).map_err(failed)?;
         fs::create_dir_all(&root).and_then(|()| fs::create_dir_all(&runs)).map_err(failed)?;
         // First, so that nobody takes this one for unused.
         File::create(base.join(USED)).map_err(failed)?;

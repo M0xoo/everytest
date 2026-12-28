@@ -76,6 +76,8 @@ test('reads', () => {
   const { stdout, stderr, exitCode } = await office.run(AFAR, { SHOP_TOKEN: 'abc' });
   expect(exitCode).toBe(1);
   expect(await office.there('ls -a; ls tls 2>/dev/null || true')).not.toMatch(/^(\.env|local\.json|server\.key)$/m);
+  // Nor can others who use the machine read what did go there.
+  expect(await office.there('ls -ld ..')).toMatch(/^drwx------/);
   expect(stderr).toContain('local.json stays on this computer, as Git ignores it');
   expect(stderr).toContain('the project reads it: SHOP_TOKEN');
   expect(stdout + stderr).not.toContain('abc');

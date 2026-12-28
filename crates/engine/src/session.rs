@@ -378,13 +378,14 @@ mod tests {
     async fn a_run_waits_for_an_engine_that_gets_ready_but_not_for_another_run() {
         let engine = Mutex::new(Engine::new(env::temp_dir()).unwrap());
         let turn = Mutex::new(false);
+        let halted = Notify::new();
         let _getting_ready = engine.lock().await;
         let reply = async || {
             let (mut caller, session) = tokio::io::duplex(1024);
             write_frame(&mut caller, &Request::Run(Box::default())).await.unwrap();
             let (mut reader, mut buffer) = (BufReader::new(caller), String::new());
             tokio::select! {
-                _ = answer(session, &engine, &turn, &Notify::new()) => {}
+                _ = answer(session, &engine, &turn, &halted) => {}
                 () = sleep(Duration::from_millis(200)) => return None,
             }
             read_frame::<Reply, _>(&mut reader, &mut buffer).await.unwrap()

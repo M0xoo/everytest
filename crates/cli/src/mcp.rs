@@ -338,7 +338,7 @@ fn filters(tests: &[String]) -> Vec<Filter> {
 async fn in_session(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Outcome<bool>> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        session::ensure(directory).await;
+        session::ensure(directory, false).await;
         let outcome = session::run(directory, options, &show).await;
         if outcome.is_some() || Instant::now() > deadline {
             return outcome;

@@ -1,0 +1,374 @@
+//! What coding agents can call: running tests, trying steps in a page or a program that stays open, and the docs.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use everytest_engine::{Error, Filter, Options, Output, session};
+use everytest_protocol::{Action, VIEW};
+use rmcp::{
+    RoleServer, ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
+    model::{CallToolResult, ContentBlock, Implementation, ProgressNotificationParam, ServerCapabilities, ServerConfig},
+    schemars::{self, JsonSchema},
+    service::RequestContext,
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::{Mutex, mpsc};
+
+use crate::{run_here, text_environment};
+
+type Outcome<T> = everytest_engine::Result<T>;
+
+const INSTRUCTIONS: &str = "\
+EveryTest runs Playwright suites unchanged, and tests terminal programs, Android and iPhone apps with the same API.
+
+- To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
+next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
+- Import from 'everytest' in new tests, or from '@playwright/test' where the project does.
+- Read the whole failure before running anything again: it has the step, the closest matches and the page as text. A test \
+that took a second or more to fail waits where it stopped, and the same call carries on from there.
+- Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
+- What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
+
+macro_rules! pages {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_str!(concat!("../../../site/docs/", $name, ".md")))),*]
+    };
+}
+
+const PAGES: &[(&str, &str)] = pages![
+    "getting-started",
+    "playwright",
+    "web",
+    "terminal",
+    "android",
+    "ios",
+    "mcp",
+    "command-line",
+    "failures",
+    "carry-on",
+    "speed",
+    "reports",
+    "write-a-plugin",
+    "protocol",
+];
+
+/// What the plugins that come with EveryTest can do, by the page that is about them.
+const ACTIONS: &[(&str, &str)] = &[
+    ("terminal", include_str!("../../../site/plugins/terminal.actions.json")),
+    ("android", include_str!("../../../site/plugins/android.actions.json")),
+    ("ios", include_str!("../../../site/plugins/ios.actions.json")),
+];
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RunTests {
+    /// Parts of test file paths, optionally with a line: `login.spec.ts:12`. Everything if left out.
+    #[serde(default)]
+    tests: Vec<String>,
+    /// Only tests whose title matches this regular expression.
+    grep: Option<String>,
+    /// Only these projects of the config.
+    #[serde(default)]
+    projects: Vec<String>,
+    /// Only what failed last time.
+    #[serde(default)]
+    last_failed: bool,
+    /// Only test files that changed, or import something that did, since this commit, such as `HEAD`.
+    only_changed: Option<String>,
+    /// Write the snapshots that differ or are missing.
+    #[serde(default)]
+    update_snapshots: bool,
+    /// The folder of the config, if it is not the one the server runs in.
+    directory: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListTests {
+    /// Parts of test file paths.
+    #[serde(default)]
+    tests: Vec<String>,
+    /// Only tests whose title matches this regular expression.
+    grep: Option<String>,
+    /// The folder of the config, if it is not the one the server runs in.
+    directory: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TrySteps {
+    /// The steps, as in the body of a test: `await page.goto('/'); await page.getByRole('link', { name: 'Sign in' }).click();`
+    /// What it prints with console.log is in the answer. Variables do not last until the next call; the page does.
+    code: String,
+    /// The fixtures that the steps use, such as `page`, `terminal`, `android`, `ios` or one of the project's own. Stays as
+    /// it was in the last call if left out, and is `page` at first.
+    fixtures: Option<Vec<String>>,
+    /// A file that exports a `test` with fixtures of its own, such as `tests/fixtures.ts`. Stays as it was if left out.
+    test_from: Option<PathBuf>,
+    /// The project of the config whose options to use; the first one if left out. Stays as it was if left out.
+    project: Option<String>,
+    /// Close everything and begin with a fresh page.
+    #[serde(default)]
+    start_over: bool,
+    /// The folder of the config, if it is not the one the server runs in.
+    directory: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReadDocs {
+    /// One of: getting-started, playwright, web, terminal, android, ios, mcp, command-line, failures, carry-on, speed,
+    /// reports, write-a-plugin, protocol.
+    page: String,
+}
+
+/// What the steps of the next call go on with.
+#[derive(Clone, PartialEq)]
+struct Live {
+    directory: PathBuf,
+    /// A new one makes the engine start over.
+    file: PathBuf,
+    fixtures: Vec<String>,
+    test_from: Option<PathBuf>,
+    project: Option<String>,
+}
+
+struct Server {
+    /// One run at a time, as they share a session.
+    live: Mutex<Option<Live>>,
+    files: AtomicUsize,
+}
+
+#[tool_router]
+impl Server {
+    #[tool(
+        description = "Run the tests of a project, Playwright suites included, and answer how they went: for each failure the \
+                       step, the closest matches, errors in the page, and the page as text. Closes what try_steps has open.",
+        annotations(title = "Run tests", open_world_hint = true)
+    )]
+    async fn run_tests(&self, Parameters(asked): Parameters<RunTests>, context: RequestContext<RoleServer>) -> CallToolResult {
+        let _turn = self.live.lock().await;
+        let mut overrides = json!({ "reporter": [["dot"]] });
+        if asked.update_snapshots {
+            overrides["updateSnapshots"] = "changed".into();
+        }
+        let options = Options {
+            filters: filters(&asked.tests),
+            grep: asked.grep,
+            projects: asked.projects,
+            last_failed: asked.last_failed,
+            only_changed: asked.only_changed,
+            overrides,
+            keep_after: Some(1000),
+            env: text_environment(),
+            ..Options::default()
+        };
+        answer(context, async |show| {
+            let directory = folder(asked.directory)?;
+            if env::var_os("CI").is_none() {
+                session::ensure(&directory).await;
+                if let Some(outcome) = session::run(&directory, &options, &show).await {
+                    return outcome;
+                }
+            }
+            run_here(directory, Options { keep_after: None, ..options }, show).await
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List the tests of a project with their files and lines, without running them.",
+        annotations(title = "List tests", read_only_hint = true)
+    )]
+    async fn list_tests(&self, Parameters(asked): Parameters<ListTests>, context: RequestContext<RoleServer>) -> CallToolResult {
+        let options = Options {
+            filters: filters(&asked.tests),
+            grep: asked.grep,
+            list: true,
+            env: text_environment(),
+            ..Options::default()
+        };
+        // Not in the session, which would close what is open there.
+        answer(context, async |show| run_here(folder(asked.directory)?, options, show).await).await
+    }
+
+    #[tool(
+        description = "Do steps in a page, terminal or phone app that stays open between calls, and see what it shows then. The \
+                       steps are the code of a test, with the project's config and fixtures, so what works here can go into a \
+                       test file as it is. A step that fails leaves everything open: correct it and go on from there. With an \
+                       empty `code` it only shows what is there now.",
+        annotations(title = "Try steps", open_world_hint = true)
+    )]
+    async fn try_steps(&self, Parameters(asked): Parameters<TrySteps>, context: RequestContext<RoleServer>) -> CallToolResult {
+        let mut live = self.live.lock().await;
+        answer(context, async |show| {
+            let next = self.next(live.take(), &asked)?;
+            let source = source(&next, &asked.code);
+            *live = Some(next.clone());
+            let options = Options {
+                filters: vec![Filter { file: next.file.to_string_lossy().into_owned(), line: None }],
+                projects: next.project.iter().cloned().collect(),
+                overrides: json!({
+                    "quiet": false,
+                    "reporter": [["list"]],
+                    "use": { "actionTimeout": 5000, "screenshot": "off", "trace": "off", "video": "off" },
+                }),
+                keep_after: Some(0),
+                live: Some(next.file.clone()),
+                env: text_environment(),
+                ..Options::default()
+            };
+            let _file = Draft::write(next.file, &source)?;
+            session::ensure(&next.directory).await;
+            let outcome = session::run(&next.directory, &options, show).await;
+            outcome
+                .unwrap_or_else(|| Err(Error::Setup("another run is going on in this folder; try again once it is over".into())))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read a page of EveryTest's docs, for example `terminal` for all that a test can do with a terminal.",
+        annotations(title = "Read the docs", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_docs(&self, Parameters(asked): Parameters<ReadDocs>) -> CallToolResult {
+        match PAGES.iter().find(|(name, _)| *name == asked.page) {
+            Some((name, text)) => CallToolResult::success(vec![ContentBlock::text(format!("{text}{}", actions(name)))]),
+            None => {
+                let names: Vec<_> = PAGES.iter().map(|(name, _)| *name).collect();
+                let problem = format!("there is no page \"{}\"; there is {}", asked.page, names.join(", "));
+                CallToolResult::error(vec![ContentBlock::text(problem)])
+            }
+        }
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("everytest", env!("CARGO_PKG_VERSION")).with_title("EveryTest"))
+            .with_instructions(INSTRUCTIONS)
+    }
+}
+
+impl Server {
+    /// What this call goes on with: the same as the last one, unless something was changed that needs a fresh start.
+    fn next(&self, last: Option<Live>, asked: &TrySteps) -> Outcome<Live> {
+        let directory = folder(asked.directory.clone())?;
+        let last = last.filter(|last| last.directory == directory);
+        let kept = last.clone().filter(|_| !asked.start_over);
+        let number = self.files.fetch_add(1, Ordering::Relaxed);
+        let mut next = Live {
+            file: directory.join(format!(".everytest/steps-{}-{number}.ts", process::id())),
+            fixtures: asked.fixtures.clone().or(last.as_ref().map(|last| last.fixtures.clone())).unwrap_or(vec!["page".into()]),
+            test_from: asked.test_from.clone().or(last.as_ref().and_then(|last| last.test_from.clone())),
+            project: asked.project.clone().or(last.and_then(|last| last.project)),
+            directory,
+        };
+        if let Some(kept) = kept.filter(|kept| (&kept.test_from, &kept.project) == (&next.test_from, &next.project)) {
+            next.file = kept.file;
+        }
+        Ok(next)
+    }
+}
+
+/// All that the fixture of a page can do, one action a line.
+fn actions(page: &str) -> String {
+    let Some((_, actions)) = ACTIONS.iter().find(|(name, _)| *name == page) else { return String::new() };
+    let actions: Vec<Action> = serde_json::from_str(actions).unwrap_or_default();
+    let lines = actions.iter().filter(|action| action.name != VIEW);
+    let lines = lines.map(|Action { name, description, kind }| {
+        format!("- `{name}` ({}): {description}\n", json!(kind).as_str().unwrap_or_default())
+    });
+    format!("\n## Everything `{page}` can do\n\n{}", lines.collect::<String>())
+}
+
+/// A test file with these steps.
+fn source(live: &Live, code: &str) -> String {
+    let import = match &live.test_from {
+        Some(file) => format!(
+            "import {{ expect }} from 'everytest';\nimport {{ test }} from {};",
+            json!(Path::new("..").join(file.strip_prefix(&live.directory).unwrap_or(file)))
+        ),
+        None => "import { test, expect } from 'everytest';".to_owned(),
+    };
+    format!("{import}\ntest('steps', async ({{ {} }}) => {{\n{code}\n}});\n", live.fixtures.join(", "))
+}
+
+/// A file that is there while it is run.
+struct Draft(PathBuf);
+
+impl Draft {
+    fn write(file: PathBuf, text: &str) -> Outcome<Self> {
+        let folder = file.parent().unwrap_or(Path::new("."));
+        let written = fs::create_dir_all(folder).and_then(|()| fs::write(&file, text));
+        written.map_err(|error| Error::Setup(format!("cannot write {}: {error}", file.display())))?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn folder(asked: Option<PathBuf>) -> Outcome<PathBuf> {
+    let directory = env::current_dir().unwrap_or_default().join(asked.unwrap_or_default());
+    directory.canonicalize().map_err(|error| Error::Setup(format!("cannot open {}: {error}", directory.display())))
+}
+
+fn filters(tests: &[String]) -> Vec<Filter> {
+    tests.iter().map(|test| Filter::from(test.as_str())).collect()
+}
+
+/// Does `work` and answers with what it printed, unless the client does not want to know any more.
+async fn answer<W>(
+    context: RequestContext<RoleServer>,
+    work: impl FnOnce(Box<dyn Fn(Output) + Send + Sync>) -> W,
+) -> CallToolResult
+where
+    W: Future<Output = Outcome<bool>>,
+{
+    let (sender, mut printed) = mpsc::unbounded_channel();
+    let work = work(Box::new(move |output| drop(sender.send(output))));
+    let token = context.meta.get_progress_token();
+    let mut text = String::new();
+    let listen = async {
+        let mut count = 0.0;
+        while let Some(Output::Out(more) | Output::Err(more)) = printed.recv().await {
+            text += &more;
+            count += 1.0;
+            if let Some(token) = &token {
+                // It keeps clients from giving up on a long run.
+                let _ = context.peer.notify_progress(ProgressNotificationParam::new(token.clone(), count)).await;
+            }
+        }
+    };
+    let outcome = tokio::select! {
+        (outcome, ()) = async { tokio::join!(work, listen) } => outcome,
+        () = context.ct.cancelled() => Err(Error::Setup("the call was cancelled".into())),
+    };
+    match outcome {
+        Ok(_) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{text}  Error: {error}"))]),
+    }
+}
+
+/// Answers calls until the client hangs up.
+pub async fn serve() -> Outcome<()> {
+    let failed = |error: String| Error::Setup(format!("the MCP server stopped: {error}"));
+    let server = Server { live: Mutex::default(), files: AtomicUsize::default() };
+    let running = server.serve(stdio()).await.map_err(|error| failed(error.to_string()))?;
+    running.waiting().await.map_err(|error| failed(error.to_string()))?;
+    Ok(())
+}

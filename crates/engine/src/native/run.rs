@@ -26,7 +26,7 @@ use super::{
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
-    steps::{RunningTest, record, tenths},
+    steps::{LastCall, RunningTest, record, tenths},
     value::{self, Fields, Flow, Local, Stop, Value},
     values::unpack,
     web::{Bytes, to_base64},
@@ -57,6 +57,7 @@ pub async fn work(
         teardowns: Vec::new(),
         place: (0, 0),
         keep_after: None,
+        live: None,
     };
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
@@ -191,6 +192,8 @@ struct Worker {
     place: (usize, usize),
     /// How many milliseconds into a test a failure is worth carrying on from.
     keep_after: Option<f64>,
+    /// The file whose test is done step by step.
+    live: Option<PathBuf>,
 }
 
 /// A suite whose tests run right now.
@@ -209,6 +212,7 @@ impl Worker {
         }
         self.place = (start.worker_index, start.parallel_index);
         self.keep_after = start.keep_after.map(f64::from);
+        self.live = start.live;
         let file = config::find(start.config.as_deref(), &self.directory)?;
         let value = match &file {
             _ if start.settled.is_some() => unpack(start.settled.as_ref()),
@@ -284,9 +288,10 @@ impl Worker {
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
-            for path in files(&project.test_dir) {
+            let live = self.live.as_ref().filter(|_| !filters.is_empty());
+            for path in live.map_or_else(|| files(&project.test_dir), |file| vec![file.clone()]) {
                 let shown = path.to_string_lossy();
-                if !project.matches.match_any(&shown) || project.ignores.match_any(&shown) {
+                if live.is_none() && (!project.matches.match_any(&shown) || project.ignores.match_any(&shown)) {
                     continue;
                 }
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
@@ -325,7 +330,7 @@ impl Worker {
                         (!only.is_empty() && !only.match_any(&full)) || never.match_any(&full)
                     };
                     if !is_wanted(test.place.position.line)
-                        || is_left_out(&project.grep, &project.grep_invert)
+                        || live.is_none() && is_left_out(&project.grep, &project.grep_invert)
                         || is_left_out(&grep, &grep_invert)
                     {
                         continue;
@@ -434,6 +439,7 @@ impl Worker {
             self.leave(&mut open, shared, &project).await;
             open.extend(test.suites[shared..].iter().map(|suite| Open { suite: Rc::clone(suite), is_entered: false }));
 
+            let is_live = keep && self.live.as_deref() == Some(file);
             send(FromWorker::Begin { index: turn.index });
             let mut attempt = match self.begin(test, &project, turn.attempt, turn.index / all.len()) {
                 Ok(attempt) => attempt,
@@ -450,11 +456,11 @@ impl Worker {
             attempt.is_ready = attempt.note(set_up);
             attempt.body_start = attempt.running.elapsed();
             if attempt.is_ready {
-                let journal = keep.then(|| Journal::new(attempt.running.started));
+                let journal = (keep && !is_live).then(|| Journal::new(attempt.running.started));
                 attempt.run_body(journal).await;
             }
             attempt.examine().await;
-            if attempt.is_worth_keeping() && value::has_missed_nothing() {
+            if is_live && attempt.is_ready || attempt.is_worth_keeping() && value::has_missed_nothing() {
                 attempt.pause();
                 send(FromWorker::End(Box::new(attempt.result(turn.index, true))));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
@@ -862,7 +868,7 @@ impl Attempt<'_> {
 
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
-        if !self.has_failed() || self.is_skipped {
+        if (!self.has_failed() && self.worker.live.is_none()) || self.is_skipped {
             return;
         }
         let connections = self.running.connections.borrow().clone();
@@ -896,6 +902,9 @@ impl Attempt<'_> {
     /// Runs the test again from where it stopped.
     async fn carry_on(&mut self, index: TestIndex) -> CarriedOn {
         let refused = |problem: String| CarriedOn { problem: Some(problem), result: None, saved: 0.0 };
+        if self.worker.live.is_some() {
+            return self.step(index).await.unwrap_or_else(refused);
+        }
         let (test, has_changed) = match self.find_changes().await {
             Ok(found) => found,
             Err(problem) => return refused(problem),
@@ -974,6 +983,33 @@ impl Attempt<'_> {
         CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved }
     }
 
+    /// Does what the file of a live test says now, with the fixtures as the steps before left them.
+    async fn step(&mut self, index: TestIndex) -> Result<CarriedOn, String> {
+        let modules = &self.worker.world.modules;
+        let file = Rc::clone(&self.test.place.file);
+        if let Some(other) = modules.changed().iter().find(|path| **path != *file) {
+            return Err(format!("{} changed", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
+        }
+        modules.forget(&file);
+        let done = |result| Ok(CarriedOn { problem: None, result: Some(result), saved: 0.0 });
+        let test = match self.worker.load(&file).await {
+            Ok(tests) => tests.first().cloned().ok_or("the file has no test")?,
+            Err(refusal) => {
+                let errors = vec![refusal.into_failure()];
+                return done(TestResult { errors, kept: true, ..result(index, Status::Failed, Duration::ZERO) });
+            }
+        };
+        let before = Rc::clone(&self.running);
+        self.replace(test).map_err(|stop| stop.message())?;
+        self.running.connections.swap(&before.connections);
+        let last_page = before.last_call.borrow().as_ref().map(|last| LastCall { page: Rc::clone(&last.page), target: None });
+        *self.running.last_call.borrow_mut() = last_page;
+        self.run_body(None).await;
+        self.examine().await;
+        self.pause();
+        done(self.result(index, true))
+    }
+
     /// Puts `test` in the place of the one that stopped, with everything around it as it was.
     fn replace(&mut self, test: Rc<Test>) -> Flow<()> {
         let limit = self.running.limit();
@@ -984,6 +1020,7 @@ impl Attempt<'_> {
         self.test = test;
         self.errors.clear();
         self.page = None;
+        self.views.clear();
         self.page_errors.clear();
         *self.world().test.borrow_mut() = Some(running);
         self.annotate()
@@ -1041,13 +1078,13 @@ impl Attempt<'_> {
     }
 
     fn result(&self, index: TestIndex, is_kept: bool) -> TestResult {
-        let is_failure = self.status == Status::Failed;
+        let is_shown = self.status == Status::Failed || self.worker.live.is_some();
         TestResult {
             errors: self.errors.iter().map(failure).collect(),
             steps: self.running.timeline.steps(),
-            page_errors: if is_failure { self.page_errors.clone() } else { Vec::new() },
-            page: self.page.clone().filter(|_| is_failure),
-            views: if is_failure { self.views.clone() } else { Vec::new() },
+            page_errors: if is_shown { self.page_errors.clone() } else { Vec::new() },
+            page: self.page.clone().filter(|_| is_shown),
+            views: if is_shown { self.views.clone() } else { Vec::new() },
             annotations: self.told("annotations"),
             attachments: self.attachments(),
             timeout: self.running.info.field("timeout").as_number().map(|limit| limit as u64),

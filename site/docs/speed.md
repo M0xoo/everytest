@@ -36,7 +36,7 @@ One TodoMVC test with one worker, on three machines. Each number is the median o
 | EveryTest, after that | 0.08 s, 0.09 s, 0.11 s |
 | EveryTest, after that, shared context | 0.05 s, 0.06 s, 0.06 s |
 
-The machines were `ubuntu-24.04` runners of GitHub Actions with 2 processors. Measured on 28 December 2026 with Node 24, Chrome Headless Shell 161 and EveryTest at commit `c0cf93f`.
+The machines were `ubuntu-24.04` runners of GitHub Actions with 2 processors. Measured on 28 December 2026 with Node 24, Chrome Headless Shell 161 and EveryTest at commit `58c1d77`.
 
 To measure it yourself, run this in the EveryTest repository, with an empty folder for the copies of the suite:
 

@@ -26,13 +26,12 @@ const readers = {
   *maestro() {
     const counted = found.runs.filter(({ round }) => round > 0);
     for (const [group, runs] of Map.groupBy(counted, ({ group }) => group)) {
-      // `media` passes in both, but does not do the same in both yet.
-      if (runs.some(({ flows }) => 'media' in flows)) continue;
       const of = (tool) => runs.filter((run) => run.tool === tool);
       const all = namesOf(runs, ({ flows }) => flows);
       const isMeantToFail = (name) => name.startsWith('fails-');
       // Flows that do not end as they should in both are taken off both times, and the row names them.
-      const names = all.filter((name) => runs.every(({ flows }) => flows[name] && flows[name].passed !== isMeantToFail(name)));
+      // So is `media`, which passes in both but does not do the same in both yet.
+      const names = all.filter((name) => name !== 'media' && runs.every(({ flows }) => flows[name] && flows[name].passed !== isMeantToFail(name)));
       const without = all.filter((name) => !names.includes(name));
       const seconds = (tool) => range(of(tool).map((run) => without.reduce((left, name) => left - (run.flows[name]?.seconds ?? 0), run.seconds)));
       const [suite, alone] = group.split(', a start for');

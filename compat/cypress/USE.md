@@ -105,7 +105,9 @@ The projects have Cypress 4 to 16; most have 15. Version 16 changed what some th
 | `prevAll` | 0 | 0 | 0.00 |
 | `prevUntil` | 0 | 0 | 0.00 |
 
-`pause`, `debug` and `prompt` are for a person who watches. `end` went away in 16, like `exec` and `Cypress.env`.
+`pause` and `debug` are for a person who watches. `prompt` has an AI model turn sentences into commands; it needs a Cypress
+Cloud account, on any plan, the free one too
+([Cypress's documentation](https://docs.cypress.io/cloud/features/cypress-ai-features), read on 29 December 2026). It comes last. `end` went away in 16, like `exec` and `Cypress.env`.
 
 ## What is behind the commands
 

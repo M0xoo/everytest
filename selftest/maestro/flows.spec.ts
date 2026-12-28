@@ -39,6 +39,17 @@ test('a flow that does not, with the line that is to blame', async ({ check }) =
   expect(said).not.toContain('assertVisible Never reached');
 });
 
+for (const [name, what] of [
+  ['optional', 'an optional step that does not work out'],
+  ['when', 'conditions that hold and that do not'],
+]) {
+  test(`a flow with ${what}`, async ({ check }) => {
+    const { exitCode, said } = await check(flow(name));
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  });
+}
+
 for (const [name, place, message] of [
   ['command', '4:3', 'Maestro has no command `tapOnn`'],
   ['field', '5:7', 'a selector has no `txt`'],
@@ -85,7 +96,7 @@ test.describe('tags', () => {
   });
 
   test('leave flows out', async ({ check }) => {
-    const { exitCode, said } = await check('--exclude-tags', 'misses,slow', FLOWS);
+    const { exitCode, said } = await check('--exclude-tags', 'misses,slow,skips', FLOWS);
     expect(exitCode).toBe(0);
     expect(said).toContain('Adds to the cart');
     expect(said).toContain('1 passed');

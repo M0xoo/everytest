@@ -1,12 +1,13 @@
 //! Fixtures that plugins provide. A plugin says what it can do, and that becomes what a test can call.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use everytest_language::Name;
 use everytest_protocol::{
     Action, ActionKind, Hello, Json, Manifest, Method, PROTOCOL_VERSION, Selected, SessionId, Setup, Usage, VIEW,
 };
 use serde_json::json;
+use tokio::time::Instant;
 
 use super::{
     World,
@@ -73,7 +74,17 @@ impl Connection {
             env,
             options: options.map_err(|error| failed("reading the options", &error))?,
         });
+        // Waiting for a device that others use, or for one to start, says nothing about the test.
+        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
+        let extend = |by| {
+            if let (Some(test), Some(limit)) = (world.test(), limit) {
+                test.set_limit(limit + by);
+            }
+        };
+        extend(LONGEST_OPENING);
+        let began = Instant::now();
         let opened = world.line.request(name, Method::Open, None, None, &setup).await;
+        extend(began.elapsed());
         let session = opened.and_then(|session| parsed(session.as_ref()));
         let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error))?;
         let connection = Rc::new(Self { name: Arc::clone(name), session, manifest, others: RefCell::default() });
@@ -115,6 +126,9 @@ impl Connection {
         names.map(|action| action.name.as_str()).collect::<Vec<_>>().join(", ")
     }
 }
+
+/// How long a plugin may take to have something ready for a test.
+const LONGEST_OPENING: Duration = Duration::from_secs(600);
 
 /// The fixture of a plugin, or the part of it that was selected.
 pub struct Subject {

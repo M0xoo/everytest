@@ -1,0 +1,201 @@
+//! The devices, and which of them are in use.
+
+use std::{
+    collections::HashSet,
+    env,
+    fs::{self, File},
+    ops::Range,
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+use everytest_app_sdk::Lock;
+use everytest_plugin_sdk::{PluginError, Result};
+use tokio::{
+    process::{Child, Command},
+    sync::{Mutex, Notify},
+    time::{Instant, sleep, timeout},
+};
+
+use crate::{
+    adb::{self, Adb, tool},
+    device::{Device, Emulator},
+};
+
+const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
+const SETTLES_WITHIN: Duration = Duration::from_secs(60);
+
+/// Without a window or sound, and without changing the virtual device it is made of.
+const EMULATOR_FLAGS: &[&str] = &["-read-only", "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot-save"];
+
+/// Where the emulators are that were started here, or by another run, which stops them when it ends.
+const OWN_PORTS: Range<u16> = 5600..5680;
+
+/// Which device a test asks for.
+pub struct Wanted<'a> {
+    pub serial: Option<&'a str>,
+    pub avd: Option<&'a str>,
+    /// How many devices there may be before no more are started.
+    pub at_most: usize,
+}
+
+#[derive(Default)]
+pub struct Pool {
+    state: Mutex<State>,
+    returned: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    known: Vec<Arc<Device>>,
+    in_use: HashSet<String>,
+    /// The emulators that are not ready yet.
+    starting: HashSet<String>,
+}
+
+impl Pool {
+    /// A device nobody else uses until it is given back.
+    pub async fn take(&self, wanted: &Wanted<'_>) -> Result<Arc<Device>> {
+        loop {
+            let returned = self.returned.notified();
+            if let Some(device) = self.find(wanted).await? {
+                return Ok(device);
+            }
+            returned.await;
+        }
+    }
+
+    pub async fn give_back(&self, device: &Device) {
+        self.state.lock().await.in_use.remove(&device.adb.serial);
+        self.returned.notify_waiters();
+    }
+
+    /// The device, or nothing if one has to be given back first.
+    async fn find(&self, wanted: &Wanted<'_>) -> Result<Option<Arc<Device>>> {
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        let running = adb::devices().await?;
+        state.known.retain(|device| running.contains(&device.adb.serial));
+        let mut fitting = state.starting.len();
+        for serial in running.iter().filter(|serial| !state.starting.contains(*serial)) {
+            // Nobody's own phone is touched unless it is asked for by name.
+            let fits = match (wanted.serial, wanted.avd) {
+                (Some(wanted), _) => serial == wanted,
+                (None, _) if !serial.starts_with("emulator-") => false,
+                (None, _) if is_own(serial) && !state.known.iter().any(|device| device.adb.serial == *serial) => false,
+                (None, None) => true,
+                (None, Some(avd)) => {
+                    let name = Adb { serial: serial.clone() }.shell("getprop ro.boot.qemu.avd_name").await;
+                    name.is_ok_and(|name| name.trim() == avd)
+                }
+            };
+            if !fits {
+                continue;
+            }
+            fitting += 1;
+            if !state.in_use.contains(serial) {
+                let known = state.known.iter().find(|device| device.adb.serial == *serial).cloned();
+                let device = known.unwrap_or_else(|| {
+                    let device = Arc::new(Device::new(serial.clone(), None));
+                    state.known.push(Arc::clone(&device));
+                    device
+                });
+                state.in_use.insert(serial.clone());
+                return Ok(Some(device));
+            }
+        }
+        if let Some(serial) = wanted.serial.filter(|_| fitting == state.starting.len()) {
+            return Err(PluginError::invalid(format!("there is no device {serial}; there is: {}", running.join(", "))));
+        }
+        if wanted.serial.is_some() || fitting >= wanted.at_most.max(1) {
+            return Ok(None);
+        }
+        let mut serials = OWN_PORTS.step_by(2).map(|port| format!("emulator-{port}"));
+        let free = serials.find_map(|serial| {
+            let is_free = !running.contains(&serial) && !state.starting.contains(&serial);
+            let lock = is_free.then(|| Lock::take("emulators", &serial))?;
+            lock.transpose().map(|lock| lock.map(|lock| (serial, lock)))
+        });
+        let (serial, lock) = free.ok_or_else(|| PluginError::internal("too many emulators are running"))??;
+        state.starting.insert(serial.clone());
+        // Others give their devices back in the meantime.
+        drop(guard);
+        let started = start(wanted.avd, &serial, lock).await;
+        let mut state = self.state.lock().await;
+        state.starting.remove(&serial);
+        if started.is_err() {
+            self.returned.notify_waiters();
+        }
+        let device = Arc::new(started?);
+        state.known.push(Arc::clone(&device));
+        state.in_use.insert(serial);
+        Ok(Some(device))
+    }
+
+    /// Leaves the devices as they were, and stops the emulators that were started here.
+    pub async fn stop(&self) {
+        for device in self.state.lock().await.known.drain(..) {
+            match device.emulator {
+                Some(_) => drop(device.adb.run("reboot -p").await),
+                None => device.restore().await,
+            }
+        }
+    }
+}
+
+fn is_own(serial: &str) -> bool {
+    let port = serial.strip_prefix("emulator-").and_then(|port| port.parse().ok());
+    port.is_some_and(|port: u16| OWN_PORTS.contains(&port))
+}
+
+async fn start(avd: Option<&str>, serial: &str, lock: Lock) -> Result<Device> {
+    let emulator = tool("emulator", "emulator");
+    let missing = |error| PluginError::invalid(format!("cannot run {}: {error}; is it installed?", emulator.display()));
+    let avd = match avd {
+        Some(avd) => avd.to_owned(),
+        None => {
+            let list = Command::new(&emulator).arg("-list-avds").output().await.map_err(missing)?;
+            let list = String::from_utf8_lossy(&list.stdout).into_owned();
+            let first = list.lines().find(|line| !line.contains(' ') && !line.is_empty()).map(ToOwned::to_owned);
+            first.ok_or_else(|| PluginError::invalid("there is no virtual device; make one with `avdmanager create avd`"))?
+        }
+    };
+    let mut command = Command::new(&emulator);
+    command.args(["-avd", &avd, "-port", serial.trim_start_matches("emulator-")]).args(EMULATOR_FLAGS);
+    // Which it says why it ended in.
+    let log = env::temp_dir().join(format!("everytest-{serial}-{}.log", std::process::id()));
+    let output = File::create(&log).map_err(PluginError::internal)?;
+    let errors = output.try_clone().map_err(PluginError::internal)?;
+    command.stdin(Stdio::null()).stdout(output).stderr(errors).kill_on_drop(true);
+    let mut process = command.spawn().map_err(missing)?;
+    let adb = Adb { serial: serial.to_owned() };
+    let booted = boot(&adb, &avd, &mut process).await;
+    let said = fs::read_to_string(&log).unwrap_or_default();
+    let _ = fs::remove_file(&log);
+    booted.map_err(|error| {
+        let last: Vec<_> = said.lines().rev().take(10).collect();
+        PluginError::new(error.code, format!("{}:\n{}", error.message, last.into_iter().rev().collect::<Vec<_>>().join("\n")))
+    })?;
+    Ok(Device::new(adb.serial, Some(Emulator { _process: process, _lock: lock })))
+}
+
+async fn boot(adb: &Adb, avd: &str, process: &mut Child) -> Result<()> {
+    let end = Instant::now() + BOOT_TIMEOUT;
+    loop {
+        if let Ok(Some(status)) = process.try_wait() {
+            return Err(PluginError::invalid(format!("the emulator of \"{avd}\" ended right away: {status}")));
+        }
+        if adb::devices().await?.contains(&adb.serial)
+            && adb.shell("getprop sys.boot_completed; pm path android").await.is_ok_and(|said| said.starts_with('1'))
+        {
+            // It is busy for a while after it says so. Older ones do not know the command.
+            let _ = timeout(SETTLES_WITHIN, adb.run("am wait-for-broadcast-idle")).await;
+            return Ok(());
+        }
+        if Instant::now() > end {
+            return Err(PluginError::timeout(format!("\"{avd}\" did not start within {} s", BOOT_TIMEOUT.as_secs())));
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+}

@@ -40,7 +40,23 @@ test('asks for a name', async ({ terminal }) => {
 });
 ```
 
-More in `examples/terminal`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
+`android` tests apps on Android, on emulators it starts itself or on those that run:
+
+```ts
+test.use({ androidOptions: { app: 'build/app-debug.apk' } });
+
+test('keeps the address', async ({ android }) => {
+  await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');
+  await android.getByRole('button', { name: 'Save' }).tap();
+  await android.launch();
+  await expect(android.getByText('me@studio')).toBeVisible();
+});
+```
+
+Every test gets a freshly installed state of the app. `devices: 3` lets three emulators run tests at once, and `ports: [3000]`
+makes a server on this computer `localhost` for the app. A real phone is only used when `serial` names it.
+
+More in `examples/terminal` and `examples/android`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
 
 ## Fix and carry on
 
@@ -90,6 +106,7 @@ use: { isolate: false } // or for one run: everytest check --isolate false
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
 - `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
 - `crates/language`, `crates/playwright`: what tests are translated into, and the translation
-- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal
+- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`: apps on Android
+- `crates/app-sdk`: finding, touching and checking elements, for plugins that drive apps
 - `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
 - `bench`: the same suite timed under Playwright, Flashwright and EveryTest

@@ -418,6 +418,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-android"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "everytest-app-sdk",
+ "everytest-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tokio",
+]
+
+[[package]]
+name = "everytest-app-sdk"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "everytest-plugin-sdk",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-chromium"
 version = "0.0.1"
 dependencies = [
@@ -476,6 +499,7 @@ name = "everytest-plugin-sdk"
 version = "0.0.1"
 dependencies = [
  "everytest-protocol",
+ "regress",
  "serde_json",
  "tokio",
 ]

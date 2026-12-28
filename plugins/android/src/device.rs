@@ -1,0 +1,382 @@
+//! What is on the screen of a device and how to touch it, through a helper that runs there.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Screen};
+use everytest_plugin_sdk::{PluginError, Result};
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    process::Child,
+    sync::Mutex,
+    time::{Instant, sleep},
+};
+
+use crate::{adb::Adb, keys};
+
+/// Built from `device/` by `device/build.sh`.
+const HELPER: &[u8] = include_bytes!("../device/device.dex");
+
+pub struct Device {
+    pub adb: Adb,
+    helper: Mutex<Option<Helper>>,
+    /// The packages of the apps it has, by their file and what was in it.
+    installed: Mutex<HashMap<PathBuf, (String, String)>>,
+    /// How it was set up before the tests.
+    before: Mutex<Option<String>>,
+    /// Only there if it was started for the tests.
+    pub emulator: Option<Emulator>,
+}
+
+/// Goes to the keyboard while there is one, and not to the app.
+const BACK: i32 = 4;
+/// What is about to get the focus did so by then.
+const STILL_FOR: Duration = Duration::from_millis(100);
+const MOVES_AT_MOST: Duration = Duration::from_secs(1);
+const KEYBOARD_COMES_WITHIN: Duration = Duration::from_secs(1);
+/// Its app may have to be started for it.
+const KEYBOARD_OPENS_WITHIN: Duration = Duration::from_secs(10);
+const KEYBOARD_GOES_WITHIN: Duration = Duration::from_secs(2);
+
+/// Nobody has to see how windows come and go, or answer that something is slow.
+const SETTINGS: &[(&str, &str)] = &[
+    ("global window_animation_scale", "0"),
+    ("global transition_animation_scale", "0"),
+    ("global animator_duration_scale", "0"),
+    ("global hide_error_dialogs", "1"),
+];
+
+/// One that was started here.
+pub struct Emulator {
+    pub _process: Child,
+    pub _lock: Lock,
+}
+
+struct Helper {
+    lines: BufReader<TcpStream>,
+    /// It stops when this is closed.
+    _shell: TcpStream,
+}
+
+fn hash(content: &[u8]) -> String {
+    Sha1::digest(content).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl Helper {
+    async fn start(adb: &Adb) -> Result<Self> {
+        let path = format!("/data/local/tmp/everytest-{}.dex", &hash(HELPER)[..12]);
+        adb.push(HELPER, &path).await?;
+        let name = format!("everytest-{}", std::process::id());
+        let command = format!("shell,v2,raw:CLASSPATH={path} exec app_process / everytest.Device {name} 2>&1");
+        let mut shell = adb.open(&command).await?;
+        let mut said = Vec::new();
+        while !String::from_utf8_lossy(&said).contains("ready") {
+            let mut part = [0; 1024];
+            match shell.read(&mut part).await {
+                Ok(size) if size > 0 => said.extend_from_slice(&part[..size]),
+                _ => {
+                    let said = String::from_utf8_lossy(&said).into_owned();
+                    return Err(PluginError::internal(format!("the helper did not start on {}: {said}", adb.serial)));
+                }
+            }
+        }
+        let stream = adb.open(&format!("localabstract:{name}")).await?;
+        Ok(Self { lines: BufReader::new(stream), _shell: shell })
+    }
+
+    async fn ask(&mut self, message: &Value) -> std::io::Result<Value> {
+        self.lines.get_mut().write_all(format!("{message}\n").as_bytes()).await?;
+        let mut line = String::new();
+        if self.lines.read_line(&mut line).await? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(serde_json::from_str(&line)?)
+    }
+}
+
+impl Device {
+    pub fn new(serial: String, emulator: Option<Emulator>) -> Self {
+        Self { adb: Adb { serial }, helper: Mutex::default(), installed: Mutex::default(), before: Mutex::default(), emulator }
+    }
+
+    /// Asks the helper, which is started when there is none.
+    async fn ask(&self, message: Value) -> Result<Value> {
+        let mut helper = self.helper.lock().await;
+        let mut running = match helper.take() {
+            Some(running) => running,
+            None => Helper::start(&self.adb).await?,
+        };
+        // One that was given up on in the middle of an answer is not put back.
+        let answer = running.ask(&message).await;
+        let mut answer = answer.map_err(|error| PluginError::closed(format!("the helper on the device is gone: {error}")))?;
+        *helper = Some(running);
+        match answer["error"].as_str() {
+            Some(error) => Err(PluginError::internal(error)),
+            None => Ok(answer["ok"].take()),
+        }
+    }
+
+    /// Sets it up for tests, until [`restore`](Self::restore).
+    pub async fn prepare(&self) -> Result<()> {
+        let mut before = self.before.lock().await;
+        if before.is_none() {
+            let ask: Vec<_> = SETTINGS.iter().map(|(name, _)| format!("settings get {name}")).collect();
+            let known = self.adb.shell(&ask.join("; ")).await?;
+            let restore = SETTINGS.iter().zip(known.lines()).map(|((name, _), value)| match value {
+                "null" => format!("settings delete {name}"),
+                value => format!("settings put {name} {value}"),
+            });
+            *before = Some(restore.collect::<Vec<_>>().join("; "));
+            let set: Vec<_> = SETTINGS.iter().map(|(name, value)| format!("settings put {name} {value}")).collect();
+            self.adb.shell(&set.join("; ")).await?;
+        }
+        Ok(())
+    }
+
+    async fn key(&self, code: i32, meta: i32) -> Result<()> {
+        self.ask(json!({ "do": "key", "code": code, "meta": meta })).await.map(drop)
+    }
+
+    /// The screen once nothing changes for a moment, or has not stopped to for a while.
+    async fn still(&self) -> Result<Screen> {
+        let end = Instant::now() + MOVES_AT_MOST;
+        let mut screen = self.look().await?;
+        loop {
+            self.wait(screen.changes, STILL_FOR).await?;
+            let next = self.look().await?;
+            if next.changes == screen.changes || Instant::now() >= end {
+                return Ok(next);
+            }
+            screen = next;
+        }
+    }
+
+    async fn is_typing(&self) -> Result<bool> {
+        let screen = self.still().await?;
+        Ok(screen.keyboard.is_some() || screen.elements.iter().any(|element| element.is_focused && element.is_editable))
+    }
+
+    /// Whether the keyboard is shown, or not, before `limit` is over.
+    async fn keyboard_is(&self, shown: bool, limit: Duration) -> Result<bool> {
+        let end = Instant::now() + limit;
+        loop {
+            // The system says so first, and the keyboard itself later. It takes keys until then.
+            let said = self.adb.run("dumpsys input_method | grep -c -E 'm(InputShown|WindowVisible)=true'").await?;
+            if (said.stdout.trim() != "0") == shown {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                return Ok(false);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Waits for the keyboard that is about to open, as it loses some of the keys until then.
+    async fn ready_for_keys(&self) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let screen = self.look().await?;
+            let is_typing = screen.elements.iter().any(|element| element.is_focused && element.is_editable);
+            if screen.keyboard.is_some() || !is_typing || start.elapsed() >= KEYBOARD_OPENS_WITHIN {
+                return Ok(());
+            }
+            // Not every field has one.
+            if start.elapsed() >= KEYBOARD_COMES_WITHIN && !self.keyboard_is(true, Duration::ZERO).await? {
+                return Ok(());
+            }
+            self.wait(screen.changes, STILL_FOR).await?;
+        }
+    }
+
+    pub async fn restore(&self) {
+        if let Some(restore) = self.before.lock().await.take() {
+            let _ = self.adb.run(&restore).await;
+        }
+    }
+
+    /// Installs an app unless the device has exactly that, and answers its package.
+    pub async fn install(&self, file: &Path, grants: bool) -> Result<String> {
+        let content = tokio::fs::read(file).await;
+        let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
+        let digest = hash(&content);
+        let mut installed = self.installed.lock().await;
+        if let Some((package, _)) = installed.get(file).filter(|(_, known)| *known == digest) {
+            return Ok(package.clone());
+        }
+        let (kept, mark) = ("/data/local/tmp/everytest.apk", "/data/local/tmp/everytest-installed");
+        let known = self.adb.run(&format!("cat {mark}/{digest}")).await?;
+        let package = known.stdout.trim().to_owned();
+        let is_there = known.code == 0 && self.adb.run(&format!("pm path {package}")).await?.code == 0;
+        let package = if is_there {
+            package
+        } else {
+            self.adb.push(&content, kept).await?;
+            let about = self.ask(json!({ "do": "about", "path": kept })).await?;
+            let package = about.as_str().unwrap_or_default().to_owned();
+            let grants = if grants { "-g " } else { "" };
+            self.adb.shell(&format!("pm install -r -t -d {grants}{kept}")).await?;
+            // Whatever was there of this package is not any more.
+            let forget = format!("mkdir -p {mark}; grep -lx {package} {mark}/* | xargs rm -f; echo {package} > {mark}/{digest}");
+            self.adb.shell(&format!("{forget}; rm -f {kept}")).await?;
+            package
+        };
+        installed.insert(file.to_owned(), (package.clone(), digest));
+        Ok(package)
+    }
+}
+
+/// The names of ARIA for what Android calls its elements.
+fn role(told: &Value, is_checkable: bool) -> &'static str {
+    let is = |flag: char| told["is"].as_str().is_some_and(|flags| flags.contains(flag));
+    let has_text = !told["text"].is_null() || !told["label"].is_null();
+    if is('t') {
+        return "textbox";
+    }
+    if is('H') {
+        return "heading";
+    }
+    if let Some(role) = told["role"].as_str() {
+        let role = role.to_lowercase();
+        let known = ["button", "link", "tab", "switch", "checkbox", "heading", "image", "list", "menu", "dialog", "slider"];
+        if let Some(role) = known.into_iter().find(|known| role == *known) {
+            return if role == "image" { "img" } else { role };
+        }
+    }
+    if let Some("link" | "heading") = told["web"].as_str() {
+        return if told["web"] == "link" { "link" } else { "heading" };
+    }
+    let class = told["class"].as_str().unwrap_or_default();
+    match class.rsplit('.').next().unwrap_or_default() {
+        "Button" | "ImageButton" | "FloatingActionButton" => "button",
+        "CheckBox" | "CheckedTextView" => "checkbox",
+        "Switch" | "SwitchCompat" | "ToggleButton" => "switch",
+        "RadioButton" => "radio",
+        "SeekBar" => "slider",
+        "ProgressBar" => "progressbar",
+        "Spinner" => "combobox",
+        "ListView" | "RecyclerView" | "GridView" => "list",
+        "Dialog" | "AlertDialog" => "dialog",
+        _ if is_checkable => "checkbox",
+        "ImageView" | "Image" if is('c') => "button",
+        "ImageView" | "Image" if has_text => "img",
+        _ if is('c') => "button",
+        _ if told["text"].is_string() => "text",
+        _ => "",
+    }
+}
+
+fn add(told: &Value, window: usize, parent: Option<usize>, elements: &mut Vec<Element>) {
+    let text = |name: &str| told[name].as_str().unwrap_or_default().to_owned();
+    let is = |flag: char| told["is"].as_str().is_some_and(|flags| flags.contains(flag));
+    let is_checkable = is('k');
+    let shows_hint = is('h');
+    let index = elements.len();
+    elements.push(Element {
+        parent,
+        window,
+        role: role(told, is_checkable).to_owned(),
+        text: if shows_hint { String::new() } else { text("text") },
+        label: text("label"),
+        placeholder: if shows_hint && told["hint"].is_null() { text("text") } else { text("hint") },
+        id: text("id"),
+        area: area(&told["box"]),
+        is_visible: is('v'),
+        is_enabled: is('e'),
+        is_checked: is_checkable.then(|| is('K')),
+        is_selected: is('s'),
+        is_focused: is('f'),
+        is_editable: is('t'),
+        is_scrollable: is('r'),
+    });
+    for child in told["children"].as_array().into_iter().flatten() {
+        add(child, window, Some(index), elements);
+    }
+}
+
+fn area(sides: &Value) -> Area {
+    let side = |index: usize| sides[index].as_f64().unwrap_or_default();
+    Area { left: side(0), top: side(1), right: side(2), bottom: side(3) }
+}
+
+impl Driver for Device {
+    async fn look(&self) -> Result<Screen> {
+        let told = self.ask(json!({ "do": "look" })).await?;
+        let mut screen = Screen { changes: told["changes"].as_u64().unwrap_or_default(), ..Screen::default() };
+        for (index, window) in told["windows"].as_array().into_iter().flatten().enumerate() {
+            let root = &window["root"];
+            screen.windows.push(area(&root["box"]));
+            if window["keyboard"] == true {
+                screen.keyboard = Some(index);
+                continue;
+            }
+            if window["active"] == true {
+                root["package"].as_str().unwrap_or_default().clone_into(&mut screen.title);
+            }
+            add(root, index, None, &mut screen.elements);
+        }
+        Ok(screen)
+    }
+
+    async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
+        self.ask(json!({ "do": "wait", "since": changes, "limit": limit.as_millis() })).await.map(drop)
+    }
+
+    async fn touch(&self, finger: &Finger) -> Result<()> {
+        let path: Vec<_> = finger.path.iter().map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
+        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(drop)
+    }
+
+    async fn hide_keyboard(&self) -> Result<bool> {
+        self.key(BACK, 0).await?;
+        Ok(true)
+    }
+
+    async fn type_text(&self, text: &str) -> Result<()> {
+        self.ready_for_keys().await?;
+        if self.ask(json!({ "do": "type", "text": text })).await? == true {
+            return Ok(());
+        }
+        // There are no keys for some of it.
+        let screen = self.look().await?;
+        let before = screen.elements.iter().find(|element| element.is_focused).map(|field| field.text.clone());
+        self.set_text(&(before.unwrap_or_default() + text)).await
+    }
+
+    async fn set_text(&self, text: &str) -> Result<()> {
+        if self.ask(json!({ "do": "fill", "text": text })).await? == true {
+            return Ok(());
+        }
+        // Fields that apps draw themselves often only know keys.
+        self.press("Control+a").await?;
+        self.press("Backspace").await?;
+        if text.is_empty() || self.ask(json!({ "do": "type", "text": text })).await? == true {
+            return Ok(());
+        }
+        Err(PluginError::invalid(format!("this field does not take {text:?}")))
+    }
+
+    async fn press(&self, key: &str) -> Result<()> {
+        let (code, meta) = keys::parse(key)?;
+        if code != BACK {
+            self.ready_for_keys().await?;
+        } else if self.is_typing().await? && self.keyboard_is(true, KEYBOARD_COMES_WITHIN).await? {
+            // The first one only puts the keyboard away.
+            self.key(BACK, 0).await?;
+            self.keyboard_is(false, KEYBOARD_GOES_WITHIN).await?;
+        }
+        self.key(code, meta).await
+    }
+
+    async fn picture(&self) -> Result<Vec<u8>> {
+        let picture = self.ask(json!({ "do": "picture" })).await?;
+        STANDARD.decode(picture.as_str().unwrap_or_default()).map_err(PluginError::internal)
+    }
+}

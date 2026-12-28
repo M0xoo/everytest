@@ -10,9 +10,9 @@ mod terminal;
 use std::{process::Stdio, time::Duration};
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
 };
-use find::{Found, Pattern, find};
+use find::{Found, find};
 use keys::MouseEvent;
 use screen::Screen;
 use serde_json::{Value, json};

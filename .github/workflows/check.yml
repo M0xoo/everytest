@@ -45,3 +45,25 @@ jobs:
         working-directory: compat/playwright/conformance
         env:
           EVERYTEST_RUNTIME: node
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      IMAGE: system-images;android-34;default;x86_64
+      # avdmanager and the emulator look for it in different places by default
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - name: Let the emulator use the processor
+        run: sudo chmod 666 /dev/kvm
+      - name: Create a virtual device
+        run: |
+          # the emulator wants 7 GB for it, and the runner has 6 left
+          sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
+      - run: ../../target/release/everytest check
+        working-directory: examples/android

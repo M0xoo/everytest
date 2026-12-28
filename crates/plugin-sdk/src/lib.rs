@@ -3,6 +3,8 @@
 //! The SDK owns the wire: framing, the handshake, sessions and concurrency. Every request runs in
 //! its own task, so a slow call never blocks another session.
 
+mod pattern;
+
 use std::{
     collections::HashMap,
     future::Future,
@@ -18,6 +20,7 @@ pub use everytest_protocol::{
     from_json, to_json,
 };
 use everytest_protocol::{Hello, Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
+pub use pattern::Pattern;
 use serde_json::value::RawValue;
 use tokio::{io::BufReader, sync::mpsc, task::JoinSet};
 

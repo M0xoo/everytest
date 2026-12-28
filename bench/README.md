@@ -49,6 +49,10 @@ the exact versions in its `package.json`. All of them write a JUnit report, and 
 `isHeldByOne` says that only one tool at a time can hold what is tested, as with an Android phone: each tool then gets it free, and a warm
 one runs once uncounted before it is measured.
 
+On the web both tools have to start the same browser: another one, or another version, makes a row that does not count. `isBrowserSeen` has the
+server look up, in runs that do not count for time, which program opened its page. Cypress cannot drive the headless shell of `web`, so
+`web-chrome` runs the same tests with a whole Chrome in both.
+
 `effect` in `suite.mjs` reads what a run did, from the folder `$EFFECTS`. The app or its server writes there, never a tool or a test.
 
 ```sh

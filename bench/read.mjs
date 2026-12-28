@@ -1,6 +1,7 @@
 // Turns what the other comparisons in this repository wrote into rows of the board.
 // usage: node bench/read.mjs maestro|project|desktop <file> --run <number> --machine <name> [--commit <hash>] [--date <day>]
-//          [--platform mac] [--suite Notes] [--versions 4.1.0,0.0.1] [--how 'one session for all tests'] > rows.json
+//          [--platform mac] [--suite Notes] [--versions 4.1.0,0.0.1] [--how 'one session for all tests']
+//          [--browsers 'chrome 161.0.1.2,chrome 161.0.1.2'] (the rival's, then ours) > rows.json
 //
 // maestro: compat/maestro/measure.py; project: compat/real/run.mjs; desktop: bench/desktop/rounds.py, with the rival's name first
 import { readFileSync } from 'node:fs';
@@ -10,11 +11,12 @@ import { range, rowId } from './board.mjs';
 const text = { type: 'string' };
 const { values: given, positionals: [kind, file] } = parseArgs({
   allowPositionals: true,
-  options: { run: text, machine: text, commit: text, date: text, platform: text, suite: text, versions: text, how: text },
+  options: { run: text, machine: text, commit: text, date: text, platform: text, suite: text, versions: text, how: text, browsers: text },
 });
 const found = JSON.parse(readFileSync(file, 'utf8'));
 const version = (said) => /\d+(\.\d+)+/.exec(String(said))?.[0];
-const base = { run: Number(given.run), machine: given.machine, date: given.date ?? new Date().toISOString().slice(0, 10) };
+const [theirBrowser, ourBrowser] = given.browsers?.split(',') ?? [];
+const base = { ...(given.browsers && { browser: { tool: theirBrowser, everytest: ourBrowser } }), run: Number(given.run), machine: given.machine, date: given.date ?? new Date().toISOString().slice(0, 10) };
 
 /** How many of these tests got the same verdict in every round of both tools, and the one they should get. */
 const same = (names, rounds, verdict, meant) => [names.filter((name) => rounds.every((round) => verdict(round, name) === meant(name))).length, names.length];
@@ -27,16 +29,20 @@ const readers = {
       // `media` passes in both, but does not do the same in both yet.
       if (runs.some(({ flows }) => 'media' in flows)) continue;
       const of = (tool) => runs.filter((run) => run.tool === tool);
-      const names = namesOf(runs, ({ flows }) => flows);
+      const all = namesOf(runs, ({ flows }) => flows);
       const isMeantToFail = (name) => name.startsWith('fails-');
+      // Flows that do not end as they should in both are taken off both times, and the row names them.
+      const names = all.filter((name) => runs.every(({ flows }) => flows[name] && flows[name].passed !== isMeantToFail(name)));
+      const without = all.filter((name) => !names.includes(name));
+      const seconds = (tool) => range(of(tool).map((run) => without.reduce((left, name) => left - (run.flows[name]?.seconds ?? 0), run.seconds)));
       const [suite, alone] = group.split(', a start for');
       yield {
         platform: { ios: 'iphone' }[found.platform] ?? found.platform, suite, tool: 'Maestro', mode: 'first', atOnce: 1,
-        how: alone ? 'a start for every flow' : 'all flows in one process', count: names.length,
+        how: `${alone ? 'a start for every flow' : 'all flows in one process'}${without.length ? `, without ${without.join(' and ')}, on which the two differ` : ''}`, count: names.length,
         versions: { tool: version(found.versions.Maestro), everytest: version(found.versions.EveryTest) }, commit: found.commit.slice(0, 7),
         same: same(names, runs, (run, name) => run.flows[name]?.passed, (name) => !isMeantToFail(name)),
         ...(names.some(isMeantToFail) && { planted: same(names.filter(isMeantToFail), runs, (run, name) => run.flows[name]?.passed, () => false) }),
-        total: { tool: range(of('Maestro').map(({ seconds }) => seconds)), everytest: range(of('EveryTest').map(({ seconds }) => seconds)) },
+        total: { tool: seconds('Maestro'), everytest: seconds('EveryTest') },
       };
     }
   },

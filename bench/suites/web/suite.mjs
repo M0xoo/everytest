@@ -2,15 +2,23 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const REPAIRED = 'deletes a todo';
+export const REPAIRED = 'deletes a todo';
 const mocha = ({ at, report, atOnce, only }) => ({
   // Mocha runs files at once, and has only the xunit reporter for them.
   command: [join(at, 'node_modules/.bin/mocha'), ...(atOnce > 1 ? ['--parallel', '--jobs', String(atOnce)] : []),
     '--reporter', 'xunit', '--reporter-option', `output=${join(report, 'report.xml')}`, ...(only ? ['test/clearing.test.js', '-g', REPAIRED] : ['test/*.test.js'])],
 });
 
+/** A browser that Playwright installed. */
+export function browserIn(start, end) {
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(process.env.HOME, '.cache/ms-playwright');
+  const folder = join(cache, readdirSync(cache).find((name) => name.startsWith(start)));
+  return join(folder, readdirSync(folder, { recursive: true }).find((file) => file.endsWith(end)));
+}
+
 export default {
   platform: 'web',
+  isBrowserSeen: true,
   name: 'TodoMVC',
   tests: [
     'adds a todo', 'adds three todos', 'trims spaces',
@@ -38,20 +46,13 @@ export default {
   prepare({ tools, must, work }) {
     const env = {};
     must('npx', ['--yes', 'playwright@1.66.1', 'install', '--with-deps', '--only-shell', 'chromium'], work);
-    const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(process.env.HOME, '.cache/ms-playwright');
-    const folder = join(cache, readdirSync(cache).find((name) => name.startsWith('chromium_headless_shell-')));
-    env.BROWSER = join(folder, readdirSync(folder, { recursive: true }).find((file) => file.endsWith('/chrome-headless-shell')));
+    env.BROWSER = browserIn('chromium_headless_shell-', '/chrome-headless-shell');
     env.EVERYTEST_CHROMIUM = env.BROWSER;
     if (tools.some(({ name }) => name === 'Selenium' || name === 'WebdriverIO')) {
       const version = /[\d.]{7,}/.exec(execFileSync(env.BROWSER, ['--version'], { encoding: 'utf8' }))[0];
       must('npx', ['--yes', '@puppeteer/browsers@3.3.3', 'install', `chromedriver@${version}`, '--path', join(work, 'driver')], work);
       const driver = readdirSync(join(work, 'driver'), { recursive: true }).find((file) => file.endsWith('/chromedriver'));
       env.CHROMEDRIVER_PATH = join(work, 'driver', driver);
-    }
-    const cypress = tools.find((tool) => tool.name === 'Cypress');
-    if (cypress) {
-      must('npx', ['cypress', 'install'], cypress.at);
-      must('npx', ['cypress', 'verify'], cypress.at);
     }
     return env;
   },
@@ -76,20 +77,6 @@ export default {
       run: ({ at, report, atOnce, only }) => ({
         command: [join(at, 'node_modules/.bin/playwright'), 'test', '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['clearing', '-g', REPAIRED] : [])],
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: join(report, 'report.xml') },
-      }),
-    },
-    {
-      name: 'Cypress',
-      version: '16.7.0',
-      // It cannot drive a headless shell. Its own browser starts faster than Chrome.
-      how: 'its own Electron, no video, one file after another',
-      folder: 'cypress',
-      isSerial: true,
-      repeat: { files: /\.cy\.js$/ },
-      edit: { file: 'cypress/e2e/clearing.cy.js', right: "'2 items left'", wrong: "'3 items left'", only: ["it('deletes a todo'", "it.only('deletes a todo'"] },
-      run: ({ at, report, only }) => ({
-        command: [join(at, 'node_modules/.bin/cypress'), 'run', '--reporter', 'junit', '--reporter-options', `mochaFile=${join(report, '[hash].xml')}`,
-          ...(only ? ['--spec', 'cypress/e2e/clearing.cy.js'] : [])],
       }),
     },
     {

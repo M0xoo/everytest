@@ -36,8 +36,8 @@ function keep(round, tool, mode, atOnce, result, expected) {
     if (!told.has(key)) console.log(`${key}: exit code ${result.code}, not passed: ${wrong.join(', ') || 'none'}\n${result.said().slice(-12_000)}`);
     told.add(key);
   }
-  const { seconds, code, verdicts, effect } = result;
-  seen.push({ round, tool: tool.name, mode, atOnce, seconds, code, verdicts, effect, load: loadavg()[0] });
+  const { seconds, code, verdicts, effect, browsers } = result;
+  seen.push({ round, tool: tool.name, mode, atOnce, seconds, code, verdicts, effect, browsers, load: loadavg()[0] });
 }
 
 const turns = (round, all) => all.map((_, i) => all[(i + round) % all.length]);
@@ -93,6 +93,9 @@ function isSameEffect(theirs, mine, about) {
   return false;
 }
 
+/** The browsers that a tool started, by program and version; null if nobody saw them. */
+const browserOf = (runs) => [...new Set(runs.flatMap(({ browsers }) => browsers))].sort().join(' and ') || null;
+
 const results = [];
 const us = tools.find((tool) => tool.binary);
 for (const tool of tools.filter((tool) => tool !== us)) {
@@ -108,6 +111,7 @@ for (const tool of tools.filter((tool) => tool !== us)) {
       versions: { tool: tool.version, everytest: us.version }, commit, machine: process.env.MACHINE ?? 'here',
       date: new Date().toISOString().slice(0, 10), run: Number(process.env.GITHUB_RUN_ID) || null,
       same: [judged.filter(isSame).length * copies, judged.length * copies], effect: isSameEffect(inAll(tool.name, theirMode, theirAtOnce), inAll('EveryTest', mode, atOnce), `${tool.name}, ${mode}, ${atOnce} at once`),
+      ...(suite.isBrowserSeen && { browser: { tool: browserOf(inAll(tool.name, theirMode, theirAtOnce)), everytest: browserOf(inAll('EveryTest', mode, atOnce)) } }),
       planted: [Math.min(noticed[tool.name], noticed.EveryTest), copies > 1 ? 1 : rounds],
       total: { tool: range(theirs.map(({ seconds }) => seconds)), everytest: range(mine.map(({ seconds }) => seconds)) }, app: null,
     };

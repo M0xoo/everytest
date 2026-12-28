@@ -20,66 +20,70 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "4a9b9dc",
-      "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52388199741,
+      "commit": "e416a86",
       "same": [
         8,
         8
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 34.63
+          "rounds": 10,
+          "median": 34.88,
+          "low": 34.09,
+          "high": 35.24
         },
         "everytest": {
-          "rounds": 1,
-          "median": 5.89
+          "rounds": 10,
+          "median": 5.73,
+          "low": 5.6,
+          "high": 5.77
         }
       },
+      "run": 52394284383,
+      "machine": "linux",
+      "date": "2026-12-28",
+      "effect": null,
       "app": null,
       "parts": [
         [
           "Tap by CSS selector",
-          3.518,
-          0.656
+          3.665,
+          0.655
         ],
         [
           "Date input",
-          3.106,
-          0.511
+          3.174,
+          0.514
         ],
         [
           "Flutter",
-          2.591,
-          0.34
+          2.624,
+          0.344
         ],
         [
           "Iframe, other origin",
-          5.177,
-          0.845
+          4.892,
+          0.7
         ],
         [
           "Iframe, same origin",
-          7.64,
-          1.048
+          7.665,
+          1.056
         ],
         [
           "Screenshot",
-          2.286,
-          1.137
+          2.303,
+          1.127
         ],
         [
           "Page changes",
-          2.571,
-          0.409
+          2.591,
+          0.415
         ],
         [
           "Text area",
-          4.797,
-          0.845
+          4.759,
+          0.849
         ]
       ]
     },
@@ -96,25 +100,109 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "4a9b9dc",
-      "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52388199741,
+      "commit": "e416a86",
       "same": [
         7,
         7
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 95.42
+          "rounds": 10,
+          "median": 97.22,
+          "low": 95.93,
+          "high": 97.89
         },
         "everytest": {
-          "rounds": 1,
-          "median": 11.77
+          "rounds": 10,
+          "median": 11.835,
+          "low": 11.76,
+          "high": 11.9
         }
       },
+      "run": 52394284383,
+      "machine": "linux",
+      "date": "2026-12-28",
+      "effect": null,
+      "app": null
+    },
+    {
+      "id": "web-each",
+      "platform": "web",
+      "suite": "Maestro's web flows, own pages",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "a start for every flow",
+      "count": 7,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "e416a86",
+      "same": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 58.565,
+          "low": 57.97,
+          "high": 59.42
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 7.355,
+          "low": 7.21,
+          "high": 7.53
+        }
+      },
+      "run": 52394284383,
+      "machine": "linux",
+      "date": "2026-12-28",
+      "effect": null,
+      "app": null
+    },
+    {
+      "id": "web-own-flows",
+      "platform": "web",
+      "suite": "Our own flows, for most of its commands",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process, without double-tap and looks, on which the two differ",
+      "count": 14,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "e416a86",
+      "same": [
+        14,
+        14
+      ],
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 103.6915,
+          "low": 101.904,
+          "high": 104.394
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 20.8229,
+          "low": 20.729,
+          "high": 20.8546
+        }
+      },
+      "run": 52394284383,
+      "machine": "linux",
+      "date": "2026-12-28",
+      "effect": null,
       "app": null
     },
     {

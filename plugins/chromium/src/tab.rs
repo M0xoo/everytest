@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::{sync::watch, time::sleep};
 
 use crate::{
-    cdp::{Cdp, Event, Line, Pending},
+    cdp::{Cdp, Event, LET_GO, Line, Pending},
     film::Film,
     network::{Gate, Topic, translate},
     trace::{self, Trace},
@@ -32,7 +32,6 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
 const WORKER: &str = "worker";
-const LET_GO: &str = "Runtime.runIfWaitingForDebugger";
 /// What pages call to reach the test.
 pub const BINDING: &str = "__everytest_call";
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
@@ -55,6 +54,21 @@ pub enum World {
     Page,
 }
 
+/// A document as the browser describes it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Document {
+    id: String,
+    parent_id: Option<String>,
+    loader_id: String,
+    #[serde(default)]
+    name: String,
+    url: String,
+    #[serde(default)]
+    url_fragment: String,
+    security_origin: String,
+}
+
 /// One document's place in the tab.
 #[derive(Debug, Default)]
 pub struct Frame {
@@ -74,6 +88,13 @@ pub struct Frame {
 }
 
 impl Frame {
+    fn show(&mut self, document: Document) {
+        self.parent = self.parent.take().or(document.parent_id);
+        self.name = document.name;
+        self.url = document.url + &document.url_fragment;
+        self.navigating = false;
+    }
+
     pub fn reached(&self, milestone: LoadState) -> bool {
         match milestone {
             LoadState::Commit => true,
@@ -143,6 +164,22 @@ impl State {
     fn place_of(&self, session: &str, context: i64) -> Option<&String> {
         let is_there = |(_, frame): &(&String, &Frame)| frame.session == session && frame.main == Some(context);
         self.frames.iter().chain(&self.workers).find(is_there).map(|(id, _)| id)
+    }
+
+    pub fn main_mut(&mut self) -> &mut Frame {
+        self.frames.entry(self.root.clone()).or_default()
+    }
+
+    /// What there is to know about the tab for somebody who has not followed it.
+    pub fn describe(&self) -> Value {
+        let inner = self.frames.iter().filter(|(id, _)| **id != self.root);
+        let inner = inner.map(|(id, frame)| self.describe_frame(id, frame)).collect::<Vec<_>>();
+        json!({ "url": self.main().url, "is_service": self.is_service, "frames": inner })
+    }
+
+    fn describe_frame(&self, id: &str, frame: &Frame) -> Value {
+        let parent = frame.parent.as_ref().filter(|parent| **parent != self.root);
+        json!({ "frame": id, "parent": parent, "name": frame.name, "url": frame.url })
     }
 
     pub fn main(&self) -> &Frame {
@@ -215,8 +252,40 @@ pub struct Tab {
 impl Tab {
     /// Follows the tab `target` with our script installed in every document it will load.
     pub async fn follow(cdp: &Arc<Cdp>, target: &str, session: String) -> Result<Arc<Self>> {
-        let (tab, replies) = Self::join_in(cdp, target, session);
+        let (tab, replies) = Self::join_in(cdp, State::new(target, &session), session);
         drop(tab.send(LET_GO, json!({})));
+        for reply in replies {
+            reply.await?;
+        }
+        Ok(tab)
+    }
+
+    /// Like [`Self::follow`], for a tab that shows something already.
+    pub async fn meet(cdp: &Arc<Cdp>, target: &str, session: String) -> Result<Arc<Self>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Known {
+            frame_tree: Tree,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Tree {
+            frame: Document,
+            #[serde(default)]
+            child_frames: Vec<Tree>,
+        }
+        let mut state = State::new(target, &session);
+        let known: Known = cdp.request(Some(&session), "Page.getFrameTree", json!({})).await?;
+        let mut left = vec![known.frame_tree];
+        while let Some(Tree { frame: document, child_frames }) = left.pop() {
+            left.extend(child_frames);
+            let id = document.id.clone();
+            let frame = state.frames.entry(id).or_default();
+            frame.session.clone_from(&session);
+            frame.loader.clone_from(&document.loader_id);
+            frame.show(document);
+        }
+        let (tab, replies) = Self::join_in(cdp, state, session);
         for reply in replies {
             reply.await?;
         }
@@ -225,7 +294,7 @@ impl Tab {
 
     /// Like [`Self::follow`], for a tab that waits. Until [`Self::let_go`] it answers nothing, so nobody waits for that.
     pub fn hold(cdp: &Arc<Cdp>, target: &str, session: String) -> Arc<Self> {
-        let (tab, _) = Self::join_in(cdp, target, session);
+        let (tab, _) = Self::join_in(cdp, State::new(target, &session), session);
         tab.is_held.store(true, Ordering::Relaxed);
         tab
     }
@@ -235,13 +304,13 @@ impl Tab {
         drop(self.send(LET_GO, json!({})));
     }
 
-    fn join_in(cdp: &Arc<Cdp>, target: &str, session: String) -> (Arc<Self>, Vec<Pending>) {
+    fn join_in(cdp: &Arc<Cdp>, state: State, session: String) -> (Arc<Self>, Vec<Pending>) {
         let tab = Arc::new(Self {
             cdp: Arc::clone(cdp),
             // The main frame of a page target shares the target's id.
-            state: watch::Sender::new(State::new(target, &session)),
+            root: state.root.clone(),
+            state: watch::Sender::new(state),
             session,
-            root: target.to_owned(),
             reporter: Mutex::default(),
             topics: Mutex::default(),
             film: Mutex::default(),
@@ -474,18 +543,6 @@ impl Tab {
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
-        struct Document {
-            id: String,
-            parent_id: Option<String>,
-            #[serde(default)]
-            name: String,
-            url: String,
-            #[serde(default)]
-            url_fragment: String,
-            security_origin: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
         struct Attached {
             frame_id: String,
             parent_frame_id: String,
@@ -560,12 +617,7 @@ impl Tab {
         let gone = |ids: Vec<String>| ids.into_iter().map(|id| ("frame_gone", json!({ "frame": id })));
         let address = |state: &State, id: &str| {
             let frame = &state.frames[id];
-            if id == state.root {
-                ("url", json!({ "url": frame.url }))
-            } else {
-                let parent = frame.parent.as_ref().filter(|parent| **parent != state.root);
-                ("frame", json!({ "frame": id, "parent": parent, "name": frame.name, "url": frame.url }))
-            }
+            if id == state.root { ("url", json!({ "url": frame.url })) } else { ("frame", state.describe_frame(id, frame)) }
         };
         match event.method.as_str() {
             "Page.frameAttached" => {
@@ -585,20 +637,18 @@ impl Tab {
                 let Navigated { frame: document } = event.parse().ok()?;
                 if !matches!(document.security_origin.as_str(), "" | "null" | "://") {
                     // Others, such as `about:blank` and `data:`, can store nothing.
-                    state.origins.insert(document.security_origin);
+                    state.origins.insert(document.security_origin.clone());
                 }
-                for child in state.children(&document.id) {
+                let id = document.id.clone();
+                for child in state.children(&id) {
                     news.extend(gone(state.remove(&child)));
                 }
-                let frame = state.frames.entry(document.id.clone()).or_default();
+                let frame = state.frames.entry(id.clone()).or_default();
                 if frame.session.is_empty() {
                     frame.session.clone_from(&event.session);
-                    frame.parent = document.parent_id;
                 }
-                frame.name = document.name;
-                frame.url = document.url + &document.url_fragment;
-                frame.navigating = false;
-                news.push(address(state, &document.id));
+                frame.show(document);
+                news.push(address(state, &id));
             }
             "Page.frameDetached" => {
                 let Detached { frame_id, reason } = event.parse().ok()?;

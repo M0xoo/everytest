@@ -14,7 +14,7 @@ use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
 
 use crate::{
-    cdp::{Cdp, Pending, SESSION_GONE},
+    cdp::{Cdp, ContextId, Pending, SESSION_GONE},
     input::Held,
     settings::Viewport,
     tab::{BINDING, LoadState, Reporter, State, Tab},
@@ -45,16 +45,19 @@ struct Attached {
 
 impl Page {
     /// Opens a tab in `context` with our script installed in every document it will load.
-    pub async fn open(cdp: &Arc<Cdp>, context: &str) -> Result<Self> {
+    pub async fn open(cdp: &Arc<Cdp>, context: &ContextId) -> Result<Self> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Created {
             target_id: String,
         }
-        let created: Created =
-            cdp.request(None, "Target.createTarget", json!({ "url": "about:blank", "browserContextId": context })).await?;
+        cdp.expect_tab();
+        let created: Result<Created> =
+            cdp.request(None, "Target.createTarget", context.of(json!({ "url": "about:blank" }))).await;
         // The browser attaches us to new tabs before it says that they are there.
-        let session = match cdp.take_tab(&created.target_id) {
+        let session = cdp.take_tab(created.as_ref().ok().map(|created| created.target_id.as_str()));
+        let created = created?;
+        let session = match session {
             Some(session) => session,
             None => {
                 let asked = json!({ "targetId": created.target_id, "flatten": true });
@@ -71,10 +74,19 @@ impl Page {
         Self::of(target, tab)
     }
 
+    /// A tab that was there before us.
+    pub async fn old(cdp: &Arc<Cdp>, target: String, session: String) -> Result<Self> {
+        let tab = Tab::meet(cdp, &target, session).await?;
+        Ok(Self::of(target, tab))
+    }
+
     /// Stands for a service worker, which runs scripts without a document.
-    pub fn service(cdp: &Arc<Cdp>, target: String, session: String) -> Self {
+    pub fn service(cdp: &Arc<Cdp>, target: String, session: String, url: String) -> Self {
         let page = Self::waiting(cdp, target, session);
-        page.tab.state.send_modify(|state| state.is_service = true);
+        page.tab.state.send_modify(|state| {
+            state.is_service = true;
+            state.main_mut().url = url;
+        });
         page.tab.let_go();
         page
     }
@@ -201,7 +213,7 @@ impl Page {
     }
 
     /// Makes this the blank tab it was when opened. `false` when a trace of its use could remain.
-    pub async fn reset(&self, context: &str, deadline: Instant) -> Result<bool> {
+    pub async fn reset(&self, context: &ContextId, deadline: Instant) -> Result<bool> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Targets {
@@ -215,7 +227,7 @@ impl Page {
         }
         *self.tab.reporter.lock().unwrap() = None;
         let targets: Targets = self.tab.cdp.request(None, "Target.getTargets", json!({})).await?;
-        let of_context = |target: &&Target| target.r#type == "page" && target.browser_context_id.as_deref() == Some(context);
+        let of_context = |target: &&Target| target.r#type == "page" && target.browser_context_id == context.0;
         if targets.target_infos.iter().filter(of_context).count() != 1 {
             return Ok(false);
         }
@@ -238,7 +250,7 @@ impl Page {
         };
 
         let mut cleanup = vec![
-            self.tab.cdp.send(None, "Storage.clearCookies", json!({ "browserContextId": context })),
+            self.tab.cdp.send(None, "Storage.clearCookies", context.of(json!({}))),
             self.send("Network.clearBrowserCache", json!({})),
             self.send("Page.resetNavigationHistory", json!({})),
             self.send("Emulation.clearDeviceMetricsOverride", json!({})),

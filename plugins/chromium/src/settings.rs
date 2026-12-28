@@ -6,7 +6,7 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{network::Topic, page::Page};
+use crate::{cdp::ContextId, network::Topic, page::Page};
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
 pub struct Viewport {
@@ -66,7 +66,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub async fn apply(&self, page: &Page, context: &str) -> Result<()> {
+    pub async fn apply(&self, page: &Page, context: &ContextId) -> Result<()> {
         let mut sent = Vec::new();
         if let Some(viewport) = &self.viewport {
             page.set_screen(self.device_scale_factor.unwrap_or(1.0), self.is_mobile);
@@ -132,9 +132,9 @@ impl Settings {
         Ok(())
     }
 
-    async fn grant(&self, names: &[String], page: &Page, context: &str) -> Result<()> {
+    async fn grant(&self, names: &[String], page: &Page, context: &ContextId) -> Result<()> {
         if names.is_empty() {
-            return page.browser("Browser.resetPermissions", json!({ "browserContextId": context })).await;
+            return page.browser("Browser.resetPermissions", context.of(json!({}))).await;
         }
         let known = |name: &String| {
             PERMISSIONS
@@ -144,7 +144,7 @@ impl Settings {
                 .ok_or_else(|| PluginError::invalid(format!("unknown permission `{name}`")))
         };
         let permissions = names.iter().map(known).collect::<Result<Vec<_>>>()?;
-        let grant = json!({ "browserContextId": context, "permissions": permissions, "origin": self.origin });
+        let grant = context.of(json!({ "permissions": permissions, "origin": self.origin }));
         page.browser("Browser.grantPermissions", without_nulls(grant)).await
     }
 }

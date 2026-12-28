@@ -31,33 +31,34 @@ const MEDIA_FEATURES: &[(&str, &str)] = &[
     ("contrast", "prefers-contrast"),
 ];
 
+/// The options of a launch that work, or change nothing about the browser.
+pub const LAUNCH: &[&str] = &[
+    "args",
+    "artifactsDir",
+    "channel",
+    "devtools",
+    "downloadsPath",
+    "env",
+    "executablePath",
+    "firefoxUserPrefs",
+    "handleSIGHUP",
+    "handleSIGINT",
+    "handleSIGTERM",
+    "headless",
+    "ignoreDefaultArgs",
+    "logger",
+    "proxy",
+    "slowMo",
+    "timeout",
+    "tracesDir",
+];
+
 /// Which browser the options ask for, and how it is started. Nothing if it is the usual one.
 pub fn launch(option: impl Fn(&str) -> Value) -> Flow<Option<Json>> {
-    /// What changes nothing about the browser, or is seen to elsewhere.
-    const HARMLESS: &[&str] = &[
-        "args",
-        "artifactsDir",
-        "channel",
-        "devtools",
-        "downloadsPath",
-        "env",
-        "executablePath",
-        "firefoxUserPrefs",
-        "handleSIGHUP",
-        "handleSIGINT",
-        "handleSIGTERM",
-        "headless",
-        "ignoreDefaultArgs",
-        "logger",
-        "proxy",
-        "slowMo",
-        "timeout",
-        "tracesDir",
-    ];
     let options = option("launchOptions");
     if let Value::Object(given) = &options {
         let given = given.fields.borrow();
-        if let Some((name, _)) = given.iter().find(|(name, value)| !HARMLESS.contains(&&***name) && !value.is_nothing()) {
+        if let Some((name, _)) = given.iter().find(|(name, value)| !LAUNCH.contains(&&***name) && !value.is_nothing()) {
             return Err(Stop::gap(format_args!("the option \"launchOptions.{name}\"")));
         }
     }

@@ -43,7 +43,7 @@ use super::{
 };
 use crate::worker::PageView;
 
-const PLUGIN: &str = "chromium";
+pub const PLUGIN: &str = "chromium";
 
 pub type Reply = Result<Option<Json>, PluginError>;
 
@@ -61,6 +61,8 @@ pub fn parsed<T: serde::de::DeserializeOwned>(json: Option<&Json>) -> Result<T, 
 pub struct Context {
     this: Weak<Self>,
     browser: Rc<Browser>,
+    /// The browser ends with it.
+    is_whole: bool,
     is_closed: Cell<bool>,
     session: SessionId,
     options: Fields,
@@ -100,7 +102,8 @@ fn accepts_downloads(options: &Fields) -> bool {
 }
 
 impl Context {
-    pub async fn open(browser: &Rc<Browser>, world: &Rc<World>, options: Fields) -> Flow<Rc<Self>> {
+    /// With `is_whole` it is the one that the browser has from the start, with the pages that are there.
+    pub async fn open(browser: &Rc<Browser>, world: &Rc<World>, options: Fields, is_whole: bool) -> Flow<Rc<Self>> {
         for name in settings::MISSING {
             if options.get(*name).is_some_and(|value| !value.is_nothing()) {
                 return Err(Stop::gap(format_args!("the option \"{name}\"")));
@@ -113,11 +116,14 @@ impl Context {
         if let Some(proxy) = options.get("proxy").map(settings::proxy).filter(|proxy| !proxy.is_nothing()) {
             config["proxy"] = proxy.to_json().unwrap_or_default();
         }
-        if let Some(launch) = settings::launch(|name| browser.option(world, name))? {
+        if let Some(launch) = browser.config(world)? {
             config["launch"] = launch;
         }
+        if is_whole {
+            config["whole"] = true.into();
+        }
         let about = config.clone();
-        if world.modules.uses_clipboard.get() {
+        if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
         }
         let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
@@ -131,6 +137,7 @@ impl Context {
         let context = Rc::new_cyclic(|this| Self {
             this: Weak::clone(this),
             browser: Rc::clone(browser),
+            is_whole,
             is_closed: Cell::new(false),
             session,
             options,
@@ -138,7 +145,7 @@ impl Context {
             pages: RefCell::default(),
             errors: RefCell::default(),
             origins: RefCell::default(),
-            has_first_page: Cell::new(true),
+            has_first_page: Cell::new(!is_whole),
             headers,
             listeners: Listeners::default(),
             routes: Routes::default(),
@@ -171,7 +178,46 @@ impl Context {
             context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
         }
         artifacts::trace_context(world, &context).await?;
+        if is_whole {
+            context.meet(world).await?;
+        }
         Ok(context)
+    }
+
+    /// Finds the pages that are there already.
+    async fn meet(self: &Rc<Self>, world: &Rc<World>) -> Flow<()> {
+        #[derive(Deserialize)]
+        struct Known {
+            page: u64,
+            url: String,
+            is_service: bool,
+            frames: Vec<frames::Told>,
+        }
+        let known = self.ask(world, "meet", &json!({})).await;
+        let known: Vec<Known> =
+            known.and_then(|known| parsed(known.as_ref())).map_err(|error| failed("meeting a browser", &error))?;
+        for Known { page: id, url, is_service, frames } in known {
+            if is_service {
+                self.meet_service(world, id, url);
+                continue;
+            }
+            let page = self.add_page(id);
+            self.urls.borrow_mut().insert(id, url);
+            for frame in frames {
+                page.frames.update(frame);
+            }
+            self.equip(world, &page).await?;
+        }
+        Ok(())
+    }
+
+    fn meet_service(self: &Rc<Self>, world: &Rc<World>, id: u64, url: String) -> Rc<Worker> {
+        let page = self.make_page(id);
+        let worker = Worker::new(&page, None, url);
+        self.services.borrow_mut().push((Rc::clone(&page), Rc::clone(&worker)));
+        let expected = self.expected.borrow().clone();
+        expected.iter().for_each(|event| drop(page.expect(world, event)));
+        worker
     }
 
     /// Lets a recorder hear of what goes on, until the context is closed.
@@ -227,14 +273,11 @@ impl Context {
                     url: String,
                 }
                 if let (Ok(Met { page, url }), Some(this)) = (parsed(data), self.this.upgrade()) {
-                    let page = this.make_page(page);
-                    let worker = Worker::new(&page, None, url);
-                    self.services.borrow_mut().push((Rc::clone(&page), Rc::clone(&worker)));
-                    let expected = self.expected.borrow().clone();
-                    expected.iter().for_each(|event| drop(page.expect(world, event)));
+                    let worker = this.meet_service(world, page, url);
                     self.tell(world, "serviceworker", &Value::Host(worker));
                 }
             }
+            "browser_gone" => self.browser.lose(world),
             "download_over" => {
                 #[derive(Deserialize)]
                 struct Over {
@@ -473,11 +516,18 @@ impl Context {
 
     pub async fn new_page(self: &Rc<Self>, world: &Rc<World>) -> Flow<Rc<Page>> {
         let page = if self.has_first_page.replace(false) { self.add_page(0) } else { self.open_page(world).await? };
+        self.equip(world, &page).await?;
+        self.tell(world, "page", &Value::Host(Rc::clone(&page) as _));
+        Ok(page)
+    }
+
+    /// Makes a page what those of this context are to be.
+    async fn equip(self: &Rc<Self>, world: &Rc<World>, page: &Rc<Page>) -> Flow<()> {
         if let Some(filming) = &self.filming {
             page.tell_plugin(world, "film", filming.request()).await?;
         }
         if self.tracing.is_on() {
-            self.tracing.meet(&page);
+            self.tracing.meet(page);
             page.tell_plugin(world, "trace", self.tracing.request()).await?;
         }
         let scripts = self.init_scripts.borrow().clone();
@@ -503,8 +553,7 @@ impl Context {
         if !self.routes.patterns().is_empty() {
             page.hold_requests(world).await;
         }
-        self.tell(world, "page", &Value::Host(Rc::clone(&page) as _));
-        Ok(page)
+        Ok(())
     }
 
     pub fn accepts_downloads(&self) -> bool {
@@ -570,6 +619,9 @@ impl Context {
         self.services.borrow_mut().clear();
         self.downloads.take().iter().for_each(|download| download.forget());
         let closed = world.line.request(PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
+        if self.is_whole {
+            self.browser.lose(world);
+        }
         closed.map(drop).map_err(|error| failed("closing the browser context", &error))
     }
 
@@ -1751,7 +1803,7 @@ pub const METHODS: &[&str] = &[
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
-pub const MISSING_METHODS: &[&str] = &["launchPersistentContext", "toHaveScreenshot", "toMatchSnapshot"];
+pub const MISSING_METHODS: &[&str] = &["toHaveScreenshot", "toMatchSnapshot"];
 
 /// How to find elements on a page.
 #[derive(Clone)]

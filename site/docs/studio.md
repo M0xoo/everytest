@@ -19,6 +19,14 @@ Pick a test and press `⌘R`. You see its screen as it changes, its steps in pla
 
 `Code` shows the same run in the test file: how long each line took, and where it stopped.
 
+## Open an earlier run
+
+The line at the bottom left, such as `11 passed, 1 failed`, opens the list of earlier runs, also those from the command line and from agents. A run opens as it was: the screen at every moment, the steps, the requests, and the code that ran. `Back to now` leaves it, and `Run again` runs the same test as it is now.
+
+Runs are kept in `.everytest/runs` of the project, which git ignores. All together they take up to 256 MB, then the oldest go. `everytest check --record false` keeps nothing, which is the default when `CI` is set.
+
+> What a test types into password fields is left out of the steps, messages and addresses. The code is kept as it is, so read secrets from the environment instead of writing them into a test.
+
 ## Fix a failure
 
 1. Studio says what the failed step looked for, and what is closest to it on the screen.

@@ -1,0 +1,251 @@
+//! Runs that are over, and where they are kept.
+
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use everytest_protocol::event::{EVENTS, Event, PICTURES, RUNS, Run, SOURCE, SOURCES, Shown, VERSION};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
+
+use crate::runner::News;
+
+/// A place that keeps runs.
+pub trait Runs: Send + Sync {
+    /// What there is, the last one first.
+    fn list(&self) -> Vec<Past>;
+    /// Tells what happened in a run, `Over` last, for as long as `tell` wants to hear more. One that still goes on is
+    /// followed to its end.
+    fn tell(&self, id: &str, tell: &dyn Fn(News) -> bool);
+    /// A file of the project as it was then.
+    fn source(&self, id: &str, file: &Path) -> Option<String>;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Past {
+    /// What its keeper calls it.
+    pub id: String,
+    /// What it calls itself.
+    pub run: String,
+    pub at: ZonedDateTime,
+    /// Who or what started it, and on which branch.
+    pub from: String,
+    pub branch: Option<String>,
+    pub end: End,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    Running,
+    /// How many tests there were, how many passed, how many ran, and which failed.
+    Finished {
+        all: usize,
+        passed: usize,
+        failed: Vec<String>,
+    },
+    Stopped {
+        all: usize,
+        ran: usize,
+    },
+    /// The tests did not run, for this reason.
+    Problem(String),
+    /// It cannot be opened, for this reason.
+    Unreadable(&'static str),
+}
+
+const DAMAGED: &str = "Its file is damaged";
+const NEWER: &str = "A newer EveryTest wrote it";
+
+impl Past {
+    /// What came of it, and more about that.
+    pub fn says(&self) -> (String, String) {
+        let from = self.from.clone();
+        match &self.end {
+            End::Running => ("Running".into(), from),
+            End::Finished { all, failed, .. } if !failed.is_empty() => match &failed[..] {
+                [only] => (format!("{only} failed"), from),
+                failed => (format!("{} of {all} failed", failed.len()), failed.join(", ")),
+            },
+            End::Finished { passed: 0, .. } => ("All were skipped".into(), from),
+            End::Finished { passed, .. } => (format!("{passed} passed"), from),
+            End::Stopped { all, ran } => (format!("Stopped after {ran} of {all}"), from),
+            End::Problem(problem) => ("The tests did not run".into(), problem.trim().lines().next().unwrap_or_default().into()),
+            End::Unreadable(reason) => ("Cannot be opened".into(), (*reason).into()),
+        }
+    }
+
+    pub fn has_failed(&self) -> bool {
+        match &self.end {
+            End::Running => false,
+            End::Finished { failed, .. } => !failed.is_empty(),
+            End::Stopped { .. } | End::Problem(_) | End::Unreadable(_) => true,
+        }
+    }
+
+    pub fn time(&self) -> String {
+        self.at.strftime("%H:%M").to_string()
+    }
+
+    /// The day it was, seen from `today`.
+    pub fn day(&self, today: Date) -> String {
+        let day = self.at.date();
+        match () {
+            () if day == today => "Today".into(),
+            () if today.yesterday().is_ok_and(|yesterday| day == yesterday) => "Yesterday".into(),
+            () if day.year() == today.year() => self.at.strftime("%A, %-d %B").to_string(),
+            () => self.at.strftime("%-d %B %Y").to_string(),
+        }
+    }
+}
+
+/// The folder in which EveryTest keeps the last runs of a project.
+pub struct Folder {
+    runs: PathBuf,
+}
+
+impl Folder {
+    pub fn of(project: &Path) -> Self {
+        Self { runs: project.join(RUNS) }
+    }
+
+    fn look(&self, id: String) -> Option<Past> {
+        let file = File::open(self.runs.join(&id).join(EVENTS)).ok()?;
+        let is_running = is_locked(&file);
+        let mut lines = BufReader::new(file).lines().map_while(Result::ok).peekable();
+        let first = lines.next().unwrap_or_default();
+        let unreadable = |reason| {
+            let started = id.split('-').next().and_then(|started| started.parse().ok()).unwrap_or_default();
+            Past {
+                run: String::new(),
+                at: time(started),
+                from: String::new(),
+                branch: None,
+                end: End::Unreadable(reason),
+                id: id.clone(),
+            }
+        };
+        let Ok(run) = begins(&first) else { return Some(unreadable(begins(&first).err().unwrap_or(DAMAGED))) };
+        let mut titles: HashMap<String, String> = HashMap::new();
+        // How each test ended the last time it ran.
+        let mut ended: Vec<(String, String)> = Vec::new();
+        let mut finished = None;
+        while let Some(line) = lines.next() {
+            let Ok(event) = serde_json::from_str(&line) else {
+                // The last line of a run that was stopped can end anywhere.
+                if lines.peek().is_none() {
+                    break;
+                }
+                return Some(unreadable(DAMAGED));
+            };
+            match event {
+                Event::Found { tests } => {
+                    titles.extend(tests.into_iter().map(|mut test| (test.id, test.titles.pop().unwrap_or_default())));
+                }
+                Event::Began { test, .. } => {
+                    ended.retain(|(known, _)| *known != test);
+                    finished = None;
+                }
+                Event::Ended { test, status, .. } => ended.push((test, status)),
+                Event::Finished { problem, .. } => finished = Some(problem),
+                _ => {}
+            }
+        }
+        let count = |status: &str| ended.iter().filter(|(_, known)| known == status).count();
+        let (passed, skipped) = (count("passed"), count("skipped"));
+        let failed = ended.iter().filter(|(_, status)| status != "passed" && status != "skipped");
+        let end = match finished {
+            _ if is_running => End::Running,
+            Some(Some(problem)) => End::Problem(problem),
+            None => End::Stopped { all: titles.len(), ran: ended.len() },
+            Some(None) => End::Finished {
+                all: titles.len() - skipped.min(titles.len()),
+                passed,
+                failed: failed.map(|(test, _)| titles.get(test).cloned().unwrap_or_default()).collect(),
+            },
+        };
+        let from = [run.agent.or(run.ci), run.branch.clone()].into_iter().flatten().collect::<Vec<_>>().join(" on ");
+        Some(Past { run: run.id, at: time(run.started), from, branch: run.branch, end, id })
+    }
+}
+
+fn time(started: u64) -> ZonedDateTime {
+    let started = i64::try_from(started).ok().and_then(|started| Timestamp::from_millisecond(started).ok());
+    started.unwrap_or_default().to_zoned_datetime(TimeZone::system())
+}
+
+fn is_locked(file: &File) -> bool {
+    let is_free = file.try_lock_shared().is_ok();
+    if is_free {
+        let _ = file.unlock();
+    }
+    !is_free
+}
+
+/// What the first line says about a run.
+fn begins(line: &str) -> Result<Run, &'static str> {
+    let known: serde_json::Value = serde_json::from_str(line).map_err(|_| DAMAGED)?;
+    if known["version"].as_u64().is_some_and(|version| version > VERSION.into()) {
+        return Err(NEWER);
+    }
+    match serde_json::from_value(known) {
+        Ok(Event::Run(run)) => Ok(run),
+        _ => Err(DAMAGED),
+    }
+}
+
+impl Runs for Folder {
+    fn list(&self) -> Vec<Past> {
+        let folders = fs::read_dir(&self.runs).into_iter().flatten().flatten();
+        let mut ids: Vec<_> = folders.filter_map(|folder| folder.file_name().into_string().ok()).collect();
+        ids.sort_by(|one, other| other.cmp(one));
+        ids.into_iter().filter_map(|id| self.look(id)).collect()
+    }
+
+    fn tell(&self, id: &str, tell: &dyn Fn(News) -> bool) {
+        let folder = self.runs.join(id);
+        let over = |problem: Option<&str>| {
+            tell(News::Over { is_ok: problem.is_none(), said: problem.unwrap_or_default().to_owned() });
+        };
+        let Ok(file) = File::open(folder.join(EVENTS)) else { return over(Some("This run is not there any more.")) };
+        // Asking for the lock at the end of the file, before reading on, leaves out nothing that is written until then.
+        let lock = file.try_clone().ok();
+        let is_running = || lock.as_ref().is_some_and(is_locked);
+        let mut lines = BufReader::new(file);
+        let mut line = String::new();
+        let mut problem = None;
+        loop {
+            let goes_on = is_running();
+            while lines.read_line(&mut line).is_ok_and(|read| read > 0) && line.ends_with('\n') {
+                if let Ok(mut event) = serde_json::from_str(&line) {
+                    if let Event::Screen { shows, .. } = &mut event
+                        && let Shown::File(name) = shows
+                    {
+                        // A picture that is gone leaves a gap, like a moment nobody looked at.
+                        let picture = fs::read(folder.join(PICTURES).join(&*name)).unwrap_or_default();
+                        *shows = Shown::Picture(BASE64_STANDARD.encode(picture));
+                    }
+                    if let Event::Finished { problem: said, .. } = &event {
+                        problem.clone_from(said);
+                    }
+                    if !tell(News::Happened(Box::new(event))) {
+                        return;
+                    }
+                }
+                line.clear();
+            }
+            if !goes_on {
+                return over(problem.as_deref());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn source(&self, id: &str, file: &Path) -> Option<String> {
+        fs::read_to_string(self.runs.join(id).join(SOURCES).join(format!("{}{SOURCE}", file.display()))).ok()
+    }
+}

@@ -3,16 +3,20 @@
 use std::{
     env, fs,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD};
+use everytest_protocol::event::{EVENTS, PICTURES, RUNS, SOURCES};
 use rune::{Env, Key, KeyEvent, Runtime};
 use serde_json::{Value, json};
 
 use crate::{
     keys,
     model::Status,
+    past::Past,
     state::{Goal, State},
     view::view,
 };
@@ -30,6 +34,10 @@ test('opens', async ({ page }) => {
   await page.goto('/');
 });
 ";
+
+fn lines(events: &[Value]) -> String {
+    events.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n") + "\n"
+}
 
 /// A folder with a test in it, and an engine that fails until the test looks for `Save`.
 fn folder() -> PathBuf {
@@ -57,7 +65,6 @@ fn folder() -> PathBuf {
         json!({ "event": "ended", "test": "saves", "status": status, "duration": 3200, "kept": status == "failed",
             "errors": errors, "page_errors": [] })
     };
-    let lines = |events: &[Value]| events.iter().map(|event| format!("{event}\n")).collect::<String>();
     let began = json!({ "event": "began", "test": "saves", "attempt": 0, "carries_on": false, "at": 5, "worker": 0 });
     let screen = json!({ "event": "screen", "test": "saves", "at": 95, "shows": { "picture": picture } });
     let run = json!({ "event": "run", "version": 1, "id": "1", "started": 0, "root": root });
@@ -189,5 +196,161 @@ fn says_why_the_tests_did_not_run() {
     state.start(&Goal::All);
     state.wait();
     assert_eq!(state.problem.as_deref(), Some("no such project"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Keeps a run in the folder as EveryTest does, `ago` hours before now.
+fn keep(root: &Path, ago: u64, events: &str, more: &Value) -> PathBuf {
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 - ago * 3_600_000;
+    let folder = root.join(RUNS).join(format!("{started:013}-{ago}"));
+    fs::create_dir_all(folder.join(PICTURES)).unwrap();
+    fs::create_dir_all(folder.join(SOURCES)).unwrap();
+    fs::write(folder.join(SOURCES).join("a.spec.ts.txt"), TEST).unwrap();
+    let mut events: Vec<Value> = events.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for (name, value) in more.as_object().unwrap() {
+        events[0][name] = value.clone();
+    }
+    events[0]["id"] = format!("run {ago}").into();
+    events[0]["started"] = started.into();
+    for event in &mut events {
+        if let Some(picture) = event["shows"]["picture"].as_str() {
+            fs::write(folder.join(PICTURES).join("1.png"), BASE64_STANDARD.decode(picture).unwrap()).unwrap();
+            event["shows"] = json!({ "file": "1.png" });
+        }
+    }
+    fs::write(folder.join(EVENTS), lines(&events)).unwrap();
+    folder
+}
+
+fn fails(root: &Path) -> String {
+    fs::read_to_string(root.join("fails")).unwrap()
+        + "\n"
+        + r#"{"event":"finished","passed":false,"duration":4100,"problem":null}"#
+}
+
+fn list_runs(window: &mut Runtime<State>) {
+    let button = if shows(window, "button", "1 failed. Earlier runs") { "1 failed" } else { "No results" };
+    click(window, "button", &format!("{button}. Earlier runs"));
+}
+
+fn says(window: &Runtime<State>) -> Vec<(String, String)> {
+    window.state.runs.iter().flatten().map(Past::says).collect()
+}
+
+#[test]
+fn an_earlier_run_opens_as_it_was() {
+    let (mut window, root) = open();
+    keep(&root, 50, &fails(&root), &json!({ "branch": "reading-list", "agent": "Claude Code" }));
+    // The test is another one by now.
+    let changed = TEST.replace("'Watch'", "'Look'");
+    fs::write(root.join("a.spec.ts"), &changed).unwrap();
+    list_runs(&mut window);
+    assert_eq!(says(&window), [("saves for later failed".into(), "Claude Code on reading-list".into())]);
+    let past = window.state.runs.as_ref().unwrap()[0].clone();
+    let name = format!("saves for later failed, Claude Code on reading-list, {}", past.time());
+    click(&mut window, "option", &name);
+    window.update(|state, _| state.wait_for_opened());
+    window.frame(1.1);
+    assert!(!window.state.lists_runs && shows(&window, "button", "Run again") && !shows(&window, "button", "Run"));
+    assert!(shows(&window, "option", "saves for later, failed"));
+    assert_eq!(window.state.selected().unwrap().frames.len(), 1);
+    assert_eq!(window.state.took, Some(4100.0));
+    // What it would mend is not there any more.
+    assert!(!shows(&window, "button", "Use “Share”"));
+    click(&mut window, "tab", "Code");
+    assert!(shows(&window, "button", "await page.getByRole('button', { name: 'Watch' }).click();"));
+    click(&mut window, "tab", "Steps");
+
+    let ([left, top, wide, _], _) = window.presented("playhead").unwrap();
+    window.pointer_down(left + wide / 4.0, top + 10.0);
+    window.pointer_move(left + wide / 2.0, top + 10.0);
+    window.pointer_up(left + wide / 2.0, top + 10.0);
+    window.frame(1.3);
+    assert!((window.state.at.unwrap() - 1600.0).abs() < 5.0, "{:?}", window.state.at);
+
+    click(&mut window, "button", "Back to now");
+    assert!(window.state.opened.is_none() && shows(&window, "option", "saves for later"));
+    assert!(window.state.selected().unwrap().steps.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_test_of_an_earlier_run_runs_again() {
+    let (mut window, root) = open();
+    keep(&root, 1, &fails(&root), &json!({}));
+    list_runs(&mut window);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[0].clone();
+        state.open_run(past);
+        state.wait_for_opened();
+    });
+    window.frame(1.0);
+    // The file is as it was, so it can still be mended.
+    assert!(shows(&window, "button", "Use “Share”"));
+    click(&mut window, "button", "Run again");
+    assert!(window.state.opened.is_none());
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert!(calls.lines().last().unwrap().ends_with("a.spec.ts:3"), "{calls}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn says_what_is_wrong_with_a_run_that_cannot_be_opened() {
+    let (mut window, root) = open();
+    let fails = fails(&root);
+    let stopped = fails.lines().take(5).collect::<Vec<_>>().join("\n");
+    let stopped = keep(&root, 1, &stopped, &json!({ "branch": "main" }));
+    let torn = fs::read_to_string(stopped.join(EVENTS)).unwrap() + "{\"event\":\"scr";
+    fs::write(stopped.join(EVENTS), torn).unwrap();
+    keep(&root, 2, &fails, &json!({ "version": 2 }));
+    let damaged = keep(&root, 3, &fails, &json!({}));
+    let half = fs::read_to_string(damaged.join(EVENTS)).unwrap().replacen("step_began", "step", 1);
+    fs::write(damaged.join(EVENTS), half).unwrap();
+    let empty = keep(&root, 4, &fails, &json!({}));
+    fs::write(empty.join(EVENTS), "").unwrap();
+    let problem = "{\"event\":\"finished\",\"passed\":false,\"duration\":9,\"problem\":\"no such project\\nmore\"}";
+    let first = fails.lines().next().unwrap();
+    keep(&root, 5, &format!("{first}\n{problem}"), &json!({}));
+    let running = keep(&root, 6, first, &json!({}));
+    let lock = fs::File::open(running.join(EVENTS)).unwrap();
+    lock.lock().unwrap();
+    list_runs(&mut window);
+    let of = |title: &str, more: &str| (title.to_owned(), more.to_owned());
+    assert_eq!(
+        says(&window),
+        [
+            of("Stopped after 0 of 1", "main"),
+            of("Cannot be opened", "A newer EveryTest wrote it"),
+            of("Cannot be opened", "Its file is damaged"),
+            of("Cannot be opened", "Its file is damaged"),
+            of("The tests did not run", "no such project"),
+            of("Running", ""),
+        ]
+    );
+    drop(lock);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[4].clone();
+        state.open_run(past);
+        state.wait_for_opened();
+    });
+    assert_eq!(window.state.problem.as_deref(), Some("no such project\nmore"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_run_goes_on_behind_an_earlier_one() {
+    let (mut window, root) = open();
+    keep(&root, 1, &fails(&root), &json!({}));
+    list_runs(&mut window);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[0].clone();
+        state.start(&Goal::All);
+        state.open_run(past);
+        state.wait_for_opened();
+        state.wait();
+        assert!(state.opened.is_some() && !state.is_running());
+        state.back_to_now();
+        assert!(state.selected().unwrap().status == Status::Failed);
+    });
     fs::remove_dir_all(root).unwrap();
 }

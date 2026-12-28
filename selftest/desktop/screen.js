@@ -7,9 +7,10 @@ function run([seconds]) {
   const end = Date.now() + seconds * 1000;
   let before;
   while (Date.now() < end) {
-    // The windows on the screen, without the desktop itself.
-    const windows = ObjC.deepUnwrap($.CFMakeCollectable($.CGWindowListCopyWindowInfo(1 | 16, 0)));
-    const shown = windows.filter((window) => window.kCGWindowLayer === 0).map((window) => window.kCGWindowOwnerName);
+    // Everything on the screen, with the desktop itself: a Mac on which nothing is open still has that.
+    const windows = ObjC.deepUnwrap($.CFMakeCollectable($.CGWindowListCopyWindowInfo(1, 0)));
+    // macOS shows the menu of a button (level 101) for a moment even if its app is hidden.
+    const shown = windows.filter((window) => window.kCGWindowLayer !== 101).map((window) => window.kCGWindowOwnerName);
     const now = `SEEN ${JSON.stringify([...new Set(shown)])}`;
     if (now !== before) $.NSFileHandle.fileHandleWithStandardOutput.writeData($(`${now}\n`).dataUsingEncoding(4));
     before = now;

@@ -98,13 +98,18 @@ test('comes later', () => {});` }));
   });
 });
 
-test('a test that was running when the time was up', async ({ project }) => {
-  project.write({ 'a.spec.ts': `import { test } from 'everytest';
+for (const runtime of ['native', 'node']) {
+  test(`a test that was running when the time was up, in ${runtime === 'node' ? 'Node' : 'Rust'}`, async ({ project }) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    project.write({ 'a.spec.ts': `import { test } from '@playwright/test';
 test('goes on', () => new Promise(() => {}));
 test('fails', () => { throw new Error('first'); });` });
-  const { stdout } = await project.check('--global-timeout=1500', '-j2', '--fully-parallel');
-  expect(stdout).toContain('1 failed, 1 interrupted');
-  const { totals, tests } = project.lastRun();
-  expect(totals).toMatchObject({ failed: 1, interrupted: 1, did_not_run: 0 });
-  expect(tests.map(({ verdict }) => verdict)).toEqual(['interrupted', 'failed']);
-});
+    const start = Date.now();
+    const { stdout } = await project.check('--global-timeout=4000', '--timeout=60000', '-j2', '--fully-parallel');
+    expect(Date.now() - start).toBeLessThan(30_000);
+    expect(stdout).toContain('1 failed, 1 interrupted');
+    const { totals, tests } = project.lastRun();
+    expect(totals).toMatchObject({ failed: 1, interrupted: 1, did_not_run: 0 });
+    expect(tests.map(({ verdict }) => verdict)).toEqual(['interrupted', 'failed']);
+  });
+}

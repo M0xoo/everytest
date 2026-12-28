@@ -681,6 +681,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     let tried = Tried { result, place: crew.place(*worker), began: assignment.began };
                     report.record(assignment.group.project, &assignment.group.file, tried, true);
                 }
+                crew.abort(*worker);
             }
             report.stopped = Some(format!("Timed out waiting {seconds}s for the test suite to run"));
             report.finish(started.elapsed(), false)?;
@@ -972,6 +973,12 @@ impl Crew {
     /// How many workers run tests, or are about to, or have just stopped.
     fn testing(&self) -> usize {
         self.workers.values().filter(|hired| hired.parallel_index.is_some()).count()
+    }
+
+    /// Ends a worker without waiting for its test.
+    fn abort(&mut self, worker: WorkerId) {
+        self.send(worker, ToWorker::Abort {});
+        self.workers.remove(&worker);
     }
 
     async fn dismiss(&mut self, worker: WorkerId) {

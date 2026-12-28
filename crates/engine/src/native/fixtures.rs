@@ -336,7 +336,7 @@ impl Pool {
                     add_context_options(&mut options, table, &more);
                     let video = options.shift_remove("video").unwrap_or_default();
                     artifacts::film(world, &video, &mut options);
-                    let context = Context::open(&world.line.browser, world, options).await?;
+                    let context = Context::open(&world.line.browser, world, options, false).await?;
                     (Value::Host(Rc::clone(&context) as _), Ending::Context(context))
                 }
                 Source::Page => {

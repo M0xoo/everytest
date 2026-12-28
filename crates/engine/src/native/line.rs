@@ -10,7 +10,11 @@ use std::{
 use everytest_protocol::{Json, Method, PluginError, SessionId, to_json};
 use tokio::sync::oneshot;
 
-use super::{World, browser::Context, launched::Browser};
+use super::{
+    World,
+    browser::Context,
+    launched::{Browser, Holder},
+};
 use crate::{
     plugins::Plugins,
     worker::{Call, Outbox, WorkerId},
@@ -27,6 +31,8 @@ pub struct Line {
     pub waiting: RefCell<HashMap<u64, oneshot::Sender<Answer>>>,
     pub browser: Rc<Browser>,
     pub contexts: RefCell<HashMap<SessionId, Weak<Context>>>,
+    /// Who holds a browser that others use too.
+    pub holders: RefCell<HashMap<SessionId, Weak<dyn Holder>>>,
 }
 
 impl Line {
@@ -59,6 +65,10 @@ impl Line {
         let context = self.contexts.borrow().get(&session).and_then(Weak::upgrade);
         if let Some(context) = context {
             context.hear(world, event, data);
+        }
+        let holder = self.holders.borrow().get(&session).and_then(Weak::upgrade);
+        if let Some(holder) = holder.filter(|_| event == "browser_gone") {
+            holder.lose(world);
         }
     }
 }

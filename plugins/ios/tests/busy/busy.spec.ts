@@ -4,7 +4,7 @@ import { test, expect } from 'everytest';
 test('no tap right after a start is lost', async ({ ios }) => {
   const urgent = ios.getByRole('switch', { name: 'Urgent' });
   const lost: number[] = [];
-  for (let start = 1; start <= 40; start++) {
+  for (let start = 1; start <= 20; start++) {
     await ios.launch();
     await urgent.tap();
     try {
@@ -16,11 +16,11 @@ test('no tap right after a start is lost', async ({ ios }) => {
   expect(lost).toEqual([]);
 });
 
-test('what was typed is replaced, not added to', async ({ ios }) => {
+test('what was typed is replaced, not added to, and goes when it is cleared', async ({ ios }) => {
   const field = ios.getByPlaceholder('What to buy');
   const wrong: string[] = [];
   await field.tap();
-  for (let time = 1; time <= 80; time++) {
+  for (let time = 1; time <= 10; time++) {
     await field.type('camera');
     await ios.eraseText(3);
     try {

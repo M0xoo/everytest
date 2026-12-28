@@ -13,7 +13,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::adb::Adb;
+use crate::{adb::Adb, refusals::explained};
 
 /// Where all of it is kept. It goes with the last session.
 pub const FOLDER: &str = "/data/local/tmp/everytest-settings";
@@ -35,8 +35,9 @@ setting() {
 const HOLD: &str = r#"
 trap '' HUP
 umask 0
-# nobody has to see how windows come and go, or answer that something is slow
-changes='window_animation_scale=0 transition_animation_scale=0 animator_duration_scale=0 hide_error_dialogs=1'
+# nobody has to see how windows come and go, or answer that something is slow, and the screen stays on
+changes='global/window_animation_scale=0 global/transition_animation_scale=0 global/animator_duration_scale=0
+  global/hide_error_dialogs=1 system/screen_off_timeout=1800000'
 mkdir -p $folder && cd $folder || exit
 {
   (
@@ -45,7 +46,8 @@ mkdir -p $folder && cd $folder || exit
     [ -e lock ] || { echo again; exit 1; }
     flock -s 8 || exit
     for change in $changes; do
-      setting global ${change%=*} && settings put global ${change%=*} ${change#*=} || exit
+      place=${change%%/*} name=${change#*/}
+      setting $place ${name%=*} && settings put $place ${name%=*} ${name#*=} || exit
     done
   ) 9> lock && echo ready && cat > /dev/null
   (
@@ -60,6 +62,17 @@ mkdir -p $folder && cd $folder || exit
 } 8> users 2>&1
 "#;
 
+/// Wakes a real device, which goes back to sleep in the end if it slept. Fails if it wants to know who is there.
+const WAKE: &str = r#"
+is_ready() { dumpsys power | grep -q mWakefulness=Awake && ! dumpsys window policy | grep -qiE '^ *m?(Is)?showing=true'; }
+is_ready && exit
+dumpsys power | grep -q mWakefulness=Awake || ( flock 9; remember sleep 'input keyevent SLEEP' ) 9> lock
+input keyevent WAKEUP
+wm dismiss-keyguard
+for i in $(seq 20); do is_ready && exit; sleep 0.1; done
+exit 1
+"#;
+
 /// The shell protocol's way to say that there is no more input.
 const NO_MORE: [u8; 5] = [4, 0, 0, 0, 0];
 const RESTORES_WITHIN: Duration = Duration::from_secs(20);
@@ -67,6 +80,14 @@ const RESTORES_WITHIN: Duration = Duration::from_secs(20);
 /// Runs `change` after `notes` wrote down how to undo it, with `remember` and `setting`.
 pub async fn change(adb: &Adb, notes: &str, change: &str) -> Result<String> {
     adb.shell(&format!("{NOTES} cd {FOLDER} && {{ ( flock 9; {notes} ) 9> lock; }} && {change}")).await
+}
+
+pub async fn wake(adb: &Adb) -> Result<()> {
+    if adb.run(&format!("cd {FOLDER}; {NOTES}{WAKE}")).await?.code == 0 {
+        return Ok(());
+    }
+    let why = format!("{} is locked. Unlock it: its screen then stays on as long as tests run", adb.serial);
+    Err(PluginError::invalid(why))
 }
 
 /// The device is set up for tests while there is one.
@@ -94,7 +115,8 @@ impl Hold {
                     if said.contains("again") {
                         return Ok(None);
                     }
-                    return Err(PluginError::internal(format!("cannot change the settings of {}: {said}", adb.serial)));
+                    let why = explained(&said).unwrap_or(said);
+                    return Err(PluginError::invalid(format!("cannot change the settings of {}: {why}", adb.serial)));
                 }
             }
         }

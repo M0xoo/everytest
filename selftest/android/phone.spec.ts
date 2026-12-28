@@ -122,3 +122,20 @@ test('a test cannot cut its own connection', async ({ project, phone }) => {
   phone.write({ app: phone.apk }, 'await android.setOffline();');
   expect((await project.check()).said).toContain('use a cable');
 });
+
+test('a phone that sleeps is woken, and sleeps again', async ({ project, phone }) => {
+  await phone.shell('input keyevent SLEEP');
+  const awake = 'dumpsys power | grep mWakefulness=';
+  phone.write({ app: phone.apk }, `expect((await android.shell('${awake}')).stdout).toContain('Awake');\n${CHANGES}`);
+  expect((await project.check()).said).toContain('1 passed');
+  await expect.poll(() => phone.shell(awake), { timeout: 20_000 }).not.toContain('Awake');
+  await phone.shell('input keyevent WAKEUP; wm dismiss-keyguard');
+});
+
+test('says that a phone is locked', async ({ project, phone }) => {
+  await phone.shell('locksettings set-pin 1234; input keyevent SLEEP; sleep 1; input keyevent WAKEUP');
+  phone.write({ app: phone.apk }, '');
+  const { said } = await project.check();
+  await phone.shell('locksettings clear --old 1234; input keyevent WAKEUP; wm dismiss-keyguard');
+  expect(said).toContain(`${address} is locked. Unlock it`);
+});

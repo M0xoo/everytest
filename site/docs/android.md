@@ -66,6 +66,7 @@ On Android 11 and newer, pair it once with `adb pair` first.
 EveryTest leaves the phone as it was, also when a run is killed: the app and the helper are removed, and its settings are put back. A minute after the last test is early enough for that, so that the next run can start fast.
 
 - An app that was there before is not replaced, emptied or given permissions. To test that one, use `package` with `keepData: true`.
+- Its screen stays on while tests run. A phone with a PIN has to be unlocked before.
 - `logs()` has only what your app logged.
 
 ## Pictures and videos

@@ -25,6 +25,7 @@ use crate::{
     adb::{self, Adb},
     keys,
     ports::Ports,
+    refusals::explained,
     settings::{self, FOLDER, Hold},
 };
 
@@ -141,7 +142,7 @@ impl Device {
         let mut answer = answer.map_err(|error| PluginError::closed(format!("the helper on the device is gone: {error}")))?;
         *helper = Some(running);
         match answer["error"].as_str() {
-            Some(error) => Err(PluginError::internal(error)),
+            Some(error) => Err(PluginError::internal(explained(error).unwrap_or(error.to_owned()))),
             None => Ok(answer["ok"].take()),
         }
     }
@@ -151,6 +152,9 @@ impl Device {
         let mut hold = self.hold.lock().await;
         if hold.as_ref().is_none_or(Hold::is_gone) {
             *hold = Some(Hold::take(&self.adb).await?);
+        }
+        if self.is_real() {
+            settings::wake(&self.adb).await?;
         }
         Ok(())
     }
@@ -288,7 +292,12 @@ impl Device {
                 self.claim(&package).await?;
             }
             let grants = if grants { "-g " } else { "" };
-            self.adb.shell(&format!("pm install -r -t -d {grants}{kept}")).await?;
+            let said = self.adb.run(&format!("pm install -r -t -d {grants}{kept}")).await?;
+            if said.code != 0 {
+                let why = (said.stdout + &said.stderr).trim().to_owned();
+                let why = explained(&why).unwrap_or(why);
+                return Err(PluginError::invalid(format!("cannot install {}: {why}", file.display())));
+            }
             // Whatever was there of this package is not any more.
             let forget = format!("mkdir -p {mark}; grep -lx {package} {mark}/* | xargs rm -f; echo {package} > {mark}/{digest}");
             let forget = if self.is_real() { "true" } else { &forget };

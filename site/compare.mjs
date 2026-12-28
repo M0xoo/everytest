@@ -27,6 +27,8 @@ function verdict(row) {
   const times = Math.floor(last.own / first.own * 10) / 10;
   return { text: `${first.name} was ${times >= 1.2 ? `${times.toFixed(1).replace('.0', '')} times as fast` : 'a little faster'}`, won: true };
 }
+/** What the published page shows: a checked effect and five rounds, or a loss. */
+const isProven = row => !why(row) && row.effect && Math.min(row.total.tool.rounds, row.total.everytest.rounds) >= 5 || verdict(row).won && !sides(row).first.us;
 function bars(row) {
   if (why(row)) return '';
   const { app, first, last } = sides(row), wide = value => `calc(${(value / last.total).toFixed(4)} * (100% - var(--room)))`;
@@ -64,7 +66,7 @@ export function compare(data, template, github) {
   const results = data.results.filter(row => {
     const missing = lacks(row);
     if (missing.length) console.log(`compare.json: "${row.id}" is not shown, it lacks ${missing.join(', ')}`);
-    return !missing.length;
+    return !missing.length && (data.draft || isProven(row));
   });
   const placed = place => results.filter(row => row.place === place), races = results.filter(row => row.race && !why(row));
   if (!races.length) throw new Error('compare.json: no race has everything it needs');
@@ -84,5 +86,6 @@ export function compare(data, template, github) {
     runs: data.runs.rows.map(([name, ...cells]) => `<tr><th scope="row">${name}</th>${cells.map((value, i) => `<td class="${value}${i ? '' : ' us'}">${value}</td>`).join('')}</tr>`).join('\n'),
     results: results.map(row => line(row, data.machines, github)).join('\n'),
   };
-  return template.replace(/\{\{(\w+)\}\}/g, (whole, name) => pieces[name] ?? whole);
+  const isEmpty = id => ['kinds', 'projects', 'close'].includes(id) && !placed(id).length;
+  return template.replace(/<section id="(\w+)">[\s\S]*?<\/section>\s*/g, (section, id) => isEmpty(id) ? '' : section).replace(/\{\{(\w+)\}\}/g, (whole, name) => pieces[name] ?? whole);
 }

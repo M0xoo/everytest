@@ -6,7 +6,7 @@
 import json, os, re, statistics, subprocess, sys, time
 
 rounds, out, commands = int(sys.argv[1]), sys.argv[2], [entry.split("=", 1) for entry in sys.argv[3:]]
-LINE = re.compile(r"^\s*(?:([✓✗])\s.*? › (.*?) ([\d.]+m?s)|(pass|fail)\t(\d+)\t([^\t]*).*)$")
+LINE = re.compile(r"^\s*(?:([✓✗])\s.*? › ([^›]*?) ([\d.]+m?s)|(pass|fail)\t(\d+)\t([^\t]*).*)$")
 seen = []
 for number in range(rounds):
     # Whoever is first in one round is last in the next.

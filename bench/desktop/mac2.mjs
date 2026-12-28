@@ -66,9 +66,9 @@ const tests = {
   },
 };
 
-const only = process.env.ONLY;
+const only = new RegExp(process.env.ONLY ?? '');
 let isFirst = true;
-for (const [name, run] of Object.entries(tests).filter(([name]) => !only || name.includes(only))) {
+for (const [name, run] of Object.entries(tests).filter(([name]) => only.test(name))) {
   if (!isFirst) {
     await driver.execute('macos: terminateApp', { bundleId });
     await driver.execute('macos: launchApp', { path: app });

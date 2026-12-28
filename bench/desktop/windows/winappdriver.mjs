@@ -1,6 +1,6 @@
-// The tests of `notes.spec.ts` for WinAppDriver, which Appium's Windows driver passes everything on to. Asked directly, it is faster.
-// usage: node winappdriver.mjs <app> <port>
-const [app, port] = process.argv.slice(2);
+// The tests of `notes.spec.ts` and `lists.spec.ts` for WinAppDriver, which Appium's Windows driver passes everything on to. Asked directly, it is faster.
+// usage: ONLY=<pattern> node winappdriver.mjs <folder of the apps> <port>
+const [folder, port] = process.argv.slice(2);
 const PATIENCE = 2000;
 const pause = (time) => new Promise((done) => setTimeout(done, time));
 
@@ -29,6 +29,7 @@ const element = async (using, value) => {
     click: () => ask('POST', `${at}/click`, {}),
     type: (text) => ask('POST', `${at}/value`, { value: [...text] }),
     text: async () => (await ask('GET', `${at}/text`)).value,
+    isSelected: async () => (await ask('GET', `${at}/selected`)).value === true,
     isOn: async () => (await ask('GET', `${at}/attribute/Toggle.ToggleState`)).value === '1',
   };
 };
@@ -72,6 +73,25 @@ const tests = {
     await (await name('OK')).click();
     await until('Old to go', () => element('name', 'Old').then(() => false, () => true));
   },
+  'long: chooses from a table': async () => {
+    await (await name('Tools')).click();
+    await (await name('Tool 2')).click();
+    await hasText(await id('status'), 'Chose Tool 2');
+    // It clicks nothing that is out of sight, so the keyboard brings the row there.
+    await (await name('Tool 2')).type('\uE00F'.repeat(8));
+    await (await name('Tool 150')).click();
+    await hasText(await id('status'), 'Chose Tool 150');
+    await (await name('Weight')).click();
+    await hasText(await id('status'), 'Sorted by Weight');
+  },
+  'long: scrolls a list': async () => {
+    await (await name('Part 1')).click();
+    await (await name('Part 1')).type('\uE010');
+    await (await name('Part 100')).type('\uE00E\uE00E');
+    const part = await name('Part 90');
+    await part.click();
+    await until('Part 90', part.isSelected);
+  },
   'must fail: a wrong count': async () => {
     await (await id('title')).type('One');
     await (await name('Add')).click();
@@ -82,7 +102,10 @@ const tests = {
   },
 };
 
-for (const [title, run] of Object.entries(tests)) {
+const APPS = { 'long: chooses from a table': 'Workbench', 'long: scrolls a list': 'Order' };
+const only = new RegExp(process.env.ONLY ?? '');
+for (const [title, run] of Object.entries(tests).filter(([title]) => only.test(title))) {
+  const app = `${folder}\\${APPS[title] ?? 'Notes'}.exe`;
   const start = performance.now();
   const { sessionId, value } = await ask('POST', '/session', { desiredCapabilities: { platformName: 'Windows', deviceName: 'WindowsPC', app } });
   session = `/session/${sessionId ?? value.sessionId}`;

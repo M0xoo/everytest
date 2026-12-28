@@ -40,11 +40,17 @@ jobs:
         run: |
           e="$GITHUB_WORKSPACE/target/release/everytest"
           env -u CI "$e" check --reporter=list > /dev/null || true
-          python3 rounds.py 10 "$RUNNER_TEMP/rounds.json" \
-            "everytest=env -u CI $e check --reporter=list" \
-            "everytest, no session=$e check --no-session --reporter=list" \
-            "everytest, one worker=$e check --no-session --workers=1 --reporter=list" \
-            "appium=node mac2.mjs $RUNNER_TEMP/rival $GITHUB_WORKSPACE/examples/desktop/app/build/Notes.app 4799"
+          rival="node mac2.mjs $RUNNER_TEMP/rival $GITHUB_WORKSPACE/examples/desktop/app/build/Notes.app 4799"
+          echo "== those that pass, 10 rounds"
+          python3 rounds.py 10 "$RUNNER_TEMP/pass.json" \
+            "everytest=env -u CI $e check --reporter=list --grep-invert='must fail'" \
+            "everytest, no session=$e check --no-session --reporter=list --grep-invert='must fail'" \
+            "everytest, one worker=$e check --no-session --workers=1 --reporter=list --grep-invert='must fail'" \
+            "appium, one warm session=ONLY='^(?!must fail)' $rival"
+          echo "== those that must fail; both wait for the same 2 s limit"
+          python3 rounds.py 3 "$RUNNER_TEMP/fail.json" \
+            "everytest=$e check --no-session --reporter=list --grep='must fail'" \
+            "appium, one warm session=ONLY='^must fail' $rival"
   windows:
     runs-on: windows-2025
     timeout-minutes: 60
@@ -67,11 +73,20 @@ jobs:
           ls "$driver"
           "$driver" 127.0.0.1 4799 > "$RUNNER_TEMP/winappdriver.log" 2>&1 < /dev/zero &
           sleep 5
-          node bench/desktop/windows/winappdriver.mjs "$(cygpath -w "$PWD/examples/desktop/windows/build/Notes.exe")" 4799 || { tail -50 "$RUNNER_TEMP/winappdriver.log"; exit 1; }
+          apps="$(cygpath -w "$PWD/examples/desktop/windows/build")"
           cd bench/desktop/windows
+          node winappdriver.mjs "$apps" 4799 || { tail -50 "$RUNNER_TEMP/winappdriver.log"; exit 1; }
           e="$(cygpath -m "$GITHUB_WORKSPACE/target/release/everytest.exe")"
-          app="$(cygpath -m "$GITHUB_WORKSPACE/examples/desktop/windows/build/Notes.exe")"
-          python ../rounds.py 10 "$RUNNER_TEMP/rounds.json" \
-            "everytest=$e check --no-session --reporter=list" \
-            "everytest, one worker=$e check --no-session --workers=1 --reporter=list" \
-            "winappdriver=node winappdriver.mjs $app 4799"
+          for suite in 'those that pass, 10|^(?!must|long)' 'long lists, 10|^long' 'must fail; both wait for the same 2 s limit, 3|^must fail'; do
+            export ONLY="${suite#*|}"; name="${suite%%|*}"
+            case "$ONLY" in
+              '^long') files="--grep=long:" ;;
+              '^must fail') files='--grep="must fail"' ;;
+              *) files='--grep-invert="must fail|long:"' ;;
+            esac
+            echo "== $name rounds"
+            python ../rounds.py "${name##* }" "$RUNNER_TEMP/rounds.json" \
+              "everytest=$e check --no-session --reporter=list $files" \
+              "everytest, one worker=$e check --no-session --workers=1 --reporter=list $files" \
+              "winappdriver, asked directly=node winappdriver.mjs $apps 4799"
+          done

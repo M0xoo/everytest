@@ -31,6 +31,8 @@ const PULSE: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(5);
 /// How many runs of a project can still be told about.
 const REMEMBERED: usize = 5;
+/// How long the files of a project stay after its last run.
+const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 type Outbox = mpsc::Sender<(Answer, Vec<u8>)>;
 
@@ -58,6 +60,9 @@ impl Home {
         let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
         fs::create_dir_all(&root).and_then(|()| fs::create_dir_all(&runs)).map_err(failed)?;
+        // First, so that nobody takes this one for unused.
+        File::create(base.join(USED)).map_err(failed)?;
+        forget_unused(&home.join("everytest"), UNUSED);
         let root = root.canonicalize().map_err(failed)?;
         #[cfg(windows)]
         let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
@@ -76,22 +81,36 @@ impl Home {
 
     /// Whether any run still uses the files.
     fn is_in_use(&self) -> bool {
-        self.logs().iter().any(|log| session::is_going_on(log))
-    }
-
-    fn logs(&self) -> Vec<PathBuf> {
-        let logs = fs::read_dir(&self.runs).into_iter().flatten().flatten().map(|file| file.path());
-        logs.filter(|path| path.extension().is_some_and(|extension| extension == "log")).collect()
+        logs(&self.runs).iter().any(|log| session::is_going_on(log))
     }
 
     fn forget_old_runs(&self) {
         let written = |log: &PathBuf| fs::metadata(log).and_then(|about| about.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-        let mut logs = self.logs();
+        let mut logs = logs(&self.runs);
         logs.sort_by_key(|log| std::cmp::Reverse(written(log)));
         for log in logs.iter().skip(REMEMBERED - 1).filter(|log| !session::is_going_on(log)) {
             let _ = fs::remove_file(session::mark(log));
             let _ = fs::remove_file(stopped(log));
             let _ = fs::remove_file(log);
+        }
+    }
+}
+
+/// Its time says when a project was last asked for.
+const USED: &str = "used";
+
+fn logs(runs: &Path) -> Vec<PathBuf> {
+    let logs = fs::read_dir(runs).into_iter().flatten().flatten().map(|file| file.path());
+    logs.filter(|path| path.extension().is_some_and(|extension| extension == "log")).collect()
+}
+
+/// Removes projects that nobody has asked for in `time`, unless a run still goes on there.
+fn forget_unused(projects: &Path, time: Duration) {
+    for project in fs::read_dir(projects).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        let used = fs::metadata(project.join(USED)).and_then(|about| about.modified()).ok();
+        let is_old = used.and_then(|used| used.elapsed().ok()).is_some_and(|since| since > time);
+        if is_old && !logs(&project.join("runs")).iter().any(|log| session::is_going_on(log)) {
+            let _ = fs::remove_dir_all(&project);
         }
     }
 }
@@ -373,4 +392,34 @@ fn results(home: &Home, run: &str) -> Vec<crate::wire::Result> {
     let Some(Reply::Leaves(leaves)) = leaves else { return Vec::new() };
     // Some file systems only know seconds.
     left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forgets_projects_that_nobody_uses() {
+        let projects = env::temp_dir().join(format!("everytest-projects-{}", std::process::id()));
+        let project = |name: &str, days: u64| {
+            let folder = projects.join(name);
+            fs::create_dir_all(folder.join("runs")).unwrap();
+            let used = File::create(folder.join(USED)).unwrap();
+            used.set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+            folder
+        };
+        let (old, new, busy) = (project("old", 31), project("new", 29), project("busy", 31));
+        fs::create_dir_all(projects.join("unknown")).unwrap();
+        let log = busy.join("runs/1.log");
+        File::create(&log).unwrap();
+        let mark = File::create(session::mark(&log)).unwrap();
+        mark.lock().unwrap();
+        forget_unused(&projects, UNUSED);
+        assert!(!old.exists() && new.exists() && busy.exists());
+        assert!(projects.join("unknown").exists(), "it may be somebody else's");
+        drop(mark);
+        forget_unused(&projects, UNUSED);
+        assert!(!busy.exists());
+        fs::remove_dir_all(&projects).unwrap();
+    }
 }

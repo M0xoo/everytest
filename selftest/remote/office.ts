@@ -103,7 +103,7 @@ export const test = base.extend<{ office: Office; host: string }, { machine: { c
     if (machine.config) {
       await sh(`"${bin}/ssh" ${host} 'pkill -u $(id -u) -f "everytest session" ; rm -rf ~/everytest' || true`);
     } else {
-      await sh(`pkill -f "^${own}/home/.*everytest session" ; "${folder}/machine.sh" stop "${own}" || true`);
+      await sh(`pkill -f "^${own}/my home/.*everytest session" ; "${folder}/machine.sh" stop "${own}" || true`);
     }
     rmSync(all, { recursive: true, force: true });
   },

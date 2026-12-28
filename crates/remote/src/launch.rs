@@ -7,7 +7,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_engine::{Error, Result};
+use everytest_engine::{Error, Result, cache};
 use flate2::{Compression, write::GzEncoder};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
@@ -106,8 +106,8 @@ fn said(told: &Told, other: &str) -> String {
     if told.is_empty() { other.trim().replace('\n', "\n    ") } else { told }
 }
 
-/// What sh, or whatever other shell takes this, does over there. It has no quotes or backslashes inside, which shells see
-/// differently. The user's own shell starts the agent, as that knows where Node and other programs are.
+/// What sh, or whatever other shell takes this, does over there. Shells differ in what a single quote or two backslashes in it
+/// mean, so it has neither. The user's own shell starts the agent, as that knows where Node and other programs are.
 fn for_unix(build: &str, act: &str) -> String {
     format!(
         "sh -c '\
@@ -118,7 +118,7 @@ fn for_unix(build: &str, act: &str) -> String {
          mv \"$b.$$\" \"$b\" 2>/dev/null || rm -rf \"$b.$$\"; \
          find \"$c\" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {{}} +; \
          fi; \
-         cd; exec \"${{SHELL:-/bin/sh}}\" -lc \"exec $b/everytest agent {act}\"'"
+         cd; exec \"${{SHELL:-/bin/sh}}\" -lc \"exec \\\"$b/everytest\\\" agent {act}\"'"
     )
 }
 
@@ -157,7 +157,7 @@ exit $LASTEXITCODE"#
     format!("powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand {}", BASE64_STANDARD.encode(bytes))
 }
 
-/// Tells one build of EveryTest from another, with what it has for other systems.
+/// Tells one build of EveryTest from another by its content, with what it has for other systems.
 fn build() -> Result<String> {
     let folder = beside().ok_or_else(|| Error::Setup("cannot tell where EveryTest is".into()))?;
     let mut parts = String::new();
@@ -169,7 +169,25 @@ fn build() -> Result<String> {
         let changed = about.as_ref().and_then(|about| about.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok());
         parts += &format!("{program:?} {:?} {changed:?}\n", about.map(|about| about.len()));
     }
-    Ok(hash(parts.as_bytes())[..16].to_owned())
+    // Reading all of them takes a moment, so it is done once for as long as they stay.
+    let seen = hash(parts.as_bytes());
+    let known = cache().map(|cache| cache.join("remote/build"));
+    let text = known.as_ref().and_then(|known| fs::read_to_string(known).ok()).unwrap_or_default();
+    if let Some((_, build)) = text.split_once(' ').filter(|(before, _)| *before == seen) {
+        return Ok(build.to_owned());
+    }
+    let mut content = String::new();
+    for program in folders.iter().flat_map(|folder| programs_in(folder)) {
+        let bytes =
+            fs::read(&program).map_err(|source| Error::Io { context: format!("cannot read {}", program.display()), source })?;
+        content += &format!("{:?} {}\n", program.strip_prefix(&folder).unwrap_or(&program), hash(&bytes));
+    }
+    let build = hash(content.as_bytes())[..16].to_owned();
+    if let Some(known) = known {
+        let _ = known.parent().map(fs::create_dir_all);
+        let _ = fs::write(known, format!("{seen} {build}"));
+    }
+    Ok(build)
 }
 
 /// Whether a folder has builds for another system, such as `linux-x86_64`.

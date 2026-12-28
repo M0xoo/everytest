@@ -5,12 +5,12 @@ set -e
 folder=$2
 case $1 in
 start)
-  mkdir -p "$folder/home"
+  mkdir -p "$folder/my home"
   # It has the browsers this user has.
   for cache in Library/Caches .cache; do
     [ -d "$HOME/$cache/ms-playwright" ] || continue
-    mkdir -p "$folder/home/$cache"
-    ln -s "$HOME/$cache/ms-playwright" "$folder/home/$cache/ms-playwright"
+    mkdir -p "$folder/my home/$cache"
+    ln -s "$HOME/$cache/ms-playwright" "$folder/my home/$cache/ms-playwright"
   done
   ssh-keygen -q -t ed25519 -N '' -f "$folder/host"
   ssh-keygen -q -t ed25519 -N '' -f "$folder/key"
@@ -28,7 +28,7 @@ KbdInteractiveAuthentication no
 UsePAM no
 StrictModes no
 MaxStartups 100
-SetEnv HOME=$folder/home XDG_CACHE_HOME=$folder/home/.cache XDG_CONFIG_HOME=$folder/home/.config ZDOTDIR=$folder/home "PATH=$PATH"
+SetEnv "HOME=$folder/my home" "XDG_CACHE_HOME=$folder/my home/.cache" "XDG_CONFIG_HOME=$folder/my home/.config" "ZDOTDIR=$folder/my home" "PATH=$PATH"
 END
     "$(command -v sshd || echo /usr/sbin/sshd)" -f "$folder/sshd_config" -E "$folder/log" && break
   done

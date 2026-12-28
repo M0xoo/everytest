@@ -3,6 +3,8 @@ title: Another machine
 description: Run tests on a machine you have, with the output, results and reports of a local run.
 ---
 
+> This is not in a release yet.
+
 Name the machine in `machines.yml`, next to your project:
 
 ```yaml machines.yml
@@ -41,7 +43,7 @@ EveryTest copies itself over the first time, and again when you have another ver
 
 If a test fails and asked for something that stayed, the end of the output says so.
 
-Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
+Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. A project that has not run there for 30 days is removed. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
 
 Reports, traces, pictures and new snapshots come back. A file that you changed in the meantime is not overwritten.
 

@@ -3,6 +3,8 @@ title: Write a connection
 description: Teach EveryTest another way to reach a machine. A connection starts a program there and passes bytes both ways.
 ---
 
+> This is not in a release yet.
+
 A connection does one thing: it starts a program on another machine and passes bytes in both directions. Files, results and everything else travel through that, and EveryTest takes care of them.
 
 If a command does this already, you need no plugin: see [other ways to connect](/docs/remote/).

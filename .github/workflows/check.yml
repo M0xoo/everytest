@@ -65,5 +65,8 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
+          # the processor draws the screen: the same layout, in a quarter of the pixels
+          sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          grep hw.lcd "$ANDROID_AVD_HOME/phone.avd/config.ini"
       - run: ../../target/release/everytest check
         working-directory: examples/android

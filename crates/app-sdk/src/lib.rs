@@ -23,6 +23,10 @@ pub trait Driver: Send + Sync {
     /// Answers once something happened after `changes`, or after `limit`.
     fn wait(&self, changes: u64, limit: Duration) -> impl Future<Output = Result<()>> + Send;
     fn touch(&self, finger: &Finger) -> impl Future<Output = Result<()>> + Send;
+    /// Waits until the field that has the focus takes keys. The app may move the focus in the meantime.
+    fn ready_for_keys(&self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
     /// Types into what has the focus, as a keyboard would.
     fn type_text(&self, text: &str) -> impl Future<Output = Result<()>> + Send;
     /// Replaces what is in the field that has the focus.
@@ -285,13 +289,15 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
         "fill" | "clear" | "type" => {
             let text = if action == "clear" { "" } else { text()? };
             if has_target {
-                focus(driver, usage, end).await?;
+                focus(driver, usage, end, action == "type").await?;
+            } else if action == "type" {
+                driver.ready_for_keys().await?;
             }
             if action == "type" { driver.type_text(text).await? } else { driver.set_text(text).await? }
         }
         "press" => {
             if has_target {
-                focus(driver, usage, end).await?;
+                focus(driver, usage, end, true).await?;
             }
             driver.press(text()?).await?;
         }
@@ -334,17 +340,28 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
     Ok(Value::Null)
 }
 
-/// Gives the focus to the selected field.
-async fn focus(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<()> {
+/// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any.
+async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<()> {
     let has_focus = |screen: &Screen, element: usize| {
         let inner = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused);
         inner.is_some_and(|(inner, _)| inner == element || screen.around(inner).any(|outer| outer == element))
     };
-    let screen = driver.look().await?;
-    if only_one(&screen, usage)?.is_ok_and(|element| has_focus(&screen, element)) {
-        return Ok(());
-    }
+    let mut is_ready = !for_keys;
     loop {
+        let screen = driver.look().await?;
+        if only_one(&screen, usage)?.is_ok_and(|element| has_focus(&screen, element)) {
+            if is_ready {
+                return Ok(());
+            }
+            driver.ready_for_keys().await?;
+            is_ready = true;
+            continue;
+        }
+        // Apps take it away while the keyboard opens, and the keys would go elsewhere.
+        if is_ready && for_keys && Instant::now() >= end {
+            return Err(PluginError::timeout("the app takes the focus away from it".to_owned()));
+        }
+        is_ready = !for_keys;
         driver.touch(&Finger::tap(reach(driver, usage, end).await?)).await?;
         // What moved right then was missed.
         let soon = end.min(Instant::now() + Duration::from_secs(1));
@@ -359,7 +376,106 @@ async fn focus(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<()> 
         });
         match focused.await {
             Err(PluginError { code: ErrorCode::Timeout, .. }) if Instant::now() < end => {}
+            Ok(()) if for_keys => {}
             outcome => return outcome,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use everytest_plugin_sdk::Selected;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A field that loses the focus as often as `steals` says while the keyboard opens.
+    #[derive(Default)]
+    struct App {
+        is_focused: Mutex<bool>,
+        steals: Mutex<usize>,
+        typed: Mutex<String>,
+    }
+
+    impl Driver for App {
+        async fn look(&self) -> Result<Screen> {
+            let area = Area { left: 0.0, top: 0.0, right: 100.0, bottom: 20.0 };
+            let field = Element {
+                role: "textbox".into(),
+                area,
+                is_visible: true,
+                is_enabled: true,
+                is_editable: true,
+                is_focused: *self.is_focused.lock().unwrap(),
+                ..Element::default()
+            };
+            Ok(Screen { windows: vec![area], elements: vec![field], ..Screen::default() })
+        }
+
+        async fn wait(&self, _: u64, _: Duration) -> Result<()> {
+            sleep(Duration::from_millis(1)).await;
+            Ok(())
+        }
+
+        async fn touch(&self, _: &Finger) -> Result<()> {
+            *self.is_focused.lock().unwrap() = true;
+            Ok(())
+        }
+
+        async fn ready_for_keys(&self) -> Result<()> {
+            let mut steals = self.steals.lock().unwrap();
+            if *steals > 0 {
+                *steals -= 1;
+                *self.is_focused.lock().unwrap() = false;
+            }
+            Ok(())
+        }
+
+        async fn type_text(&self, text: &str) -> Result<()> {
+            assert!(*self.is_focused.lock().unwrap(), "the keys go elsewhere");
+            self.typed.lock().unwrap().push_str(text);
+            Ok(())
+        }
+
+        async fn set_text(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn hide_keyboard(&self) -> Result<bool> {
+            unreachable!()
+        }
+
+        async fn press(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn picture(&self) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    async fn types(steals: usize, timeout: u64) -> (Result<Value>, String) {
+        let app = App { is_focused: Mutex::new(true), steals: Mutex::new(steals), ..App::default() };
+        let target = vec![Selected { name: "getByRole".into(), args: vec![json!("textbox")] }];
+        let usage = Usage { target, args: vec![json!(" x")], not: false, timeout };
+        let answer = answer(&app, "type", &usage, std::path::Path::new(".")).await;
+        let typed = app.typed.lock().unwrap().clone();
+        (answer, typed)
+    }
+
+    #[tokio::test]
+    async fn types_into_the_field_even_if_the_app_takes_the_focus_away() {
+        let (answer, typed) = types(2, 5000).await;
+        answer.unwrap();
+        assert_eq!(typed, " x");
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_the_app_keeps_the_focus() {
+        let (answer, typed) = types(usize::MAX, 50).await;
+        assert_eq!(answer.unwrap_err().code, ErrorCode::Timeout);
+        assert_eq!(typed, "");
     }
 }

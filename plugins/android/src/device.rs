@@ -179,23 +179,6 @@ impl Device {
         }
     }
 
-    /// Waits for the keyboard that is about to open, as it loses some of the keys until then.
-    async fn ready_for_keys(&self) -> Result<()> {
-        let start = Instant::now();
-        loop {
-            let screen = self.look().await?;
-            let is_typing = screen.elements.iter().any(|element| element.is_focused && element.is_editable);
-            if screen.keyboard.is_some() || !is_typing || start.elapsed() >= KEYBOARD_OPENS_WITHIN {
-                return Ok(());
-            }
-            // Not every field has one.
-            if start.elapsed() >= KEYBOARD_COMES_WITHIN && !self.keyboard_is(true, Duration::ZERO).await? {
-                return Ok(());
-            }
-            self.wait(screen.changes, STILL_FOR).await?;
-        }
-    }
-
     pub async fn restore(&self) {
         if let Some(restore) = self.before.lock().await.take() {
             let _ = self.adb.run(&restore).await;
@@ -339,8 +322,24 @@ impl Driver for Device {
         Ok(true)
     }
 
+    /// Waits for the keyboard that is about to open, as it loses some of the keys until then.
+    async fn ready_for_keys(&self) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let screen = self.look().await?;
+            let is_typing = screen.elements.iter().any(|element| element.is_focused && element.is_editable);
+            if screen.keyboard.is_some() || !is_typing || start.elapsed() >= KEYBOARD_OPENS_WITHIN {
+                return Ok(());
+            }
+            // Not every field has one.
+            if start.elapsed() >= KEYBOARD_COMES_WITHIN && !self.keyboard_is(true, Duration::ZERO).await? {
+                return Ok(());
+            }
+            self.wait(screen.changes, STILL_FOR).await?;
+        }
+    }
+
     async fn type_text(&self, text: &str) -> Result<()> {
-        self.ready_for_keys().await?;
         if self.ask(json!({ "do": "type", "text": text })).await? == true {
             return Ok(());
         }

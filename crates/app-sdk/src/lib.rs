@@ -541,6 +541,9 @@ mod tests {
         typed: Mutex<String>,
         /// How many looks find an empty screen first.
         blank: Mutex<usize>,
+        /// How many touches the system refuses first.
+        refuses: Mutex<usize>,
+        touches: Mutex<usize>,
     }
 
     impl Driver for App {
@@ -569,6 +572,12 @@ mod tests {
         }
 
         async fn touch(&self, _: &Finger) -> Result<()> {
+            let mut refuses = self.refuses.lock().unwrap();
+            if *refuses > 0 {
+                *refuses -= 1;
+                return Err(PluginError::internal("the system refused the input"));
+            }
+            *self.touches.lock().unwrap() += 1;
             *self.is_focused.lock().unwrap() = true;
             Ok(())
         }
@@ -639,5 +648,30 @@ mod tests {
     async fn waits_for_a_screen_that_is_not_drawn_yet() {
         scrolls(3, 5000).await.unwrap();
         assert_eq!(scrolls(usize::MAX, 50).await.unwrap_err().code, ErrorCode::Timeout);
+    }
+
+    async fn taps(action: &str, refuses: usize, timeout: u64) -> (Result<Value>, usize) {
+        let app = App { refuses: Mutex::new(refuses), ..App::default() };
+        let target = vec![Selected { name: "getByRole".into(), args: vec![json!("textbox")] }];
+        let usage = Usage { target, args: Vec::new(), not: false, timeout };
+        let answer = answer(&app, action, &usage, std::path::Path::new(".")).await;
+        let touches = *app.touches.lock().unwrap();
+        (answer, touches)
+    }
+
+    #[tokio::test]
+    async fn touches_once_the_system_lets_it() {
+        for (action, expected) in [("tap", 1), ("doubleTap", 2), ("longPress", 1)] {
+            let (answer, touches) = taps(action, 3, 5000).await;
+            answer.unwrap();
+            assert_eq!(touches, expected, "{action}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_the_system_never_lets_it() {
+        let (answer, touches) = taps("tap", usize::MAX, 50).await;
+        assert_eq!(answer.unwrap_err().code, ErrorCode::Timeout);
+        assert_eq!(touches, 0);
     }
 }

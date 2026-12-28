@@ -1,0 +1,59 @@
+---
+title: MCP server
+description: Lets a coding agent run your tests, and try steps in a page or program that stays open.
+---
+
+`everytest mcp` is a server for the [Model Context Protocol](https://modelcontextprotocol.io). It talks over stdin and stdout.
+
+## Add it to your agent
+
+Claude Code:
+
+```sh
+claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+```
+
+Codex:
+
+```sh
+codex mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+```
+
+Others take it in a file, such as `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "everytest": { "command": "/path/to/everytest/target/release/everytest", "args": ["mcp"] }
+  }
+}
+```
+
+It works in the folder it is started in. Every tool that runs something also takes a `directory`.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `run_tests` | Runs tests and answers with the [failures](/docs/failures/) |
+| `list_tests` | Lists tests with their files and lines |
+| `try_steps` | Does steps in a page, terminal or app that stays open, and shows what is there then |
+| `read_docs` | Reads a page of these docs |
+
+## Try steps before writing a test
+
+`try_steps` takes the code of a test, a few lines at a time:
+
+```json
+{ "code": "await page.goto('/cart');\nawait page.getByRole('button', { name: 'Pay' }).click();" }
+```
+
+The answer has what the code printed, what went wrong, and the page as text. The next call goes on from there, also after a step that failed.
+
+- It uses your config: its `baseURL`, its `webServer`, and the projects it depends on.
+- `fixtures` names what the steps use, such as `["terminal"]` or `["page", "android"]`. It is `page` at first.
+- `test_from` names a file that exports a `test` with your own fixtures.
+- An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.
+- Variables do not last from one call to the next.
+
+What is open closes after ten minutes without a call, when `run_tests` runs in the same folder, or on `everytest stop`.

@@ -38,24 +38,29 @@ enum Request {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reply {
+    /// The run has begun. A session that hangs up before did nothing.
+    Started {},
     Output(Output),
     Finished(std::result::Result<bool, String>),
     /// Another run is using this session.
     Busy {},
 }
 
-/// Runs in the session of `directory`; `None` when there is none to use.
-pub async fn run(directory: &Path, options: &Options) -> Option<Result<bool>> {
+/// Runs in the session of `directory` and hands what it prints to `show`; `None` when there is none to use.
+pub async fn run(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Result<bool>> {
     let stream = UnixStream::connect(address(directory)?).await.ok()?;
     let (reader, mut writer) = stream.into_split();
     write_frame(&mut writer, &Request::Run(Box::new(options.clone()))).await.ok()?;
     let mut reader = BufReader::new(reader);
     let mut buffer = String::new();
+    let mut has_begun = false;
     loop {
         match read_frame::<Reply, _>(&mut reader, &mut buffer).await {
-            Ok(Some(Reply::Output(output))) => output.print(),
+            Ok(Some(Reply::Started {})) => has_begun = true,
+            Ok(Some(Reply::Output(output))) => show(output),
             Ok(Some(Reply::Finished(outcome))) => return Some(outcome.map_err(Error::Setup)),
             Ok(Some(Reply::Busy {})) => return None,
+            Ok(None) | Err(_) if !has_begun => return None,
             Ok(None) | Err(_) => return Some(Err(Error::Setup("the session stopped during the run; run it again".into()))),
         }
     }
@@ -118,7 +123,7 @@ pub async fn serve(directory: PathBuf) -> Result<()> {
     let engine = Engine::new(directory)?;
     let listener = UnixListener::bind(&address).map_err(failed())?;
     let (engine, stop) = (Arc::new(Mutex::new(engine)), Arc::new(Notify::new()));
-    let turn = Arc::new(Mutex::new(()));
+    let turn = Arc::new(Mutex::new(false));
     loop {
         let accepted = tokio::select! {
             () = stop.notified() => break,
@@ -151,8 +156,9 @@ async fn let_go(engine: &Mutex<Engine>) {
 }
 
 /// Handles one connection and answers whether the session can go on. A run has the `turn` until its caller
-/// knows how it ended; the engine is busy for a moment longer, getting ready for the next one.
-async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Mutex<()>) -> bool {
+/// knows how it ended; the engine is busy for a moment longer, getting ready for the next one. The `turn` says
+/// whether the session is ending, and takes no more runs.
+async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Mutex<bool>) -> bool {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let options = match read_frame(&mut reader, &mut String::new()).await {
@@ -164,22 +170,28 @@ async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Mutex<()>) ->
         }
         Ok(None) | Err(_) => return true,
     };
-    let Ok(turn) = turn.try_lock() else {
+    let Some(mut is_ending) = turn.try_lock().ok().filter(|is_ending| !**is_ending) else {
         let _ = write_frame(&mut writer, &Reply::Busy {}).await;
         return true;
     };
     // Running elsewhere instead would find the server of a kept test in its way.
     let mut engine = engine.lock().await;
+    let _ = write_frame(&mut writer, &Reply::Started {}).await;
     let (sender, output) = mpsc::unbounded_channel();
     let relay = tokio::spawn(relay(output, writer));
     let mut unread = [0];
     let outcome = tokio::select! {
         outcome = engine.run(*options, sender) => outcome,
         // The caller was interrupted. Starting over is the safest way to end whatever was running.
-        _ = reader.read(&mut unread) => return false,
+        _ = reader.read(&mut unread) => {
+            *is_ending = true;
+            // The next run may need the ports of its servers.
+            engine.abandon().await;
+            return false;
+        }
     };
     let Ok(mut writer) = relay.await else { return false };
-    drop(turn);
+    drop(is_ending);
     let finished = Reply::Finished(outcome.map_err(|error| error.to_string()));
     let _ = write_frame(&mut writer, &finished).await;
     engine.prepare_again().is_ok()
@@ -218,7 +230,7 @@ mod tests {
     #[tokio::test]
     async fn a_run_waits_for_an_engine_that_gets_ready_but_not_for_another_run() {
         let engine = Mutex::new(Engine::new(env::temp_dir()).unwrap());
-        let turn = Mutex::new(());
+        let turn = Mutex::new(false);
         let _getting_ready = engine.lock().await;
         let reply = async || {
             let (mut caller, session) = UnixStream::pair().unwrap();
@@ -231,7 +243,10 @@ mod tests {
             read_frame::<Reply, _>(&mut reader, &mut buffer).await.unwrap()
         };
         assert!(reply().await.is_none());
-        let _running = turn.lock().await;
+        let mut running = turn.lock().await;
         assert!(matches!(reply().await, Some(Reply::Busy {})));
+        *running = true;
+        drop(running);
+        assert!(matches!(reply().await, Some(Reply::Busy {})), "it is about to end");
     }
 }

@@ -1,0 +1,122 @@
+---
+name: everytest
+description: Set up EveryTest and use it to run, write and fix tests for web pages, terminal programs, Android and iPhone apps. Use when a project has Playwright tests to run faster, an `everytest.config.*` file or tests that import `everytest`, or when asked to test something with EveryTest or to write a plugin for it.
+---
+
+# EveryTest
+
+Runs Playwright suites unchanged, without starting Node, and tests terminal programs and phone apps with the same API.
+
+## Set up
+
+It is built from source and needs Rust (`cargo`). Ask before you install Rust. Clone it outside the project you test:
+
+```sh
+git clone https://github.com/M0xoo/everytest
+cd everytest && cargo build --release
+```
+
+`everytest` and its plugins are then in `target/release`. Keep them together. Call it by its full path, or put that folder on the `PATH`. There is no npm package: do not add `everytest` to `package.json`.
+
+- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. `EVERYTEST_CHROMIUM=/path` names another one.
+- **Android:** needs the Android SDK and a virtual device.
+- **iPhone, iPad:** needs a Mac with Xcode, and an app built for the simulator.
+
+Add `.everytest/` and `test-results/` to the project's `.gitignore`.
+
+## Run
+
+Run it in the folder of the project's `playwright.config.*` or `everytest.config.*`. It works without a config too.
+
+```sh
+everytest check                       # everything
+everytest check login.spec.ts:12      # one test
+everytest check --last-failed
+everytest check --only-changed
+everytest check --list                # what there is, without running it
+```
+
+`everytest check` takes the options of `playwright test`. It exits with 1 when a test fails or none is found.
+
+- A Playwright suite needs no changes. Do not rewrite its imports or its config.
+- A run names each file that needed Node, with the line and the reason. Those tests still count.
+- A session stays in the background to make the next run faster. `everytest stop` ends it.
+
+## Try steps
+
+`everytest mcp` is an MCP server with `run_tests`, `list_tests`, `try_steps` and `read_docs`. If you have its tools, use them instead of the command line. `try_steps` does steps in a page, terminal or app that stays open from one call to the next, and shows what is there after each. If you do not have them, offer to add the server; in Claude Code:
+
+```sh
+claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+```
+
+## Fix a failure
+
+1. Read the whole failure before you run anything again. It has the step, the closest matches, errors in the page, and the page as text.
+2. If the page was shortened, all of it is in `.everytest/last-run.json`.
+3. Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
+4. Fix it, then run the command after `Run it again:`. A test that took a second or more to fail waits where it stopped and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts.
+5. Run the whole suite at the end.
+
+## Write a test
+
+Ask for what you test by name: `page`, `terminal`, `android` or `ios`. One test can ask for several.
+
+```ts
+import { test, expect } from 'everytest';
+
+test('asks for a name', async ({ terminal }) => {
+  await terminal.run('./greet');
+  await expect(terminal.getByText('Name?')).toBeVisible();
+  await terminal.submit('Ada');
+  await expect(terminal.getByText('Hello Ada')).toBeVisible();
+  await expect(terminal).toHaveExitCode(0);
+});
+```
+
+- Files are named `*.spec.ts` or `*.test.ts`.
+- In a project that has `@playwright/test`, web tests keep importing from it. Import from `everytest` for `terminal`, `android`, `ios` and plugins.
+- `everytest` has no type declarations, so `tsc` cannot resolve it. If the project type-checks its tests, leave these files out of that.
+- Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
+- `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
+- See a new test fail once, for the right reason, before you trust it.
+
+Options go in `use`, in the config or with `test.use`:
+
+```ts everytest.config.ts
+import { defineConfig } from 'everytest';
+
+export default defineConfig({
+  testDir: 'tests',
+  use: { baseURL: 'http://localhost:3000' },
+  webServer: { command: 'npm start', url: 'http://localhost:3000' },
+});
+```
+
+### What each one can do
+
+| | Do | Find | Check |
+|---|---|---|---|
+| `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
+| `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
+
+All of them have `first`, `last`, `nth` and `count`, and the opposite of a check with `.not`.
+
+- `terminal.output()` has everything that was printed. The screen only has the last lines.
+- Phone apps are named in the options: `androidOptions: { app: 'build/app-debug.apk' }`, `iosOptions: { app: 'build/Shop.app' }`.
+- `await android.outline()` and `await ios.outline()` tell what is on the screen.
+- `androidOptions: { ports: [3000] }` makes a server on this computer `localhost` for the app.
+- A real phone is only used when `serial` names it. Ask the user before you do that.
+
+Working examples are in `examples/` of the EveryTest repository.
+
+## Test anything else
+
+A plugin is a program named `everytest-<name>`, next to `everytest` or on the `PATH`, in any language. It reads one JSON request per line on stdin and answers each with one line on stdout. Tests then ask for `<name>`, with options in `<name>Options`.
+
+- Answer `hello` with `{ name, version, protocol: 1, actions: [{ name, kind, description }] }`. A `kind` is `act`, `read`, `select` or `expect`.
+- Answer `open`, `call` and `close`. Replies are `{ id, result }` or `{ id, error: { code, message } }`.
+- An `expect` action does its own waiting: try until it is met or `timeout` milliseconds are over, then answer with the code `timeout` and what you saw. `not` turns the check around.
+- Print nothing else to stdout.
+
+`site/docs/write-a-plugin.md` in the EveryTest repository has a whole plugin in Python, JavaScript, Go, Rust and Ruby to start from. In Rust, `crates/plugin-sdk` does all of this; `plugins/terminal` is an example. `crates/protocol` has the exact messages.

@@ -16,7 +16,7 @@ use crate::{
     Error, Result,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{Report, Reporters, Run as Tried, describe, load_error},
+    report::{Report, Reporters, Run as Tried, describe, live, load_error},
     schedule::{Group, Schedule},
     selection::{divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
@@ -69,6 +69,8 @@ pub struct Options {
     pub overrides: serde_json::Value,
     /// Keeps a single test that fails after this many milliseconds, so that the next run can carry on from there.
     pub keep_after: Option<u32>,
+    /// Does the test in this file and waits. The same run again does what the file says by then, with the same fixtures.
+    pub live: Option<PathBuf>,
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
@@ -165,6 +167,7 @@ impl Engine {
             config: options.config.clone(),
             overrides: options.overrides.clone(),
             keep_after: options.keep_after,
+            live: options.live.clone(),
             env: options.env.clone(),
             started: 0,
             most_at_once: 0,
@@ -190,6 +193,12 @@ impl Engine {
         passed
     }
 
+    /// Ends what an interrupted run left, without waiting for its tests.
+    pub async fn abandon(&mut self) {
+        self.crew.workers.clear();
+        self.crew.stop().await;
+    }
+
     /// Lets a kept test clean up after itself.
     pub async fn let_go(&mut self) {
         if let Some(kept) = self.kept.take() {
@@ -206,6 +215,10 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     let attempt =
         crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
     let problem = match attempt {
+        Ok(CarriedOn { result: Some(result), .. }) if options.live.is_some() => {
+            console.line(live(&result, &kept.config.root));
+            return Ok(true);
+        }
         Ok(CarriedOn { result: Some(result), saved, .. }) => {
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
             let (goes_on, passed) = (result.kept, result.status == Status::Passed);
@@ -278,6 +291,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         }
     }
     let config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) {
+        return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
+    }
     idle.push(first);
 
     // Servers take the longest to start, so they start while the tests are being collected.
@@ -323,6 +339,14 @@ impl Finder<'_> {
         }
         let mut is_all = is_all && !collected.has_only;
         let mut tests = usable(collected, config, console)?;
+        if options.live.is_some() {
+            let is_for_others = |name: &String| {
+                projects.iter().any(|project| project.dependencies.contains(name) || project.teardown.as_ref() == Some(name))
+            };
+            tests.retain(|test| asked_for.len() == 1 || !is_for_others(&projects[test.project].name));
+            tests.truncate(1);
+            tests.iter_mut().for_each(|test| test.retries = 0);
+        }
         let found = tests.len();
         if options.last_failed {
             let failed = failed_last(&config.root).ok_or_else(|| Error::Setup("there is no last run to go by".into()))?;
@@ -654,6 +678,11 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
             FromWorker::End(result) => {
                 let Some(assignment) = busy.get_mut(&worker) else { continue };
+                if options.live.is_some() && result.kept {
+                    console.line("  Started from the beginning.");
+                    console.line(live(&result, &config.root));
+                    continue;
+                }
                 if result.status == Status::Failed && !result.is_final {
                     assignment.failed = assignment.turn(result.index);
                 }
@@ -699,6 +728,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
             FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } | FromWorker::CarriedOn(_) => {}
         }
+    }
+    if options.live.is_some() && kept.is_some() {
+        return Ok((true, kept));
     }
     Ok((report.finish(started.elapsed(), config.fail_on_flaky_tests)?, kept))
 }
@@ -817,6 +849,7 @@ struct Run {
     config: Option<PathBuf>,
     overrides: serde_json::Value,
     keep_after: Option<u32>,
+    live: Option<PathBuf>,
     env: HashMap<String, String>,
     started: usize,
     most_at_once: usize,
@@ -853,6 +886,7 @@ impl Crew {
             config: run.config.clone(),
             overrides: run.overrides.clone(),
             keep_after: run.keep_after,
+            live: run.live.clone(),
             env: run.env.clone(),
             worker_index: run.started,
             parallel_index,

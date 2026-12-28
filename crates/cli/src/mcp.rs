@@ -336,7 +336,7 @@ fn filters(tests: &[String]) -> Vec<Filter> {
 /// Runs in the session of `directory`; `None` when somebody else is using it. One whose call was cancelled is about to end,
 /// and the next one takes its place.
 async fn in_session(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Outcome<bool>> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         session::ensure(directory).await;
         let outcome = session::run(directory, options, &show).await;

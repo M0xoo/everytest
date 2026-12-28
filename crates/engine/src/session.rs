@@ -185,6 +185,8 @@ async fn answer(stream: UnixStream, engine: &Mutex<Engine>, turn: &Mutex<bool>) 
         // The caller was interrupted. Starting over is the safest way to end whatever was running.
         _ = reader.read(&mut unread) => {
             *is_ending = true;
+            // The next run may need the ports of its servers.
+            engine.abandon().await;
             return false;
         }
     };

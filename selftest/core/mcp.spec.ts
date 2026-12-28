@@ -185,6 +185,8 @@ test('starting over', async ({ client }) => {
 });
 
 test('cancelling', async ({ client, project }) => {
+  // It still has its port when the next call comes.
+  project.edit('server.mjs', 'createServer((', "process.on('SIGTERM', () => setTimeout(process.exit, 500)); createServer((");
   const long = "const { writeFileSync } = await import('node:fs'); writeFileSync('begun', ''); await page.waitForTimeout(50_000);";
   const requestId = client.begin('tools/call', { name: 'try_steps', arguments: { code: long } });
   await expect.poll(() => project.has('begun'), { timeout: 20_000 }).toBe(true);

@@ -3,6 +3,8 @@ name = "everytest-ios"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "iPhone and iPad apps in simulators, for EveryTest"
 
 [dependencies]
 base64.workspace = true

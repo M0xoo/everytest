@@ -1,181 +1,158 @@
 # EveryTest
 
-A test runner for people and agents, written in Rust. It drives browsers through its own engine and runs existing Playwright
-suites unchanged:
+A test runner for browsers, terminals, phone and Mac apps, APIs, databases and whatever a plugin can reach, made for people and
+for coding agents. It runs Playwright suites as they are, and is written in Rust.
 
-```sh
-cargo build --release
-cd your-project && /path/to/everytest/target/release/everytest check
-```
+[Website](https://everytest.dev) ·
+[Documentation](site/docs/getting-started.md) ·
+[Example](#an-example) ·
+[Install](#install) ·
+[Plugins](#plugins) ·
+[Status](#status) ·
+[Contributing](CONTRIBUTING.md)
 
-Or paste this into your coding agent, in the project you want to test:
+## An example
 
-```text
-Set up EveryTest from https://github.com/M0xoo/everytest and read its skill. Then run this project's tests with it, or write a first one if there are none.
-```
-
-Your agent can also use it as an [MCP server](site/docs/mcp.md), to run tests and to try steps in a page, terminal or app that
-stays open:
-
-```sh
-claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
-```
-
-## How Playwright tests run
-
-EveryTest translates the TypeScript of a suite and runs it in Rust, without starting Node. What it cannot translate yet still
-works:
-
-- A package or a helper file that has nothing to do with Playwright, such as a database client, runs in a Node process next
-  to the test, and is called from it one step at a time.
-- A test file that uses something of Playwright that is not built in Rust yet runs in Node as a whole.
-
-A run names every file that needed Node, with the line and the reason. `EVERYTEST_RUNTIME=native` makes that an error, and
-`EVERYTEST_RUNTIME=node` runs everything in Node.
-
-## Tests of anything
-
-A plugin is a program named `everytest-<name>`, next to `everytest` or on the `PATH`. It speaks JSON over stdin and stdout, and
-says what it can do; that becomes the fixture `<name>`, with steps, waiting expectations and failure reports like those of a
-page. The option `<name>Options` sets it up.
-
-`terminal` comes with EveryTest and runs command line programs, full-screen ones too:
+One test for a web page and one for a terminal ([`examples/shop`](examples/shop)):
 
 ```ts
 import { test, expect } from 'everytest';
 
-test('asks for a name', async ({ terminal }) => {
-  await terminal.run('./greet --color');
-  await expect(terminal.getByText('Name?')).toBeVisible();
-  await terminal.submit('Ada');
-  await expect(terminal.getByText('Hello Ada')).toHaveStyle({ color: 'green', bold: true });
+test('places an order', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Email address').fill('ada@example.com');
+  await page.getByRole('button', { name: 'Place order' }).click();
+  await expect(page.getByRole('status')).toHaveText('Order placed');
+});
+
+test('serves its page to curl', async ({ terminal }) => {
+  await terminal.run('curl --silent --head localhost:4310');
+  await expect(terminal.getByText('200 OK')).toBeVisible();
   await expect(terminal).toHaveExitCode(0);
 });
 ```
 
-`android` tests apps on Android, on emulators it starts itself or on those that run:
+```console
+$ everytest check
+  ✓ order.spec.ts:3 › places an order 166ms
+  ✓ order.spec.ts:10 › serves its page to curl 16ms
+
+  2 passed (0.25s)
+```
+
+When a test asks for a button that is not there, it says what is:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/images/failure-dark.png">
+  <img src=".github/images/failure-light.png" width="860" alt="The same run with a wrong button name. It fails with: no element matches, the closest is button Place order. Below are the line of the test, the steps so far with their times, the page as text, and the command that runs this test again.">
+</picture>
+
+## Install
+
+There are no packages yet. Build it with [Rust](https://rustup.rs), on macOS or Linux:
+
+```sh
+git clone https://github.com/M0xoo/everytest
+cd everytest
+cargo build --release
+```
+
+`everytest` and its plugins are then in `target/release`. Keep them in one folder, and put that folder on your `PATH`. Then run
+it in a project that has Playwright tests, or [write a first test](site/docs/getting-started.md#write-a-first-test):
+
+```sh
+cd your-project
+everytest check
+```
+
+Web tests use the Chromium that Playwright downloaded, or an installed Chrome or Chromium.
+
+Or let a coding agent do it. Paste this in the project you want to test:
+
+```text
+Set up EveryTest from https://github.com/M0xoo/everytest and read its skill.
+Then run this project's tests with it, or write a first one if there are none.
+```
+
+## What it can test
+
+| A test asks for | and gets | Needs |
+|---|---|---|
+| `page` | [A web page](site/docs/web.md), with the API of Playwright | Chrome or Chromium |
+| `request` | [An HTTP API](examples/api), without a page | |
+| `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
+| `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
+| `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
+| `desktop` | [A Mac app](site/docs/desktop.md), in the background | A Mac |
+| `database` | [A SQLite database](site/docs/database.md): fill it, ask it, wait for what an app writes | |
+| your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
+
+One test can ask for several.
+
+## Coming from Playwright
+
+Run `everytest check` where you run `playwright test`. It reads the same config, tests and options, and nothing in your project
+has to change.
+
+EveryTest translates the TypeScript of a suite and runs it in Rust, without starting Node. What it cannot translate yet runs in
+Node, and the run names each such file, with the line and the reason. [More about Playwright suites](site/docs/playwright.md)
+
+This repository has a suite that [runs under both](compat/playwright/conformance) and compares the verdict of every test.
+
+## Coming from Maestro
+
+`everytest check flow.yaml` runs a flow of Maestro as it is, on an Android emulator. [`compat/maestro`](compat/maestro) has flows
+that are compared with Maestro itself.
+
+## For coding agents
+
+- **A failure has what is needed to fix it**, as in the picture above: the closest matches, the steps so far, errors in the page,
+  and the page as text. [Read a failure](site/docs/failures.md)
+- **A failed test waits where it stopped.** Fix it and run the same command again: it carries on from that step, then runs once
+  from the start to be sure. [Fix and carry on](site/docs/carry-on.md)
+- **An MCP server** lets an agent run tests, and try steps in a page, terminal or app that stays open.
+  [Set it up](site/docs/mcp.md)
+- **A [skill](skills/everytest/SKILL.md)** tells an agent how to use all of this.
+
+## Plugins
+
+A plugin is a program named `everytest-<name>`, in any language. It reads requests as lines of JSON, answers in the same way, and
+says what it can do. Its name is what a test asks for, and its actions are the methods:
 
 ```ts
-test.use({ androidOptions: { app: 'build/app-debug.apk' } });
-
-test('keeps the address', async ({ android }) => {
-  await android.getByRole('textbox', { name: 'Address' }).fill('me@studio');
-  await android.getByRole('button', { name: 'Save' }).tap();
-  await android.launch();
-  await expect(android.getByText('me@studio')).toBeVisible();
+test('stores an order', async ({ sqlite }) => {
+  await sqlite.run('CREATE TABLE orders (item, state)');
+  await sqlite.run('INSERT INTO orders VALUES (?, ?)', ['mug', 'placed']);
+  await expect(sqlite).toHaveRow('SELECT * FROM orders WHERE state = ?', ['placed']);
 });
 ```
 
-Every test gets a freshly installed state of the app. `devices: 3` lets three emulators run tests at once, and `ports: [3000]`
-makes a server on this computer `localhost` for the app. A real phone is only used when `serial` names it.
+[Write a plugin](site/docs/write-a-plugin.md) builds this one in Python, JavaScript, Go, Rust or Ruby. The browser, the
+terminal, the phones, Mac apps and the database are [plugins](plugins) too.
 
-`ios` does the same for iPhones and iPads, in simulators, on a Mac with Xcode:
+## Documentation
 
-```ts
-test.use({ iosOptions: { app: 'build/Shop.app' } });
+- Start: [getting started](site/docs/getting-started.md), [Playwright suites](site/docs/playwright.md)
+- Run and fix: [command line](site/docs/command-line.md), [failures](site/docs/failures.md), [reports](site/docs/reports.md),
+  [speed, and how to measure it](site/docs/speed.md)
+- Extend: [write a plugin](site/docs/write-a-plugin.md), [the plugin protocol](site/docs/protocol.md)
 
-test('asks before it looks where you are', async ({ ios }) => {
-  await ios.getByRole('button', { name: 'Shops nearby' }).tap();
-  await ios.getByRole('button', { name: 'Allow Once' }).tap();
-});
-```
+## Status
 
-The simulators are its own, named `EveryTest 1` and so on; yours are left alone unless `udid` names one. `device: 'iPad mini'`
-chooses another model. Tests need no Xcode project and no test bundle.
+EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
-`desktop` tests Mac apps. They stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can
-use many apps at once. macOS asks once whether your terminal may do that (Privacy & Security › Accessibility).
-Double clicks, drag and drop and file panels need `desktopOptions: { shown: true }`, which opens the windows behind the one in
-front.
+- Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
+- Windows, and desktop apps on anything but a Mac.
+- Packages to install. For now you build it yourself.
+- Some parts of Playwright in Rust. Files that use them run in Node.
 
-```ts
-test.use({ desktopOptions: { app: 'build/Notes.app' } });
+The [changelog](CHANGELOG.md) has what changed.
 
-test('writes a note', async ({ desktop }) => {
-  await desktop.getByPlaceholder('Title').fill('Buy milk');
-  await desktop.getByRole('button', { name: 'Add' }).click();
-  await expect(desktop.getByText('Buy milk')).toBeVisible();
-  await desktop.menu('Edit', 'Delete All…');
-});
-```
+## Contributing
 
-`database` fills a SQLite database, asks it, and waits for what an app writes to it:
+Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test it, and where things are.
+Report security problems [in private](SECURITY.md).
 
-```ts
-test.use({ databaseOptions: { file: 'shop.db', fresh: true, setup: ['schema.sql'] } });
+## License
 
-test('keeps the order', async ({ page, database }) => {
-  await page.getByRole('button', { name: 'Order' }).click();
-  await expect(database.table('orders', { customer: 'Ada' })).toContainRow({ total: 20 });
-});
-```
-
-Without a `file`, every test has a database of its own in memory. `fresh` deletes all that was in the file.
-
-More in `examples/`. `everytest` exports all that `@playwright/test` does; files that import it always run in Rust.
-
-## Fix and carry on
-
-A single test that fails after a second or more is kept where it stopped, with its page, fixtures and servers. Fix the
-test or the app and run the same command again: the steps already done are not done again, and once the rest passes the
-whole test runs once from the start. That last run is the one that counts.
-
-- When the test was changed, it goes on with the page as it is. When the app was changed, the page is loaded again, with
-  what it had stored at that point, and the steps since then are repeated.
-- It starts over, and says why, when carrying on could mislead: an earlier step, a hook, or another file of the tests was
-  changed, or the test gets no further.
-- A kept test cleans up before the next run, after ten minutes, or on `everytest stop`. `--continue never` turns this off,
-  and it is off in CI.
-
-## Failures
-
-A failure says what happened and what the page looked like at that moment, so the cause can often be read off without
-running anything again:
-
-```
-getByRole('button', { name: 'Save the order' }).click(): no element matches
-
-Nothing on the page matches. The closest:
-  button "Save order"
-
-Errors in the page:
-  Failed to load resource: the server responded with a status of 500 (Internal Server Error) (http://localhost/api/save)
-
-The page then: http://localhost/ "Shop"
-  main
-    heading "Checkout"
-    textbox "Email address" [value "a@b.c"]
-    button "Save order"
-    button "Pay now" [disabled]
-```
-
-The whole page and every step are in `.everytest/last-run.json`. What is typed into password fields is left out of the page.
-
-## Command line
-
-`everytest check` takes what `playwright test` does: `--last-failed`, `--only-changed`, `--shard=2/5`, `--repeat-each`,
-`--forbid-only`, `--timeout` and the rest; `everytest check --help` lists them.
-
-`--reporter` takes `list`, `line`, `dot`, `github`, `json` and `junit`, or several at once (`--reporter=list,junit`), and a
-config the same with their options. The files are what Playwright writes. Of a test file that Node still has to run, they
-leave out annotations and ids.
-
-`video`, `screenshot` and `trace` in `use` leave the same files as in Playwright. The browser encodes videos itself, so there is
-nothing else to install, and `trace.zip` opens in Playwright's trace viewer.
-
-## Speed
-
-Every test gets a fresh browser context. For more speed, let tests share one that is reset in between:
-
-```ts
-use: { isolate: false } // or for one run: everytest check --isolate false
-```
-
-- `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
-- `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
-- `crates/language`, `crates/playwright`: what tests are translated into, and the translation
-- `plugins/chromium`: the browser driver; `plugins/terminal`: programs in a terminal; `plugins/android`, `plugins/ios`: apps on phones; `plugins/desktop`: Mac apps; `plugins/database`: SQLite
-- `crates/app-sdk`: finding, touching and checking elements, for plugins that drive apps
-- `compat/playwright`: our `@playwright/test` for Node; `conformance/` compares its verdicts with Playwright's
-- `skills/everytest`: what a coding agent needs to know to use EveryTest
-- `bench`: the same suite timed under Playwright, Flashwright and EveryTest
+[Apache License 2.0](LICENSE). [NOTICE](NOTICE) lists what comes from other projects.

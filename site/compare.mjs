@@ -16,8 +16,11 @@ function sides(row) {
   return { digits, app, first: both[0], last: both[1], ahead: round(both[1].total - both[0].total) };
 }
 const counts = row => row.same[0] === row.same[1];
+/** Too few rounds name no winner. The own tests of a project take minutes, so three rounds do there. */
+const settled = row => Math.min(row.total.tool.rounds, row.total.everytest.rounds) >= (row.place === 'projects' ? 3 : 5);
 
 function verdict(row) {
+  if (!settled(row)) return 'Too few rounds to name a winner';
   const { first, last } = sides(row);
   const { tool, everytest } = row.total, within = (one, other) => one.median >= other.low && one.median <= other.high;
   if (first.total === last.total || within(tool, everytest) || within(everytest, tool)) return 'Both took about the same time';
@@ -34,18 +37,18 @@ const planted = row => row.planted ? ` We broke ${row.planted[1]} tests on purpo
 function lane(side, row, race) {
   const parts = row.parts?.map(([name, tool, us]) => [name, side.us ? us : tool]), sum = parts?.reduce((all, [, seconds]) => all + seconds, 0);
   const blocks = race.app ? [['The app', race.app, 'app'], [side.name, side.own]] : parts ? [['Starting and ending', side.total - sum, 'rest'], ...parts] : [[side.name, side.total]];
-  return `<div class="lane${side.us ? ' us' : ''}" data-total="${side.total}"><div class="who"><b>${side.name}</b><span class="clock">${side.text(side.own)}</span><span class="of">${race.app ? `of ${side.text(side.total)} in total` : 'in total'}</span></div><div class="track">${blocks.map(([name, seconds, kind]) => `<i${kind ? ` class="${kind}"` : ''} style="--s:${+seconds.toFixed(3)}" title="${name}: ${side.text(seconds)}"></i>`).join('')}${side.total < race.last.total ? `<em${side.total / race.last.total > .6 ? ' class="in"' : ''} style="--t:${side.total}">done, ${side.text(race.ahead)} ahead</em>` : ''}</div></div>`;
+  return `<div class="lane${side.us ? ' us' : ''}" data-total="${side.total}"><div class="who"><b>${side.name}</b><span class="clock">${side.text(side.own)}</span><span class="of">${race.app ? `of ${side.text(side.total)} in total` : 'in total'}</span></div><div class="track">${blocks.map(([name, seconds, kind]) => `<i${kind ? ` class="${kind}"` : ''} style="--s:${+seconds.toFixed(3)}" title="${name}: ${side.text(seconds)}"></i>`).join('')}${side.total < race.last.total ? `<em${side.total / race.last.total > .6 ? ' class="in"' : ''} style="--t:${side.total}">${settled(row) ? `done, ${side.text(race.ahead)} ahead` : 'done'}</em>` : ''}</div></div>`;
 }
-const words = race => race.ahead ? `${race.first.name} was done ${race.first.text(race.ahead)} before ${race.last.name}.` : `Both were done after ${race.first.text(race.first.total)}.`;
+const words = (row, race) => !settled(row) ? 'The same tests, on the same machine.' : race.ahead ? `${race.first.name} was done ${race.first.text(race.ahead)} before ${race.last.name}.` : `Both were done after ${race.first.text(race.first.total)}.`;
 const rounds = row => [row.total.tool.rounds, row.total.everytest.rounds].every(n => n === 1) ? 'One round' : `Median of ${row.total.tool.rounds} rounds`;
 function panel(row, shown) {
   const race = sides(row), step = [.25, .5, 1, 5, 10, 30, 60].find(size => race.last.total / size <= 8) ?? 120;
   const marks = Array.from({ length: Math.floor(race.last.total / step) + 1 }, (_, i) => i * step);
   const us = race.first.us ? race.first : race.last, tool = race.first.us ? race.last : race.first;
-  return `<div class="lanes" data-race="${row.id}" data-app="${race.app}" data-digits="${race.digits}" data-end="${words(race)}" style="--full:${race.last.total}"${shown ? '' : ' hidden'}>
-<h3 class="sr">${row.race}: ${words(race)}</h3>${lane(us, row, race)}${lane(tool, row, race)}
+  return `<div class="lanes" data-race="${row.id}" data-app="${race.app}" data-digits="${race.digits}" data-end="${words(row, race)}"${settled(row) ? ' data-settled' : ''} style="--full:${race.last.total}"${shown ? '' : ' hidden'}>
+<h3 class="sr">${row.race}: ${words(row, race)}</h3>${lane(us, row, race)}${lane(tool, row, race)}
 <div class="axis" aria-hidden="true">${marks.map(mark => `<span style="left:${(mark / race.last.total * 100).toFixed(2)}%">${mark}${mark ? '' : ' s'}</span>`).join('')}</div>
-<p class="about">${row.about}. ${row.parts && !race.app ? 'Each block is one test, the pale one is starting and ending. ' : ''}${rounds(row)}, ${day(row.date)}, ${row.tool} ${row.versions.tool}. <a href="#how">How we measured</a></p></div>`;
+<p class="about">${row.about}. ${row.parts && !race.app ? 'Each block is one test, the pale one is starting and ending. ' : ''}${rounds(row)}${settled(row) ? '' : ', too few to name a winner'}, ${day(row.date)}, ${row.tool} ${row.versions.tool}. <a href="#how">How we measured</a></p></div>`;
 }
 
 const spread = total => total.low === undefined ? '' : `${total.low} to ${total.high} s`;
@@ -66,7 +69,7 @@ export function compare(data, template, github) {
   const open = results.some(row => row.app === null), kinds = [...new Set(placed('kinds').map(row => row.kind))];
   const cell = (kind, mode) => { const row = placed('kinds').find(row => row.kind === kind && row.mode === mode); return row ? bars(row) : none; };
   const pieces = {
-    headline: words(sides(races[0])),
+    headline: words(races[0], sides(races[0])),
     races: races.map((row, i) => `<button type="button" aria-pressed="${!i}" data-pick="${row.id}">${row.race}</button>`).join(''),
     panels: races.map((row, i) => panel(row, !i)).join('\n'),
     split: results.some(row => row.app !== null) ? `<section id="split"><div class="wrap head"><h2>The app’s time is not the tool’s time</h2><p>The app’s own time comes from the browser’s own record of when the page was loading and working, read the same way for both tools. We take it off the total, and the rest is the tool’s time.${open ? ' Where it is not measured yet, we show the total and say so.' : ''}</p></div></section>` : '',

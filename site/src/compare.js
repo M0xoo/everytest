@@ -6,7 +6,7 @@ const text = value => `${value.toFixed(+lanes.dataset.digits)} s`;
 const say = words => { if (headline.textContent !== words) headline.textContent = words; };
 function draw(seconds) {
   const app = +lanes.dataset.app, [first, last] = sides, now = Math.min(seconds, last.total);
-  say(seconds >= first.total && seconds < last.total ? `${first.name} is done. ${last.name} is still running.` : lanes.dataset.end);
+  say('settled' in lanes.dataset && seconds >= first.total && seconds < last.total ? `${first.name} is done. ${last.name} is still running.` : lanes.dataset.end);
   for (const { lane, total } of sides) {
     const time = Math.min(seconds, total);
     let start = 0;
@@ -32,14 +32,14 @@ function tick() {
   if (!running) return;
   const seconds = (performance.now() - from) / 1000, [, last] = sides;
   if (seconds < last.total) { draw(seconds); requestAnimationFrame(tick); return; }
-  $('span', pill).textContent = 'is done too'; $('button', pill).textContent = 'Close';
+  $('span', pill).textContent = 'settled' in lanes.dataset ? 'is done too' : 'is done'; $('button', pill).textContent = 'Close';
   stop(true);
 }
 function play() {
   running = true; ended = false; from = performance.now();
   lanes.classList.add('running');
   button.textContent = 'Stop';
-  $('b', pill).textContent = sides[1].name; $('span', pill).textContent = 'is still running'; $('button', pill).textContent = 'Stop';
+  $('b', pill).textContent = 'settled' in lanes.dataset ? sides[1].name : 'The race'; $('span', pill).textContent = 'is still running'; $('button', pill).textContent = 'Stop';
   tick();
 }
 function choose(id) {

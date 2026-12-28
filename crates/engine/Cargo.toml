@@ -3,6 +3,8 @@ name = "everytest-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Runs EveryTest's tests: workers, plugins, reports and the background session"
 
 [dependencies]
 base64.workspace = true

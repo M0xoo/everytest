@@ -85,6 +85,8 @@ chooses another model. Tests need no Xcode project and no test bundle.
 
 `desktop` tests Mac apps. They stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can
 use many apps at once. macOS asks once whether your terminal may do that (Privacy & Security › Accessibility).
+Double clicks, drag and drop and file panels need `desktopOptions: { shown: true }`, which opens the windows behind the one in
+front.
 
 ```ts
 test.use({ desktopOptions: { app: 'build/Notes.app' } });

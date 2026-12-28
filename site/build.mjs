@@ -4,7 +4,7 @@ import { dirname, extname, join } from 'node:path';
 import { build } from 'esbuild';
 import { Marked } from 'marked';
 
-const here = import.meta.dirname, out = join(here, 'dist');
+const here = import.meta.dirname, out = process.env.SITE_OUT ?? join(here, 'dist');
 const read = file => readFileSync(join(here, file), 'utf8');
 const write = (file, text) => { mkdirSync(dirname(join(out, file)), { recursive: true }); writeFileSync(join(out, file), text); };
 const escape = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

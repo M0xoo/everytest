@@ -55,4 +55,12 @@ EveryTest never picks a real phone by itself. Name it by its serial number from 
 use: { androidOptions: { app: 'build/app-debug.apk', serial: 'R5CT1234ABC' } }
 ```
 
+Over Wi-Fi, name it by its address, as wireless debugging shows it. EveryTest connects to it:
+
+```ts
+use: { androidOptions: { app: 'build/app-debug.apk', serial: '192.168.1.20:5555' } }
+```
+
+On Android 11 and newer, pair it once with `adb pair` first.
+
 > Everything an Android test can do is on the [plugin page](/plugins/android/).

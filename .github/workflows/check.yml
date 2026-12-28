@@ -95,16 +95,35 @@ jobs:
       - run: tar -xzf programs.tar.gz
       - run: ${{ matrix.run }}
         working-directory: compat/playwright/conformance
+  # EveryTest tested with EveryTest, as far as that needs no device
+  phones:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+      - run: node selftest/run.mjs android
   # the one name that the rule for main asks for: green only if all of them are
   check:
     if: always()
-    needs: [lint, test, build, suites]
+    needs: [lint, test, build, suites, phones]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success success"
+          test "$RESULTS" = "success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
   android:

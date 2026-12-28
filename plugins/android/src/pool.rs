@@ -73,6 +73,9 @@ impl Pool {
 
     /// The device, or nothing if one has to be given back first.
     async fn find(&self, wanted: &Wanted<'_>) -> Result<Option<Arc<Device>>> {
+        if let Some(serial) = wanted.serial {
+            adb::reach(serial).await?;
+        }
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let running = adb::devices().await?;
@@ -106,7 +109,8 @@ impl Pool {
             }
         }
         if let Some(serial) = wanted.serial.filter(|_| fitting == state.starting.len()) {
-            return Err(PluginError::invalid(format!("there is no device {serial}; there is: {}", running.join(", "))));
+            let there = if running.is_empty() { "none".to_owned() } else { running.join(", ") };
+            return Err(PluginError::invalid(format!("there is no device {serial}; those that are ready: {there}")));
         }
         if wanted.serial.is_some() || fitting >= wanted.at_most.max(1) {
             return Ok(None);
@@ -127,7 +131,7 @@ impl Pool {
         if started.is_err() {
             self.returned.notify_waiters();
         }
-        let device = Arc::new(started?);
+        let device = Arc::new(started.map_err(|error| with_phones(error, &running))?);
         state.known.push(Arc::clone(&device));
         state.in_use.insert(serial);
         Ok(Some(device))
@@ -142,6 +146,15 @@ impl Pool {
             }
         }
     }
+}
+
+/// Adds how to use the phones that are there, which nobody named.
+fn with_phones(error: PluginError, running: &[String]) -> PluginError {
+    let Some(phone) = running.iter().find(|serial| !serial.starts_with("emulator-")) else { return error };
+    let how = format!(
+        "{phone} is connected, but tests only run on a real device that is named: androidOptions: {{ serial: '{phone}' }}"
+    );
+    PluginError::new(error.code, format!("{}\n{how}", error.message))
 }
 
 fn is_own(serial: &str) -> bool {

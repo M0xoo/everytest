@@ -5,6 +5,7 @@ mod check;
 mod gesture;
 mod lock;
 mod matching;
+mod named;
 mod screen;
 
 use std::{
@@ -18,6 +19,7 @@ use everytest_plugin_sdk::{Action, ActionKind, END_FILM, ErrorCode, FILM, Plugin
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
+pub use named::{Named, named};
 pub use screen::{Area, Element, Point, Screen, find};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout_at};

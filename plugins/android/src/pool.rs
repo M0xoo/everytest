@@ -35,7 +35,8 @@ const OWN_PORTS: Range<u16> = 5600..5680;
 
 /// Which device a test asks for.
 pub struct Wanted<'a> {
-    pub serial: Option<&'a str>,
+    /// Any of these, if there are some.
+    pub serials: &'a [String],
     pub avd: Option<&'a str>,
     /// How many devices there may be before no more are started.
     pub at_most: usize,
@@ -97,22 +98,26 @@ impl Pool {
 
     /// The device, or nothing if one has to be given back first.
     async fn find(&self, wanted: &Wanted<'_>) -> Result<Option<Arc<Device>>> {
-        if let Some(serial) = wanted.serial {
+        for serial in wanted.serials {
             adb::reach(serial).await?;
         }
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let running = adb::devices().await?;
         state.known.retain(|device| running.contains(&device.adb.serial));
+        if let Some(serial) = wanted.serials.iter().find(|serial| !running.contains(serial)) {
+            let there = if running.is_empty() { "none".to_owned() } else { running.join(", ") };
+            return Err(PluginError::invalid(format!("there is no device {serial}; those that are ready: {there}")));
+        }
         let mut fitting = state.starting.len();
         for serial in running.iter().filter(|serial| !state.starting.contains(*serial)) {
             // Nobody's own phone is touched unless it is asked for by name.
-            let fits = match (wanted.serial, wanted.avd) {
-                (Some(wanted), _) => serial == wanted,
-                (None, _) if !serial.starts_with("emulator-") => false,
-                (None, _) if is_own(serial) && !state.known.iter().any(|device| device.adb.serial == *serial) => false,
-                (None, None) => true,
-                (None, Some(avd)) => {
+            let fits = match (wanted.serials, wanted.avd) {
+                ([_, ..], _) => wanted.serials.contains(serial),
+                (_, _) if !serial.starts_with("emulator-") => false,
+                (_, _) if is_own(serial) && !state.known.iter().any(|device| device.adb.serial == *serial) => false,
+                (_, None) => true,
+                (_, Some(avd)) => {
                     let name = Adb { serial: serial.clone() }.shell("getprop ro.boot.qemu.avd_name").await;
                     name.is_ok_and(|name| name.trim() == avd)
                 }
@@ -132,11 +137,7 @@ impl Pool {
                 return Ok(Some(device));
             }
         }
-        if let Some(serial) = wanted.serial.filter(|_| fitting == state.starting.len()) {
-            let there = if running.is_empty() { "none".to_owned() } else { running.join(", ") };
-            return Err(PluginError::invalid(format!("there is no device {serial}; those that are ready: {there}")));
-        }
-        if wanted.serial.is_some() || fitting >= wanted.at_most.max(1) {
+        if !wanted.serials.is_empty() || fitting >= wanted.at_most.max(1) {
             return Ok(None);
         }
         let mut serials = OWN_PORTS.step_by(2).map(|port| format!("emulator-{port}"));
@@ -276,7 +277,7 @@ mod tests {
     #[ignore = "starts an emulator"]
     async fn the_settings_come_back_however_sessions_end() {
         let pool = Pool::default();
-        let own = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
+        let own = pool.take(&Wanted { serials: &[], avd: None, at_most: 1 }).await.unwrap();
         let (adb, serial) = (&own.adb, &own.adb.serial);
         let choose = NAMES.iter().zip(CHOSEN).map(|(name, value)| match value {
             "null" => format!("settings delete global {name}"),

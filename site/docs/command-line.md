@@ -30,6 +30,7 @@ everytest check --grep "places an order"
 | `--retries <number>` | How often to try a failed test again |
 | `--repeat-each <number>` | How often to run every test |
 | `--timeout <ms>` | How long a test may take |
+| `--device <id>` | Run on this phone or emulator, or on several with commas between them |
 | `--headed` | Show the browser |
 | `--update-snapshots` | Write the snapshots that differ |
 | `--continue never` | Do not [keep a failed test](/docs/carry-on/) |

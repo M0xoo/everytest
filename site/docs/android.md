@@ -63,6 +63,8 @@ use: { androidOptions: { app: 'build/app-debug.apk', serial: '192.168.1.20:5555'
 
 On Android 11 and newer, pair it once with `adb pair` first.
 
+On the command line, `everytest check --device R5CT1234ABC` does the same for one run. Name several to run tests side by side: `serial: ['R5CT1234ABC', '192.168.1.20:5555']`, or `--device` with commas between them.
+
 EveryTest leaves the phone as it was, also when a run is killed: the app and the helper are removed, and its settings are put back. A minute after the last test is early enough for that, so that the next run can start fast.
 
 - An app that was there before is not replaced, emptied or given permissions. To test that one, use `package` with `keepData: true`.

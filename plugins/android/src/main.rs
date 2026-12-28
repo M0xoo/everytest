@@ -11,7 +11,7 @@ mod settings;
 use std::{path::PathBuf, sync::Arc};
 
 use device::Device;
-use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
+use everytest_app_sdk::{Driver, Named, actions, answer, film_actions, named, view};
 use everytest_plugin_sdk::{
     Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
 };
@@ -51,8 +51,8 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
-    /// A device by its name in `adb devices`. Without it, any emulator, but never a real phone.
-    serial: Option<String>,
+    /// A device by its name in `adb devices`, or several. Without it, any emulator, but never a real phone.
+    serial: Option<Named>,
     avd: Option<String>,
     /// How many emulators may run, for as many tests at once.
     devices: Option<usize>,
@@ -109,9 +109,9 @@ impl Plugin for Android {
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Phone> {
         let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
-        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
-        let wanted =
-            Wanted { serial: options.serial.as_deref(), avd: options.avd.as_deref(), at_most: options.devices.unwrap_or(1) };
+        let mut options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
+        let serials = named(&setup.env, options.serial.take());
+        let wanted = Wanted { serials: &serials, avd: options.avd.as_deref(), at_most: options.devices.unwrap_or(1) };
         let device = self.pool.take(&wanted).await?;
         let phone = Phone::begin(&device, &self.pool, setup.directory, options).await;
         if phone.is_err() {

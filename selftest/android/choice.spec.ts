@@ -55,6 +55,15 @@ test('uses the phone that is named, and no other', async ({ project, plugged }) 
   expect([...new Set(asked.filter((service) => service.startsWith('host:transport')))]).toEqual(['host:transport:PHONE2']);
 });
 
+test('--device goes before the config', async ({ project, plugged }) => {
+  const asked = await plugged({ PHONE1: 'device', PHONE2: 'device', PHONE3: 'device' });
+  project.write({ 'a.spec.ts': spec + spec.split('\n')[1]!.replace('one', 'two'), 'everytest.config.ts': config({ serial: 'PHONE3' }) });
+  await project.check('--device', 'PHONE2,PHONE1', '--fully-parallel', '--workers', '2');
+  const used = asked.filter((service) => service.startsWith('host:transport'));
+  expect([...new Set(used)].every((service) => /PHONE[12]$/.test(service))).toBe(true);
+  expect(used.length).toBeGreaterThan(0);
+});
+
 const PROBLEMS: [name: string, state: string | undefined, says: string][] = [
   ['PHONE1', 'unauthorized', 'tap Allow'],
   ['PHONE1', 'offline', 'unplug it and plug it in again'],

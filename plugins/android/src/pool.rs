@@ -321,7 +321,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "starts an emulator"]
     async fn tells_a_touch_that_did_not_begin() {
-        let device = Pool::default().take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
+        let device = Pool::default().take(&Wanted { serials: &[], avd: None, at_most: 1 }).await.unwrap();
         let touch = async |x, y| device.touch(&Finger::tap(Point { x, y })).await.unwrap();
         assert!(!touch(-50.0, -50.0).await, "there is nothing outside of the screen");
         assert!(touch(200.0, 600.0).await);

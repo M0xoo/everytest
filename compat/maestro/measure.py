@@ -1,6 +1,6 @@
 """Measures how long Maestro and EveryTest take for the same flows, on the same phone or browser, and what they say.
 
-    measure.py web --workspaces MAESTRO/e2e/workspaces --maestro PATH --everytest PATH [--rounds 5] [--only TEXT]
+    measure.py web --workspaces MAESTRO/e2e/workspaces --maestro PATH --everytest PATH [--rounds 10] [--only TEXT]
     measure.py android --device emulator-5554 --app wikipedia.apk ...
     measure.py ios --device UDID --app Wikipedia.app ...
 
@@ -133,7 +133,7 @@ def main():
     parser.add_argument("--app")
     parser.add_argument("--maestro", default="maestro")
     parser.add_argument("--everytest", default="everytest")
-    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--only", default="", help="only flows with this in the name of their file")
     parser.add_argument("--output", type=Path, default=Path("maestro.json"))
     options = parser.parse_args()

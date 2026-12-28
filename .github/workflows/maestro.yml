@@ -7,10 +7,10 @@ on:
     inputs:
       platforms:
         description: Any of web, android, ios
-        default: web android
+        default: web android ios
       rounds:
         description: How often each tool runs the flows, after a round that does not count
-        default: "5"
+        default: "10"
       only:
         description: Only flows with this in their name
         default: ""
@@ -25,9 +25,9 @@ env:
   MAESTRO_CLI_NO_ANALYTICS: "1"
 jobs:
   web:
-    if: contains(inputs.platforms || 'web android', 'web')
+    if: contains(inputs.platforms || 'web android ios', 'web')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -49,9 +49,9 @@ jobs:
           name: maestro-web
           path: web.json
   android:
-    if: contains(inputs.platforms || 'web android', 'android')
+    if: contains(inputs.platforms || 'web android ios', 'android')
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 330
     env:
       IMAGE: system-images;android-34;default;x86_64
       ANDROID_AVD_HOME: /home/runner/.android/avd
@@ -87,9 +87,9 @@ jobs:
             android.json
             emulator.log
   ios:
-    if: contains(inputs.platforms, 'ios')
-    runs-on: macos-15
-    timeout-minutes: 30
+    if: contains(inputs.platforms || 'web android ios', 'ios')
+    runs-on: macos-26
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -97,7 +97,8 @@ jobs:
       - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro" ios
       - run: |
           export JAVA_HOME="$JAVA_HOME_17_arm64"
-          phone=$(xcrun simctl create measured "iPhone 16 Pro")
+          xcodebuild -version
+          phone=$(xcrun simctl create measured "iPhone 17 Pro")
           xcrun simctl bootstatus "$phone" -b > /dev/null
           python3 compat/maestro/measure.py ios --device "$phone" --app "$RUNNER_TEMP/maestro/Wikipedia.app" \
             --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \

@@ -19,6 +19,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of what an app sends through RabbitMQ, with a virtual host for every test.
 - Tests of what an app sends through Kafka, with a broker without topics for every test.
 - Tests of the mails an app sends, with a mail server for every test that delivers nothing.
+- Tests of the files an app keeps in S3 or a server that speaks like it, with a bucket for every test.
 - Maestro's flows run as they are, on Android.
 - Plugins, in any language, for everything else.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.

@@ -18,6 +18,7 @@ everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 everytest-service-sdk = { path = "crates/service-sdk" }
 amqprs = { version = "2.1", features = ["tls"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
 brotli = "9"
 bytes = "1"

@@ -50,7 +50,7 @@ Then run what can break from your change:
 | `crates/protocol` | What the engine and a plugin say to each other |
 | `crates/plugin-sdk` | Makes a plugin in Rust easy to write |
 | `crates/app-sdk` | Finding, touching and checking elements, for plugins that drive apps |
-| `plugins` | The browser, the terminal, Android, iOS, Mac apps, databases, Redis, MongoDB, RabbitMQ, Kafka and e-mail |
+| `plugins` | The browser, the terminal, Android, iOS, Mac apps, databases, Redis, MongoDB, RabbitMQ, Kafka, e-mail and object storage |
 | `compat/playwright` | `@playwright/test` for the files that run in Node |
 | `compat/playwright/conformance` | The suites that compare EveryTest with Playwright |
 | `compat/maestro` | Flows that compare EveryTest with Maestro |

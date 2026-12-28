@@ -88,6 +88,14 @@
       "needs": "macOS, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('signs up', async ({ page, mail }) => {", "  await page.goto('/sign-up');", "  await page.getByLabel('E-mail').fill('ada@example.com');", "  await page.getByRole('button', { name: 'Sign up' }).click();", "  await page.goto(await mail.to('ada@example.com').link());", "  await expect(page.getByText('Welcome, Ada')).toBeVisible();", "});"],
       "options": { "under": "mailOptions", "list": [["port", "Where to listen, for an app that was started before the test"]] }
+    },
+    {
+      "id": "storage", "picture": "database", "name": "Object storage", "program": "everytest-storage", "fixture": "storage", "guide": "storage", "actions": true, "tags": ["s3", "storage", "files", "bucket", "upload"],
+      "summary": "The files your app keeps in S3, or in what speaks like it.",
+      "about": "Puts files into object storage, reads them, and waits until your app has written one. Every test gets a bucket of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('keeps the bill of order 1', async ({ storage }) => {", "  await storage.put('bills/1.json', { total: 12.5 });", "  await expect(storage.object('bills/1.json')).toHaveValue({ total: 12.5 });", "});"],
+      "options": { "under": "storageOptions", "list": [["server", "A server that runs already, or an image to start one from"], ["url", "The one bucket that all tests use"], ["fresh", "Deletes all that is in the bucket at the url before each test"]] }
     }
   ],
   "ideas": [

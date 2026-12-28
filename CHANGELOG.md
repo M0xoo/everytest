@@ -1,8 +1,10 @@
 # Changelog
 
-What users notice, newest first. There is no release yet: everything is on `main`, as version 0.0.1.
+What users notice, newest first, in the form of [Keep a Changelog](https://keepachangelog.com). There is no release yet.
 
-## Unreleased
+## [Unreleased]
+
+### Added
 
 - Playwright suites run as they are. Their TypeScript is translated and runs in Rust; files that cannot be translated yet run in
   Node, and the run says why.

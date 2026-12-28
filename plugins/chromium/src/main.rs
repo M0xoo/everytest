@@ -174,6 +174,132 @@ impl Default for Config {
 }
 
 impl Chromium {
+    async fn answer(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        #[derive(Deserialize)]
+        struct New {
+            cookie: serde_json::Value,
+        }
+        #[derive(Deserialize)]
+        struct Stored {
+            cookies: Vec<serde_json::Value>,
+        }
+        if action == "endpoint" {
+            let browser = session.desk.browser.lock().await;
+            let browser = browser.as_ref().ok_or_else(|| PluginError::closed("the browser is gone"))?;
+            let (address, pid) = browser.endpoint().await?;
+            return to_json(&json!({ "address": address, "pid": pid }));
+        }
+        if action == "meet" {
+            return to_json(&session.meet().await?);
+        }
+        if action == "new_page" {
+            let page = Page::open(&session.cdp, &session.context).await?;
+            return to_json(&session.add(page).await?);
+        }
+        if action == "cancel_download" {
+            #[derive(Deserialize)]
+            struct Unwanted {
+                id: String,
+            }
+            let Unwanted { id } = from_json(params)?;
+            let unwanted = session.context.of(json!({ "guid": id }));
+            return to_json(&session.cdp.send(None, "Browser.cancelDownload", unwanted).await.map(drop)?);
+        }
+        if action == "save_film" {
+            #[derive(Deserialize)]
+            struct Save {
+                page: PageId,
+                path: PathBuf,
+                /// Whether filming goes on.
+                #[serde(default)]
+                stays: bool,
+            }
+            let Save { page, path, stays } = from_json(params)?;
+            let (film, page) = {
+                let mut pages = session.pages.lock().unwrap();
+                let film = if stays { pages.films.get(&page).cloned() } else { pages.films.remove(&page) };
+                (film, pages.open.get(&page).cloned())
+            };
+            let film = film.ok_or_else(|| PluginError::invalid("this page is not filmed"))?;
+            if let Some(page) = page {
+                page.complete(&film).await;
+            }
+            return to_json(&film.save(&session.cdp, &path, stays).await?);
+        }
+        if action == "cookies" {
+            let scope = session.context.of(json!({}));
+            let stored: Stored = from_borrowed(Some(&session.cdp.send(None, "Storage.getCookies", scope).await?))?;
+            return to_json(&stored.cookies);
+        }
+        if action == "add_cookie" {
+            let New { cookie } = from_json(params)?;
+            let addition = session.context.of(json!({ "cookies": [cookie] }));
+            return to_json(&session.cdp.send(None, "Storage.setCookies", addition).await.map(drop)?);
+        }
+        let scope: Scope = from_json(params)?;
+        let page = session.page(scope.page)?;
+        let deadline = Instant::now() + Duration::from_millis(scope.timeout);
+        if action == "emulate" {
+            #[derive(Deserialize)]
+            struct Changed {
+                settings: Settings,
+            }
+            session.is_altered.store(true, Ordering::Relaxed);
+            let Changed { settings } = from_json(params)?;
+            return to_json(&settings.apply(&page, &session.context).await?);
+        }
+        if action == "trace" {
+            session.is_altered.store(true, Ordering::Relaxed);
+            return to_json(&page.trace(&from_json(params)?).await?);
+        }
+        if action == "film" {
+            #[derive(Deserialize)]
+            struct Size {
+                width: u64,
+                height: u64,
+                fps: Option<f64>,
+            }
+            session.is_altered.store(true, Ordering::Relaxed);
+            let Size { width, height, fps } = from_json(params)?;
+            let film = Film::new(width, height, fps.unwrap_or(film::SPEED));
+            session.pages.lock().unwrap().films.insert(scope.page, Arc::clone(&film));
+            return to_json(&page.film(&film).await?);
+        }
+        if action == "begin_page" {
+            #[derive(Deserialize)]
+            struct Begin<'a> {
+                #[serde(borrow)]
+                calls: Vec<(&'a str, &'a RawValue)>,
+            }
+            session.set_up(&page).await?;
+            for (action, params) in from_borrowed::<Begin>(params)?.calls {
+                self.call_within(session, action, params).await?;
+            }
+            return to_json(&page.begin(deadline).await?);
+        }
+        if matches!(action, "cdp_attach" | "expose") {
+            // Nobody knows what is changed over it, and what is exposed stays.
+            session.is_altered.store(true, Ordering::Relaxed);
+        }
+        if action == "cdp_attach" {
+            #[derive(Deserialize)]
+            struct Attach {
+                #[serde(default)]
+                browser: bool,
+            }
+            return to_json(&page.attach(from_json::<Attach>(params)?.browser).await?);
+        }
+        if action == "close_page" {
+            let film = session.pages.lock().unwrap().films.get(&scope.page).cloned();
+            if let Some(film) = film {
+                page.complete(&film).await;
+            }
+            session.pages.lock().unwrap().open.remove(&scope.page);
+            return to_json(&page.close().await?);
+        }
+        trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await
+    }
+
     /// One of the calls that another is made of.
     fn call_within<'a>(
         &'a self,
@@ -561,132 +687,6 @@ impl Plugin for Chromium {
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
         phases::spend(whole(action), self.answer(session, action, params)).await
-    }
-
-    async fn answer(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
-        #[derive(Deserialize)]
-        struct New {
-            cookie: serde_json::Value,
-        }
-        #[derive(Deserialize)]
-        struct Stored {
-            cookies: Vec<serde_json::Value>,
-        }
-        if action == "endpoint" {
-            let browser = session.desk.browser.lock().await;
-            let browser = browser.as_ref().ok_or_else(|| PluginError::closed("the browser is gone"))?;
-            let (address, pid) = browser.endpoint().await?;
-            return to_json(&json!({ "address": address, "pid": pid }));
-        }
-        if action == "meet" {
-            return to_json(&session.meet().await?);
-        }
-        if action == "new_page" {
-            let page = Page::open(&session.cdp, &session.context).await?;
-            return to_json(&session.add(page).await?);
-        }
-        if action == "cancel_download" {
-            #[derive(Deserialize)]
-            struct Unwanted {
-                id: String,
-            }
-            let Unwanted { id } = from_json(params)?;
-            let unwanted = session.context.of(json!({ "guid": id }));
-            return to_json(&session.cdp.send(None, "Browser.cancelDownload", unwanted).await.map(drop)?);
-        }
-        if action == "save_film" {
-            #[derive(Deserialize)]
-            struct Save {
-                page: PageId,
-                path: PathBuf,
-                /// Whether filming goes on.
-                #[serde(default)]
-                stays: bool,
-            }
-            let Save { page, path, stays } = from_json(params)?;
-            let (film, page) = {
-                let mut pages = session.pages.lock().unwrap();
-                let film = if stays { pages.films.get(&page).cloned() } else { pages.films.remove(&page) };
-                (film, pages.open.get(&page).cloned())
-            };
-            let film = film.ok_or_else(|| PluginError::invalid("this page is not filmed"))?;
-            if let Some(page) = page {
-                page.complete(&film).await;
-            }
-            return to_json(&film.save(&session.cdp, &path, stays).await?);
-        }
-        if action == "cookies" {
-            let scope = session.context.of(json!({}));
-            let stored: Stored = from_borrowed(Some(&session.cdp.send(None, "Storage.getCookies", scope).await?))?;
-            return to_json(&stored.cookies);
-        }
-        if action == "add_cookie" {
-            let New { cookie } = from_json(params)?;
-            let addition = session.context.of(json!({ "cookies": [cookie] }));
-            return to_json(&session.cdp.send(None, "Storage.setCookies", addition).await.map(drop)?);
-        }
-        let scope: Scope = from_json(params)?;
-        let page = session.page(scope.page)?;
-        let deadline = Instant::now() + Duration::from_millis(scope.timeout);
-        if action == "emulate" {
-            #[derive(Deserialize)]
-            struct Changed {
-                settings: Settings,
-            }
-            session.is_altered.store(true, Ordering::Relaxed);
-            let Changed { settings } = from_json(params)?;
-            return to_json(&settings.apply(&page, &session.context).await?);
-        }
-        if action == "trace" {
-            session.is_altered.store(true, Ordering::Relaxed);
-            return to_json(&page.trace(&from_json(params)?).await?);
-        }
-        if action == "film" {
-            #[derive(Deserialize)]
-            struct Size {
-                width: u64,
-                height: u64,
-                fps: Option<f64>,
-            }
-            session.is_altered.store(true, Ordering::Relaxed);
-            let Size { width, height, fps } = from_json(params)?;
-            let film = Film::new(width, height, fps.unwrap_or(film::SPEED));
-            session.pages.lock().unwrap().films.insert(scope.page, Arc::clone(&film));
-            return to_json(&page.film(&film).await?);
-        }
-        if action == "begin_page" {
-            #[derive(Deserialize)]
-            struct Begin<'a> {
-                #[serde(borrow)]
-                calls: Vec<(&'a str, &'a RawValue)>,
-            }
-            session.set_up(&page).await?;
-            for (action, params) in from_borrowed::<Begin>(params)?.calls {
-                self.call_within(session, action, params).await?;
-            }
-            return to_json(&page.begin(deadline).await?);
-        }
-        if matches!(action, "cdp_attach" | "expose") {
-            // Nobody knows what is changed over it, and what is exposed stays.
-            session.is_altered.store(true, Ordering::Relaxed);
-        }
-        if action == "cdp_attach" {
-            #[derive(Deserialize)]
-            struct Attach {
-                #[serde(default)]
-                browser: bool,
-            }
-            return to_json(&page.attach(from_json::<Attach>(params)?.browser).await?);
-        }
-        if action == "close_page" {
-            let film = session.pages.lock().unwrap().films.get(&scope.page).cloned();
-            if let Some(film) = film {
-                page.complete(&film).await;
-            }
-            session.pages.lock().unwrap().open.remove(&scope.page);
-            return to_json(&page.close().await?);
-        }
-        trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await
     }
 
     async fn close(&self, session: &Session) -> Result<()> {

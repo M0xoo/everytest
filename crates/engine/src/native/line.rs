@@ -22,6 +22,8 @@ use crate::{
 };
 
 type Answer = Result<Option<Json>, PluginError>;
+/// Who waits for an answer, and for what its time went on.
+type Waiting = oneshot::Sender<(Answer, Vec<Phase>)>;
 
 pub struct Line {
     pub plugins: Arc<Plugins>,
@@ -29,7 +31,7 @@ pub struct Line {
     /// Where answers and events arrive, for whoever reads them to hand them to [`Line::answer`] and [`Line::tell`].
     pub outbox: Outbox,
     pub next: Cell<u64>,
-    pub waiting: RefCell<HashMap<u64, oneshot::Sender<(Answer, Vec<Phase>)>>>,
+    pub waiting: RefCell<HashMap<u64, Waiting>>,
     pub browser: Rc<Browser>,
     pub contexts: RefCell<HashMap<SessionId, Weak<Context>>>,
     /// Who holds a browser that others use too.

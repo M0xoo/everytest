@@ -300,7 +300,7 @@ fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
 impl Launch {
     /// What the browser says when it does not start at all, such as the library it misses.
     pub async fn trouble(&self) -> Option<PluginError> {
-        if self.is_running() {
+        if self.has_own_pages() {
             return None;
         }
         let executable = self.executable().ok()?;

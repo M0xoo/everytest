@@ -197,6 +197,9 @@ impl Phone {
     }
 
     async fn launch(&self, clear: bool, url: Option<&str>) -> Result<()> {
+        if clear {
+            self.device.is_for_tests(self.package()?, "empty").await?;
+        }
         let package = quoted(self.package()?);
         let before = if clear {
             format!("pm clear {package} > /dev/null && ")
@@ -220,6 +223,7 @@ impl Phone {
     }
 
     async fn clear(&self, package: &str) -> Result<()> {
+        self.device.is_for_tests(package, "empty").await?;
         let said = self.device.adb.run(&format!("pm clear {}", quoted(package))).await?;
         if said.stdout.contains("Success") {
             return Ok(());
@@ -244,6 +248,9 @@ impl Phone {
                  while read p; do pm {command} {name} $p < /dev/null; done",
                 quoted(known)
             ));
+        }
+        if !lines.is_empty() {
+            self.device.is_for_tests(package, "change the permissions of").await?;
         }
         self.device.adb.run(&format!("({}) > /dev/null 2>&1; true", lines.join("; "))).await.map(drop)
     }
@@ -283,9 +290,20 @@ impl Phone {
         }
     }
 
+    /// What was logged since the test began. On a real device only by the app, as the rest is nobody's business.
+    async fn logged(&self, form: &str) -> Result<String> {
+        let of = if self.device.is_real() {
+            let package = self.package()?;
+            format!("--uid=$(pm list packages -U {0} | sed -n 's/^package:{0} uid://p')", package)
+        } else {
+            String::new()
+        };
+        self.device.adb.shell(&format!("logcat -d -v {form} {of} -T '{}'", self.since)).await
+    }
+
     /// Why the app is gone, if it crashed.
     async fn crashes(&self) -> Vec<String> {
-        let logged = self.device.adb.shell(&format!("logcat -d -v raw -b crash -T '{}'", self.since)).await.unwrap_or_default();
+        let logged = self.logged("raw -b crash").await.unwrap_or_default();
         let lines = logged.lines().filter(|line| !line.starts_with("---------"));
         lines.take(15).map(|line| line.replace('\t', "  ")).collect()
     }
@@ -326,16 +344,24 @@ impl Phone {
                     "landscape-right" => 3,
                     other => return Err(PluginError::invalid(format!("expected portrait or landscape, not {other}"))),
                 };
+                let notes = "setting system accelerometer_rotation; setting system user_rotation";
                 let settle = "settings put system accelerometer_rotation 0";
-                adb.shell(&format!("{settle}; settings put system user_rotation {rotation}")).await?;
+                settings::change(adb, notes, &format!("{settle}; settings put system user_rotation {rotation}")).await?;
             }
             "setColorScheme" => {
                 let night = if either("dark", "light")? { "yes" } else { "no" };
-                adb.shell(&format!("cmd uimode night {night}")).await?;
+                let notes = r#"was=$(cmd uimode night); remember night "cmd uimode night ${was##* }""#;
+                settings::change(adb, notes, &format!("cmd uimode night {night}")).await?;
             }
             "setOffline" => {
                 let state = if first == &Value::Bool(false) { "disable" } else { "enable" };
-                adb.shell(&format!("cmd connectivity airplane-mode {state}")).await?;
+                if state == "enable" && adb.is_wireless() {
+                    let why = format!("{} is reached over the network, which this would cut; use a cable", adb.serial);
+                    return Err(PluginError::invalid(why));
+                }
+                let notes =
+                    r#"was=$(cmd connectivity airplane-mode); remember airplane "cmd connectivity airplane-mode ${was%d}""#;
+                settings::change(adb, notes, &format!("cmd connectivity airplane-mode {state}")).await?;
             }
             "colorScheme" => {
                 let is_dark = adb.shell("cmd uimode night").await?.contains("yes");
@@ -346,7 +372,7 @@ impl Phone {
                 let said = adb.shell("dumpsys activity activities | grep -m 1 -E 'topResumedActivity|ResumedActivity:'").await?;
                 return Ok(said.split_whitespace().find(|word| word.contains('/')).map(|name| name.trim_end_matches('}')).into());
             }
-            "logs" => return Ok(adb.shell(&format!("logcat -d -v brief -T '{}'", self.since)).await?.into()),
+            "logs" => return Ok(self.logged("brief").await?.into()),
             other => return Err(PluginError::unsupported(other)),
         }
         Ok(Value::Null)

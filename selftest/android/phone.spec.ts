@@ -1,0 +1,118 @@
+// What tests do on somebody's phone, and what they leave behind there. An emulator that adb reaches over the network is a real
+// device for EveryTest: it is only used when it is named, and it is left as it was.
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { type Project, everytest, expect, test as base } from '../project';
+
+const address = process.env.EVERYTEST_ANDROID_DEVICE;
+const adb = join(process.env.ANDROID_HOME ?? '', 'platform-tools/adb');
+const APP = 'org.example.address';
+
+const test = base.extend<{ phone: Phone }>({
+  phone: async ({ project }, use) => {
+    const apk = join(process.env.RUNNER_TEMP ?? '/tmp', 'everytest-address');
+    mkdirSync(apk, { recursive: true });
+    const built = await project.run(['sh', '-c', `[ -e ${apk}/address.apk ] || ${join(import.meta.dirname, 'app/build.sh')} ${apk}`]);
+    if (built.exitCode) throw new Error(built.said);
+    const phone = new Phone(project, `${apk}/address.apk`);
+    await phone.shell('settings put global window_animation_scale 0.5; settings delete global hide_error_dialogs; cmd uimode night no');
+    await use(phone);
+    await phone.shell(`pm uninstall ${APP}`);
+  },
+});
+
+class Phone {
+  constructor(private project: Project, readonly apk: string) {}
+
+  async shell(command: string) {
+    return (await this.project.run([adb, '-s', address!, 'shell', command])).stdout;
+  }
+
+  /** All that a test could have changed. */
+  state() {
+    const settings = 'for name in global system secure; do settings list $name; done | grep -v -E "^(boot_count|.*time|.*_ms|.*token.*)="';
+    return this.shell(`${settings}; cmd uimode night; pm list packages | sort; ls -A /data/local/tmp`);
+  }
+
+  /** The state once it is `wanted`, or as it still is after a while. */
+  async settled(wanted: string) {
+    const end = Date.now() + 30_000;
+    for (;;) {
+      const state = await this.state();
+      if (state === wanted || Date.now() > end) return state;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
+  write(options: object, body: string) {
+    const all = JSON.stringify({ serial: address, ...options });
+    this.project.write({
+      'everytest.config.ts': `export default { timeout: 90_000, expect: { timeout: 20_000 }, use: { androidOptions: ${all} } };\n`,
+      'a.spec.ts': `import { test, expect } from 'everytest';\ntest('one', async ({ android }) => {\n${body}\n});\n`,
+    });
+  }
+}
+
+test.describe.configure({ mode: 'default' });
+test.skip(!address, 'EVERYTEST_ANDROID_DEVICE has to be the address of an emulator, such as localhost:5555');
+
+const CHANGES = `
+  await android.getByRole('textbox').fill('me@studio');
+  await android.getByRole('button', { name: 'Save' }).tap();
+  await android.launch();
+  await expect(android.getByText('Kept: me@studio')).toBeVisible();
+  await android.setColorScheme('dark');
+  await android.setOrientation('landscape');
+  expect(await android.colorScheme()).toBe('dark');`;
+
+test('a run leaves the phone as it was', async ({ project, phone }) => {
+  const before = await phone.state();
+  phone.write({ app: phone.apk }, CHANGES);
+  const { exitCode, said } = await project.check();
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  expect(await phone.settled(before)).toBe(before);
+});
+
+test('so does one that is killed', async ({ project, phone }) => {
+  const before = await phone.state();
+  phone.write({ app: phone.apk }, `${CHANGES}\n  await new Promise((resolve) => setTimeout(resolve, 80_000));`);
+  const isDark = `${adb} -s ${address} shell cmd uimode night | grep -q yes`;
+  const kill = `${everytest} check --no-session > run.log 2>&1 & run=$!
+    for i in $(seq 160); do ${isDark} && break; sleep 0.5; done
+    ${isDark} || { cat run.log; exit 1; }
+    pkill -9 -P $run; kill -9 $run`;
+  const { exitCode, said } = await project.run(['bash', '-c', kill]);
+  expect(said).toBe('');
+  expect(exitCode).toBe(0);
+  expect(await phone.settled(before)).toBe(before);
+});
+
+test('an app that was there keeps what it stored', async ({ project, phone }) => {
+  await project.run([adb, '-s', address!, 'install', phone.apk]);
+  const keep = (what: string) => phone.shell(`run-as ${APP} sh -c '${what}'`);
+  await keep('mkdir -p files && echo mine > files/kept');
+  phone.write({ app: phone.apk }, '');
+  expect((await project.check()).said).toContain(`${APP} is on ${address} already`);
+  phone.write({ package: APP }, '');
+  expect((await project.check()).said).toContain('which may not empty it');
+  phone.write({ package: APP, keepData: true }, `await android.clearData('${APP}');`);
+  expect((await project.check()).said).toContain('which may not empty it');
+  phone.write({ package: APP, keepData: true }, "await expect(android.getByText('Kept: nothing')).toBeVisible();");
+  expect((await project.check()).said).toContain('1 passed');
+  expect((await keep('cat files/kept')).trim()).toBe('mine');
+});
+
+test('only the app is read from the log', async ({ project, phone }) => {
+  phone.write({ app: phone.apk }, `
+    await android.shell('log -t somebody private');
+    const logs = await android.logs();
+    expect(logs).toContain('started');
+    expect(logs).not.toContain('private');`);
+  expect((await project.check()).said).toContain('1 passed');
+});
+
+test('a test cannot cut its own connection', async ({ project, phone }) => {
+  phone.write({ app: phone.apk }, 'await android.setOffline();');
+  expect((await project.check()).said).toContain('use a cable');
+});

@@ -95,7 +95,7 @@ jobs:
       - run: tar -xzf programs.tar.gz
       - run: ${{ matrix.run }}
         working-directory: compat/playwright/conformance
-  # EveryTest tested with EveryTest, as far as that needs no device
+  # EveryTest tested with EveryTest: what it does on somebody's phone, which here is an emulator in the network
   phones:
     needs: build
     runs-on: ubuntu-24.04
@@ -113,7 +113,10 @@ jobs:
         with:
           name: programs
       - run: tar -xzf programs.tar.gz
+      - uses: ./.github/actions/virtual-device
       - run: node selftest/run.mjs android
+        env:
+          EVERYTEST_ANDROID_DEVICE: localhost:5555
   # the one name that the rule for main asks for: green only if all of them are
   check:
     if: always()

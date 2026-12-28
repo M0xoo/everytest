@@ -149,6 +149,10 @@ pub struct Adb {
 }
 
 impl Adb {
+    pub fn is_wireless(&self) -> bool {
+        self.serial.contains(':') || self.serial.contains("._adb-tls-")
+    }
+
     /// A connection to a service on the device.
     pub async fn open(&self, service: &str) -> Result<TcpStream> {
         let mut stream = connect().await?;

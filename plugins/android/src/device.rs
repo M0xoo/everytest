@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::PoisonError,
+    sync::{PoisonError, atomic::AtomicU64},
     time::Duration,
 };
 
@@ -20,7 +20,11 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{adb::Adb, keys, settings::Hold};
+use crate::{
+    adb::Adb,
+    keys,
+    settings::{self, FOLDER, Hold},
+};
 
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/device.dex");
@@ -34,6 +38,8 @@ pub struct Device {
     hold: Mutex<Option<Hold>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
+    /// How often it was given back.
+    pub uses: AtomicU64,
     /// Only there if it was started for the tests.
     pub emulator: Option<Emulator>,
 }
@@ -66,9 +72,9 @@ fn hash(content: &[u8]) -> String {
 
 impl Helper {
     async fn start(adb: &Adb) -> Result<Self> {
-        let path = format!("/data/local/tmp/everytest-{}.dex", &hash(HELPER)[..12]);
-        adb.push(HELPER, &path).await?;
         let name = format!("everytest-{}", std::process::id());
+        let path = format!("{FOLDER}/{name}.dex");
+        adb.push(HELPER, &path).await?;
         let command = format!("shell,v2,raw:CLASSPATH={path} exec app_process / everytest.Device {name} 2>&1");
         let mut shell = adb.open(&command).await?;
         let mut said = Vec::new();
@@ -104,6 +110,7 @@ impl Device {
             installed: Mutex::default(),
             hold: Mutex::default(),
             touched: std::sync::Mutex::default(),
+            uses: AtomicU64::default(),
             emulator,
         }
     }
@@ -179,7 +186,41 @@ impl Device {
         }
     }
 
+    /// Whether it is somebody's phone, and not a virtual device.
+    pub fn is_real(&self) -> bool {
+        !self.adb.serial.starts_with("emulator-")
+    }
+
+    /// Fails for an app that was on a real device before the tests.
+    pub async fn is_for_tests(&self, package: &str, what: &str) -> Result<()> {
+        if !self.is_real() || self.installed.lock().await.values().any(|(known, _)| known == package) {
+            return Ok(());
+        }
+        let serial = &self.adb.serial;
+        Err(PluginError::invalid(format!("{package} was on {serial} before the tests, which may not {what} it")))
+    }
+
+    /// Notes that the app is there for the tests, and goes with them, unless it was there before.
+    async fn claim(&self, package: &str) -> Result<()> {
+        let notes = format!(
+            "grep -q '# app {package}$' before || {{ pm path {package} > /dev/null && echo theirs; }} || \
+             remember 'app {package}' 'pm uninstall {package} || ! pm path {package}'"
+        );
+        if !settings::change(&self.adb, &notes, "true").await?.contains("theirs") {
+            return Ok(());
+        }
+        Err(PluginError::invalid(format!(
+            "{package} is on {} already, and installing it for a test would empty it. Uninstall it there, or test the one that is \
+             there: androidOptions: {{ package: '{package}', keepData: true }}",
+            self.adb.serial
+        )))
+    }
+
     pub async fn restore(&self) {
+        if self.is_real() {
+            self.helper.lock().await.take();
+            self.installed.lock().await.clear();
+        }
         if let Some(hold) = self.hold.lock().await.take() {
             hold.end().await;
         }
@@ -194,7 +235,7 @@ impl Device {
         if let Some((package, _)) = installed.get(file).filter(|(_, known)| *known == digest) {
             return Ok(package.clone());
         }
-        let (kept, mark) = ("/data/local/tmp/everytest.apk", "/data/local/tmp/everytest-installed");
+        let (kept, mark) = (&format!("{FOLDER}/{digest}.apk"), "/data/local/tmp/everytest-installed");
         let known = self.adb.run(&format!("cat {mark}/{digest}")).await?;
         let package = known.stdout.trim().to_owned();
         let is_there = known.code == 0 && self.adb.run(&format!("pm path {package}")).await?.code == 0;
@@ -204,10 +245,14 @@ impl Device {
             self.adb.push(&content, kept).await?;
             let about = self.ask(json!({ "do": "about", "path": kept })).await?;
             let package = about.as_str().unwrap_or_default().to_owned();
+            if self.is_real() {
+                self.claim(&package).await?;
+            }
             let grants = if grants { "-g " } else { "" };
             self.adb.shell(&format!("pm install -r -t -d {grants}{kept}")).await?;
             // Whatever was there of this package is not any more.
             let forget = format!("mkdir -p {mark}; grep -lx {package} {mark}/* | xargs rm -f; echo {package} > {mark}/{digest}");
+            let forget = if self.is_real() { "true" } else { &forget };
             self.adb.shell(&format!("{forget}; rm -f {kept}")).await?;
             package
         };

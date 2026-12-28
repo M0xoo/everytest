@@ -6,7 +6,7 @@ use std::{
     fs::{self, File},
     ops::Range,
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -24,6 +24,7 @@ use crate::{
 };
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
+const RESTS_AFTER: Duration = Duration::from_secs(60);
 const SETTLES_WITHIN: Duration = Duration::from_secs(60);
 
 /// Without a window or sound, and without changing the virtual device it is made of.
@@ -66,9 +67,32 @@ impl Pool {
         }
     }
 
-    pub async fn give_back(&self, device: &Device) {
+    pub async fn give_back(self: &Arc<Self>, device: &Arc<Device>) {
+        self.free(device).await;
+        if device.is_real() {
+            let uses = device.uses.fetch_add(1, Ordering::Relaxed) + 1;
+            let (pool, device) = (Arc::clone(self), Arc::clone(device));
+            tokio::spawn(async move {
+                sleep(RESTS_AFTER).await;
+                pool.rest(&device, uses).await;
+            });
+        }
+    }
+
+    async fn free(&self, device: &Device) {
         self.state.lock().await.in_use.remove(&device.adb.serial);
         self.returned.notify_waiters();
+    }
+
+    /// Leaves a real device as it was, unless it was used again. The session may wait much longer for the next run.
+    async fn rest(&self, device: &Device, uses: u64) {
+        let mut state = self.state.lock().await;
+        if device.uses.load(Ordering::Relaxed) != uses || !state.in_use.insert(device.adb.serial.clone()) {
+            return;
+        }
+        drop(state);
+        device.restore().await;
+        self.free(device).await;
     }
 
     /// The device, or nothing if one has to be given back first.

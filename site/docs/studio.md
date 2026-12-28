@@ -46,6 +46,6 @@ Pick a test and press `⌘R`. You see its screen as it changes, its steps in pla
 everytest check --watch
 ```
 
-It prints what happens as lines of JSON: the tests, each step, pictures of the screen, requests, and what is on the screen in the end. `crates/protocol/src/event.rs` describes them.
+It prints what happens as lines of JSON: which run it is, the tests, each step, pictures of the screen, requests, and what is on the screen in the end. `crates/protocol/src/event.rs` describes them.
 
 > Of a test that still runs in Node, only its beginning, its end and what was on the screen then are told.

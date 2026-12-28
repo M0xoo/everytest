@@ -158,6 +158,12 @@ impl Engine {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         console.set_watched(options.watch);
+        if options.watch {
+            let directory = &self.crew.launcher.directory;
+            let config = options.config.as_ref().map(|config| directory.join(config));
+            let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
+            console.begin(event::run(root, &options.env).await);
+        }
         self.crew.launcher.plugins.drop_outdated();
         if let Some(kept) = self.kept.take() {
             if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
@@ -209,7 +215,7 @@ impl Engine {
 async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    console.happened(|| Event::Began { test: event::name(&kept.test), attempt: 0, carries_on: true });
+    console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
     crew.send(kept.worker, ToWorker::CarryOn {});
     let attempt =
         crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
@@ -467,7 +473,6 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     let console = crew.launcher.console.clone();
     let Opened { mut idle, config, reporters, servers, tests, for_node } = open(crew, &options).await?;
     console.happened(|| Event::Found {
-        root: config.root.clone(),
         tests: tests.iter().map(|test| event::listed(test, &config.projects[test.project].name)).collect(),
     });
     if options.list {
@@ -687,7 +692,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                         && let Some(test) = assignment.test(index, &known)
                     {
                         let attempt = assignment.turn(index).map_or(0, |turn| turn.attempt);
-                        console.happened(|| Event::Began { test: event::name(test), attempt, carries_on: false });
+                        console.began(&test.id, attempt, false, crew.place(worker).1);
                     }
                 }
             }
@@ -711,7 +716,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 let tried = Tried { result, place: crew.place(worker), began: assignment.began };
                 if let Some(test) = assignment.test(tried.result.index, &known) {
                     if let Some(view) = seen {
-                        console.happened(|| Event::Seen { test: event::name(test), view });
+                        console.happened(|| Event::Seen { test: test.id.clone(), view });
                     }
                     console.happened(|| tried.event(test));
                 }

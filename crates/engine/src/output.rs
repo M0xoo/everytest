@@ -2,16 +2,18 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::Event;
+use crate::{Event, event};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +49,8 @@ struct Shared {
     is_quiet: AtomicBool,
     /// Whether the reader wants events.
     is_watched: AtomicBool,
+    /// When the run that is watched began, and the root of its project.
+    run: Mutex<Option<(Instant, PathBuf)>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
 }
@@ -82,6 +86,18 @@ impl Console {
         self.shared.is_watched.store(is_watched, Ordering::Relaxed);
     }
 
+    /// Tells what is known of a run. Has to come before anything else that happens in it.
+    pub fn begin(&self, run: event::Run) {
+        *self.shared.run.lock().unwrap() = Some((Instant::now(), run.root.clone()));
+        self.happened(|| Event::Run(run));
+    }
+
+    pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {
+        let at =
+            self.shared.run.lock().unwrap().as_ref().map_or(0.0, |(began, _)| (began.elapsed().as_secs_f64() * 1000.0).round());
+        self.happened(|| Event::Began { test: test.to_owned(), attempt, carries_on, at, worker });
+    }
+
     pub fn is_watched(&self) -> bool {
         self.shared.is_watched.load(Ordering::Relaxed)
     }
@@ -89,7 +105,11 @@ impl Console {
     /// Tells the reader, if it wants to know.
     pub fn happened(&self, event: impl FnOnce() -> Event) {
         if self.is_watched() {
-            self.send(Output::Event(Box::new(event())));
+            let mut event = event();
+            if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
+                event::localize(&mut event, root);
+            }
+            self.send(Output::Event(Box::new(event)));
         }
     }
 

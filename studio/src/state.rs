@@ -46,6 +46,8 @@ pub struct State {
     pub dark: Option<bool>,
 
     pub root: Option<PathBuf>,
+    /// What the files in events are relative to.
+    base: PathBuf,
     pub recent: Vec<PathBuf>,
     pub tests: Vec<Test>,
     pub sources: HashMap<PathBuf, Source>,
@@ -93,6 +95,7 @@ impl Default for State {
             shown: RefCell::default(),
             dark: None,
             root: None,
+            base: PathBuf::new(),
             recent: Vec::new(),
             tests: Vec::new(),
             sources: HashMap::new(),
@@ -138,6 +141,17 @@ fn notes() -> Option<PathBuf> {
         home.join(".config")
     };
     Some(folder.join("EveryTest Studio/folders.json"))
+}
+
+/// Makes the files in `event` those of this computer.
+fn place(event: &mut Event, base: &Path) {
+    let place = |file: &mut PathBuf| *file = base.join(&*file);
+    match event {
+        Event::Found { tests } => tests.iter_mut().for_each(|test| place(&mut test.file)),
+        Event::StepBegan { file, .. } => file.iter_mut().for_each(place),
+        Event::Ended { errors, .. } => errors.iter_mut().filter_map(|error| error.file.as_mut()).for_each(place),
+        _ => {}
+    }
 }
 
 impl State {
@@ -365,9 +379,11 @@ impl State {
         }
     }
 
-    fn happened(&mut self, event: Event) {
+    fn happened(&mut self, mut event: Event) {
+        place(&mut event, &self.base);
         match event {
-            Event::Found { tests, .. } => {
+            Event::Run(run) => self.base = run.root,
+            Event::Found { tests } => {
                 if self.is_listing {
                     let mut known = std::mem::take(&mut self.tests);
                     for listed in tests {

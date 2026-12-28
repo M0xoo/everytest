@@ -41,9 +41,21 @@ const check = (...options) => new Promise((resolve) => {
 const events = ({ stdout }) => stdout.trim().split('\n').map((line) => JSON.parse(line));
 
 try {
-  const [found, ...others] = events(await check('--list', '--watch'));
+  const git = (...options) => new Promise((resolve) => {
+    execFile('git', ['-c', 'user.name=a', '-c', 'user.email=a@b', ...options], { cwd: directory }, (error, stdout) => resolve(stdout.trim()));
+  });
+  await git('init', '-b', 'topic');
+  await git('remote', 'add', 'origin', 'https://someone:secret@example.com/owner/shop.git');
+  await git('commit', '--allow-empty', '-m', 'first');
+  const [first, found, ...others] = events(await check('--list', '--watch'));
+  assert.equal(first.event, 'run');
+  assert.deepEqual([first.version, first.root, first.project, first.branch], [1, directory, 'example.com/owner/shop', 'topic']);
+  assert.equal(first.commit, await git('rev-parse', 'HEAD'));
+  assert(first.id && first.machine && Math.abs(first.started - Date.now()) < 60_000);
   assert.equal(found.event, 'found');
-  assert.equal(found.root, directory);
+  assert.deepEqual(found.tests.map(({ file }) => file), ['a.spec.ts', 'a.spec.ts']);
+  // The same as Playwright calls them.
+  assert.deepEqual(found.tests.map(({ id }) => id), ['4bb17c2992a2b9ccc470-e796f05a9d9c030cc0ef', '4bb17c2992a2b9ccc470-99aced6d7da4bbe1fc58']);
   assert.deepEqual(found.tests.map(({ titles, line }) => [titles.at(-1), line]), [['buys', 2], ['does nothing', 8]]);
   assert(others.every(({ event }) => event === 'printed'));
   const [buys, nothing] = found.tests.map(({ id }) => id);
@@ -55,18 +67,21 @@ try {
   const all = events(run);
   const of = (test) => all.filter((event) => event.test === test);
   const only = (test, name) => of(test).filter(({ event }) => event === name);
-  assert.equal(all[0].event, 'found');
+  assert.deepEqual(all.slice(0, 2).map(({ event }) => event), ['run', 'found']);
+  assert.notEqual(all[0].id, first.id);
   assert(all.some(({ event, text }) => event === 'printed' && text.includes('hello')));
   assert.deepEqual(only(nothing, 'ended').map(({ status }) => status), ['passed']);
-  assert.equal(of(buys)[0].event, 'began');
+  const [began] = of(buys);
+  assert.equal(began.event, 'began');
+  assert(began.at > 0 && began.worker === 0);
   const [ended] = only(buys, 'ended');
-  assert.deepEqual([ended.status, ended.errors.length, ended.errors[0].line], ['failed', 1, 6]);
+  assert.deepEqual([ended.status, ended.errors.length, ended.errors[0].file, ended.errors[0].line], ['failed', 1, 'a.spec.ts', 6]);
   assert.match(ended.errors[0].message, /Send/);
 
   if (!byNode) {
     const steps = only(buys, 'step_began');
     const step = (part) => steps.find(({ title }) => title.includes(part));
-    assert.deepEqual([step('goto').line, step('click').line], [4, 6]);
+    assert.deepEqual([step('goto').file, step('goto').line, step('click').line], ['a.spec.ts', 4, 6]);
     assert.equal(step('toHaveText').parent, step('looks').step);
     const results = only(buys, 'step_ended');
     assert.equal(results.length, steps.length);

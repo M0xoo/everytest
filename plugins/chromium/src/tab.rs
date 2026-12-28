@@ -10,6 +10,10 @@ use std::{
 };
 
 use everytest_plugin_sdk::{Events, Json, Result, to_json};
+use everytest_web::{
+    BINDING, INJECTED, WORLD,
+    params::{LoadState, Topic},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::watch, time::sleep};
@@ -17,12 +21,10 @@ use tokio::{sync::watch, time::sleep};
 use crate::{
     cdp::{Cdp, Event, LET_GO, Line, Pending},
     film::Film,
-    network::{Gate, Topic, translate},
+    network::{Gate, translate},
     trace::{self, Trace},
 };
 
-const INJECTED: &str = include_str!("injected.js");
-const WORLD: &str = "everytest";
 /// The fonts that Chrome itself starts with. Without a window it knows none of them, and texts get other widths.
 static FONTS: LazyLock<Value> = LazyLock::new(|| {
     let all: Value = serde_json::from_str(include_str!("fonts.json")).unwrap_or_default();
@@ -32,20 +34,8 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
 const WORKER: &str = "worker";
-/// What pages call to reach the test.
-pub const BINDING: &str = "__everytest_call";
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
 const FRAME_GONE: &str = "everytest.frameGone";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LoadState {
-    Commit,
-    DomContentLoaded,
-    #[default]
-    Load,
-    NetworkIdle,
-}
 
 /// Where scripts run: our isolated world, or the page's own.
 #[derive(Clone, Copy)]

@@ -48,6 +48,16 @@ jobs:
         shell: bash
         env:
           SE_AVOID_STATS: "true"
+      - name: How each flow leaves its pages, and in which browser
+        if: always()
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
+          python3 compat/maestro/ends.py --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
+            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          SE_AVOID_STATS: "true"
       - name: Bugs put in on purpose
         if: always()
         run: |
@@ -66,6 +76,7 @@ jobs:
           path: |
             web.json
             effects.json
+            ends.json
             web
             ~/.maestro/tests
   android:

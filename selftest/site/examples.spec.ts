@@ -7,10 +7,12 @@ const at = ({ file, line }) => `${file}:${line}`;
 for (const file of FILES) {
   const all = blocks(file).filter((block) => block.lang === 'ts');
   const named = all.filter((block) => block.name);
+  // What tests need next to them, such as a schema.
+  const files = blocks(file).filter(({ lang }) => lang === 'sql');
 
   if (file !== 'site/docs/write-a-plugin.md' && named.some((block) => /\.spec\.ts$/.test(block.name))) {
     test(`the tests of ${file}`, async ({ shop }) => {
-      for (const { name, code } of named) shop.write(name, code);
+      for (const { name, code } of [...named, ...files]) shop.write(name, code);
       const needsPhone = named.some(({ code }) => PHONES.test(code));
       const { exitCode, said } = await shop.check(...(needsPhone ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(needsPhone ? /^ {2}[1-9]\d* tests$/m : /^ {2}[1-9]\d* passed/m);
@@ -31,7 +33,8 @@ for (const file of FILES) {
       if (/^test\(.*(page|request)/.test(code)) shop.write('everytest.config.ts', server);
       if (/^use: /.test(code)) shop.write('everytest.config.ts', `export default { ${code} };`);
       else if (isConfig) shop.write('everytest.config.ts', code);
-      shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ terminal }) => {\n${steps}});\n`);
+      shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.includes('database.') ? 'database' : 'terminal'} }) => {\n${steps}});\n`);
+      if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
       const needsMore = PHONES.test(code) || code.includes('sqliteOptions');
       const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
@@ -39,6 +42,18 @@ for (const file of FILES) {
     });
   }
 }
+
+test('a missing row looks as the docs show it', async ({ shop }) => {
+  shop.write('it.spec.ts', `import { test, expect } from 'everytest';
+test('it', async ({ database }) => {
+  await database.run('CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER, total REAL)');
+  await database.insert('orders', { customer: 1, total: 12.5 });
+  await expect(database.table('orders')).toContainRow({ customer: 1, total: 20 }, { timeout: 300 });
+});`);
+  const [shown] = blocks('site/docs/database.md').filter((block) => block.lang === 'out');
+  const { said } = await shop.check('--continue', 'never');
+  expect(steady(said).replace(/ +$/gm, '')).toContain(steady(shown.code).trim());
+});
 
 for (const plugin of CATALOG) {
   test(`the example of the ${plugin.name} plugin`, async ({ shop }) => {

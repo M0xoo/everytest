@@ -47,6 +47,7 @@ const PAGES: &[(&str, &str)] = pages![
     "getting-started",
     "web",
     "api",
+    "database",
     "terminal",
     "android",
     "ios",
@@ -131,6 +132,7 @@ struct ReadDocs {
     /// - getting-started
     /// - web
     /// - api
+    /// - database
     /// - terminal
     /// - android
     /// - ios

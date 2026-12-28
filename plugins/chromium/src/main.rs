@@ -28,7 +28,7 @@ use std::{
 };
 
 use browser::{Browser, Launch, Proxy};
-use cdp::Cdp;
+use cdp::{Cdp, SERVICE_WORKER};
 use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
 use film::Film;
 use input::{Button, ClickOptions, Point, one};
@@ -255,7 +255,8 @@ impl Desk {
         let cdp = Arc::clone(&launched.cdp);
         // Windows that pages open wait for us before they load anything.
         let windows = json!({
-            "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{ "type": "page" }],
+            "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+            "filter": [{ "type": "page" }, { "type": SERVICE_WORKER }],
         });
         drop(cdp.send(None, "Target.setAutoAttach", windows));
         *browser = Some(launched);
@@ -788,15 +789,18 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             Ok(page.inject_at(&given, action, argument, deadline).await?.0)
         }
         "evaluate" | "wait_for_function" => {
-            page.load_fonts().await;
             let call: Call = from_borrowed(params)?;
             let elements: Elements = from_borrowed(params)?;
+            let frame = page.frame(within()?, deadline).await?;
+            if page.tab.state.borrow().has_document(&frame) {
+                page.load_fonts().await;
+            }
             if action == "wait_for_function" {
                 page.wait_for_function(within()?, &call, deadline).await
             } else if elements.target.is_some() || elements.node.is_some() {
                 page.evaluate_on(&elements, &call, deadline).await
             } else {
-                page.evaluate(&page.frame(within()?, deadline).await?, &call, deadline).await
+                page.evaluate(&frame, &call, deadline).await
             }
         }
         "release" | "content_frame" => {

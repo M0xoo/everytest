@@ -46,6 +46,7 @@ mod value;
 mod values;
 mod web;
 mod windows;
+mod workers;
 
 use std::{
     cell::{Cell, RefCell},

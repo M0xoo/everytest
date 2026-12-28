@@ -39,6 +39,7 @@ use super::{
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
     windows::{self, Download, Opened},
+    workers::Worker,
 };
 use crate::worker::PageView;
 
@@ -86,6 +87,8 @@ pub struct Context {
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
     downloads: RefCell<Vec<Rc<Download>>>,
+    /// The service workers, each with the page that stands for it.
+    services: RefCell<Vec<(Rc<Page>, Rc<Worker>)>>,
     filming: Option<Filming>,
     /// Of its pages, also of those that are closed.
     pub videos: RefCell<Vec<Rc<Video>>>,
@@ -147,6 +150,7 @@ impl Context {
             changes: RefCell::default(),
             granted: RefCell::default(),
             downloads: RefCell::default(),
+            services: RefCell::default(),
             filming,
             videos: RefCell::default(),
             tracing: Tracing::of_context(this),
@@ -216,6 +220,21 @@ impl Context {
                     tokio::task::spawn_local(windows::welcome(Rc::clone(world), page, opener));
                 }
             }
+            "service_worker" => {
+                #[derive(Deserialize)]
+                struct Met {
+                    page: u64,
+                    url: String,
+                }
+                if let (Ok(Met { page, url }), Some(this)) = (parsed(data), self.this.upgrade()) {
+                    let page = this.make_page(page);
+                    let worker = Worker::new(&page, None, url);
+                    self.services.borrow_mut().push((Rc::clone(&page), Rc::clone(&worker)));
+                    let expected = self.expected.borrow().clone();
+                    expected.iter().for_each(|event| drop(page.expect(world, event)));
+                    self.tell(world, "serviceworker", &Value::Host(worker));
+                }
+            }
             "download_over" => {
                 #[derive(Deserialize)]
                 struct Over {
@@ -228,6 +247,19 @@ impl Context {
                         .iter()
                         .filter(|download| download.is(&id))
                         .for_each(|download| download.end(completed));
+                }
+            }
+            "worker" | "worker_gone" => {
+                #[derive(Deserialize)]
+                struct Changed {
+                    page: u64,
+                    worker: String,
+                    url: Option<String>,
+                }
+                if let Ok(Changed { page, worker, url }) = parsed(data)
+                    && let Some(page) = self.page(page)
+                {
+                    page.follow_worker(world, worker, url);
                 }
             }
             "frame" | "frame_gone" => {
@@ -249,7 +281,9 @@ impl Context {
     }
 
     fn page(&self, id: u64) -> Option<Rc<Page>> {
-        self.pages.borrow().iter().find(|page| page.id == id).cloned()
+        let services = self.services.borrow();
+        let known = self.pages.borrow();
+        known.iter().chain(services.iter().map(|(page, _)| page)).find(|page| page.id == id).cloned()
     }
 
     /// Something the test does.
@@ -389,9 +423,22 @@ impl Context {
         self.change(world, "grantPermissions", json!({ "permissions": all, "origin": origin })).await
     }
 
+    /// The service worker that is gone when `page` is, if that stands for one.
+    fn forget_service(&self, page: &Rc<Page>) -> Option<Rc<Worker>> {
+        let mut services = self.services.borrow_mut();
+        services.extract_if(.., |(known, _)| Rc::ptr_eq(known, page)).next().map(|(_, worker)| worker)
+    }
+
     fn add_page(self: &Rc<Self>, id: u64) -> Rc<Page> {
+        let page = self.make_page(id);
+        self.pages.borrow_mut().push(Rc::clone(&page));
+        self.videos.borrow_mut().extend(self.filming.as_ref().map(|filming| filming.video(&self.this, id)));
+        page
+    }
+
+    fn make_page(self: &Rc<Self>, id: u64) -> Rc<Page> {
         let limit = |name| self.options.get(name).and_then(Value::as_number);
-        let page = Rc::new(Page {
+        Rc::new(Page {
             id,
             context: Rc::clone(self),
             viewport: RefCell::new(self.options.get("viewport").cloned().unwrap_or(Value::Null)),
@@ -413,10 +460,8 @@ impl Context {
             recording: Recording::default(),
             frames: Frames::default(),
             media: RefCell::default(),
-        });
-        self.pages.borrow_mut().push(Rc::clone(&page));
-        self.videos.borrow_mut().extend(self.filming.as_ref().map(|filming| filming.video(&self.this, id)));
-        page
+            workers: RefCell::default(),
+        })
     }
 
     /// Another tab, after the first one that every session comes with.
@@ -522,6 +567,7 @@ impl Context {
         world.line.contexts.borrow_mut().remove(&self.session);
         // Its pages know it and it knows them.
         self.pages.borrow_mut().clear();
+        self.services.borrow_mut().clear();
         self.downloads.take().iter().for_each(|download| download.forget());
         let closed = world.line.request(PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
         closed.map(drop).map_err(|error| failed("closing the browser context", &error))
@@ -669,6 +715,9 @@ impl Host for Context {
                     None => return Err(Stop::gap("newCDPSession() for a frame")),
                 },
                 "browser" => Value::Host(Rc::clone(&self.browser) as _),
+                "serviceWorkers" => {
+                    Value::list(self.services.borrow().iter().map(|(_, worker)| Value::Host(Rc::clone(worker) as _)))
+                }
                 "pages" => Value::list(self.open_pages().into_iter().map(|page| Value::Host(page))),
                 "setExtraHTTPHeaders" => {
                     *self.headers.borrow_mut() = options(arguments.first());
@@ -886,6 +935,7 @@ pub struct Page {
     pub frames: Frames,
     /// What `emulateMedia` was asked for.
     media: RefCell<Fields>,
+    workers: RefCell<Vec<Rc<Worker>>>,
 }
 
 impl Emitter for Page {
@@ -1042,7 +1092,12 @@ impl Page {
     fn hear(self: &Rc<Self>, world: &Rc<World>, event: &str, data: serde_json::Value) {
         let page = Rc::downgrade(self);
         match event {
-            "page_gone" => self.end(world),
+            "page_gone" => {
+                if let Some(worker) = self.context.forget_service(self) {
+                    return worker.end(world);
+                }
+                self.end(world);
+            }
             "download" => {
                 world.cannot_repeat();
                 let download = Download::new(world, self, &data);
@@ -1054,7 +1109,14 @@ impl Page {
                 let sessions = self.sessions.borrow().clone();
                 sessions.iter().filter_map(Weak::upgrade).for_each(|session| session.hear(world, &data));
             }
-            "console" => drop(self.emit(world, event, Value::Host(Rc::new(ConsoleMessage { page, sent: data })))),
+            "console" => {
+                let worker = self.worker_of(data["frame"].as_str());
+                let message = Value::Host(Rc::new(ConsoleMessage { page, worker: worker.clone(), sent: data }));
+                if let Some(worker) = worker {
+                    worker.tell(world, event, &message);
+                }
+                self.emit(world, event, message);
+            }
             "call" => drop(tokio::task::spawn_local(exposed::answer(Rc::clone(world), Rc::clone(self), data))),
             "domcontentloaded" | "load" => drop(self.emit(world, event, Value::Host(Rc::clone(self) as _))),
             "exception" => {
@@ -1093,6 +1155,27 @@ impl Page {
             self.frames.remove(&frame);
             self.emit(world, "framedetached", value);
         }
+    }
+
+    fn follow_worker(self: &Rc<Self>, world: &Rc<World>, id: String, url: Option<String>) {
+        if let Some(url) = url {
+            let worker = Worker::new(self, Some(id), url);
+            self.workers.borrow_mut().push(Rc::clone(&worker));
+            self.emit(world, "worker", Value::Host(worker));
+        } else {
+            let gone = self.workers.borrow_mut().extract_if(.., |worker| worker.is(&id)).next();
+            gone.iter().for_each(|worker| worker.end(world));
+        }
+    }
+
+    /// The worker that `frame` stands for, or that this page stands for.
+    fn worker_of(self: &Rc<Self>, frame: Option<&str>) -> Option<Rc<Worker>> {
+        let service = || {
+            let services = self.context.services.borrow();
+            services.iter().find(|(page, _)| Rc::ptr_eq(page, self)).map(|(_, worker)| Rc::clone(worker))
+        };
+        let is_it = |worker: &&Rc<Worker>| frame.is_some_and(|frame| worker.is(frame));
+        self.workers.borrow().iter().find(is_it).cloned().or_else(service)
     }
 
     /// The page is gone, whoever closed it.
@@ -1336,6 +1419,7 @@ impl Host for Page {
                     .await?;
                     Value::Undefined
                 }
+                "workers" => Value::list(self.workers.borrow().iter().map(|worker| Value::Host(Rc::clone(worker) as _))),
                 // Only a person watching could go on.
                 "pause" => Value::Undefined,
                 "viewportSize" => self.viewport.borrow().clone(),
@@ -1667,7 +1751,7 @@ pub const METHODS: &[&str] = &[
 ];
 
 /// Methods of Playwright that are not there yet, for telling them from those of other things.
-pub const MISSING_METHODS: &[&str] = &["launchPersistentContext", "toHaveScreenshot", "toMatchSnapshot", "workers"];
+pub const MISSING_METHODS: &[&str] = &["launchPersistentContext", "toHaveScreenshot", "toMatchSnapshot"];
 
 /// How to find elements on a page.
 #[derive(Clone)]

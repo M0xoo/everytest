@@ -71,6 +71,14 @@ impl Page {
         Self::of(target, tab)
     }
 
+    /// Stands for a service worker, which runs scripts without a document.
+    pub fn service(cdp: &Arc<Cdp>, target: String, session: String) -> Self {
+        let page = Self::waiting(cdp, target, session);
+        page.tab.state.send_modify(|state| state.is_service = true);
+        page.tab.let_go();
+        page
+    }
+
     fn of(target: String, tab: Arc<Tab>) -> Self {
         Self {
             target,

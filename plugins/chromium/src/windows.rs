@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     Pages,
-    cdp::{Cdp, Event, Newcomer, News},
+    cdp::{Cdp, Event, Newcomer, News, Service},
     page::Page,
 };
 
@@ -28,6 +28,7 @@ impl Watch {
         while let Some(news) = news.recv().await {
             match news {
                 News::Window(window) => self.welcome(window),
+                News::Service(service) => self.meet(service),
                 News::Download(event) => drop(self.follow_download(&event)),
             }
         }
@@ -51,6 +52,12 @@ impl Watch {
         if self.holds_windows {
             self.emit("window", &json!({ "page": id, "opener": opener }));
         }
+    }
+
+    fn meet(&self, Service { target, session, url }: Service) {
+        let worker = Page::service(&self.cdp, target, session);
+        let id = self.pages.lock().unwrap().add(worker, &self.events);
+        self.emit("service_worker", &json!({ "page": id, "url": url }));
     }
 
     fn follow_download(&self, event: &Event) -> Option<()> {

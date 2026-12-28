@@ -24,7 +24,7 @@ use super::{
     request::{self, RequestFactory},
     selector, sockets, tracing,
     value::{Fields, Flow, Place, Scope, Stop, Value},
-    windows,
+    windows, workers,
 };
 
 /// What a file exports. Its names lead to where the values are, as those can still change, and are not there yet
@@ -297,6 +297,7 @@ impl Modules {
                 process::METHODS,
                 selector::METHODS,
                 windows::METHODS,
+                workers::METHODS,
                 browser::METHODS,
                 launched::METHODS,
                 clock::METHODS,

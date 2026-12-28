@@ -22,6 +22,9 @@ use tokio::{
 /// How the error begins that a command to a target that is gone ends with.
 pub const SESSION_GONE: &str = "Session with given id not found";
 
+/// What the browser calls a target that is one.
+pub const SERVICE_WORKER: &str = "service_worker";
+
 #[derive(Debug)]
 pub struct Event {
     /// The attached target it is about.
@@ -55,9 +58,17 @@ pub struct Newcomer {
     pub opener: String,
 }
 
+/// A service worker. It waits like a window does.
+pub struct Service {
+    pub target: String,
+    pub session: String,
+    pub url: String,
+}
+
 /// What the browser tells about a browser context.
 pub enum News {
     Window(Newcomer),
+    Service(Service),
     /// Of any context: the browser does not say which.
     Download(Event),
 }
@@ -142,6 +153,8 @@ impl Routes {
         #[serde(rename_all = "camelCase")]
         struct Target {
             target_id: String,
+            r#type: String,
+            url: String,
             browser_context_id: Option<String>,
             opener_id: Option<String>,
         }
@@ -153,8 +166,11 @@ impl Routes {
         match event.method.as_str() {
             "Target.attachedToTarget" => {
                 let Attached { session_id: session, target_info, waiting_for_debugger } = event.parse().ok()?;
-                let Target { target_id: target, browser_context_id, opener_id } = target_info;
-                if let Some(opener) = opener_id {
+                let Target { target_id: target, r#type: kind, url, browser_context_id, opener_id } = target_info;
+                if kind == SERVICE_WORKER {
+                    let news = self.contexts.get(&browser_context_id?)?;
+                    let _ = news.send(News::Service(Service { target, session, url }));
+                } else if let Some(opener) = opener_id {
                     let news = self.contexts.get(&browser_context_id?)?;
                     let _ = news.send(News::Window(Newcomer { target, session, opener }));
                 } else if waiting_for_debugger {

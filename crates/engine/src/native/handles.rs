@@ -154,7 +154,7 @@ impl JsHandle {
     }
 
     /// One that the browser itself told about.
-    pub fn told(world: &World, page: &Rc<Page>, sent: &serde_json::Value) -> Flow<Rc<Self>> {
+    pub fn told(world: &World, page: &Rc<Page>, frame: Option<&str>, sent: &serde_json::Value) -> Flow<Rc<Self>> {
         world.cannot_repeat();
         let text = |name: &str| sent[name].as_str().map(str::to_owned);
         let kept = Kept {
@@ -164,7 +164,7 @@ impl JsHandle {
             is_undefined: sent["type"] == "undefined",
             is_element: sent["subtype"] == "node",
             shown: text("description"),
-            frame: None,
+            frame: frame.map(str::to_owned),
         };
         Self::keep(page, kept)
     }

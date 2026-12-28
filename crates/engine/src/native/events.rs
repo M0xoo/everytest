@@ -18,6 +18,7 @@ use super::{
     journal::perform,
     steps::{RunningTest, record, spawn},
     value::{Flow, Host, Local, Stop, Value},
+    workers::Worker,
 };
 
 /// What has to be watched for an event to be told, if anything.
@@ -29,7 +30,8 @@ pub fn topic_of(event: &str) -> Flow<Option<&'static str>> {
         "filechooser" => "filechooser",
         "domcontentloaded" | "load" => "lifecycle",
         "weberror" => "console",
-        "close" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page" | "popup" => return Ok(None),
+        "close" | "download" | "frameattached" | "framedetached" | "framenavigated" | "page" | "popup" | "serviceworker"
+        | "worker" => return Ok(None),
         _ => return Err(Stop::gap(format_args!("the event \"{event}\""))),
     }))
 }
@@ -270,6 +272,8 @@ fn list_of(members: &Json) -> String {
 
 pub struct ConsoleMessage {
     pub page: Weak<Page>,
+    /// The worker that wrote it, if one did.
+    pub worker: Option<Rc<Worker>>,
     pub sent: Json,
 }
 
@@ -317,6 +321,10 @@ impl ConsoleMessage {
         })
     }
 
+    fn is_of_service(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.is_service())
+    }
+
     /// Its type, its text and where it comes from.
     pub fn describe(&self) -> (String, String, Json) {
         (text(&self.sent, "type").to_text(), self.shown(), self.location())
@@ -333,12 +341,14 @@ impl Host for ConsoleMessage {
             "type" => Ok(text(&self.sent, "type")),
             "text" => Ok(self.shown().into()),
             "location" => Ok(Value::from_json(&self.location())),
-            "page" => Ok(page_value(&self.page)),
+            "page" => Ok(if self.is_of_service() { Value::Null } else { page_value(&self.page) }),
+            "worker" => Ok(self.worker.clone().map_or(Value::Null, |worker| Value::Host(worker))),
             "args" => self.page.upgrade().map_or_else(
                 || Ok(Value::list([])),
                 |page| {
                     let sent = self.sent["args"].as_array().into_iter().flatten();
-                    let held = sent.map(|sent| Ok(Value::Host(JsHandle::told(&world, &page, sent)?)));
+                    let held =
+                        sent.map(|sent| Ok(Value::Host(JsHandle::told(&world, &page, self.sent["frame"].as_str(), sent)?)));
                     Ok(Value::list(held.collect::<Flow<Vec<_>>>()?))
                 },
             ),

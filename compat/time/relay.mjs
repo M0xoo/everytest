@@ -1,14 +1,17 @@
 // Stands between a test tool and its browser, for every tool in the same way: passes on what both say, writes down when,
 // and has the browser record what it does. All times are of the clock that the browser's own records use.
 // usage: node relay.mjs install [folder of Playwright's browsers]   puts it in the place of the browsers there
+// It writes into the folder TIME_FOLDER, and is done with a browser once there is a file `.done` for it. TIME_ALL keeps
+// everything the browser records, for looking at one test closely.
 import { spawn } from 'node:child_process';
 import { chmodSync, createWriteStream, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { NAMES } from './split.mjs';
 
 const PROGRAMS = ['chrome-headless-shell', 'headless_shell', 'chrome'];
-const CATEGORIES = ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'loading', 'blink.user_timing', 'navigation'];
+const CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'loading', 'blink.user_timing'];
 /** Tools count from one. */
 const OWN = 2_000_000_000;
 const now = () => Number(process.hrtime.bigint() / 1000n);
@@ -102,7 +105,7 @@ function relay(program, args) {
     const start = message.subarray(0, 40).toString('latin1');
     if (start.startsWith('{"method":"Tracing.')) {
       const { method, params } = JSON.parse(message);
-      if (method === 'Tracing.dataCollected') for (const event of params.value) write(trace, event);
+      if (method === 'Tracing.dataCollected') for (const event of params.value) if (process.env.TIME_ALL || NAMES.has(event.name)) write(trace, event);
       else over();
       return;
     }

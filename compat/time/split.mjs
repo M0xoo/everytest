@@ -24,7 +24,8 @@ const CHANGES = new Set(['ScheduleStyleRecalculation', 'InvalidateLayout']);
 /** What only the page itself starts. */
 const OF_PAGE = new Set(['TimerFire', 'FireAnimationFrame', 'FireIdleCallback', 'ParseHTML', 'XHRReadyStateChange', 'XHRLoad']);
 const HANDLED = new Set(['click', 'mousedown', 'mouseup', 'keydown', 'keypress', 'keyup', 'beforeinput', 'input']);
-const NAMES = [...CHANGES, ...OF_PAGE, 'EventDispatch', 'EvaluateScript', 'loadEventEnd', 'FrameCommittedInBrowser'];
+/** All that is read of what a browser records. */
+export const NAMES = new Set([...CHANGES, ...OF_PAGE, 'EventDispatch', 'EvaluateScript', 'loadEventEnd', 'FrameCommittedInBrowser']);
 
 async function* lines(file) {
   for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) yield line;
@@ -54,9 +55,8 @@ async function recorded(folder) {
       }
     }
     for await (const line of lines(join(folder, `${name}.trace`))) {
-      if (!NAMES.some((name) => line.includes(`"${name}"`))) continue;
       const { name: kind, ts, dur = 0, pid, args } = JSON.parse(line);
-      if (!NAMES.includes(kind)) continue;
+      if (!NAMES.has(kind)) continue;
       const data = args.data ?? args.beginData ?? args;
       events.push({ kind, at: ts + offset, end: ts + offset + dur, pid: `${name} ${pid}`, frame: data.frame, parent: data.parent, type: data.type, url: data.url });
     }
@@ -149,7 +149,7 @@ export function judged(tests) {
   return { tools, rows, left };
 }
 
-if (realpathSync(process.argv[1]) === import.meta.filename) {
+if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
   const [folder, mode] = process.argv.slice(2);
   const { tools, rows, left } = judged(await split(folder));
   const sum = (take) => rows.reduce((all, row) => all + take(row), 0);

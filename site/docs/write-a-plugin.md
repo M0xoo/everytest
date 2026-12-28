@@ -3,7 +3,7 @@ title: Write a plugin
 description: Build a plugin that tests an SQLite database, in Python, JavaScript, Go, Rust or Ruby.
 ---
 
-A plugin is a program named `everytest-<name>`. It reads one JSON request per line and answers each with one line. You can write it in any language that reads and prints lines. All the messages are in the [plugin protocol](/docs/protocol/).
+A plugin is a program named `everytest-<name>`, next to `everytest` or in a folder on your `PATH`. It reads one JSON request per line and answers each with one line. You can write it in any language that reads and prints lines. All the messages are in the [plugin protocol](/docs/protocol/).
 
 ## The program
 

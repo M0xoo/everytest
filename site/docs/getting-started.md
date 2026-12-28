@@ -78,3 +78,5 @@ $ everytest check
 | your own | [A plugin](/docs/write-a-plugin/) you write |
 
 One test can ask for several, for example a `page` and an `android` app that talk to the same server.
+
+There is a small project for each in the [examples](https://github.com/M0xoo/everytest/tree/main/examples).

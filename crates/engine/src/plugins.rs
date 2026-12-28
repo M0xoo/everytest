@@ -4,9 +4,9 @@ use std::{
     collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use everytest_protocol::{
@@ -16,9 +16,10 @@ use everytest_protocol::{
 use serde::Deserialize;
 use tokio::{
     io::{BufReader, BufWriter},
-    process::{ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout, Command},
     runtime::Handle,
     sync::mpsc,
+    time::timeout,
 };
 
 use crate::{
@@ -188,7 +189,7 @@ impl Plugin {
         let (requests, outgoing) = mpsc::unbounded_channel();
         let plugin = Arc::new(Self { name: name.to_owned(), executable, built, requests, routes: Mutex::default() });
         tokio::spawn(write(input, outgoing));
-        tokio::spawn(Arc::clone(&plugin).read(output));
+        tokio::spawn(Arc::clone(&plugin).read(output, process));
         let hello = to_json(&Hello { protocol: PROTOCOL_VERSION })?;
         plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Hello, None, None, Some(hello));
         Ok(plugin)
@@ -225,13 +226,13 @@ impl Plugin {
         let _ = self.requests.send(Request { id, method, session, action, params });
     }
 
-    async fn read(self: Arc<Self>, output: ChildStdout) {
+    async fn read(self: Arc<Self>, output: ChildStdout, mut process: Child) {
         let mut reader = BufReader::with_capacity(64 * 1024, output);
         let mut buffer = String::new();
         let reason = loop {
             match read_frame::<Message, _>(&mut reader, &mut buffer).await {
                 Ok(Some(message)) => self.route(message),
-                Ok(None) => break "it stopped".to_owned(),
+                Ok(None) => break ending(&mut process).await,
                 Err(error) => break format!("it sent something unreadable: {error}"),
             }
         };
@@ -284,6 +285,28 @@ impl Plugin {
             let _ = owner.outbox.send(ToWorker::Event { plugin: self.name.clone(), session, event, data: message.data });
         }
     }
+}
+
+/// How a program ended that has nothing more to say.
+async fn ending(process: &mut Child) -> String {
+    let Ok(Ok(status)) = timeout(Duration::from_secs(1), process.wait()).await else {
+        return "it closed its output".to_owned();
+    };
+    match (status.code(), signal(status)) {
+        (Some(code), _) => format!("it stopped with exit code {code}"),
+        (None, Some(signal)) => format!("it was stopped by signal {signal}"),
+        (None, None) => "it stopped".to_owned(),
+    }
+}
+
+#[cfg(unix)]
+fn signal(status: ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(&status)
+}
+
+#[cfg(not(unix))]
+fn signal(_: ExitStatus) -> Option<i32> {
+    None
 }
 
 fn reply(outbox: &Outbox, id: u64, outcome: Result<Option<Json>, PluginError>) {

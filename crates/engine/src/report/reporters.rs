@@ -180,4 +180,18 @@ mod tests {
         assert_eq!(file(json!({ "outputFile": "out/a.json" }), &env), Some("/here/b.json".into()));
         assert_eq!(file(json!({}), &[("PLAYWRIGHT_JSON_OUTPUT_NAME", "c.json")]), Some("/project/c.json".into()));
     }
+
+    #[test]
+    fn finds_where_blobs_go() {
+        let file = |options: Value, shard: Option<Shard>| {
+            let reporter = json!([["blob", options]]);
+            Reporters::read(&reporter, &HashMap::new(), Path::new("/project"), Path::new("/here"), shard).documents.remove(0).file
+        };
+        assert_eq!(file(json!({}), None), Some("/here/blob-report/report.zip".into()));
+        assert_eq!(
+            file(json!({ "outputDir": "a" }), Some(Shard { current: 2, total: 10 })),
+            Some("/project/a/report-02.zip".into())
+        );
+        assert_eq!(file(json!({ "outputFile": "b/c.zip" }), None), Some("/project/b/c.zip".into()));
+    }
 }

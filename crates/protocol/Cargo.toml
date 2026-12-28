@@ -3,6 +3,8 @@ name = "everytest-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "What EveryTest and its plugins say to each other"
 
 [dependencies]
 base64.workspace = true

@@ -419,7 +419,8 @@ mod tests {
         forget_unused(&projects, UNUSED);
         assert!(!old.exists() && new.exists() && busy.exists());
         assert!(projects.join("unknown").exists(), "it may be somebody else's");
-        drop(mark);
+        // Closing it is not enough while another test starts a program, which has it too for a moment.
+        mark.unlock().unwrap();
         forget_unused(&projects, UNUSED);
         assert!(!busy.exists());
         fs::remove_dir_all(&projects).unwrap();

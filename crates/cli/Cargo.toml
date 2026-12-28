@@ -3,6 +3,8 @@ name = "everytest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "A test runner for browsers, terminals, phone apps, APIs and more"
 
 [dependencies]
 clap.workspace = true

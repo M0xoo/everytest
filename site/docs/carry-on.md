@@ -5,11 +5,30 @@ description: After a failure, the next run goes on from the step that failed.
 
 ## How it works
 
-A single test that fails after a second or more waits where it stopped, with its page, fixtures and servers.
+Run one test, by its file and line:
+
+```sh
+everytest check checkout.spec.ts:3
+```
+
+If it took a second or more to get to the step that fails, the test waits there, with its page, fixtures and servers. The report says so:
+
+```out
+  It is kept where it stopped: the same command again carries on from there.
+```
 
 1. Fix the test or the app.
 2. Run the same command again. The steps already done are not done again.
 3. Once the rest passes, the whole test runs once from the start. That run is the one that counts.
+
+```out
+  Carried on from where the test stopped, which saved 1.7s:
+  ✓ checkout.spec.ts:3 › places an order 20ms
+  It passes from there on. To be sure, once more from the start:
+  ✓ checkout.spec.ts:3 › places an order 1.3s
+
+  1 passed (1.69s)
+```
 
 ## What changed matters
 
@@ -21,7 +40,12 @@ A single test that fails after a second or more waits where it stopped, with its
 It starts from the beginning, and says why, when carrying on could mislead:
 
 - An earlier step, a hook or another file of the tests was changed.
-- The test gets no further.
+- The test stops at the same step again.
+- You changed the app, and the test uses more than one page, a terminal, a phone or another plugin.
+
+## With several tests
+
+A run of several tests keeps none of them. Every failure ends with a line `Run it again:`, which is the command for that test alone.
 
 ## Turn it off
 
@@ -29,4 +53,4 @@ It starts from the beginning, and says why, when carrying on could mislead:
 everytest check --continue never
 ```
 
-It is always off in CI. A waiting test cleans up before the next run, after ten minutes, or on `everytest stop`.
+`--continue always` also keeps a test that got to the failure in less than a second. Nothing is kept in CI. A waiting test cleans up before the next run, after ten minutes, or on `everytest stop`.

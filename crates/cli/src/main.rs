@@ -81,7 +81,7 @@ struct CheckArgs {
     /// Where to run them: a name in `machines.yml`, or an address such as `ssh://build-box`; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
-    /// Config file; `playwright.config.*` by default
+    /// Config file; `everytest.config.*` or `playwright.config.*` by default
     #[arg(short, long)]
     config: Option<PathBuf>,
     /// Only run tests whose title matches this regular expression

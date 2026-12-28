@@ -1,9 +1,12 @@
-// Runs suites here and on another machine, and prints every test that ends differently, says something else or leaves
-// other files.
+// Runs suites here and on another machine, and prints every test that ends differently or says something else, and every file
+// that differs afterwards: in the project here, and in the project on the machine. That covers pictures, videos, traces,
+// reports, what tests write, and what a server of theirs wrote down.
 // usage: node compare.mjs <everytest binary> <machine> <folder with a config>…   (folders are named from the repository)
-import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+// THERE is a command that runs a line of shell on the machine, if it is not one for ssh.
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
@@ -45,6 +48,58 @@ function outcomes(report, project) {
   return found;
 }
 
+/** What a trace tells: its steps, its requests and which files it has. Pictures of the moment and times are its own. */
+function traced(file, project) {
+  const names = execFileSync('unzip', ['-Z1', file], { encoding: 'utf8' }).trim().split('\n');
+  const lines = names.filter(name => /\.(trace|network)$/.test(name)).flatMap(name =>
+    execFileSync('unzip', ['-p', file, name], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter(Boolean).map(JSON.parse));
+  const steps = lines.filter(({ type }) => type === 'before').map(step => `${step.title ?? step.method} ${JSON.stringify(step.params ?? {})}`);
+  const requests = lines.filter(({ type }) => type === 'resource-snapshot').map(({ snapshot: { request, response } }) =>
+    `${request.method} ${request.url} ${request.postData?.text ?? ''} ${response.status}`);
+  const kinds = names.filter(name => !name.startsWith('resources/')).sort();
+  return plain([...kinds, ...steps, ...requests.sort()].join('\n'), project);
+}
+
+/** What every file of a project holds, as far as it is the same in every run. */
+function files(folder, project) {
+  const found = new Map();
+  for (const item of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    const path = join(item.parentPath, item.name);
+    const name = relative(folder, path);
+    if (!item.isFile() || /(^|\/)(\.git|\.everytest|node_modules)\//.test(name) || name === 'report.json') continue;
+    const content = readFileSync(path);
+    const isText = !content.includes(0);
+    if (extname(name) === '.webm') found.set(name, content.readUInt32BE(0) === 0x1a45dfa3 && content.length > 1000 ? 'a video' : 'a broken video');
+    else if (extname(name) === '.zip') found.set(name, traced(path, project));
+    else if (isText) found.set(name, plain(content.toString(), project).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'DATE'));
+    else found.set(name, `${content.length} bytes ${createHash('sha256').update(content).digest('hex')}`);
+  }
+  return found;
+}
+
+/** Fetches the project as the run left it on the machine. */
+function fetched(name, to) {
+  const there = process.env.THERE?.split(' ') ?? ['ssh', machine.replace('ssh://', '')];
+  const line = command => execFileSync(there[0], [...there.slice(1), `cd "$(ls -td ~/everytest/*/'${name}' | head -1)" && ${command}`], { maxBuffer: 1 << 30 });
+  mkdirSync(to);
+  execFileSync('tar', ['-xf', '-', '-C', to], { input: line('tar -cf - --exclude=./node_modules .') });
+  return line('pwd -P').toString().trim();
+}
+
+function differing(title, one, other) {
+  let count = 0;
+  for (const name of new Set([...one.keys(), ...other.keys()])) {
+    const [a, b] = [one.get(name) ?? 'nothing', other.get(name) ?? 'nothing'];
+    if (a === b) continue;
+    count++;
+    const [left, right] = [a.split('\n'), b.split('\n')];
+    const at = left.findIndex((line, index) => line !== right[index]);
+    const index = at < 0 ? left.length : at;
+    console.log(`${title}: ${name}\n    here:  ${left[index]?.slice(0, 300)}\n    there: ${right[index]?.slice(0, 300)}`);
+  }
+  return count;
+}
+
 let differences = 0;
 for (const folder of folders) {
   const all = realpathSync(mkdtempSync('/tmp/et-compare-'));
@@ -59,7 +114,7 @@ for (const folder of folders) {
     const seconds = ((performance.now() - began) / 1000).toFixed(1);
     const report = join(project, 'report.json');
     if (!existsSync(report)) console.log(`${folder} ${side}: no report\n${said}`);
-    sides.push({ code, seconds, breaks: said.split('is lost').length - 1, found: existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map() });
+    sides.push({ project, code, seconds, breaks: said.split('is lost').length - 1, found: existsSync(report) ? outcomes(JSON.parse(readFileSync(report, 'utf8')), project) : new Map() });
   }
   const [here, there] = sides;
   const names = new Set([...here.found.keys(), ...there.found.keys()]);
@@ -74,8 +129,12 @@ for (const folder of folders) {
       if (a !== b) console.log(`    ${key} here:  ${a}\n    ${key} there: ${b}`);
     }
   }
+  const mine = files(here.project, here.project);
+  different += differing('file that came back', mine, files(there.project, there.project));
+  const copy = join(all, 'machine');
+  different += differing('file on the machine', mine, files(copy, fetched(basename(folder), copy)));
   const passed = [...here.found.values()].filter(({ status }) => status === 'passed').length;
-  console.log(`${folder}: ${names.size} runs, ${passed} passed here, ${different} differences, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
+  console.log(`${folder}: ${names.size} runs, ${mine.size} files, ${passed} passed here, ${different} differences, exit codes ${here.code} and ${there.code}, ${here.seconds} s and ${there.seconds} s, connection lost ${there.breaks} times`);
   differences += different;
   rmSync(all, { recursive: true });
 }

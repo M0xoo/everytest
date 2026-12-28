@@ -41,6 +41,8 @@ From a Mac to a Linux machine, say, EveryTest needs its programs for that system
 | `EVERYTEST_DOWNLOADS` | Where the releases are instead: the address of your own copy, or a folder. In it, the files are in `download/v0.1.0/` |
 | `EVERYTEST_NO_DOWNLOADS=1` | Download nothing. The message then names the file you need and the folder for its programs |
 
+On Windows, the download goes through the shell that comes with Git for Windows. Without Git, EveryTest stops and names the file and the folder.
+
 The download has to match `SHA256SUMS` of the release, or nothing runs. That proves that it arrived whole. It does not prove who built it, as both come from the same place. Releases also carry a signed statement of that, which EveryTest does not check. You can, with GitHub's own tool, and then put the programs into place by hand:
 
 ```sh

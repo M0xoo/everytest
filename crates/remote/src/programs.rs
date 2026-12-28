@@ -2,7 +2,9 @@
 //! release of the same version, by way of the installer.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -52,7 +54,7 @@ pub async fn fetched(system: &str, machine: &str, beside: &Path, say: &dyn Fn(St
         return Err(failed(&format!("{NO_DOWNLOADS} forbids to download it. {by_hand}")));
     }
     let draft = versions.join(format!(".{system}.{}", std::process::id()));
-    let installed = install(system, &draft, &folder, say).await;
+    let installed = install(system, &draft, &folder, env::var_os(DOWNLOADS), say).await;
     // Another run may have been faster.
     let is_there = installed.is_ok() && (fs::rename(draft.join("bin"), &folder).is_ok() || folder.is_dir());
     let _ = fs::remove_dir_all(&draft);
@@ -63,10 +65,46 @@ pub async fn fetched(system: &str, machine: &str, beside: &Path, say: &dyn Fn(St
     }
 }
 
-async fn install(system: &str, draft: &Path, folder: &Path, say: &dyn Fn(String)) -> std::result::Result<(), String> {
-    let mut installer = Command::new("sh");
-    installer.args(["-c", INSTALLER]).env("EVERYTEST_SYSTEM", system).env("EVERYTEST_VERSION", VERSION);
-    installer.env("EVERYTEST_INSTALL", draft).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+#[cfg(unix)]
+async fn shell() -> std::result::Result<PathBuf, String> {
+    Ok("sh".into())
+}
+
+/// Windows has no shell for the installer, but Git brings one along, with all that the installer calls.
+#[cfg(windows)]
+async fn shell() -> std::result::Result<PathBuf, String> {
+    let git = Command::new("git").arg("--exec-path").stdin(Stdio::null()).output().await;
+    let git = git.map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())).unwrap_or_default();
+    let shell = git.ancestors().map(|folder| folder.join(r"bin\sh.exe")).find(|shell| shell.is_file());
+    shell.ok_or_else(|| "downloading needs the shell that comes with Git for Windows, which is not here".to_owned())
+}
+
+/// A path as the shell writes it: `/c/Users/me` for `C:\Users\me`.
+fn as_shell_says(path: &Path) -> OsString {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    match text.split_once(':') {
+        Some((drive, rest)) if cfg!(windows) && drive.len() == 1 => {
+            format!("/{}{}", drive.to_lowercase(), rest.replace('\\', "/")).into()
+        }
+        _ => path.into(),
+    }
+}
+
+async fn install(
+    system: &str,
+    draft: &Path,
+    folder: &Path,
+    downloads: Option<OsString>,
+    say: &dyn Fn(String),
+) -> std::result::Result<(), String> {
+    let mut installer = Command::new(shell().await?);
+    // Git may have given it the line ends of Windows, which the shell does not take.
+    installer.args(["-c", &INSTALLER.replace('\r', "")]).env("EVERYTEST_SYSTEM", system).env("EVERYTEST_VERSION", VERSION);
+    installer
+        .env("EVERYTEST_INSTALL", as_shell_says(draft))
+        .envs(downloads.map(|from| (DOWNLOADS, as_shell_says(from.as_ref()))));
+    installer.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut process = installer.kill_on_drop(true).spawn().map_err(|error| format!("cannot run `sh`: {error}"))?;
     if let Some(output) = process.stdout.take() {
         let mut lines = BufReader::new(output).lines();
@@ -87,7 +125,11 @@ async fn install(system: &str, draft: &Path, folder: &Path, say: &dyn Fn(String)
 
 #[cfg(test)]
 mod tests {
-    use super::named;
+    use std::{env, ffi::OsString, fs, path::Path, process};
+
+    use crate::hash;
+
+    use super::{VERSION, install, named};
 
     #[test]
     fn calls_systems_what_releases_call_them() {
@@ -95,5 +137,36 @@ mod tests {
         assert_eq!(named("Linux x86_64"), "linux-x86_64");
         assert_eq!(named("Darwin arm64"), "macos-arm64");
         assert_eq!(named("Windows AMD64"), "windows-x86_64");
+    }
+
+    /// On Windows this is the way through the shell of Git.
+    #[tokio::test]
+    async fn installs_for_another_system_only_what_is_whole() {
+        let base = env::temp_dir().join(format!("everytest-programs-{}", process::id()));
+        let release = base.join("releases/download").join(format!("v{VERSION}"));
+        fs::create_dir_all(&release).unwrap();
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for name in ["everytest", "everytest-chromium"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(name.len() as u64);
+            header.set_mode(0o755);
+            archive.append_data(&mut header, format!("everytest-linux-arm64/{name}"), name.as_bytes()).unwrap();
+        }
+        let archive = archive.into_inner().unwrap().finish().unwrap();
+        fs::write(release.join("everytest-linux-arm64.tar.gz"), &archive).unwrap();
+        let get = async |sum: &str, to: &Path| {
+            fs::write(release.join("SHA256SUMS"), format!("{sum}  everytest-linux-arm64.tar.gz\n")).unwrap();
+            install("linux-arm64", to, to, Some(OsString::from(base.join("releases"))), &|_| {}).await
+        };
+        let (whole, broken) = (base.join("whole"), base.join("broken"));
+        get(&hash(&archive), &whole).await.unwrap();
+        let mut found: Vec<_> = fs::read_dir(whole.join("bin")).unwrap().map(|file| file.unwrap().file_name()).collect();
+        found.sort();
+        assert_eq!(found, ["everytest", "everytest-chromium"]);
+        assert_eq!(fs::read_to_string(whole.join("bin/everytest")).unwrap(), "everytest");
+        let problem = get(&hash(b"another"), &broken).await.unwrap_err();
+        assert!(problem.contains("everytest-linux-arm64.tar.gz is damaged"), "{problem}");
+        assert_eq!(fs::read_dir(broken.join("bin")).unwrap().count(), 0);
+        fs::remove_dir_all(base).unwrap();
     }
 }

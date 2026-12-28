@@ -122,7 +122,7 @@ impl Plugin for Web {
                         .await?;
                 }
                 // Flows for phones name an app here, and open their pages with links.
-                if address.contains("://") {
+                if address.contains("://") || address.starts_with("data:") {
                     browser.go(&address).await?;
                 }
             }

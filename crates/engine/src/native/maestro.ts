@@ -47,6 +47,8 @@ const DIRECTIONS = {
   left: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } },
   right: { from: { x: 0.1, y: 0.5 }, to: { x: 0.9, y: 0.5 } },
 };
+/** A swipe on an iPhone begins further down. */
+const WHOLE_WAY_UP = { from: { x: 0.5, y: 0.9 }, to: { x: 0.5, y: 0.1 } };
 /** How a page moves when a finger would. */
 const HALVES = { up: [0, 0.5], down: [0, -0.5], left: [0.5, 0], right: [-0.5, 0] };
 const CENTER = { x: 0.5, y: 0.5 };
@@ -392,13 +394,16 @@ class Flow {
       const towards = direction.toLowerCase();
       await this.find(from).drag({ from: CENTER, to: EDGES[towards], duration: time }, patience({ optional }));
     } else {
-      await this.app.drag({ ...DIRECTIONS[direction.toLowerCase()], duration: time });
+      const way = this.platform === "ios" && direction.toLowerCase() === "up" ? WHOLE_WAY_UP : DIRECTIONS[direction.toLowerCase()];
+      await this.app.drag({ ...way, duration: time });
     }
     await this.settle({ waitToSettleTimeoutMs });
   }
 
   async scroll() {
-    await this.swipe({ direction: "up" });
+    if (this.platform === "web") await this.swipe({ direction: "up" });
+    else await this.app.drag({ ...DIRECTIONS.up, duration: 400 });
+    await this.settle();
   }
 
   async scrollUntilVisible({ element, direction = "down", timeout = 20_000, speed = 40, centerElement, waitToSettleTimeoutMs }) {
@@ -466,6 +471,11 @@ class Flow {
     const known = KEYS[key.toLowerCase()];
     if (known === undefined) throw new Error(`Unknown key name: ${key}`);
     if (this.platform === "web" && known.startsWith("#")) throw new Error(`pressKey: a browser has no key ${key}`);
+    if (this.platform === "ios" && key.toLowerCase() === "home") {
+      await this.app.launch({ package: "com.apple.springboard", stop: false });
+      await this.settle();
+      return;
+    }
     // An iPhone has no such keys, and Maestro passes over them.
     if (this.platform === "ios" && known.startsWith("#")) {
       test.info().annotations.push({ type: "warning", description: `pressKey: an iPhone has no key ${key}` });

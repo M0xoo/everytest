@@ -23,7 +23,8 @@
     if (tag === "input" || tag === "textarea") return element.value;
     if (tag === "select") return [...element.selectedOptions].map((option) => option.text).join(", ");
     const own = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE);
-    return own.map((node) => node.data.replace("\n", "").replace("\t", "")).join("");
+    const text = own.map((node) => node.data.replace("\n", "").replace("\t", "")).join("");
+    return text.trim() ? text : "";
   };
   // A form has its fields as properties, which can hide its own.
   const own = (element, property, attribute) =>
@@ -58,7 +59,7 @@
     const index = elements.length;
     elements.push({
       parent,
-      role: roleOf(element, tag) || (text.trim() && "text"),
+      role: roleOf(element, tag) || (text && "text"),
       text,
       placeholder,
       label: isField && !text && !placeholder ? own(element, "ariaLabel", "aria-label") : "",

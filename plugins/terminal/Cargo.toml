@@ -3,6 +3,8 @@ name = "everytest-terminal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Command line programs in a terminal, for EveryTest"
 
 [dependencies]
 everytest-plugin-sdk.workspace = true

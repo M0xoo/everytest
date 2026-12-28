@@ -25,6 +25,31 @@
     "kind": "act"
   },
   {
+    "name": "drag",
+    "description": "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
+    "kind": "act"
+  },
+  {
+    "name": "tapAt",
+    "description": "Tap a place; { x, y, held } as parts of the screen, or of what was selected, or { pixels: true } to count those",
+    "kind": "act"
+  },
+  {
+    "name": "eraseText",
+    "description": "Remove so many characters from the end of the field that has the focus",
+    "kind": "act"
+  },
+  {
+    "name": "hideKeyboard",
+    "description": "Put the keyboard away",
+    "kind": "act"
+  },
+  {
+    "name": "waitUntilStill",
+    "description": "Wait until nothing has moved for { still } milliseconds, for { limit } at most",
+    "kind": "act"
+  },
+  {
     "name": "scrollIntoView",
     "description": "Scroll until it can be seen; { direction: 'down' | 'up' | 'left' | 'right' }",
     "kind": "act"
@@ -57,6 +82,11 @@
   {
     "name": "textContent",
     "description": "The text of what was selected, or of the whole screen",
+    "kind": "read"
+  },
+  {
+    "name": "area",
+    "description": "Where it is: { left, top, right, bottom } as parts of the screen",
     "kind": "read"
   },
   {
@@ -102,6 +132,11 @@
   {
     "name": "getByTestId",
     "description": "By its identifier",
+    "kind": "select"
+  },
+  {
+    "name": "matching",
+    "description": "The first one that is like { text, id, enabled, below, childOf, index, … }, all as in Maestro",
     "kind": "select"
   },
   {
@@ -181,12 +216,27 @@
   },
   {
     "name": "launch",
-    "description": "Start the app anew; { clear } to empty it first, { url } to open that in it",
+    "description": "Start the app anew; { clear } to empty it first, { url } to open that in it. { package, permissions, arguments, stop } starts any app there is",
     "kind": "act"
   },
   {
     "name": "stop",
-    "description": "Stop the app",
+    "description": "Stop the app, or the one with this package",
+    "kind": "act"
+  },
+  {
+    "name": "clearData",
+    "description": "Empty the app with this package",
+    "kind": "act"
+  },
+  {
+    "name": "allow",
+    "description": "Give an app permissions, or take them: `allow('org.example', { camera: 'allow', location: 'deny' })`",
+    "kind": "act"
+  },
+  {
+    "name": "setLocation",
+    "description": "Where an emulator is; { latitude, longitude }",
     "kind": "act"
   },
   {
@@ -201,7 +251,7 @@
   },
   {
     "name": "setOrientation",
-    "description": "`portrait` or `landscape`",
+    "description": "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`",
     "kind": "act"
   },
   {
@@ -213,6 +263,16 @@
     "name": "setOffline",
     "description": "Take the device off the network, or back on it",
     "kind": "act"
+  },
+  {
+    "name": "colorScheme",
+    "description": "Which of them it is",
+    "kind": "read"
+  },
+  {
+    "name": "isOffline",
+    "description": "Whether it is off the network",
+    "kind": "read"
   },
   {
     "name": "activity",

@@ -30,7 +30,7 @@ for (let tries = 0; spawnSync('curl', ['-sk', '-o', '/dev/null', url]).status !=
   await new Promise((resume) => setTimeout(resume, 200));
 }
 const VARIANTS = {
-  playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', all: 'idle,drawn,warm_up,fonts',
+  playwright: null, everytest: '', idle: 'idle', idle_period: 'idle_period', drawn: 'drawn', warm_up: 'warm_up', fonts: 'fonts', spares: 'spares', observer: 'observer', all: 'idle,drawn,warm_up,fonts,observer',
 };
 const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
   const report = join(results, 'report.json');

@@ -4,12 +4,13 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
 };
 
+use everytest_protocol::mask::Mask;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -24,6 +25,13 @@ pub enum Output {
 }
 
 impl Output {
+    fn clean(&mut self, mask: &Mask) {
+        match self {
+            Self::Out(text) | Self::Err(text) => mask.clean(text),
+            Self::Event(event) => event::clean(event, mask),
+        }
+    }
+
     /// Writes this to our own stdout or stderr. An event is a line of JSON.
     pub fn print(&self) {
         match self {
@@ -53,6 +61,7 @@ struct Shared {
     run: Mutex<Option<(Instant, PathBuf)>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
+    mask: Mutex<Mask>,
 }
 
 impl Console {
@@ -60,7 +69,18 @@ impl Console {
         *self.shared.reader.lock().unwrap() = reader;
     }
 
-    pub fn send(&self, output: Output) {
+    /// What nobody should read. Everything that is written goes through it.
+    pub fn mask(&self) -> MutexGuard<'_, Mask> {
+        self.shared.mask.lock().unwrap()
+    }
+
+    pub fn send(&self, mut output: Output) {
+        output.clean(&self.mask());
+        self.send_document(output);
+    }
+
+    /// The same for what is made of clean parts, and a program is to read.
+    pub fn send_document(&self, output: Output) {
         let output = match output {
             Output::Out(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: false })),
             Output::Err(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: true })),
@@ -79,7 +99,9 @@ impl Console {
     /// What the tests of this worker printed since this was asked last.
     pub fn take(&self) -> Vec<Output> {
         let told = self.worker.and_then(|worker| self.shared.told.lock().unwrap().remove(&worker));
-        told.unwrap_or_default()
+        let mut told = told.unwrap_or_default();
+        told.iter_mut().for_each(|output| output.clean(&self.mask()));
+        told
     }
 
     pub fn set_watched(&self, is_watched: bool) {

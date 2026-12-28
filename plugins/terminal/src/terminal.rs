@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result, Setup, View, from_json};
+use everytest_plugin_sdk::{PluginError, Result, Setup, Typed, View, from_json};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use crate::{
-    pty::{self, Pty, Size},
+    pty::{self, Echo, Pty, Size},
     screen::Screen,
 };
 
@@ -176,15 +176,53 @@ impl Terminal {
 
     /// Types something, made by `bytes` from what the program asked of its terminal.
     pub async fn send(&self, bytes: impl FnOnce(&Screen) -> Result<Vec<u8>>) -> Result<()> {
+        self.send_text("", bytes).await.map(drop)
+    }
+
+    /// The same for a `text` that someone types. Answers whether it went where a password goes.
+    pub async fn send_text(&self, text: &str, bytes: impl FnOnce(&Screen) -> Result<Vec<u8>>) -> Result<Typed> {
         let program = self.running()?;
         let bytes = bytes(&self.state().screen)?;
         let mut turn = program.turn.lock().await;
         if let Some(pressed) = turn.take() {
             self.react(pressed).await;
         }
+        // Only now: the last key may have made the program ask for a password.
+        let echo = program.pty.echo();
+        let before = self.count(text);
         program.pty.write(&bytes).await.map_err(PluginError::internal)?;
         *turn = bytes.iter().any(u8::is_ascii_control).then(Instant::now);
-        Ok(())
+        drop(turn);
+        let is_secret = match echo {
+            Echo::Nobody => true,
+            Echo::Program if !text.trim().is_empty() => !self.comes_up(text, before).await,
+            _ => false,
+        };
+        Ok(Typed { is_secret })
+    }
+
+    /// How often the screen says `text`, wherever its lines break.
+    fn count(&self, text: &str) -> usize {
+        let packed = |text: &str| text.split_whitespace().collect::<String>();
+        let text = packed(text);
+        if text.is_empty() { 0 } else { packed(&self.state().screen.lines().concat()).matches(&text).count() }
+    }
+
+    /// Waits for a program that shows by itself what is typed. One that asks for a password shows dots, or nothing.
+    async fn comes_up(&self, text: &str, before: usize) -> bool {
+        let mut changes = self.shared.changed.subscribe();
+        let end = Instant::now() + LONGEST_REACTION;
+        let mut quiet = end;
+        loop {
+            if self.count(text) > before {
+                return true;
+            }
+            let is_running = self.state().program == Program::Running;
+            if !is_running || !matches!(timeout_at(quiet.min(end), changes.changed()).await, Ok(Ok(()))) {
+                return false;
+            }
+            quiet = Instant::now() + QUIET;
+        }
     }
 
     fn running(&self) -> Result<Arc<Running>> {
@@ -333,5 +371,35 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
         if Arc::strong_count(&program) == 1 {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is said about a text typed into a program that is `ready`.
+    async fn types_secret(program: &str) -> bool {
+        let env = std::env::vars().collect();
+        let terminal = Terminal::new(Setup { directory: std::env::temp_dir(), env, ..Setup::default() }).unwrap();
+        let line = command_line(&Value::from(program)).unwrap();
+        terminal.run(&line, program.to_owned(), &Options::default()).unwrap();
+        let ready = |state: &State| {
+            let is_ready = state.screen.lines().iter().any(|line| line.contains("ready"));
+            Ok(if is_ready { Ok(()) } else { Err("not ready".into()) })
+        };
+        terminal.until(Duration::from_secs(10), ready).await.unwrap();
+        let typed = terminal.send_text("hunter 2", |_| Ok(b"hunter 2\r".to_vec())).await.unwrap();
+        terminal.signal(libc::SIGKILL).unwrap();
+        typed.is_secret
+    }
+
+    #[tokio::test]
+    async fn knows_where_a_password_is_typed() {
+        assert!(!types_secret("echo ready; read name").await);
+        assert!(types_secret("stty -echo; echo ready; read password").await);
+        // Programs that take every key by themselves show it, or dots.
+        assert!(!types_secret("stty -icanon -echo; echo ready; exec cat").await);
+        assert!(types_secret("stty -icanon -echo; echo ready; head -c 1 > /dev/null; echo '********'; sleep 5").await);
     }
 }

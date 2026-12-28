@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use everytest_protocol::Typed;
 use tokio::{
     sync::Notify,
     task::JoinHandle,
@@ -21,7 +22,7 @@ use super::{
     tracing,
     value::{Flow, Stop, Value},
 };
-use crate::{Event, worker::Step};
+use crate::{Event, output::Console, worker::Step};
 
 tokio::task_local! {
     /// The steps that whatever runs right now adds to.
@@ -76,11 +77,46 @@ pub fn spawn<F: Future<Output: 'static> + 'static>(work: F) -> JoinHandle<F::Out
     }
 }
 
+/// What a step types, which nobody gets to see before it is known to be no password.
+pub struct Typing {
+    text: String,
+    /// The title of the step without it.
+    title: String,
+    console: Console,
+    /// Unknown until the plugin says where it went.
+    is_secret: Cell<Option<bool>>,
+}
+
+impl Typing {
+    pub fn new(world: &World, text: &str, title: String) -> Self {
+        Self { text: text.to_owned(), title, console: world.console.clone(), is_secret: Cell::default() }
+    }
+
+    /// Takes in what the plugin said about where `text`, all of it or a part, went.
+    pub fn went(&self, text: &str, typed: &Typed) {
+        if typed.is_secret {
+            self.console.mask().add(text);
+        }
+        self.is_secret.set(Some(typed.is_secret || self.is_secret.get() == Some(true)));
+    }
+}
+
 /// Records `work` in the timeline of the running test, below the step it happens in.
 pub async fn record<T>(
     world: &World,
     title: impl FnOnce() -> String,
     kind: &'static str,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
+    record_typing(world, title, kind, None, work).await
+}
+
+/// The same for a step that types.
+pub async fn record_typing<T>(
+    world: &World,
+    title: impl FnOnce() -> String,
+    kind: &'static str,
+    typing: Option<&Typing>,
     work: impl Future<Output = Flow<T>>,
 ) -> Flow<T> {
     let Some(test) = world.test() else { return work.await };
@@ -97,11 +133,15 @@ pub async fn record<T>(
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
     let place = world.calling.borrow().clone();
+    if let Some(typing) = typing {
+        // The step may never end, and a report still says its title.
+        world.console.mask().hide(&entry.title, &typing.title);
+    }
     world.console.happened(|| Event::StepBegan {
         test: test.id.clone(),
         step: call,
         parent: above.call,
-        title: entry.title.clone(),
+        title: typing.map_or(&entry.title, |typing| &typing.title).clone(),
         kind: kind.to_owned(),
         start: entry.start,
         file: place.as_ref().map(|place| place.file.to_path_buf()),
@@ -119,10 +159,21 @@ pub async fn record<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
+    let is_plain = typing.is_some_and(|typing| typing.is_secret.get() == Some(false));
+    if let Some(typing) = typing {
+        if typing.is_secret.get().is_none() && outcome.is_ok() {
+            typing.went(&typing.text, &Typed { is_secret: true });
+        }
+        // Where it was to go stays unknown when that failed.
+        if let Some(is_secret) = typing.is_secret.get() {
+            world.console.mask().know(&entry.title, is_secret);
+        }
+    }
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),
         step: call,
         duration: entry.duration.get().unwrap_or_default(),
+        title: is_plain.then(|| entry.title.clone()),
         error: entry.error.borrow().clone(),
         kept: entry.is_kept.get(),
     });

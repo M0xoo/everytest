@@ -297,7 +297,7 @@ impl<'a> Report<'a> {
                 Format::Junit => junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()),
             };
             let Some(file) = &document.file else {
-                self.console.line(text);
+                self.console.send_document(Output::Out(text + "\n"));
                 continue;
             };
             let folder = file.parent().unwrap_or(&self.config.root);

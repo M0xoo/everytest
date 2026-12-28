@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
-import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
+import { Finders, isCharacter, Locator, parseSelector, pattern } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
 import { inPage, pack, unpack, untilInPage } from './values.mjs';
@@ -49,8 +49,15 @@ class Keyboard {
   constructor(page) {
     this.#page = page;
   }
+  /** Tells the engine what is typed next, and has it find out whether that is a password. */
+  #types(method, title, text) {
+    const typing = { title: `keyboard.${method}('${title}')`, hidden: `keyboard.${method}('•••')`, text };
+    // What this cannot say stays out of what is kept of the run.
+    return this.#page._call('types_secret', { typing }).catch(() => {});
+  }
   press(key, { delay = 0 } = {}) {
     return apiCall(`keyboard.press('${key}')`, async () => {
+      if (isCharacter(key)) await this.#types('press', key, key);
       if (!delay) return this.#page._call('press', { key });
       const keys = key.split(/(?<=[^+])\+/);
       for (const name of keys) await this.#page._call('key_down', { key: name });
@@ -59,21 +66,33 @@ class Keyboard {
     });
   }
   down(key) {
-    return apiCall(`keyboard.down('${key}')`, () => this.#page._call('key_down', { key }));
+    return apiCall(`keyboard.down('${key}')`, async () => {
+      if (isCharacter(key)) await this.#types('down', key, key);
+      return this.#page._call('key_down', { key });
+    });
   }
   up(key) {
-    return apiCall(`keyboard.up('${key}')`, () => this.#page._call('key_up', { key }));
+    // By now the focus may be somewhere else, so nobody can say what this was typed into.
+    const typing = isCharacter(key) ? { title: `keyboard.up('${key}')`, hidden: "keyboard.up('•••')", text: key } : undefined;
+    return apiCall(`keyboard.up('${key}')`, () => this.#page._call('key_up', { key, typing }));
   }
   insertText(text) {
-    return apiCall('keyboard.insertText()', () => this.#page._call('insert_text', { text }));
+    return apiCall('keyboard.insertText()', async () => {
+      await this.#types('insertText', text, text);
+      return this.#page._call('insert_text', { text });
+    });
   }
   type(text, { delay = 0 } = {}) {
     return apiCall(`keyboard.type('${text}')`, async () => {
-      for (const character of text) {
-        if (character === '\n') await this.#page._call('press', { key: 'Enter' });
-        else if (character === '\t') await this.#page._call('press', { key: 'Tab' });
-        else await this.#page._call('press', { key: character });
-        if (delay) await sleep(delay);
+      // A tab or a new line may go on to another field.
+      for (const part of String(text).split(/(?<=[\t\n])/)) {
+        await this.#types('type', text, part);
+        for (const character of part) {
+          if (character === '\n') await this.#page._call('press', { key: 'Enter' });
+          else if (character === '\t') await this.#page._call('press', { key: 'Tab' });
+          else await this.#page._call('press', { key: character });
+          if (delay) await sleep(delay);
+        }
       }
     });
   }

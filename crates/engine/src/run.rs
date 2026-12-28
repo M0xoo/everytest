@@ -158,6 +158,8 @@ impl Engine {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         console.set_watched(options.watch);
+        console.mask().begin(self.kept.as_ref().is_some_and(|kept| kept.is_for(&options)));
+        console.mask().read_env(&options.env);
         if options.watch {
             let directory = &self.crew.launcher.directory;
             let config = options.config.as_ref().map(|config| directory.join(config));
@@ -1069,6 +1071,7 @@ impl Crew {
             Err(reasons) => return Ok(Err(reasons)),
         };
         if let Some(run) = &mut self.run {
+            self.launcher.console.mask().read_env(&env);
             run.env = env;
         }
         Ok(Ok(()))

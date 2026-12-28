@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use everytest_protocol::mask::Mask;
 use tokio::process::Command;
 
 pub use everytest_protocol::event::{Area, Event, Listed, Problem, Run, Seen, Shown, VERSION};
@@ -127,6 +128,25 @@ pub fn localize(event: &mut Event, root: &Path) {
         Event::Found { tests } => tests.iter_mut().for_each(|test| localize(&mut test.file)),
         Event::StepBegan { file, .. } => file.iter_mut().for_each(localize),
         Event::Ended { errors, .. } => errors.iter_mut().filter_map(|error| error.file.as_mut()).for_each(localize),
+        _ => {}
+    }
+}
+
+/// Hides secrets in what `event` says.
+pub fn clean(event: &mut Event, mask: &Mask) {
+    let clean = |said: &mut String| mask.clean(said);
+    match event {
+        Event::StepBegan { title, .. } => clean(title),
+        Event::StepEnded { title, error, .. } => title.iter_mut().chain(error).for_each(clean),
+        Event::Screen { shows: Shown::Text(said), .. } | Event::Printed { text: said, .. } => clean(said),
+        Event::Request { url, error, .. } => [url].into_iter().chain(error).for_each(clean),
+        Event::Seen { view, .. } => {
+            let Seen { title, url, lines, similar, .. } = view;
+            [title].into_iter().chain(url).chain(lines).chain(similar).for_each(clean);
+        }
+        Event::Ended { errors, page_errors, .. } => {
+            errors.iter_mut().map(|error| &mut error.message).chain(page_errors).for_each(clean);
+        }
         _ => {}
     }
 }

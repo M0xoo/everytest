@@ -48,7 +48,7 @@ const EFFECTS = [
 /** What a run left behind: programs that still run, and folders of its displays. */
 const left = (temporary: string) => {
   const known = execFileSync('ps', ['-eo', 'pid=,args=', 'e', '-ww'], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n');
-  const programs = known.filter((line) => line.includes(`XDG_RUNTIME_DIR=${temporary}/`)).map((line) => line.slice(0, 80));
+  const programs = known.filter((line) => line.includes(`XDG_RUNTIME_DIR=${temporary}/`)).map((line) => line.slice(0, 200));
   return [...programs, ...readdirSync(temporary).filter((name) => name.startsWith('everytest-'))];
 };
 

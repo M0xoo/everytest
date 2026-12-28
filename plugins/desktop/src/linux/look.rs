@@ -104,16 +104,16 @@ impl Look {
         let inside = combo_boxes.flat_map(|combo_box| &combo_box.children).map(|child| &nodes[*child]);
         look.lists = inside.filter(is_list).map(|list| list.object.clone()).collect();
         let matched = look.match_windows(windows);
-        let place = |window: Option<&Window>, node: &Node| {
-            let is_shifted = is_local || node.toolkit == Toolkit::Gtk4;
-            let corner = window.or(windows.first()).filter(|_| is_shifted).map(|window| window.area).unwrap_or_default();
-            let shift = Point { x: corner.left, y: corner.top };
-            Place { parent: None, clip: None, shift, window: window.map(|window| window.id), is_lost: false }
-        };
+        let is_shifted = |node: &Node| is_local || node.toolkit == Toolkit::Gtk4;
+        let corner =
+            |window: Option<usize>| window.and_then(|window| windows.get(window)).map(|window| window.area).unwrap_or_default();
         let mut popups: Vec<_> = windows.iter().filter(|window| window.is_popup).collect();
         for (root, window) in matched {
-            let window = window.map(|window| &windows[window]);
-            let place = place(window, &look.told.nodes[root]);
+            // Those that nobody lists are counted from the one in front.
+            let Area { left: x, top: y, .. } =
+                if is_shifted(&look.told.nodes[root]) { corner(window.or(Some(0))) } else { Area::default() };
+            let window = window.map(|window| windows[window].id);
+            let place = Place { parent: None, clip: None, shift: Point { x, y }, window, is_lost: false };
             look.take_in(root, place, &mut popups);
         }
         look.keep_one_focus();

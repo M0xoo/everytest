@@ -257,6 +257,12 @@ impl App {
     }
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
 impl Driver for App {
     async fn look(&self) -> Result<Screen> {
         let changes = *self.home.changes.borrow();

@@ -26,7 +26,13 @@ use tokio::sync::watch;
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
     protocol::{
-        wl_buffer::WlBuffer, wl_keyboard::KeyState, wl_output::WlOutput, wl_pointer, wl_registry, wl_seat::WlSeat, wl_shm,
+        wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
+        wl_keyboard::KeyState,
+        wl_output::WlOutput,
+        wl_pointer, wl_registry,
+        wl_seat::WlSeat,
+        wl_shm,
         wl_shm_pool::WlShmPool,
     },
 };
@@ -152,6 +158,9 @@ struct State {
     own: Option<(ZwlrDataControlSourceV1, String)>,
     frame: Option<Frame>,
     frame_is: Option<bool>,
+    /// How many times the display was asked whether it has done all that came before, and up to which one it has.
+    asked: u32,
+    answered: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -361,11 +370,11 @@ impl Wayland {
         }
         self.shared.state.lock().unwrap().own = Some((source.clone(), text));
         self.clipboard.set_selection(Some(&source));
-        self.connection.roundtrip().map(drop).map_err(failed)
+        self.catch_up()
     }
 
     pub fn clipboard(&self) -> Result<String> {
-        self.connection.roundtrip().map_err(failed)?;
+        self.catch_up()?;
         let (offer, kinds) = {
             let state = self.shared.state.lock().unwrap();
             if let Some((_, text)) = &state.own {
@@ -416,11 +425,23 @@ impl Wayland {
         is_taken.then_some(colors).ok_or_else(|| PluginError::internal("the display gave no picture"))
     }
 
+    /// Waits until the display has done all it was asked. Only one thread may read what it says, so that one is waited for.
+    fn catch_up(&self) -> Result<()> {
+        let number = {
+            let mut state = self.shared.state.lock().unwrap();
+            state.asked += 1;
+            state.asked
+        };
+        self.connection.display().sync(&self.queue, number);
+        self.flush()?;
+        self.wait_for(|state| (state.answered >= number).then_some(()))
+    }
+
     fn wait_for<T>(&self, wanted: impl Fn(&State) -> Option<T>) -> Result<T> {
         let state = self.shared.state.lock().unwrap();
         let waits = |state: &mut State| wanted(state).is_none();
         let (state, _) = self.shared.changed.wait_timeout_while(state, ANSWERS_WITHIN, waits).unwrap();
-        wanted(&state).ok_or_else(|| PluginError::internal("the display gave no picture"))
+        wanted(&state).ok_or_else(|| failed("it takes too long"))
     }
 }
 
@@ -654,6 +675,13 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for Heard {
             zwlr_screencopy_frame_v1::Event::Failed => state.frame_is = Some(false),
             _ => return,
         }
+        heard.shared.changed.notify_all();
+    }
+}
+
+impl Dispatch<WlCallback, u32> for Heard {
+    fn event(heard: &mut Self, _: &WlCallback, _: wl_callback::Event, number: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        heard.shared.state.lock().unwrap().answered = *number;
         heard.shared.changed.notify_all();
     }
 }

@@ -30,9 +30,10 @@ const pattern = (value) => (value ? { source: value.source, flags: value.flags }
 function settle(config, root) {
   const absolute = (path) => (isAbsolute(path) ? path : resolve(root, path));
   const testDir = absolute(config.testDir ?? '.');
-  // the address of the one server that is known by its port
+  // the address of the one server that is known by its port; the server and the tests are told, too
   const port = config.webServer?.port;
-  const baseURL = port ? `http://localhost:${port}` : process.env.PLAYWRIGHT_TEST_BASE_URL;
+  if (port) process.env.PLAYWRIGHT_TEST_BASE_URL = `http://localhost:${port}`;
+  const baseURL = process.env.PLAYWRIGHT_TEST_BASE_URL;
   const shared = { ...(baseURL && { baseURL }), ...config.use };
   const projects = (config.projects?.length ? config.projects : [{ name: '' }]).map((project) => ({
     name: project.name ?? '',

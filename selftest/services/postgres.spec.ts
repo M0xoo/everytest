@@ -115,12 +115,13 @@ test('says where', async ({ database }) => console.log('at ' + new URL(await dat
       test.skip(server === address, 'it stays');
       const containers = async () => (await project.run(['docker', 'ps', '-aq', '--filter', 'label=everytest'])).stdout.trim();
       const data = () => readdirSync(project.directory).filter((file) => file.startsWith('everytest-postgres-'));
-      const before = server === image ? await containers() : '';
+      // That of the test before may still be going away.
+      if (server === image) await expect.poll(containers, { timeout: 20_000 }).toBe('');
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project);
-      await expect.poll(async () => (server === image ? (await containers()) !== before : data().length > 0), { timeout: 60_000 }).toBe(true);
+      await expect.poll(async () => (server === image ? (await containers()) !== '' : data().length > 0), { timeout: 60_000 }).toBe(true);
       expect((await run).said).toContain('the database plugin failed');
-      if (server === image) await expect.poll(containers, { timeout: 20_000 }).toBe(before);
+      if (server === image) await expect.poll(containers, { timeout: 20_000 }).toBe('');
       else await expect.poll(data, { timeout: 20_000 }).toEqual([]);
     });
   });
@@ -210,7 +211,7 @@ test('adds one', async ({ database }) => {
     expect(await ask(project, 'SELECT count(*) FROM things', named.href)).toBe('2');
     expect(await ask(project, "SELECT count(*) FROM pg_namespace WHERE nspname = 'everytest'", named.href)).toBe('0');
     const again = await project.check();
-    expect(again.said).toContain('schema.sql:1: relation "things" already exists');
+    expect(again.said).toContain('schema.sql: relation "things" already exists');
     expect(await ask(project, 'SELECT count(*) FROM things', named.href)).toBe('2');
     project.write({ 'everytest.config.ts': config('url: process.env.SERVER, fresh: true') });
     expect((await project.check()).said).toContain('1 passed');

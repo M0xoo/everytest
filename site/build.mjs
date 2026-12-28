@@ -65,7 +65,11 @@ async function make() {
       heading({ tokens, depth }) { const html = this.parser.parseInline(tokens), id = slug(html); if (depth === 2) parts.push({ id, html }); return `<h${depth} id="${id}"><a href="#${id}">${html}</a></h${depth}>\n`; },
       code({ text, lang = '' }) { const [kind, ...name] = lang.split(' '); return `<figure class="code">${name.length ? `<figcaption>${escape(name.join(' '))}</figcaption>` : ''}<pre class="${kind}">${lines(text, kind)}</pre></figure>\n`; },
       blockquote({ tokens }) { return `<aside>${this.parser.parse(tokens)}</aside>\n`; },
-      table({ header, rows }) { return `<dl class="facts">${rows.map(([a, ...rest]) => `<div><dt>${this.parser.parseInline(a.tokens)}</dt><dd>${rest.map(cell => this.parser.parseInline(cell.tokens)).join(' ')}</dd></div>`).join('')}</dl>\n`; },
+      table({ header, rows }) {
+        const cells = (row, tag) => `<tr>${row.map(cell => `<${tag}>${this.parser.parseInline(cell.tokens)}</${tag}>`).join('')}</tr>`;
+        if (header.length > 2) return `<table><thead>${cells(header, 'th')}</thead><tbody>${rows.map(row => cells(row, 'td')).join('')}</tbody></table>\n`;
+        return `<dl class="facts">${rows.map(([a, ...rest]) => `<div><dt>${this.parser.parseInline(a.tokens)}</dt><dd>${rest.map(cell => this.parser.parseInline(cell.tokens)).join(' ')}</dd></div>`).join('')}</dl>\n`;
+      },
     } });
     const html = marked.parse(doc.text).replace(/href="\//g, 'href="{{root}}')
       .replace(/(?:<section data-tab="[^"]+">[\s\S]*?<\/section>\s*)+/g, group => {

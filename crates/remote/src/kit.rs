@@ -47,11 +47,14 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         return Err(Error::Setup(format!("{} is there already", file.display())));
     }
     let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, EXAMPLE.replace("NAME", &name)));
+    let written =
+        file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, EXAMPLE.replace("NAME", &name)));
     written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
     let shown = if file.is_absolute() || file.starts_with(".") { file.clone() } else { Path::new(".").join(&file) };
     let shown = shown.display();
-    println!("  {shown} is a connection to this very computer. Change `connect` in it, and see whether it still does all it has to:\n");
+    println!(
+        "  {shown} is a connection to this very computer. Change `connect` in it, and see whether it still does all it has to:\n"
+    );
     println!("    everytest plugin check {shown} host=build-box\n\n  Then name it in machines.yml:\n");
     println!("    {name}:\n      connection: {{ plugin: {shown}, host: build-box }}");
     Ok(())
@@ -72,7 +75,11 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
     }
     let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
     let way = Way::Plugin { plugin: Arc::new(plugin), target };
-    let machine = Machine { name: name.to_owned(), connection: Connection::Plugin { plugin: program.display().to_string(), options }, is_windows: false };
+    let machine = Machine {
+        name: name.to_owned(),
+        connection: Connection::Plugin { plugin: program.display().to_string(), options },
+        is_windows: false,
+    };
     let mut passed = true;
     let mut tell = |what: &str, checked: Checked| {
         match &checked {
@@ -109,7 +116,9 @@ async fn unknown_action(way: &Way) -> Checked {
     plugin.tell(Method::Close, session);
     match asked {
         Ok(Err(error)) if error.code == ErrorCode::Unsupported => Ok(String::new()),
-        Ok(Err(error)) => Err(format!("the action \"fly\" was answered with the code {:?} and not `unsupported`: {error}", error.code)),
+        Ok(Err(error)) => {
+            Err(format!("the action \"fly\" was answered with the code {:?} and not `unsupported`: {error}", error.code))
+        }
         Ok(Ok(_)) => Err("the action \"fly\" was answered as if there was one".to_owned()),
         Err(_) => Err("the action \"fly\" was not answered".to_owned()),
     }
@@ -154,7 +163,13 @@ async fn there_and_back(mut agent: Agent, sent: Vec<u8>, pause: Duration) -> std
         }
         let wanted = &expected[read..expected.len().min(read + count)];
         if let Some(at) = buffer[..count].iter().zip(wanted).position(|(got, wanted)| got != wanted) {
-            return Err(format!("byte {} of {} was {:#04x} and came back as {:#04x}", read + at, expected.len(), wanted[at], buffer[at]));
+            return Err(format!(
+                "byte {} of {} was {:#04x} and came back as {:#04x}",
+                read + at,
+                expected.len(),
+                wanted[at],
+                buffer[at]
+            ));
         }
         if count > wanted.len() {
             return Err("more came back than was sent".to_owned());

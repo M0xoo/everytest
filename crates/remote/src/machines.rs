@@ -16,7 +16,10 @@ pub const FILE: &str = "machines.yml";
 pub enum Connection {
     /// A command of this computer that takes one more argument: a line for the shell of the machine.
     Command(String),
-    Plugin { plugin: String, options: Map<String, Value> },
+    Plugin {
+        plugin: String,
+        options: Map<String, Value>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +50,8 @@ pub fn find(on: &str, directory: &Path) -> Result<Place> {
              linux: {{ ssh: build-box }}\n\n  An address needs no file: --on ssh://build-box"
         )));
     };
-    let text = fs::read_to_string(&file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })?;
+    let text =
+        fs::read_to_string(&file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })?;
     let machines = read(&text, on).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))?;
     Ok(Place { machines, file: Some(file) })
 }
@@ -167,10 +171,10 @@ team:
     #[test]
     fn reads_every_way_to_name_a_machine() {
         let office = read(TEXT, "office").unwrap();
-        assert_eq!(office.iter().map(plugin).collect::<Vec<_>>(), [
-            ("ssh", r#"{"host":"build-box"}"#.to_owned()),
-            ("ssh", r#"{"host":"me@other:2222"}"#.to_owned())
-        ]);
+        assert_eq!(
+            office.iter().map(plugin).collect::<Vec<_>>(),
+            [("ssh", r#"{"host":"build-box"}"#.to_owned()), ("ssh", r#"{"host":"me@other:2222"}"#.to_owned())]
+        );
         let tunnel = read(TEXT, "tunnel").unwrap();
         assert_eq!(plugin(&tunnel[0]), ("./tools/tunnel.mjs", r#"{"host":"pc.our-net","port":7}"#.to_owned()));
         assert!(tunnel[0].is_windows);

@@ -278,7 +278,8 @@ async fn answer_afar(
     engine: &Mutex<Engine>,
     turn: MutexGuard<'_, ()>,
 ) -> bool {
-    let begun = File::create(mark(log)).and_then(|mark| mark.lock().map(|()| mark)).and_then(|mark| Ok((mark, File::create_new(log)?)));
+    let begun =
+        File::create(mark(log)).and_then(|mark| mark.lock().map(|()| mark)).and_then(|mark| Ok((mark, File::create_new(log)?)));
     let (mark, mut file) = match begun {
         Ok(begun) => begun,
         Err(error) => {
@@ -291,7 +292,8 @@ async fn answer_afar(
     drop(writer);
     // Tests see this computer, and of the other one what it chose to tell.
     let told = std::mem::take(&mut options.env);
-    options.env = env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
+    options.env =
+        env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
     options.env.extend(told);
     let mut engine = engine.lock().await;
     let (sender, mut output) = mpsc::unbounded_channel();

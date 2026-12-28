@@ -4,7 +4,6 @@
 // The machine is this computer, over an SSH server of its own. SELFTEST_SSH_CONFIG names another one: a config for ssh that
 // has the host `box`, with an account that is only for this.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test as base, expect } from 'everytest';
 
@@ -45,7 +44,7 @@ export const test = base.extend<{ office: Office; host: string }, { machine: { c
   office: async ({ terminal, machine, host }, use) => {
     const everytest = process.env.EVERYTEST_UNDER_TEST;
     if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
-    const all = realpathSync(mkdtempSync(join(tmpdir(), 'et-')));
+    const all = realpathSync(mkdtempSync('/tmp/et-'));
     const [project, home, bin] = ['shop', 'home', 'bin'].map(name => join(all, name));
     for (const path of [project, home, bin]) mkdirSync(path);
     const own = join(all, 'machine');

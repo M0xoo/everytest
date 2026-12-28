@@ -63,7 +63,8 @@ fn collect(root: &Path, folder: &str, paths: &mut Vec<String>, secrets: &mut Vec
     let here = root.join(folder);
     let known = git(&here, &["ls-files", "-z", "--cached"])?;
     let new = git(&here, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-    let named = |text: &str| text.split('\0').filter(|name| !name.is_empty()).map(|name| format!("{folder}{name}")).collect::<Vec<_>>();
+    let named =
+        |text: &str| text.split('\0').filter(|name| !name.is_empty()).map(|name| format!("{folder}{name}")).collect::<Vec<_>>();
     let (hidden, new): (Vec<_>, Vec<_>) = named(&new).into_iter().partition(|path| is_secret(path));
     secrets.extend(hidden);
     for path in named(&known).into_iter().chain(new) {
@@ -85,7 +86,11 @@ fn is_secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let is_example = [".example", ".sample", ".template", ".dist"].iter().any(|end| name.ends_with(end));
     let is_environment = name == ".env" || name.starts_with(".env.");
-    (is_environment && !is_example) || name.ends_with(".pem") || name.ends_with(".key") || name.starts_with("id_rsa") || name.starts_with("id_ed25519")
+    (is_environment && !is_example)
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
 }
 
 /// The files under `root`, or only those written since then.

@@ -355,7 +355,7 @@ impl Finder<'_> {
         }
         if let Some(reference) = &options.only_changed {
             let changed = options.changed.clone().map_or_else(|| changed_since(reference, &config.root), Ok)?;
-                keep_changed(&mut tests, &changed);
+            keep_changed(&mut tests, &changed);
         }
         let needed = |tests: &[Test]| {
             let given = tests.iter().map(|test| test.project).collect();

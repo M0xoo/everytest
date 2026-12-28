@@ -107,7 +107,9 @@ impl Plugin {
         plugin.manifest = from_json(answer.as_deref()).map_err(|error| failed(format!("answers `hello` wrongly: {error}")))?;
         if plugin.manifest.protocol != PROTOCOL_VERSION {
             let theirs = plugin.manifest.protocol;
-            return Err(failed(format!("speaks version {theirs} of the messages, and this EveryTest version {PROTOCOL_VERSION}")));
+            return Err(failed(format!(
+                "speaks version {theirs} of the messages, and this EveryTest version {PROTOCOL_VERSION}"
+            )));
         }
         Ok(plugin)
     }

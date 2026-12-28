@@ -16,8 +16,8 @@ mod worker;
 mod zip;
 
 pub use output::Output;
-pub use runtime::cache;
 pub use run::{Engine, Filter, Options};
+pub use runtime::cache;
 pub use selection::changed_since;
 pub use worker::Shard;
 

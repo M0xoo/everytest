@@ -53,14 +53,28 @@ pub enum Order {
     /// All files of the project. Answered with [`Answer::Wants`] once no run uses them.
     Files(Vec<Entry>),
     /// The content of one of them follows, compressed.
-    Content { index: usize, bytes: usize },
+    Content {
+        index: usize,
+        bytes: usize,
+    },
     /// Starts a run, unless it was started already, and tells about it from the reply with this number.
-    Run { run: String, from: usize, options: Box<Options> },
+    Run {
+        run: String,
+        from: usize,
+        options: Box<Options>,
+    },
     /// Tells about a run that was started.
-    Follow { run: String, from: usize },
-    Stop { run: String },
+    Follow {
+        run: String,
+        from: usize,
+    },
+    Stop {
+        run: String,
+    },
     /// Answered with [`Answer::Results`].
-    Results { run: String },
+    Results {
+        run: String,
+    },
     /// Answered with [`Answer::Content`] for each.
     Fetch(Vec<String>),
 }
@@ -102,7 +116,10 @@ pub enum Answer {
     Unknown {},
     Results(Vec<Result>),
     /// The content of a file follows, compressed.
-    Content { path: String, bytes: usize },
+    Content {
+        path: String,
+        bytes: usize,
+    },
     Problem(String),
 }
 

@@ -231,7 +231,10 @@ impl<'s> Run<'s> {
                 _ = signal::ctrl_c() => false,
             };
             if !stopped {
-                eprintln!("  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it", self.machine_name());
+                eprintln!(
+                    "  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it",
+                    self.machine_name()
+                );
             }
         }
         Ok(Ending::Stopped)
@@ -256,7 +259,10 @@ impl<'s> Run<'s> {
             let since = *lost_at.get_or_insert_with(Instant::now);
             if since.elapsed() > PERSISTENCE {
                 let hint = if self.is_ordered { ". The run may go on there: `everytest attach` picks it up" } else { "" };
-                return Err(Error::Setup(format!("no connection to {name} for {} minutes: {why}{hint}", PERSISTENCE.as_secs() / 60)));
+                return Err(Error::Setup(format!(
+                    "no connection to {name} for {} minutes: {why}{hint}",
+                    PERSISTENCE.as_secs() / 60
+                )));
             }
             if !was_connected {
                 sleep(Duration::from_secs(1).max(since.elapsed() / 10).min(Duration::from_secs(10))).await;
@@ -346,7 +352,8 @@ impl<'s> Run<'s> {
         let folders = [Some(self.directory.clone()), config.map(|config| self.directory.join(config))];
         let files = folders.iter().flatten().filter_map(|folder| {
             let file = folder.join(".everytest/last-run.json").canonicalize().ok()?;
-            let parts = file.strip_prefix(&self.root).ok()?.components().map(|part| part.as_os_str().to_string_lossy().into_owned());
+            let parts =
+                file.strip_prefix(&self.root).ok()?.components().map(|part| part.as_os_str().to_string_lossy().into_owned());
             entry(&self.root, parts.collect::<Vec<_>>().join("/")).ok()?
         });
         let mut files: Vec<_> = files.collect();
@@ -356,7 +363,9 @@ impl<'s> Run<'s> {
 
     async fn order(&mut self) -> Attempt<()> {
         let mut options = self.options.clone().unwrap_or_default();
-        options.env.retain(|name, _| TOLD.contains(&name.as_str()) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family)));
+        options
+            .env
+            .retain(|name, _| TOLD.contains(&name.as_str()) || TOLD_FAMILIES.iter().any(|family| name.starts_with(family)));
         if let Some(reference) = &options.only_changed {
             options.changed = Some(changed_since(reference, &self.directory)?);
         }
@@ -440,7 +449,8 @@ impl<'s> Run<'s> {
                 break results;
             }
         };
-        let changed: Vec<_> = results.iter().filter(|result| result.left == Left::Changed).map(|result| result.path.as_str()).collect();
+        let changed: Vec<_> =
+            results.iter().filter(|result| result.left == Left::Changed).map(|result| result.path.as_str()).collect();
         let ignored = if changed.is_empty() { HashSet::new() } else { ignored(&self.root, &changed) };
         let mut wanted = HashMap::new();
         for result in &results {
@@ -499,7 +509,9 @@ impl<'s> Run<'s> {
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
-            eprintln!("  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}");
+            eprintln!(
+                "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
+            );
         }
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
@@ -543,11 +555,13 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             Ok(Way::Command(command.clone()))
         }
         Connection::Plugin { plugin: name, .. } => {
-            let program = locate(name, &folder).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" to connect with")))?;
+            let program =
+                locate(name, &folder).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" to connect with")))?;
             // An address on the command line was typed by the user.
             let by = file.filter(|_| !is_ours(&program));
             let content = if by.is_some() { fs::read(&program) } else { Ok(Vec::new()) };
-            let content = content.map_err(|source| Error::Io { context: format!("cannot read {}", program.display()), source })?;
+            let content =
+                content.map_err(|source| Error::Io { context: format!("cannot read {}", program.display()), source })?;
             let named = by.map(|by| Named { name, content: &content, by });
             named.as_ref().map_or(Ok(()), trust::agree)?;
             let plugin = Plugin::start(&program, name).await?;

@@ -82,7 +82,8 @@ async fn attempt(way: &Way, script: &str, name: &str, say: &dyn Fn(String)) -> R
         if let Some(system) = line.strip_prefix(WANTS) {
             let programs = programs_for(system.trim(), name)?;
             say(format!("Setting up EveryTest on {name}, once for each version"));
-            let pack = tokio::task::spawn_blocking(move || pack(&programs)).await.map_err(|error| Error::Setup(error.to_string()))?;
+            let pack =
+                tokio::task::spawn_blocking(move || pack(&programs)).await.map_err(|error| Error::Setup(error.to_string()))?;
             let pack = pack.map_err(|source| Error::Io { context: "cannot pack EveryTest".to_owned(), source })?;
             let sent = async {
                 stream.writer.write_all(format!("{}\n", pack.len()).as_bytes()).await?;

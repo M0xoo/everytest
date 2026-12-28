@@ -65,7 +65,11 @@ fn moved(text: &str, from: &str, to: &str) -> String {
         }
         moved.push_str(to);
         let (theirs, ours) = (separator(from), separator(to));
-        let end = if theirs == ours { 0 } else { part.find(|next: char| next.is_whitespace() || "\"':)".contains(next)).unwrap_or(part.len()) };
+        let end = if theirs == ours {
+            0
+        } else {
+            part.find(|next: char| next.is_whitespace() || "\"':)".contains(next)).unwrap_or(part.len())
+        };
         moved.push_str(&part[..end].replace(theirs, ours));
         moved.push_str(&part[end..]);
     }
@@ -99,7 +103,10 @@ mod tests {
     fn knows_how_windows_writes_paths() {
         let folders = Folders { here: "/Users/me/shop".to_owned(), there: r"C:\Users\ci\everytest\1\shop".to_owned() };
         assert_eq!(folders.home(r"at C:\Users\ci\everytest\1\shop\src\a.ts:3 \d"), r"at /Users/me/shop/src/a.ts:3 \d");
-        assert_eq!(folders.file_home(r#"{"file":"C:\\Users\\ci\\everytest\\1\\shop\\a.ts"}"#), r#"{"file":"/Users/me/shop/a.ts"}"#);
+        assert_eq!(
+            folders.file_home(r#"{"file":"C:\\Users\\ci\\everytest\\1\\shop\\a.ts"}"#),
+            r#"{"file":"/Users/me/shop/a.ts"}"#
+        );
         let mut away = Value::from("/Users/me/shop/src/a.ts");
         folders.value_away(&mut away);
         assert_eq!(away, r"C:\Users\ci\everytest\1\shop\src\a.ts");

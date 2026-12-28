@@ -54,8 +54,10 @@ pub fn agree(named: &Named<'_>) -> Result<()> {
     if agreed.checksums.contains(&checksum) {
         return Ok(());
     }
-    let has_changed = if known.is_some_and(|known| known != checksum) { ", which is not the version in the lock file" } else { "" };
-    let what = format!("{} names a program of its own to reach the machine{has_changed}:\n\n    {}\n", named.by.display(), named.name);
+    let has_changed =
+        if known.is_some_and(|known| known != checksum) { ", which is not the version in the lock file" } else { "" };
+    let what =
+        format!("{} names a program of its own to reach the machine{has_changed}:\n\n    {}\n", named.by.display(), named.name);
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(Error::Setup(format!(
             "{what}\n  It would run with your rights, so you have to agree first. Run the same command in a terminal to be asked"

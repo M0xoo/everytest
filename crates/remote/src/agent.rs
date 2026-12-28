@@ -61,7 +61,8 @@ impl Home {
         let root = root.canonicalize().map_err(failed)?;
         #[cfg(windows)]
         let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
-        let directory = project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
+        let directory =
+            project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
         Ok(Self { root, directory, sent: base.join("sent.json"), runs })
     }
 
@@ -89,6 +90,7 @@ impl Home {
         logs.sort_by_key(|log| std::cmp::Reverse(written(log)));
         for log in logs.iter().skip(REMEMBERED - 1).filter(|log| !session::is_going_on(log)) {
             let _ = fs::remove_file(session::mark(log));
+            let _ = fs::remove_file(stopped(log));
             let _ = fs::remove_file(log);
         }
     }
@@ -270,13 +272,14 @@ impl Agent {
                 let home = self.home()?;
                 let log = home.log(&run);
                 if session::is_going_on(&log) {
+                    File::create(stopped(&log)).map_err(|error| Error::Setup(error.to_string()))?;
                     session::stop(&home.directory).await;
-                    end(&log, "it was stopped");
                 }
             }
             Order::Results { run } => {
                 let home = self.home()?;
-                let found = spawn_blocking(move || results(&home, &run)).await.map_err(|error| Error::Setup(error.to_string()))?;
+                let found =
+                    spawn_blocking(move || results(&home, &run)).await.map_err(|error| Error::Setup(error.to_string()))?;
                 self.answer(Answer::Results(found)).await;
             }
             Order::Fetch(paths) => {
@@ -328,18 +331,32 @@ async fn follow(log: PathBuf, from: usize, outbox: Outbox) {
             }
             // Nothing came after the session was gone.
             _ => {
-                end(&log, "EveryTest stopped there before the run was over; was the machine restarted?");
+                let was_stopped = stopped(&log).exists();
+                end(
+                    &log,
+                    if was_stopped {
+                        "it was stopped"
+                    } else {
+                        "EveryTest stopped there before the run was over; was the machine restarted?"
+                    },
+                );
                 is_over = false;
             }
         }
     }
 }
 
+/// Is there when somebody asked for the end of the run with this log.
+fn stopped(log: &Path) -> PathBuf {
+    log.with_extension("stopped")
+}
+
 /// Writes the end of a run that could not do so itself.
 fn end(log: &Path, problem: &str) {
     if let Ok(mut file) = File::options().read(true).append(true).open(log) {
         let mut last = [0];
-        let is_whole = file.seek(SeekFrom::End(-1)).and_then(|_| std::io::Read::read_exact(&mut file, &mut last)).is_err() || last == *b"\n";
+        let is_whole =
+            file.seek(SeekFrom::End(-1)).and_then(|_| std::io::Read::read_exact(&mut file, &mut last)).is_err() || last == *b"\n";
         if !is_whole {
             let _ = file.write_all(b"\n");
         }

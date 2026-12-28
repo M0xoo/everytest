@@ -55,7 +55,7 @@ function panel(row, shown) {
 <p class="about">${row.about}. ${row.parts && !race.app ? 'Each block is one test, the pale one is starting and ending. ' : ''}${verdict(row).won ? '' : `${verdict(row).text}. `}${rounds(row)}, ${day(row.date)}, ${row.tool} ${row.versions.tool}. <a href="#how">How we measured</a></p></div>`;
 }
 
-const spread = total => total.low === undefined ? '' : `${total.low} to ${total.high} s`;
+const spread = total => total.low === undefined ? '' : `${total.low.toFixed(2)} to ${total.high.toFixed(2)} s`;
 const line = (row, machines, github) => {
   const { app, first, last } = sides(row), us = first.us ? first : last, tool = first.us ? last : first;
   const cell = (side, total) => why(row) ? 'does not count' : `<b>${side.text(side.own)}</b>${app ? ` of ${side.text(side.total)}` : ''}<small>${side.us ? '' : `${side.name} ${row.versions.tool}`}${spread(total) ? `${side.us ? '' : ', '}${spread(total)}` : ''}</small>`;

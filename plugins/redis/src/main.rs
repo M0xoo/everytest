@@ -348,7 +348,7 @@ async fn view(space: &Space) -> Result<View> {
     if names.len() > SHOWN {
         lines.push(format!("… and {} more", names.len() - SHOWN));
     }
-    Ok(View { title: "Redis".into(), lines, ..View::default() })
+    Ok(View { title: "Redis".into(), lines })
 }
 
 #[tokio::main(flavor = "current_thread")]

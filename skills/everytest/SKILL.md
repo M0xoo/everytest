@@ -101,7 +101,7 @@ export default defineConfig({
 | | Do | Find | Check |
 |---|---|---|---|
 | `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
-| `database` (SQLite) | `insert` `run` `runFile`; `rows` `row` `value` `count` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
+| `database` (SQLite, Postgres) | `insert` `run` `runFile`; `rows` `row` `value` `count` `address` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
 | `desktop` (Mac apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `launch` `stop`; `logs` | as for phones | as for phones |
 

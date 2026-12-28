@@ -94,6 +94,22 @@ for (const [name, server] of [['an installed program', 'postgres'], ['a containe
       expect(said).toContain('1 passed');
     });
 
+    test('is kept by a session until that is stopped', async ({ project }) => {
+      test.skip(server === address, 'it stays');
+      project.write({
+        'a.spec.ts': `import { test } from 'everytest';
+test('says where', async ({ database }) => console.log('at ' + new URL(await database.address()).port));
+`,
+      });
+      const port = async () => (await project.checkAgain()).said.match(/at (\d+)/)![1];
+      const first = await port();
+      expect(await port()).toBe(first);
+      const answers = async () => (await project.run(['pg_isready', '-h', '127.0.0.1', '-p', first])).exitCode;
+      expect(await answers()).toBe(0);
+      await project.stop();
+      await expect.poll(answers, { timeout: 20_000 }).toBe(2);
+    });
+
     test('goes away with a plugin that is killed', async ({ project }) => {
       test.skip(server === address, 'it stays');
       const containers = async () => (await project.run(['docker', 'ps', '-aq', '--filter', 'label=everytest'])).stdout.trim();

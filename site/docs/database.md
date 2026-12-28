@@ -36,7 +36,7 @@ test('has no order yet', async ({ database }) => {
 });
 ```
 
-Every test gets a new database in memory, so tests do not see each other's rows.
+Every test gets a new SQLite database in memory, so tests do not see each other's rows. For a server, see [Postgres](/docs/postgres/).
 
 ## The database of your app
 
@@ -82,6 +82,6 @@ Received:
   {"id":1,"customer":1,"total":12.5}
 ```
 
-It works with SQLite only. For another database, [write a plugin](/docs/write-a-plugin/), or use its npm package in your test.
+It works with SQLite and [Postgres](/docs/postgres/). For another database, [write a plugin](/docs/write-a-plugin/), or use its npm package in your test.
 
 > Everything the plugin can do is on the [plugin page](/plugins/database/).

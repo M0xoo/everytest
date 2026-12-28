@@ -4,14 +4,18 @@ use std::path::{Path, PathBuf};
 
 use crate::{Error, Options, Output, Result};
 
-pub async fn run(_: &Path, _: &Options, _: impl Fn(Output)) -> Option<Result<bool>> {
-    None
+#[derive(Default)]
+pub struct Stopped {
+    pub ended: Vec<PathBuf>,
+    pub left: Vec<PathBuf>,
 }
 
-pub async fn ensure(_: &Path) {}
+pub async fn run(_: &Path, _: &Options, _: impl Fn(Output)) -> Result<Option<Result<bool>>> {
+    Ok(None)
+}
 
-pub async fn stop_all() -> usize {
-    0
+pub async fn stop(_: Option<&Path>) -> Result<Stopped> {
+    Ok(Stopped::default())
 }
 
 pub async fn serve(_: PathBuf) -> Result<()> {

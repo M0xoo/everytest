@@ -543,8 +543,8 @@ fn window_around(nodes: &[Node]) -> Option<Window> {
     nodes.iter().map(|node| node.know().window).find(|window| window.exists())
 }
 
-/// What to do about a click, from the inside out. Answers what takes a value but not the focus.
-fn click(nodes: &[Node], point: Point, focus: &impl Fn(&Node) -> bool) -> Option<Option<Node>> {
+/// What to do about a click, from the inside out. Answers what takes a value but not the focus. `openers` have lists that open.
+fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) -> bool) -> Option<Option<Node>> {
     for (at, node) in nodes.iter().enumerate() {
         let known = node.know();
         let window = window_around(&nodes[at..]).unwrap_or_default();
@@ -568,10 +568,12 @@ fn click(nodes: &[Node], point: Point, focus: &impl Fn(&Node) -> bool) -> Option
                     window.take_focus();
                 }
                 let is_done = node.select();
-                // Choosing from a list that opened closes it.
-                let opener = nodes[at..].iter().find(|node| role(&node.know()) == "combobox");
-                if let Some(opener) = opener.filter(|_| is_done) {
-                    opener.open(false);
+                // Choosing from a list that opened closes it. A list that is a window of its own may not say what opened it.
+                if is_done {
+                    let around = nodes[at..].iter().find(|node| role(&node.know()) == "combobox");
+                    if let Some(opener) = around.or_else(|| openers.iter().find(|opener| opener.is_open())) {
+                        opener.open(false);
+                    }
                 }
                 is_done || node.invoke()
             }
@@ -663,6 +665,8 @@ impl Driver for App {
             Some(on) => std::iter::once(on).chain(seen.screen.around(on)).map(|element| seen.nodes[element].clone()).collect(),
             None => seen.at(*from, finger.on),
         };
+        let of_openers = seen.nodes.iter().zip(&seen.screen.elements).filter(|(_, element)| element.role == "combobox");
+        let openers: Vec<_> = of_openers.map(|(node, _)| node.clone()).collect();
         let (point, process) = (*from, Arc::clone(&self.process));
         let touch = move || {
             let focus = |node: &Node| {
@@ -679,7 +683,7 @@ impl Driver for App {
                 }
                 node.take_focus()
             };
-            if let Some(used) = click(&nodes, point, &focus) {
+            if let Some(used) = click(&nodes, &openers, point, &focus) {
                 return Ok(used);
             }
             let window = window_around(&nodes).ok_or_else(|| PluginError::invalid("nothing there can be clicked"))?;

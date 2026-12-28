@@ -30,8 +30,12 @@ enum Command {
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
-    /// Stop the background sessions that make the next run start faster
-    Stop,
+    /// Stop the background session that makes the next run in this folder start faster
+    Stop {
+        /// Stop those of every folder
+        #[arg(long)]
+        all: bool,
+    },
     #[command(hide = true)]
     Session,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
@@ -157,10 +161,7 @@ async fn main() -> ExitCode {
     let passed = match Cli::parse().command {
         Command::Check(args) => check(*args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
-        Command::Stop => {
-            println!("  stopped {} sessions", session::stop_all().await);
-            Ok(true)
-        }
+        Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Session => session::serve(env::current_dir().unwrap_or_default()).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
     };
@@ -174,16 +175,31 @@ async fn main() -> ExitCode {
     }
 }
 
+async fn stop(all: bool) -> Result<()> {
+    let directory = env::current_dir().unwrap_or_default();
+    let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
+    match (ended.len(), left.len()) {
+        (0, 0) => println!("  no session"),
+        (0, left) => println!("  no session in this folder; {left} in others, which --all stops"),
+        (count, _) => println!("  stopped {count} session{}:", if count == 1 { "" } else { "s" }),
+    }
+    for directory in ended {
+        println!("    {}", directory.display());
+    }
+    Ok(())
+}
+
 async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let mut options = options(args, &directory);
-    if use_session && !options.list {
-        // A run that starts there can also leave a failed test there to carry on with.
-        session::ensure(&directory).await;
-    }
-    if use_session && let Some(outcome) = session::run(&directory, &options, |output| output.print()).await {
-        return outcome;
+    if use_session {
+        // A run there can also leave a failed test there to carry on with.
+        match session::run(&directory, &options, |output| output.print()).await {
+            Ok(Some(outcome)) => return outcome,
+            Ok(None) => {}
+            Err(error) => eprintln!("  ! {error}"),
+        }
     }
     options.keep_after = None;
     run_here(directory, options, |output| output.print()).await

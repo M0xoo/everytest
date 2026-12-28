@@ -72,7 +72,7 @@ impl App {
             {
                 return Err(PluginError::invalid(
                     "the app shows a window but does not say what is in it; tests see what screen readers do, so its toolkit has \
-                     to support AT-SPI, as GTK, Qt, Electron and web views do",
+                     to support AT-SPI, as GTK, Qt and web views do",
                 ));
             }
             let changes = *app.home.changes.borrow();

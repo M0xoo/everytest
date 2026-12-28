@@ -3,7 +3,10 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } f
 const [everytest] = process.argv.slice(2);
 const gone = `
 app.on('web-contents-created', (_, contents) => contents.on('render-process-gone', (_, why) =>
-  fs.appendFileSync(process.env.GONE, JSON.stringify([why, contents.getURL().split('/').pop()]) + '\\n')));
+{
+  const { bavail, blocks, bsize } = fs.statfsSync('/dev/shm');
+  fs.appendFileSync(process.env.GONE, JSON.stringify([why, contents.getURL().split('/').pop(), '/dev/shm ' + Math.round((100 * (blocks - bavail)) / blocks) + '% of ' + Math.round((blocks * bsize) / 2 ** 20) + ' MB']) + '\\n');
+}));
 `;
 rmSync('example', { recursive: true, force: true });
 for (const kind of ['app', 'raw']) {
@@ -17,7 +20,7 @@ const GONE = `${process.cwd()}/gone.log`;
 const say = (line) => console.log(`::notice::${line}`);
 for (const busy of [0, 6]) {
   const burners = Array.from({ length: busy }, () => spawn(process.execPath, ['-e', 'for(;;);']));
-  for (const [tool, env] of [['everytest', {}], ['everytest', { RAW: '1' }], ['everytest', { SETTLED: '1' }], ['playwright', {}]]) {
+  for (const [tool, env] of [['everytest', {}], ['everytest', { RAW: '1' }], ['everytest', { SETTLED: '1' }], ['everytest', { NOSHM: '1' }], ['playwright', { NOSHM: '1' }], ['playwright', {}]]) {
     rmSync(GONE, { force: true });
     const [command, args] = tool === 'everytest' ? [everytest, ['check', '--no-session', '--reporter=list']] : ['node_modules/.bin/playwright', ['test', '--reporter=list']];
     const { stdout } = spawnSync(command, [...args, 'crash.spec.ts'], { encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, EFFECTS: `${process.cwd()}/example/effects`, GONE, ...env } });

@@ -1,4 +1,5 @@
 name: Gate proof
+# Again with programs that lose no key, and with main as it is now.
 on:
   push:
     branches: [speed-board-trial]

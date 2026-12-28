@@ -44,3 +44,45 @@ jobs:
               }
             }
             process.exit(bad ? 1 : 0)'
+  races:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Press keys into the programs as they were and as they are, without any test tool
+        run: |
+          mkdir old new; export EFFECTS="$PWD"
+          for name in serve secret; do
+            git show "edc1f53:bench/suites/terminal/programs/$name.sh" > "old/$name.sh"
+            cp "bench/suites/terminal/programs/$name.sh" new
+          done
+          cat > press.py <<'END'
+          import os, pty, select, signal, sys, time
+          def press(script, ready, keys, wanted):
+              child, terminal = pty.fork()
+              if child == 0:
+                  os.execvp('bash', ['bash', script])
+              seen, pressed, end = b'', False, time.time() + 2.5
+              while time.time() < end and wanted not in seen:
+                  if select.select([terminal], [], [], 0.1)[0]:
+                      try: seen += os.read(terminal, 4096)
+                      except OSError: break
+                  if not pressed and ready in seen:
+                      time.sleep((number % 25) / 1000)
+                      os.write(terminal, keys); pressed = True
+              os.kill(child, signal.SIGKILL); os.waitpid(child, 0); os.close(terminal)
+              return wanted in seen and b'hunter2' not in seen
+          bad = 0
+          for name, ready, keys, wanted in [('serve', b'serving', b'\x03', b'stopped'), ('secret', b'Password:', b'hunter2\r', b'7 characters')]:
+              for which in ['old', 'new']:
+                  wrong = 0
+                  for number in range(300):
+                      wrong += not press(f'{which}/{name}.sh', ready, keys, wanted)
+                  print(f'{name}, {which}: went wrong {wrong} of 300 times', flush=True)
+                  bad += which == 'new' and wrong
+          sys.exit(bool(bad))
+          END
+          python3 press.py

@@ -54,6 +54,8 @@ pub struct Options {
     pub retries: Option<u32>,
     pub max_failures: Option<usize>,
     pub list: bool,
+    /// Replaces the `isolate` option of every project.
+    pub isolate: Option<bool>,
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
@@ -95,7 +97,8 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
-        self.crew.run = Some(Run { config: options.config.clone(), env: options.env.clone(), started: 0 });
+        self.crew.run =
+            Some(Run { config: options.config.clone(), isolate: options.isolate, env: options.env.clone(), started: 0 });
         let outcome = run(&mut self.crew, &options).await;
         self.crew.stop().await;
         console.connect(None);
@@ -367,6 +370,7 @@ struct Hired {
 /// What every worker of the current run starts from.
 struct Run {
     config: Option<PathBuf>,
+    isolate: Option<bool>,
     env: HashMap<String, String>,
     started: usize,
 }
@@ -387,8 +391,8 @@ impl Crew {
         };
         let taken: BTreeSet<_> = self.workers.values().filter_map(|hired| hired.parallel_index).collect();
         let parallel_index = (0..).find(|index| !taken.contains(index)).unwrap_or_default();
-        let (config, env) = (run.config.clone(), run.env.clone());
-        let _ = worker.outbox.send(ToWorker::Start(Start { config, env, worker_index: run.started, parallel_index }));
+        let (config, isolate, env) = (run.config.clone(), run.isolate, run.env.clone());
+        let _ = worker.outbox.send(ToWorker::Start(Start { config, isolate, env, worker_index: run.started, parallel_index }));
         run.started += 1;
         self.workers.insert(id, Hired { worker, parallel_index: Some(parallel_index) });
         Ok(id)

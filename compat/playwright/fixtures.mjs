@@ -15,6 +15,8 @@ const BUILT_IN = {
       'trace', 'video', 'screenshot', 'launchOptions', 'headless', 'channel', 'serviceWorkers',
     ].map((name) => [name, option(undefined)]),
   ),
+  // Ours: `false` lets tests share a browser context that is reset in between.
+  isolate: option(true),
   viewport: option({ width: 1280, height: 720 }),
   browserName: option('chromium'),
   defaultBrowserType: option('chromium'),

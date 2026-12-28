@@ -19,3 +19,5 @@ builds=$(cd playwright && node -p "require('@playwright/test').chromium.executab
 shell=$(find "$builds" -type f -name chrome-headless-shell | sort | tail -n 1)
 sed "s#\.\.\.devices\['Desktop Chrome'\]#&, launchOptions: { executablePath: '$shell' }#" \
   "$here/todomvc/bench.config.ts" > flashwright/bench.config.ts
+# Its warm session belongs to a folder and one isolation mode; sharing the folder would restart it every time.
+cp -R flashwright flashwright-strict

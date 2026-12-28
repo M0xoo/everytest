@@ -339,12 +339,13 @@ const HANDLERS = {
     await workerPool.tearDown();
     process.exit(0);
   },
-  async start({ config: path, env, worker_index, parallel_index }) {
+  async start({ config: path, isolate, env, worker_index, parallel_index }) {
     for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
     current.workerIndex = worker_index;
     current.parallelIndex = parallel_index;
     const config = (current.config = await loadConfig(path ?? undefined, process.cwd()));
+    if (isolate !== null) for (const project of config.projects) project.use.isolate = isolate;
     const { root, workers, forbidOnly, maxFailures, globalSetup, globalTeardown, webServers, projects } = config;
     current.connection.send({
       ready: {

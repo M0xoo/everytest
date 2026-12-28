@@ -8,6 +8,12 @@ cargo build --release
 cd your-project && /path/to/everytest/target/release/everytest check
 ```
 
+Every test gets a fresh browser context. For more speed, let tests share one that is reset in between:
+
+```ts
+use: { isolate: false } // or for one run: everytest check --isolate false
+```
+
 - `crates/protocol`, `crates/plugin-sdk`: what a plugin speaks, and what makes writing one easy
 - `crates/engine`, `crates/cli`: scheduling, workers, reports and the background session
 - `plugins/chromium`: the browser driver

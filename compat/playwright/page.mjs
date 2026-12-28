@@ -175,7 +175,7 @@ for (const name of DELEGATED) {
   };
 }
 
-const CONTEXT_OPTIONS = ['viewport', 'deviceScaleFactor', 'isMobile', 'userAgent'];
+const CONTEXT_OPTIONS = ['isolate', 'viewport', 'deviceScaleFactor', 'isMobile', 'userAgent'];
 /** Options that change what a page sees. Ignoring one would test something else. */
 const UNSUPPORTED = [
   'acceptDownloads', 'bypassCSP', 'clientCertificates', 'colorScheme', 'extraHTTPHeaders', 'geolocation', 'httpCredentials',

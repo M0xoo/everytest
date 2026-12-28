@@ -44,6 +44,18 @@ impl Plugin {
             .unwrap()
     }
 
+    fn open_shared(&mut self) -> u64 {
+        self.request(json!({ "method": "open", "params": { "isolate": false } })).unwrap().as_u64().unwrap()
+    }
+
+    fn close(&mut self, session: u64) {
+        self.request(json!({ "method": "close", "session": session })).unwrap();
+    }
+
+    fn evaluate(&mut self, session: u64, function: &str) -> Value {
+        self.call(session, "evaluate", json!({ "function": function })).unwrap()
+    }
+
     fn call(&mut self, session: u64, action: &str, mut params: Value) -> Result<Value, Value> {
         if params["timeout"].is_null() {
             params["timeout"] = json!(5000);
@@ -134,4 +146,121 @@ fn sessions_share_nothing() {
         plugin.request(json!({ "method": "close", "session": session })).unwrap();
     }
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// Serves the same page for every path and counts what was asked for.
+fn serve(html: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            if request.contains("/script.js") {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let (kind, body) = if request.contains("/script.js") { ("text/javascript", "") } else { ("text/html", html) };
+            let length = body.len();
+            let head = "HTTP/1.1 200 OK\r\nconnection: close\r\ncache-control: max-age=3600";
+            write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\n\r\n{body}").unwrap();
+        }
+    });
+    (address, asked)
+}
+
+const TRACES: &str = "async () => {
+  await new Promise((done) => setTimeout(done, 150));
+  const databases = (await indexedDB.databases()).length;
+  const caches_ = (await caches.keys()).length;
+  return [localStorage.length, sessionStorage.length, databases, caches_, document.cookie, window.name, history.length,
+    document.querySelector('p:hover') !== null, innerWidth === 333].join()
+}";
+
+#[test]
+fn shared_tabs_keep_no_trace_of_the_session_before() {
+    // The page also stores something while it is being left, as scroll restoration does.
+    let (address, asked) = serve(
+        "<!doctype html><script src=/script.js></script><p style='position:fixed;inset:0;margin:0'>x</p>\
+         <script>for (const e of ['pagehide', 'beforeunload', 'visibilitychange'])\
+         addEventListener(e, () => { sessionStorage.late = localStorage.late = 1 })</script>",
+    );
+    let mut plugin = Plugin::start();
+    let mut clean = Value::Null;
+    for round in 1..=3 {
+        let session = plugin.open_shared();
+        plugin.call(session, "goto", json!({ "url": format!("{address}/one") })).unwrap();
+        let traces = plugin.evaluate(session, TRACES);
+        if round == 1 {
+            clean = traces;
+        } else {
+            assert_eq!(traces, clean, "round {round}");
+            assert_eq!(plugin.evaluate(session, "() => globalThis.mark ?? null"), Value::Null);
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), round, "the cache was shared");
+        plugin.call(session, "goto", json!({ "url": format!("{address}/two") })).unwrap();
+        plugin.call(session, "set_viewport", json!({ "width": 333, "height": 400 })).unwrap();
+        plugin.call(session, "hover", json!({ "target": [{ "kind": "css", "value": "p" }] })).unwrap();
+        let mess = "async () => {
+          globalThis.mark = localStorage.a = sessionStorage.b = window.name = 'x';
+          document.cookie = 'c=1; max-age=99';
+          await caches.open('d');
+          await new Promise((done) => (indexedDB.open('e').onsuccess = done));
+          history.pushState({}, '', '/three');
+        }";
+        plugin.evaluate(session, mess);
+        assert_ne!(plugin.evaluate(session, TRACES), clean);
+        plugin.close(session);
+    }
+}
+
+#[test]
+fn shared_tabs_forget_every_site_they_visited() {
+    let (one, _) = serve("<!doctype html><p>one</p>");
+    let (two, _) = serve("<!doctype html><p>two</p>");
+    let mut plugin = Plugin::start();
+    let session = plugin.open_shared();
+    for site in [&one, &two] {
+        plugin.call(session, "goto", json!({ "url": site })).unwrap();
+        plugin.evaluate(session, "() => { sessionStorage.a = localStorage.a = 1 }");
+    }
+    plugin.close(session);
+    let session = plugin.open_shared();
+    for site in [&one, &two] {
+        plugin.call(session, "goto", json!({ "url": site })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => sessionStorage.length + localStorage.length"), 0);
+    }
+}
+
+#[test]
+fn a_tab_that_left_a_window_open_is_not_shared() {
+    let (address, _) = serve("<!doctype html><script>if (name) setInterval(() => (localStorage.late = 1), 5)</script>");
+    let mut plugin = Plugin::start();
+    let session = plugin.open_shared();
+    plugin.call(session, "goto", json!({ "url": address })).unwrap();
+    plugin.evaluate(
+        session,
+        "async () => { open('/', 'popup'); while (!localStorage.late) await new Promise((r) => setTimeout(r, 5)) }",
+    );
+    plugin.close(session);
+    let session = plugin.open_shared();
+    plugin.call(session, "goto", json!({ "url": address })).unwrap();
+    let later = "async () => { await new Promise((done) => setTimeout(done, 100)); return localStorage.length }";
+    assert_eq!(plugin.evaluate(session, later), 0);
+}
+
+#[test]
+fn a_page_cannot_refuse_to_be_reset() {
+    let (address, _) = serve("<!doctype html><script>onbeforeunload = (event) => event.preventDefault()</script>");
+    let mut plugin = Plugin::start();
+    let session = plugin.open_shared();
+    plugin.call(session, "goto", json!({ "url": address })).unwrap();
+    // Browsers only ask before leaving a page that somebody has used.
+    plugin.call(session, "click", json!({ "target": [{ "kind": "css", "value": "html" }] })).unwrap();
+    plugin.close(session);
+    let started = std::time::Instant::now();
+    plugin.open_shared();
+    assert!(started.elapsed().as_millis() < 1500, "the reset ran into its time limit");
 }

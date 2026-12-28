@@ -19,6 +19,9 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
 
+/// A page that takes longer to leave is replaced instead.
+const RESET_TIMEOUT: Duration = Duration::from_secs(2);
+
 const WARM_UP: &str = include_str!("warm_up.js");
 
 type PageId = u64;
@@ -66,24 +69,53 @@ impl Spares {
 struct Chromium {
     browser: AsyncMutex<Option<Browser>>,
     spares: Mutex<Spares>,
+    /// Tabs of sessions that asked not to be isolated, being reset for the next one like them.
+    used: Mutex<Vec<Used>>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+struct Used {
+    config: Config,
+    tab: JoinHandle<Option<Prepared>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
 struct Viewport {
     width: u32,
     height: u32,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 struct Config {
+    /// Whether the session gets a browser context, and with it a process, that nothing else has used.
+    isolate: bool,
     viewport: Option<Viewport>,
     device_scale_factor: Option<f64>,
     is_mobile: bool,
     user_agent: Option<String>,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self { isolate: true, viewport: None, device_scale_factor: None, is_mobile: false, user_agent: None }
+    }
+}
+
 impl Chromium {
+    /// A reset tab that was set up the same way.
+    async fn reuse(&self, config: &Config) -> Option<Prepared> {
+        loop {
+            let used = {
+                let mut used = self.used.lock().unwrap();
+                let position = used.iter().position(|used| used.config == *config)?;
+                used.remove(position)
+            };
+            if let Ok(Some(prepared)) = used.tab.await {
+                return Some(prepared);
+            }
+        }
+    }
+
     /// The running browser, started when there is none or the last one died.
     async fn connection(&self) -> Result<Arc<Cdp>> {
         let mut browser = self.browser.lock().await;
@@ -91,6 +123,7 @@ impl Chromium {
             return Ok(Arc::clone(&browser.cdp));
         }
         self.spares.lock().unwrap().ready.clear();
+        self.used.lock().unwrap().clear();
         let launched = Browser::launch()?;
         let cdp = Arc::clone(&launched.cdp);
         *browser = Some(launched);
@@ -127,6 +160,15 @@ impl Session {
         page.report_to(self.events.clone(), id);
         pages.open.insert(id, Arc::new(page));
         Ok(id)
+    }
+
+    /// The session's only tab, when it may be shared and nothing is using it any more.
+    fn reusable_page(&self) -> Option<Page> {
+        let mut pages = self.pages.lock().unwrap();
+        if self.config.isolate || pages.next != 1 {
+            return None;
+        }
+        Arc::into_inner(pages.open.remove(&0)?)
     }
 
     fn page(&self, id: PageId) -> Result<Arc<Page>> {
@@ -203,10 +245,18 @@ impl Plugin for Chromium {
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
         let config: Config = if config.is_some() { from_json(config)? } else { Config::default() };
         let cdp = self.connection().await?;
+        if !config.isolate
+            && let Some(Prepared { context, page }) = self.reuse(&config).await
+        {
+            let session = Session { cdp, context, config, events, pages: Mutex::default() };
+            session.add(page).await?;
+            return Ok(session);
+        }
         let spare = {
             let mut spares = self.spares.lock().unwrap();
             let spare = spares.ready.pop_front();
-            spares.forecast.sessions = spares.forecast.sessions.saturating_sub(1);
+            // Later sessions that share a tab need no new ones.
+            spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
             spares.stock(&cdp);
             spare
         };
@@ -235,6 +285,19 @@ impl Plugin for Chromium {
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
+        if let Some(page) = session.reusable_page() {
+            let (cdp, context) = (Arc::clone(&session.cdp), session.context.clone());
+            let tab = tokio::spawn(async move {
+                let clean = page.reset(&context, Instant::now() + RESET_TIMEOUT).await;
+                if clean.is_ok_and(|clean| clean) {
+                    return Some(Prepared { context, page });
+                }
+                drop(cdp.send(None, "Target.disposeBrowserContext", json!({ "browserContextId": context })));
+                None
+            });
+            self.used.lock().unwrap().push(Used { config: session.config.clone(), tab });
+            return Ok(());
+        }
         let disposal = json!({ "browserContextId": session.context });
         drop(session.cdp.send(None, "Target.disposeBrowserContext", disposal));
         Ok(())

@@ -1,7 +1,8 @@
 //! One browser tab: its live state, code running inside it, and real input.
 
 use std::{
-    sync::{Arc, OnceLock},
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -53,6 +54,10 @@ struct State {
     idle: bool,
     navigating: bool,
     closed: bool,
+    /// Every origin loaded so far, in any frame of our process.
+    origins: BTreeSet<String>,
+    /// A frame moved to another process, where we do not follow it.
+    has_foreign_frames: bool,
 }
 
 impl State {
@@ -85,7 +90,7 @@ pub struct Page {
     pub target: String,
     session: String,
     state: watch::Sender<State>,
-    reporter: Arc<OnceLock<Reporter>>,
+    reporter: Arc<Mutex<Option<Reporter>>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -172,7 +177,7 @@ impl Page {
 
     /// Reports address changes, console errors and uncaught exceptions from here on.
     pub fn report_to(&self, events: Events, page: u64) {
-        let _ = self.reporter.set(Reporter { events, page });
+        *self.reporter.lock().unwrap() = Some(Reporter { events, page });
     }
 
     pub async fn set_viewport(&self, width: u32, height: u32, scale: f64, mobile: bool) -> Result<()> {
@@ -192,6 +197,56 @@ impl Page {
         self.state.send_modify(|state| state.closed = true);
         self.cdp.unsubscribe(&self.session);
         self.cdp.send(None, "Target.closeTarget", json!({ "targetId": self.target })).await.map(drop)
+    }
+
+    /// Makes this the blank tab it was when opened. `false` when a trace of its use could remain.
+    pub async fn reset(&self, context: &str, deadline: Instant) -> Result<bool> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Targets {
+            target_infos: Vec<Target>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Target {
+            r#type: String,
+            browser_context_id: Option<String>,
+        }
+        *self.reporter.lock().unwrap() = None;
+        let targets: Targets = self.cdp.request(None, "Target.getTargets", json!({})).await?;
+        let of_context = |target: &&Target| target.r#type == "page" && target.browser_context_id.as_deref() == Some(context);
+        if targets.target_infos.iter().filter(of_context).count() != 1 {
+            return Ok(false);
+        }
+
+        // Leaving first, so that nothing the page does on its way out survives.
+        self.inject::<()>("leave", &(), deadline).await?;
+        self.goto("about:blank", LoadState::Load, deadline).await?;
+        let origins = {
+            let state = self.state.borrow();
+            if state.closed || state.has_foreign_frames {
+                return Ok(false);
+            }
+            state.origins.clone()
+        };
+
+        let mut cleanup = vec![
+            self.cdp.send(None, "Storage.clearCookies", json!({ "browserContextId": context })),
+            self.send("Network.clearBrowserCache", json!({})),
+            self.send("Page.resetNavigationHistory", json!({})),
+            self.send("Emulation.clearDeviceMetricsOverride", json!({})),
+        ];
+        // Session storage goes with the rest.
+        cleanup.extend(
+            origins
+                .iter()
+                .map(|origin| self.send("Storage.clearDataForOrigin", json!({ "origin": origin, "storageTypes": "all" }))),
+        );
+        for reply in cleanup {
+            timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
+        }
+        self.state.send_modify(|state| state.origins.clear());
+        Ok(true)
     }
 
     // --- navigation ---
@@ -521,11 +576,11 @@ async fn track(
     cdp: Arc<Cdp>,
     session: String,
     state: watch::Sender<State>,
-    reporter: Arc<OnceLock<Reporter>>,
+    reporter: Arc<Mutex<Option<Reporter>>>,
     mut events: mpsc::UnboundedReceiver<Event>,
 ) {
     while let Some(event) = events.recv().await {
-        if let Some(reporter) = reporter.get()
+        if let Some(reporter) = &*reporter.lock().unwrap()
             && let Some(problem) = describe_problem(&event)
         {
             reporter.emit("page_error", &problem);
@@ -540,7 +595,7 @@ async fn track(
             let changed = apply(state, &event).unwrap_or(false);
             // Reported before anyone waiting on this state can answer, so replies never overtake it.
             if state.url != before
-                && let Some(reporter) = reporter.get()
+                && let Some(reporter) = &*reporter.lock().unwrap()
             {
                 reporter.emit("url", &json!({ "page": reporter.page, "url": state.url }));
             }
@@ -548,6 +603,11 @@ async fn track(
         });
     }
     state.send_modify(|state| state.closed = true);
+}
+
+/// Documents such as `about:blank` and `data:` have an origin that can store nothing.
+fn is_opaque(origin: &str) -> bool {
+    matches!(origin, "" | "null" | "://")
 }
 
 /// Applies one event; `None` when it carries nothing we follow.
@@ -563,6 +623,11 @@ fn apply(state: &mut State, event: &Event) -> Option<bool> {
         url: String,
         #[serde(default)]
         url_fragment: String,
+        security_origin: String,
+    }
+    #[derive(Deserialize)]
+    struct Detached {
+        reason: String,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -603,11 +668,18 @@ fn apply(state: &mut State, event: &Event) -> Option<bool> {
     match event.method.as_str() {
         "Page.frameNavigated" => {
             let Navigated { frame } = event.parse().ok()?;
+            if !is_opaque(&frame.security_origin) {
+                state.origins.insert(frame.security_origin);
+            }
             if frame.id != state.frame {
                 return None;
             }
             state.url = frame.url + &frame.url_fragment;
             state.navigating = false;
+        }
+        "Page.frameDetached" => {
+            let Detached { reason } = event.parse().ok()?;
+            state.has_foreign_frames |= reason == "swap";
         }
         "Runtime.executionContextCreated" => {
             let ContextCreated { context } = event.parse().ok()?;

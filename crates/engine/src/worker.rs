@@ -89,6 +89,7 @@ pub enum ToWorker {
 #[derive(Debug, Clone, Serialize)]
 pub struct Start {
     pub config: Option<PathBuf>,
+    pub isolate: Option<bool>,
     pub env: HashMap<String, String>,
     /// Never repeated within a run.
     pub worker_index: usize,

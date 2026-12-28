@@ -698,9 +698,21 @@
       }, timeout);
     },
 
+    leave: () => {
+      for (const frame of document.querySelectorAll('iframe, frame, object, embed')) frame.remove();
+      leaving = true;
+      window.name = '';
+      return { ok: null };
+    },
     title: () => ({ ok: document.title }),
     content: () => ({ ok: (document.doctype ? `<!DOCTYPE ${document.doctype.name}>` : '') + document.documentElement.outerHTML }),
   };
+
+  // Registered before any script of the page, so it can keep them from storing something while the tab is reset.
+  let leaving = false;
+  for (const type of ['beforeunload', 'pagehide', 'visibilitychange', 'unload']) {
+    addEventListener(type, (event) => leaving && event.stopImmediatePropagation(), true);
+  }
 
   globalThis.__everytest = {
     run: async (name, argument, timeout) => {

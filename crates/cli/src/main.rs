@@ -51,6 +51,9 @@ struct CheckArgs {
     /// Stop after the first failure
     #[arg(short = 'x', conflicts_with = "max_failures")]
     fail_fast: bool,
+    /// Whether every test gets a new browser context. `false` resets one and shares it, which is faster
+    #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
+    isolate: Option<bool>,
     /// Print the tests without running them
     #[arg(long)]
     list: bool,
@@ -128,6 +131,7 @@ fn options(args: CheckArgs) -> Options {
         retries: args.retries,
         max_failures: if args.fail_fast { Some(1) } else { args.max_failures },
         list: args.list,
+        isolate: args.isolate,
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
     }

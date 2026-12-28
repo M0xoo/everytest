@@ -24,10 +24,13 @@ theirs = ["node_modules/.bin/playwright", "test"]
 tools = {
     "playwright": ("playwright", theirs, {}),
     "flashwright cold": ("flashwright", theirs, {"FLASHWRIGHT_SESSION": "0"}),
-    "flashwright strict": ("flashwright", theirs, {"FLASHWRIGHT_SESSION": "0", "FLASHWRIGHT_ISOLATION": "strict"}),
+    "flashwright cold, strict": ("flashwright", theirs, {"FLASHWRIGHT_SESSION": "0", "FLASHWRIGHT_ISOLATION": "strict"}),
+    "flashwright warm, strict": ("flashwright-strict", theirs, {"FLASHWRIGHT_ISOLATION": "strict"}),
     "flashwright warm": ("flashwright", theirs, {}),
     "everytest cold": ("everytest", [everytest, "check", "--no-session"], {}),
     "everytest warm": ("everytest", [everytest, "check"], {}),
+    "everytest cold, isolate: false": ("everytest", [everytest, "check", "--no-session", "--isolate", "false"], {}),
+    "everytest warm, isolate: false": ("everytest", [everytest, "check", "--isolate", "false"], {}),
 }
 cases = {
     "suite, 4 workers": (["-j", "4"], 24),

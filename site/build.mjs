@@ -90,7 +90,7 @@ async function make() {
   for (const p of catalog.plugins) {
     let reference = '';
     if (p.actions) {
-      const actions = JSON.parse(read(`plugins/${p.id}.actions.json`)).filter(a => a.name !== 'view');
+      const actions = JSON.parse(read(`plugins/${p.id}.actions.json`)).filter(a => !['view', 'film', 'endFilm'].includes(a.name));
       const rich = s => escape(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\{ (?:[^{}]|\{[^{}]*\})*\}(?![^<]*<\/code>)/g, m => `<code>${m}</code>`);
       reference = `<section class="ref"><h2>Everything it can do</h2>${KINDS.map(([kind, word]) => { const some = actions.filter(a => a.kind === kind); return `<div class="kind"><h3>${word}</h3><dl class="facts">${some.map(a => `<div><dt><code>${kind === 'expect' ? '' : '.'}${a.name}</code></dt><dd>${rich(a.description)}</dd></div>`).join('')}</dl></div>`; }).join('')}</section>`;
     } else reference = `<section class="ref"><h2>Everything it can do</h2>${p.areas.map(([word, items]) => `<div class="kind"><h3>${word}</h3><dl class="facts">${items.map(([a, b]) => `<div><dt><code>${a}</code></dt><dd>${b}</dd></div>`).join('')}</dl></div>`).join('')}</section>`;

@@ -1,5 +1,6 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
+mod door;
 pub mod for_node;
 mod native;
 mod output;
@@ -9,6 +10,7 @@ mod run;
 mod runtime;
 mod schedule;
 mod selection;
+#[cfg_attr(windows, path = "no_session.rs")]
 pub mod session;
 mod web_server;
 mod worker;

@@ -23,8 +23,9 @@ test('a shell, with colours', async ({ terminal }) => {
   await terminal.submit(String.raw`printf '\033[1;31mred\033[0m \033[38;2;1;2;3mexact\033[0m\n'`);
   await expect(terminal.getByText(/^red/)).toHaveStyle({ color: 'red', bold: true });
   await expect(terminal.getByText('exact').last()).toHaveStyle({ color: '#010203', bold: false });
-  await terminal.type('sleep 100');
+  await terminal.type("sh -c 'echo started; exec sleep 100'");
   await terminal.press('Enter');
+  await expect(terminal.getByText(/^started$/)).toBeVisible();
   await terminal.press('Control+c');
   await terminal.submit('echo code $?');
   await expect(terminal.getByText('code 130')).toBeVisible();

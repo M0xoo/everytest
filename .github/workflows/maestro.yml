@@ -16,16 +16,13 @@ on:
         default: ""
 permissions:
   contents: read
-concurrency:
-  group: maestro-${{ github.ref }}
-  cancel-in-progress: true
 env:
   ROUNDS: ${{ inputs.rounds || '1' }}
   ONLY: ${{ inputs.only }}
   MAESTRO_CLI_NO_ANALYTICS: "1"
 jobs:
   web:
-    if: contains(inputs.platforms || 'web android ios', 'web')
+    if: contains(inputs.platforms || 'android', 'web')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -47,13 +44,19 @@ jobs:
         if: always()
         with:
           name: maestro-web
-          path: web.json
+          path: |
+            web.json
+            web
   android:
-    if: contains(inputs.platforms || 'web android ios', 'android')
+    if: contains(inputs.platforms || 'android', 'android')
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["system-images;android-36;google_apis;x86_64", "system-images;android-34;default;x86_64"]
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
-      IMAGE: system-images;android-34;default;x86_64
+      IMAGE: ${{ matrix.image }}
       ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,12 +85,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: maestro-android
+          name: maestro-android-${{ strategy.job-index }}
           path: |
             android.json
+            android
             emulator.log
+            ~/.maestro/tests
   ios:
-    if: contains(inputs.platforms || 'web android ios', 'ios')
+    if: contains(inputs.platforms || 'android', 'ios')
     runs-on: macos-26
     timeout-minutes: 330
     steps:
@@ -109,4 +114,6 @@ jobs:
         if: always()
         with:
           name: maestro-ios
-          path: ios.json
+          path: |
+            ios.json
+            ios

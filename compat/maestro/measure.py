@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -69,15 +70,27 @@ def install(options):
         subprocess.run(["xcrun", "simctl", "install", options.device, options.app], check=True)
 
 
+def keep(options, folder, name):
+    """The reports of flows that did not end as they have to."""
+    kept = options.output.with_suffix("") / name
+    kept.mkdir(parents=True, exist_ok=True)
+    for report in Path(folder).glob("*.xml"):
+        shutil.copy(report, kept)
+
+
 def run_round(options, number):
     runs = []
     for group, flows, alone in groups(options):
         order = list(TOOLS)[:: 1 if number % 2 == 0 else -1]
         for tool in order:
             took, found = 0, {}
-            for part in [[flow] for flow in flows] if alone else [flows]:
+            # Maestro only finds the media of a flow in the folder that it is given.
+            whole = [flows[0].parent] if not alone and flows == sorted(flows[0].parent.glob("*.yaml")) else flows
+            for part in [[flow] for flow in flows] if alone else [whole]:
                 with tempfile.TemporaryDirectory() as folder:
                     done, seconds, cases = TOOLS[tool](options, [str(flow) for flow in part], folder)
+                    if any((why is None) == name.startswith("fails-") for name, (why, _) in (cases or {}).items()):
+                        keep(options, folder, f"{number} {group} {tool}")
                 took += seconds
                 if cases is None:
                     print(f"{tool} did not run {group}:\n{done.stdout[-1500:]}\n{done.stderr[-1500:]}", file=sys.stderr)
@@ -121,7 +134,7 @@ def told(known, runs):
             for tool in TOOLS if note else []:
                 for why in sorted({run["flows"][name]["why"] for run in of[tool] if name in run["flows"] and run["flows"][name]["why"]}):
                     reasons.append(f"- {name}, {tool}: {' '.join(why.split())[:300]}")
-        whole = [[run["seconds"] for run in of[tool]] for tool in TOOLS]
+        whole = [[run["seconds"] for run in of[tool] if run["flows"]] for tool in TOOLS]
         faster = f"{statistics.median(whole[0]) / statistics.median(whole[1]):.1f}" if all(whole) else "-"
         lines.append(f"| {group} ({len(names)}) | {times(whole[0])} | {times(whole[1])} | {faster} | {len(names) - wrong} of {len(names)} |")
     return "\n".join(lines + details + ([""] + list(dict.fromkeys(reasons)) if reasons else []))

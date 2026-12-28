@@ -161,6 +161,8 @@ const [theirs, mine, native] = [
 if (!existsSync(list)) stop(`Playwright does not list its tests\n${theirs.output.slice(-3000)}`);
 found.list = listed(read(JSON.parse(readFileSync(list, 'utf8'))), mine.output, native.output, resolve(folder, dirname(recipe.config ?? '.')));
 save();
+// times of different tests say nothing
+if (found.list.differ.length) stop(`Playwright lists ${found.list.playwright} tests, EveryTest ${found.list.everytest}`);
 
 const rounds = recipe.rounds ?? 3;
 const tests = steps(recipe.tests);

@@ -6,7 +6,7 @@ use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cdp::Event, page::Page};
+use crate::{cdp::Event, page::Page, settings::Credentials};
 
 /// Kinds of events a test can ask for. Each costs messages, so none is on from the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -61,6 +61,56 @@ impl Request {
             "url": self.url, "method": self.method, "headers": self.headers, "has_body": self.has_post_data,
             "body": pieces, "text": self.post_data,
         })
+    }
+}
+
+/// Where requests stop when somebody has to decide about them.
+#[derive(Default)]
+pub struct Gate {
+    credentials: Option<Credentials>,
+    /// The test decides about requests; otherwise they only stop here to be able to sign in.
+    is_held: bool,
+    /// Requests that were given the credentials; asking again means they are wrong.
+    signed_in: BTreeSet<String>,
+}
+
+impl Gate {
+    /// The command that answers `event`, unless the test is to be asked.
+    pub fn answer(&mut self, event: &Event) -> Option<(&'static str, Value)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Stopped {
+            request_id: String,
+            auth_challenge: Option<Challenge>,
+        }
+        #[derive(Deserialize)]
+        struct Challenge {
+            origin: String,
+            source: Option<String>,
+        }
+        match event.method.as_str() {
+            "Fetch.requestPaused" if !self.is_held => {
+                let Stopped { request_id, .. } = event.parse().ok()?;
+                Some(("Fetch.continueRequest", json!({ "requestId": request_id })))
+            }
+            "Fetch.authRequired" => {
+                let Stopped { request_id, auth_challenge } = event.parse().ok()?;
+                let challenge = auth_challenge?;
+                let known = self.credentials.as_ref().filter(|known| {
+                    let is_proxy = challenge.source.as_deref() == Some("Proxy");
+                    !is_proxy && known.origin.as_ref().is_none_or(|origin| origin.eq_ignore_ascii_case(&challenge.origin))
+                });
+                let response = match known {
+                    Some(Credentials { username, password, .. }) if self.signed_in.insert(request_id.clone()) => {
+                        json!({ "response": "ProvideCredentials", "username": username, "password": password })
+                    }
+                    Some(_) => json!({ "response": "CancelAuth" }),
+                    None => json!({ "response": "Default" }),
+                };
+                Some(("Fetch.continueWithAuth", json!({ "requestId": request_id, "authChallengeResponse": response })))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -168,6 +218,12 @@ impl Page {
         }
     }
 
+    /// Answers servers that ask for a name and password.
+    pub async fn sign_in_with(&self, credentials: Credentials) -> Result<()> {
+        self.gate.lock().unwrap().credentials = Some(credentials);
+        self.hold_requests(&[]).await
+    }
+
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
         // They only last while the network is watched.
         self.watch(Topic::Network).await?;
@@ -178,7 +234,15 @@ impl Page {
     pub async fn hold_requests(&self, patterns: &[String]) -> Result<()> {
         // A cached answer would never be asked for.
         let cache = self.send("Network.setCacheDisabled", json!({ "cacheDisabled": !patterns.is_empty() }));
-        let hold = if patterns.is_empty() {
+        let signs_in = {
+            let mut gate = self.gate.lock().unwrap();
+            gate.is_held = !patterns.is_empty();
+            gate.credentials.is_some()
+        };
+        let hold = if signs_in {
+            // Only requests that pass here are asked to sign in.
+            self.send("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }], "handleAuthRequests": true }))
+        } else if patterns.is_empty() {
             self.send("Fetch.disable", json!({}))
         } else {
             let patterns: Vec<_> = patterns.iter().map(|pattern| json!({ "urlPattern": pattern })).collect();

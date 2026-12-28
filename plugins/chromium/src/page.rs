@@ -17,7 +17,7 @@ use tokio::{
 use crate::{
     cdp::{Cdp, Event, Pending},
     input::Held,
-    network::{Topic, translate},
+    network::{Gate, Topic, translate},
 };
 
 const INJECTED: &str = include_str!("injected.js");
@@ -100,6 +100,7 @@ pub struct Page {
     init_scripts: Mutex<Vec<String>>,
     /// What the test wants to hear about.
     pub topics: Arc<Mutex<BTreeSet<Topic>>>,
+    pub gate: Arc<Mutex<Gate>>,
 }
 
 /// Elements to run something on.
@@ -161,6 +162,7 @@ impl Page {
             held: Mutex::default(),
             init_scripts: Mutex::default(),
             topics: Arc::default(),
+            gate: Arc::default(),
         };
         let events = cdp.subscribe(&page.session);
         tokio::spawn(track(
@@ -169,6 +171,7 @@ impl Page {
             page.state.clone(),
             Arc::clone(&page.reporter),
             Arc::clone(&page.topics),
+            Arc::clone(&page.gate),
             events,
         ));
 
@@ -199,6 +202,22 @@ impl Page {
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {
         self.cdp.send(Some(&self.session), method, params)
+    }
+
+    /// Sends a command that concerns more than this tab.
+    pub async fn browser(&self, method: &str, params: impl Serialize) -> Result<()> {
+        self.cdp.send(None, method, params).await.map(drop)
+    }
+
+    /// How the browser introduces itself.
+    pub async fn user_agent(&self) -> Result<String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Version {
+            user_agent: String,
+        }
+        let version: Version = self.cdp.request(None, "Browser.getVersion", json!({})).await?;
+        Ok(version.user_agent)
     }
 
     pub fn held(&self) -> MutexGuard<'_, Held> {
@@ -627,6 +646,7 @@ async fn track(
     state: watch::Sender<State>,
     reporter: Arc<Mutex<Option<Reporter>>>,
     topics: Arc<Mutex<BTreeSet<Topic>>>,
+    gate: Arc<Mutex<Gate>>,
     mut events: mpsc::UnboundedReceiver<Event>,
 ) {
     while let Some(event) = events.recv().await {
@@ -634,6 +654,11 @@ async fn track(
             && let Some(problem) = describe_problem(&event)
         {
             reporter.emit("page_error", &problem);
+        }
+        let answer = gate.lock().unwrap().answer(&event);
+        if let Some((method, params)) = answer {
+            drop(cdp.send(Some(&session), method, params));
+            continue;
         }
         let told = translate(&event, &topics.lock().unwrap());
         if let Some((name, data)) = told

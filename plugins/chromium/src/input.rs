@@ -213,6 +213,23 @@ impl Page {
         self.settle(deadline).await
     }
 
+    pub async fn tap(&self, target: &RawValue, aim: &Aim, deadline: Instant) -> Result<()> {
+        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press: false };
+        let point = self.inject("aim", &aimed, deadline).await?;
+        if aim.trial { Ok(()) } else { self.tap_at(point, deadline).await }
+    }
+
+    pub async fn tap_at(&self, point: Point, deadline: Instant) -> Result<()> {
+        let modifiers = self.held().modifiers;
+        let touch = |kind: &str, points: &[Point]| {
+            self.send("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points, "modifiers": modifiers }))
+        };
+        let (start, end) = (touch("touchStart", &[point]), touch("touchEnd", &[]));
+        start.await?;
+        end.await?;
+        self.settle(deadline).await
+    }
+
     pub async fn wheel(&self, x: f64, y: f64) -> Result<()> {
         let (Point { x: left, y: top }, modifiers) = {
             let held = self.held();

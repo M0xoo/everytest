@@ -199,6 +199,16 @@ function thrownError({ exceptionDetails: { exception, text } }) {
   return Object.assign(new Error(message), { name, stack: description });
 }
 
+class Touchscreen {
+  #page;
+  constructor(page) {
+    this.#page = page;
+  }
+  tap(x, y) {
+    return apiCall(`touchscreen.tap(${x}, ${y})`, () => this.#page._call('tap_at', { x, y }));
+  }
+}
+
 export class Page extends Emitter(Finders(Object)) {
   _name = 'page';
   #topics = new Set();
@@ -207,6 +217,7 @@ export class Page extends Emitter(Finders(Object)) {
   #traffic;
   #routes = new Routes();
   #headers = {};
+  #media = {};
   #viewport;
   #context;
   #id;
@@ -220,6 +231,7 @@ export class Page extends Emitter(Finders(Object)) {
     this._defaults = { action: context.options.actionTimeout, navigation: context.options.navigationTimeout };
     this.keyboard = strictApi(new Keyboard(this), 'keyboard');
     this.mouse = strictApi(new Mouse(this), 'mouse');
+    this.touchscreen = strictApi(new Touchscreen(this), 'touchscreen');
     this.#traffic = new Traffic(this, (event, value) => this._tell(event, value));
     this.#viewport = context.options.viewport ?? null;
     this._api = strictApi(this, 'page');
@@ -431,6 +443,11 @@ export class Page extends Emitter(Finders(Object)) {
     const asked = { function: inPage(insertTag), argument: pack({ kind, url, text, type }) };
     await apiCall(`page.${name}()`, () => this._call('evaluate', asked));
   }
+  emulateMedia(options = {}) {
+    // Only what is mentioned changes.
+    Object.assign(this.#media, options);
+    return apiCall('page.emulateMedia()', () => this._call('emulate', { settings: { media: mediaFrom({ ...this.#context.options, ...this.#media }) } }));
+  }
   viewportSize() {
     return this.#viewport;
   }
@@ -458,7 +475,7 @@ export class Page extends Emitter(Finders(Object)) {
 // The older style, where the page takes the selector itself.
 const DELEGATED = [
   'blur', 'check', 'click', 'dblclick', 'dispatchEvent', 'fill', 'focus', 'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked',
-  'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'setInputFiles', 'textContent', 'type', 'uncheck',
+  'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'setInputFiles', 'tap', 'textContent', 'type', 'uncheck',
 ];
 for (const name of DELEGATED) {
   Page.prototype[name] = function (selector, ...args) {
@@ -509,11 +526,32 @@ const writeStorage = (stored) => {
   }
 };
 
-const CONTEXT_OPTIONS = ['isolate', 'viewport', 'deviceScaleFactor', 'isMobile', 'userAgent'];
+/** Options the plugin takes as they are. */
+const SETTINGS = [
+  'viewport', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent', 'locale', 'timezoneId', 'geolocation', 'permissions', 'bypassCSP',
+  'ignoreHTTPSErrors', 'offline',
+];
+const MEDIA_FEATURES = {
+  colorScheme: 'prefers-color-scheme', reducedMotion: 'prefers-reduced-motion', forcedColors: 'forced-colors', contrast: 'prefers-contrast',
+};
+function settingsFrom(options) {
+  const settings = Object.fromEntries(SETTINGS.filter((name) => options[name] != null).map((name) => [name, options[name]]));
+  if (options.javaScriptEnabled === false) settings.javaScriptDisabled = true;
+  if (options.httpCredentials) {
+    const { username, password, origin } = options.httpCredentials;
+    settings.httpCredentials = { username, password, origin };
+  }
+  const media = mediaFrom(options);
+  if (Object.keys(media.features).length) settings.media = media;
+  return settings;
+}
+function mediaFrom({ media, ...options }) {
+  const given = Object.entries(MEDIA_FEATURES).filter(([name]) => options[name] !== undefined);
+  return { type: media ?? undefined, features: Object.fromEntries(given.map(([name, feature]) => [feature, options[name] && options[name] !== 'no-override' ? options[name] : ''])) };
+}
 /** Options that change what a page sees. Ignoring one would test something else. */
 const UNSUPPORTED = [
-  'acceptDownloads', 'bypassCSP', 'clientCertificates', 'colorScheme', 'geolocation', 'httpCredentials',
-  'ignoreHTTPSErrors', 'locale', 'offline', 'permissions', 'proxy', 'timezoneId',
+  'clientCertificates', 'proxy',
 ];
 
 export class BrowserContext extends Emitter(Object) {
@@ -525,6 +563,9 @@ export class BrowserContext extends Emitter(Object) {
   #pages = [];
   #request;
   #initScripts = [];
+  /** Settings changed since it was opened. */
+  #changes = [];
+  #granted = new Map();
   /** Kept by session: a test that is replayed makes this object again, but not the session. */
   static #urls = new Map();
   /** By session too: the origins its pages have shown. */
@@ -534,7 +575,7 @@ export class BrowserContext extends Emitter(Object) {
   static async open(options) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
     if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
-    const config = Object.fromEntries(CONTEXT_OPTIONS.filter((name) => options[name] != null).map((name) => [name, options[name]]));
+    const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
     const open = () => current.connection.request(PLUGIN, 'open', { params: config });
     const session = await perform(JSON.stringify(['open', config]), {}, open);
     const context = new BrowserContext(session, options);
@@ -589,6 +630,27 @@ export class BrowserContext extends Emitter(Object) {
   /** Asks the plugin for something that is no step of the test. */
   _ask(action, params) {
     return current.connection.request(PLUGIN, 'call', { session: this.#session, action, params: { timeout: timeLeft(), ...params } });
+  }
+  /** Changes for every page there is; ones opened later get them too. */
+  async _emulate(title, settings) {
+    this.#changes.push(settings);
+    await apiCall(`context.${title}`, () => Promise.all(this.pages().map((page) => page._call('emulate', { settings }))));
+  }
+  grantPermissions(permissions, { origin } = {}) {
+    const granted = this.#granted.get(origin) ?? new Set(origin ? [] : this.options.permissions);
+    this.#granted.set(origin, new Set([...granted, ...permissions]));
+    return this._emulate('grantPermissions()', { permissions: [...this.#granted.get(origin)], origin });
+  }
+  clearPermissions() {
+    this.#granted.clear();
+    this.options = { ...this.options, permissions: undefined };
+    return this._emulate('clearPermissions()', { permissions: [] });
+  }
+  setGeolocation(geolocation) {
+    return this._emulate('setGeolocation()', { geolocation });
+  }
+  setOffline(offline) {
+    return this._emulate(`setOffline(${offline})`, { offline });
   }
   _expect(event) {
     topicOf('context', event);
@@ -705,6 +767,7 @@ export class BrowserContext extends Emitter(Object) {
     this.#first = false;
     const page = new Page(this, id);
     for (const source of this.#initScripts) await page._call('add_init_script', { source });
+    for (const settings of this.#changes) await page._call('emulate', { settings });
     this.#pages.push(page);
     for (const event of this.#topicEvents) page._expect(event);
     if (Object.keys(this._headers).length) await page._sendHeaders();

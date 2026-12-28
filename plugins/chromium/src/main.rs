@@ -6,10 +6,14 @@ mod input;
 mod keys;
 mod network;
 mod page;
+mod settings;
 
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -21,6 +25,7 @@ use network::{Decision, Topic};
 use page::{Elements, LoadState, Page};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
+use settings::{Settings, Viewport};
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
 
 /// A page that takes longer to leave is replaced instead.
@@ -82,26 +87,17 @@ struct Used {
     tab: JoinHandle<Option<Prepared>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize)]
-struct Viewport {
-    width: u32,
-    height: u32,
-}
-
 #[derive(Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct Config {
     /// Whether the session gets a browser context, and with it a process, that nothing else has used.
     isolate: bool,
-    viewport: Option<Viewport>,
-    device_scale_factor: Option<f64>,
-    is_mobile: bool,
-    user_agent: Option<String>,
+    settings: Settings,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { isolate: true, viewport: None, device_scale_factor: None, is_mobile: false, user_agent: None }
+        Self { isolate: true, settings: Settings::default() }
     }
 }
 
@@ -141,6 +137,8 @@ struct Session {
     config: Config,
     events: Events,
     pages: Mutex<Pages>,
+    /// Its settings were changed on the way, so the next one would not start from the same.
+    is_altered: AtomicBool,
 }
 
 #[derive(Default)]
@@ -151,13 +149,7 @@ struct Pages {
 
 impl Session {
     async fn add(&self, page: Page) -> Result<PageId> {
-        if let Some(viewport) = self.config.viewport {
-            let scale = self.config.device_scale_factor.unwrap_or(1.0);
-            page.set_viewport(viewport.width, viewport.height, scale, self.config.is_mobile).await?;
-        }
-        if let Some(user_agent) = &self.config.user_agent {
-            page.send("Emulation.setUserAgentOverride", json!({ "userAgent": user_agent })).await?;
-        }
+        self.config.settings.apply(&page, &self.context).await?;
         let mut pages = self.pages.lock().unwrap();
         let id = pages.next;
         pages.next += 1;
@@ -169,7 +161,7 @@ impl Session {
     /// The session's only tab, when it may be shared and nothing is using it any more.
     fn reusable_page(&self) -> Option<Page> {
         let mut pages = self.pages.lock().unwrap();
-        if self.config.isolate || pages.next != 1 {
+        if self.config.isolate || pages.next != 1 || self.is_altered.load(Ordering::Relaxed) {
             return None;
         }
         Arc::into_inner(pages.open.remove(&0)?)
@@ -241,6 +233,9 @@ const ACTIONS: &[(&str, &str)] = &[
     ("evaluate", "Run a JavaScript `function` in the page with `argument`, then the elements of `target`"),
     ("wait_for_function", "Call a JavaScript `function` until it answers something other than null"),
     ("add_init_script", "Run `source` in every new document"),
+    ("emulate", "Change the `settings` a session can be opened with"),
+    ("tap", "Touch `target`"),
+    ("tap_at", "Touch the page at `x`, `y`"),
     ("set_viewport", "Resize the page to `width` by `height`"),
     ("screenshot", "A PNG of the page, base64 encoded"),
 ];
@@ -275,7 +270,7 @@ impl Plugin for Chromium {
         if !config.isolate
             && let Some(Prepared { context, page }) = self.reuse(&config).await
         {
-            let session = Session { cdp, context, config, events, pages: Mutex::default() };
+            let session = Session { cdp, context, config, events, pages: Mutex::default(), is_altered: AtomicBool::default() };
             session.add(page).await?;
             return Ok(session);
         }
@@ -291,7 +286,14 @@ impl Plugin for Chromium {
             Some(task) => task.await.map_err(PluginError::internal)??,
             None => prepare(Arc::clone(&cdp)).await?,
         };
-        let session = Session { cdp, context: prepared.context, config, events, pages: Mutex::default() };
+        let session = Session {
+            cdp,
+            context: prepared.context,
+            config,
+            events,
+            pages: Mutex::default(),
+            is_altered: AtomicBool::default(),
+        };
         session.add(prepared.page).await?;
         Ok(session)
     }
@@ -322,6 +324,15 @@ impl Plugin for Chromium {
         let scope: Scope = from_json(params)?;
         let page = session.page(scope.page)?;
         let deadline = Instant::now() + Duration::from_millis(scope.timeout);
+        if action == "emulate" {
+            #[derive(Deserialize)]
+            struct Changed {
+                settings: Settings,
+            }
+            session.is_altered.store(true, Ordering::Relaxed);
+            let Changed { settings } = from_json(params)?;
+            return to_json(&settings.apply(&page, &session.context).await?);
+        }
         if action == "close_page" {
             session.pages.lock().unwrap().open.remove(&scope.page);
             return to_json(&page.close().await?);
@@ -515,6 +526,8 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Files { paths } = from_json(params)?;
             to_json(&page.set_files(&from_borrowed(params)?, &paths, deadline).await?)
         }
+        "tap" => to_json(&page.tap(target()?, &from_json(params)?, deadline).await?),
+        "tap_at" => to_json(&page.tap_at(from_json(params)?, deadline).await?),
         "forget_history" => page.send("Page.resetNavigationHistory", serde_json::json!({})).await,
         "set_headers" => {
             #[derive(Deserialize)]

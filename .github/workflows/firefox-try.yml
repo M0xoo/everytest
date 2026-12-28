@@ -32,6 +32,11 @@ jobs:
         if: always()
         run: timeout 120 "$EVERYTEST" check pages text frames
         working-directory: compat/playwright/conformance
+      - name: Self-tests
+        if: always()
+        run: timeout 900 node selftest/run.mjs firefox
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/debug/everytest
       - name: Verdicts
         if: always()
         run: timeout 600 node compare.mjs "$EVERYTEST"

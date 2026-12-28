@@ -97,7 +97,7 @@ impl Page {
     }
 
     /// The whole browser belongs to the session, so what it is allowed holds for every page and origin.
-    async fn grant(&self, names: &[String]) -> Result<()> {
+    pub async fn grant(&self, names: &[String]) -> Result<()> {
         let mut granted = Vec::new();
         for name in names.iter().filter(|name| !GRANTED.contains(&name.as_str())) {
             let known = PERMISSIONS.iter().find(|(ours, _)| ours == name);

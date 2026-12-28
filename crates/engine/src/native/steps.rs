@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use everytest_language::Name;
 use tokio::{
     sync::Notify,
     task::JoinHandle,
@@ -129,6 +130,8 @@ pub struct RunningTest {
     limit: Cell<Duration>,
     changed: Notify,
     given_up: RefCell<Option<Stop>>,
+    /// The fixture that is being set up for it.
+    pub setting_up: RefCell<Option<Name>>,
     pub soft_errors: RefCell<Vec<Stop>>,
     pub should_fail: Cell<bool>,
     /// How many snapshots without a name it compared with.
@@ -151,6 +154,7 @@ impl RunningTest {
             limit: Cell::new(limit),
             changed: Notify::new(),
             given_up: RefCell::default(),
+            setting_up: RefCell::default(),
             soft_errors: RefCell::default(),
             should_fail: Cell::default(),
             snapshots: Cell::default(),
@@ -222,7 +226,9 @@ impl RunningTest {
                 Some(deadline) => tokio::select! {
                     () = changed => {}
                     () = sleep_until(deadline + GRACE) => {
-                        return Stop::error(format!("Test timeout of {}ms exceeded.", self.limit.get().as_millis()));
+                        let limit = self.limit.get().as_millis();
+                        let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
+                        return Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()));
                     }
                 },
             }

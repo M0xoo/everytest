@@ -177,6 +177,10 @@ function load(url, context, next) {
     if (path.endsWith('.cts') || !/^\s*(?:import|export)\b/m.test(source)) return { format: 'commonjs', source: code, shortCircuit: true };
     return { format: 'module', source: commonJsNames(code, url) + code, shortCircuit: true };
   }
+  // Playwright compiles these to CommonJS, so that they can use its names next to `import`.
+  if (path.endsWith('.js') && context.format !== 'module' && /^\s*(?:import|export)\b/m.test(source)) {
+    return { format: 'module', source: commonJsNames(source, url) + source, shortCircuit: true };
+  }
   if (path.endsWith('.json') && context.conditions?.includes('import')) {
     return { format: 'module', source: `export default ${source};`, shortCircuit: true };
   }

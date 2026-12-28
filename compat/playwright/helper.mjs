@@ -2,7 +2,7 @@
 // Data travels as a copy; everything else stays here, and the test holds a reference to it.
 import { createConnection } from 'node:net';
 import { readSync, writeSync } from 'node:fs';
-import { createRequire, registerHooks } from 'node:module';
+import { createRequire, isBuiltin, registerHooks } from 'node:module';
 import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -221,7 +221,11 @@ async function load({ from, specifier }) {
   if (globalThis[Symbol.for('everytest.playwright')]) return { refused: `${specifier}, which uses Playwright itself` };
   // What a module that is no ES module exports is all in its default export, too.
   const names = Object.keys(module).filter((name) => name !== 'module.exports');
-  return { ok: { $: 'object', id: 0, entries: names.map((name) => [name, share(module[name])]) } };
+  const entries = names.map((name) => [name, share(module[name])]);
+  // and `require` answers just that
+  const isCommon = 'module.exports' in module || isBuiltin(specifier);
+  if (isCommon) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
+  return { ok: { $: 'object', id: 0, entries } };
 }
 
 const operations = {

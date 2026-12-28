@@ -484,10 +484,10 @@ impl Driver for App {
         spawn_blocking(show).await.map_err(PluginError::internal)
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
-        let [(from, _), rest @ ..] = &*finger.path else { return Ok(()) };
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), rest @ ..] = &*finger.path else { return Ok(true) };
         if let Some((to, _)) = rest.last() {
-            return self.scroll(*from, *to).await;
+            return self.scroll(*from, *to).await.map(|()| true);
         }
         if !finger.held.is_zero() {
             return Err(PluginError::invalid("a mouse does not press long; openMenu() opens the menu of something"));
@@ -499,7 +499,7 @@ impl Driver for App {
         let is_slider = nodes.iter().position(|node| node.know().is_some_and(|known| known.role == "AXSlider"));
         *self.used.lock().unwrap() = is_slider.map(|at| nodes[at].clone());
         if is_slider.is_some() {
-            return Ok(());
+            return Ok(true);
         }
         let mouse = self.mouse(&nodes);
         let point = *from;
@@ -531,18 +531,18 @@ impl Driver for App {
         if let Some(used) = act(touch).await? {
             *self.used.lock().unwrap() = used?;
         }
-        Ok(())
+        Ok(true)
     }
 
-    async fn double_touch(&self, finger: &Finger) -> Result<()> {
-        let [(point, _), ..] = &*finger.path else { return Ok(()) };
+    async fn double_touch(&self, finger: &Finger) -> Result<bool> {
+        let [(point, _), ..] = &*finger.path else { return Ok(true) };
         let nodes = self.last_seen().at(*point, finger.on);
         self.mouse(&nodes)?.click(*point, 2);
-        Ok(())
+        Ok(true)
     }
 
-    async fn drag(&self, finger: &Finger) -> Result<()> {
-        let [(from, _), ..] = &*finger.path else { return Ok(()) };
+    async fn drag(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), ..] = &*finger.path else { return Ok(true) };
         self.look().await?;
         let mouse = self.mouse(&self.last_seen().at(*from, finger.on))?;
         let path = finger.path.clone();
@@ -552,7 +552,7 @@ impl Driver for App {
             root.windows().is_some()
         };
         // An app that hands something to other apps waits for the pointer, which is not ours to move.
-        spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(()).ok_or_else(|| {
+        spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(true).ok_or_else(|| {
             PluginError::invalid("the app began to drag something that other apps can take, which only the real pointer can drop")
         })
     }

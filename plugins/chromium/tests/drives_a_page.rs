@@ -3,6 +3,7 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
+    os::unix::fs::PermissionsExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     thread,
 };
@@ -22,8 +23,12 @@ impl Plugin {
     }
 
     fn start_with(flags: &str) -> Self {
+        Self::start_in(&[("EVERYTEST_CHROMIUM_FLAGS", flags)])
+    }
+
+    fn start_in(environment: &[(&str, &str)]) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_everytest-chromium"))
-            .env("EVERYTEST_CHROMIUM_FLAGS", flags)
+            .envs(environment.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -139,6 +144,20 @@ fn follows_a_click_into_the_next_document() {
     let title = json!({ "matcher": "toHaveTitle", "expected": "Two", "not": false });
     plugin.call(session, "expect", title).unwrap();
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn says_why_a_browser_does_not_start() {
+    let browser = std::env::temp_dir().join(format!("everytest-no-browser-{}", std::process::id()));
+    let script = "#!/bin/sh\necho 'error while loading shared libraries: libnspr4.so' >&2\nexit 127\n";
+    std::fs::write(&browser, script).unwrap();
+    std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut plugin = Plugin::start_in(&[("EVERYTEST_CHROMIUM", browser.to_str().unwrap())]);
+    let error = plugin.request(json!({ "method": "open", "params": {} })).unwrap_err();
+    std::fs::remove_file(&browser).unwrap();
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("libnspr4.so"), "{message}");
+    assert!(message.contains("npx playwright install-deps"), "{message}");
 }
 
 #[test]

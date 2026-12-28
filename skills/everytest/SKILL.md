@@ -9,16 +9,24 @@ Runs Playwright suites unchanged, without starting Node, and tests terminal prog
 
 ## Set up
 
-There is no release yet, so it is built from source and needs Rust (`cargo`). Ask before you install Rust. Clone it outside the project you test:
+If `everytest --version` or `npx --no-install everytest --version` works, it is there.
+
+Otherwise see whether https://github.com/M0xoo/everytest/releases has a release. If it has none, build it from source, as below, and install nothing called `everytest` from npm: it is not from this project. If it has one, in a project with a `package.json`:
 
 ```sh
-git clone https://github.com/M0xoo/everytest
-cd everytest && cargo build --release
+npm i -D everytest        # or pnpm, yarn, bun; then call it with `npx everytest`
 ```
 
-`everytest` and its plugins are then in `target/release`. Keep them together. Call it by its full path, or put that folder on the `PATH`. There is no npm package: do not add `everytest` to `package.json`.
+Everywhere else, on macOS or Linux. This also adds a line to the file of the user's shell:
 
-- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. `EVERYTEST_CHROMIUM=/path` names another one.
+```sh
+curl -fsSL https://everytest.dev/install.sh | sh
+~/.everytest/bin/everytest --version
+```
+
+To build it from source: `git clone https://github.com/M0xoo/everytest`, outside the project you test, and `cargo build --release` in it. Ask before you install Rust. `everytest` and its plugins are then in `target/release`. Keep them together.
+
+- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`, on Linux with `--with-deps`, which uses `sudo`. `EVERYTEST_CHROMIUM=/path` names another one.
 - **Android:** needs the Android SDK and a virtual device.
 - **iPhone, iPad:** needs a Mac with Xcode, and an app built for the simulator.
 
@@ -83,6 +91,7 @@ test('asks for a name', async ({ terminal }) => {
 - Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
 - `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
 - See a new test fail once, for the right reason, before you trust it.
+- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android` and `ios`, and land in `test-results`.
 
 Options go in `use`, in the config or with `test.use`:
 

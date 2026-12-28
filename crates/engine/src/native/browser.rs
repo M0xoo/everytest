@@ -40,6 +40,7 @@ use super::{
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
     windows::{self, Download, Opened},
+    wires::Wires,
     workers::Worker,
 };
 use crate::worker::PageView;
@@ -539,6 +540,7 @@ impl Context {
             frames: Frames::default(),
             media: RefCell::default(),
             workers: RefCell::default(),
+            wires: Wires::default(),
             history: History::default(),
             dialog: RefCell::default(),
         })
@@ -1041,6 +1043,7 @@ pub struct Page {
     /// What `emulateMedia` was asked for.
     media: RefCell<Fields>,
     workers: RefCell<Vec<Rc<Worker>>>,
+    wires: Wires,
     pub history: History,
     /// The one that is open.
     dialog: RefCell<Option<Rc<Dialog>>>,
@@ -1233,7 +1236,15 @@ impl Page {
                 }
                 self.emit(world, event, this);
             }
-            "crash" => drop(self.emit(world, event, Value::Host(Rc::clone(self) as _))),
+            "crash" => {
+                self.emit(world, event, Value::Host(Rc::clone(self) as _));
+                self.listeners.end_waits(event, &Stop::error("Page crashed"));
+            }
+            "socket" => {
+                if let Some(socket) = self.wires.hear(world, self, data) {
+                    self.emit(world, "websocket", socket);
+                }
+            }
             "dialog_closed" => {
                 if let Some(dialog) = self.dialog.take() {
                     self.emit(world, "dialogclosed", Value::Host(dialog));
@@ -1306,6 +1317,9 @@ impl Page {
             let this = Value::Host(Rc::clone(self) as _);
             self.context.tell(world, "pageclose", &this);
             self.emit(world, "close", this);
+            let stop = Stop::error("Target page, context or browser has been closed");
+            self.listeners.end_waits("close", &stop);
+            self.wires.end_waits(&stop);
         }
     }
 
@@ -1835,6 +1849,7 @@ pub const METHODS: &[&str] = &[
     "postDataJSON",
     "redirectedFrom",
     "redirectedTo",
+    "prependListener",
     "removeAllListeners",
     "removeListener",
     "request",

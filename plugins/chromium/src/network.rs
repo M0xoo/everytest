@@ -13,6 +13,7 @@ use crate::{cdp::Event, page::Page, settings::Credentials};
 #[serde(rename_all = "lowercase")]
 pub enum Topic {
     Network,
+    Sockets,
     Console,
     Dialog,
     FileChooser,
@@ -196,6 +197,9 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
         "Page.fileChooserOpened" => Some(("file_chooser", event.parse().ok()?)),
         "Runtime.consoleAPICalled" if topics.contains(&Topic::Console) => Some(("console", event.parse().ok()?)),
         "Runtime.exceptionThrown" if topics.contains(&Topic::Console) => Some(("exception", event.parse().ok()?)),
+        _ if method.starts_with("Network.webSocket") && topics.contains(&Topic::Sockets) => {
+            Some(("socket", over_socket(method, &event.parse().ok()?)?))
+        }
         _ if !method.starts_with("Network.") || !topics.contains(&Topic::Network) => None,
         "Network.requestWillBeSent" => {
             let sent: WillBeSent = event.parse().ok()?;
@@ -232,6 +236,33 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
     }
 }
 
+/// What an event says about a web socket.
+fn over_socket(method: &str, event: &Value) -> Option<Value> {
+    let response = &event["response"];
+    let mut news = match method.strip_prefix("Network.webSocket")? {
+        "Created" => json!({ "news": "opened", "url": event["url"] }),
+        "HandshakeResponseReceived" => {
+            let status = response["status"].as_u64().filter(|status| *status >= 400)?;
+            json!({ "news": "failed", "error": format!("{}: {status}", response["statusText"].as_str().unwrap_or_default()) })
+        }
+        way @ ("FrameSent" | "FrameReceived") => {
+            // The others are pings and the like.
+            let is_binary = match response["opcode"].as_u64()? {
+                1 => false,
+                2 => true,
+                _ => return None,
+            };
+            let text = response["payloadData"].as_str().filter(|text| !text.is_empty())?;
+            json!({ "news": way.trim_start_matches("Frame").to_lowercase(), "text": text, "binary": is_binary })
+        }
+        "FrameError" => json!({ "news": "failed", "error": event["errorMessage"] }),
+        "Closed" => json!({ "news": "closed" }),
+        _ => return None,
+    };
+    news["id"] = event["requestId"].clone();
+    Some(news)
+}
+
 impl Page {
     pub async fn watch(&self, topic: Topic) -> Result<()> {
         if !self.tab.topics.lock().unwrap().insert(topic) {
@@ -239,7 +270,9 @@ impl Page {
         }
         match topic {
             // Bodies up to this size come along with the request.
-            Topic::Network => self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop),
+            Topic::Network | Topic::Sockets => {
+                self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
+            }
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
@@ -335,7 +368,7 @@ impl Page {
     pub async fn stop_watching(&self) -> Result<()> {
         let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
-        if topics.contains(&Topic::Network) {
+        if topics.contains(&Topic::Network) || topics.contains(&Topic::Sockets) {
             self.send("Network.disable", json!({})).await?;
         }
         if topics.contains(&Topic::FileChooser) {

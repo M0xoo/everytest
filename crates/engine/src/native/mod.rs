@@ -47,6 +47,7 @@ mod value;
 mod values;
 mod web;
 mod windows;
+mod wires;
 mod workers;
 
 use std::{

@@ -50,7 +50,7 @@ everytest check --list                # what there is, without running it
 - It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
 - There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.
-- A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends all of them, those of other projects too.
+- A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
 ## Try steps
 

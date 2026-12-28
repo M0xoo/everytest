@@ -159,22 +159,30 @@ impl Engine {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         console.set_watched(options.watch);
-        console.mask().begin(self.kept.as_ref().is_some_and(|kept| kept.is_for(&options)));
-        console.mask().read_env(&options.env);
+        console.mask().begin(self.kept.is_some(), &options.env);
         if options.watch {
             let directory = &self.crew.launcher.directory;
             let config = options.config.as_ref().map(|config| directory.join(config));
             let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
             console.begin(event::run(root, &options.env).await);
         }
+        let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        console.connect(None);
+        outcome
+    }
+
+    async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         if let Some(kept) = self.kept.take() {
-            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
+            let goes_on = kept.is_for(&options);
+            if goes_on && carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
-                console.connect(None);
                 return Ok(false);
             }
             self.crew.let_go(kept).await;
+            if !goes_on {
+                self.crew.launcher.console.mask().begin(false, &options.env);
+            }
         }
         self.crew.run = Some(Run {
             config: options.config.clone(),
@@ -188,7 +196,7 @@ impl Engine {
             most_in_node: 0,
             settled: None,
         });
-        let passed = match run(&mut self.crew, options).await {
+        match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
                 self.kept = Some(*kept);
                 Ok(false)
@@ -201,9 +209,7 @@ impl Engine {
                 self.crew.stop().await;
                 Err(error)
             }
-        };
-        console.connect(None);
-        passed
+        }
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.

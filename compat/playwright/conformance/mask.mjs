@@ -11,14 +11,24 @@ const binary = resolve(process.argv[2]);
 const byNode = process.env.EVERYTEST_RUNTIME === 'node';
 const directory = realpathSync(mkdtempSync('/tmp/everytest-'));
 const at = (name) => join(directory, name);
-// Only the second one says by its name what it is.
-const SECRETS = { SHOP_ENTRY: 'hunter 2&!"ß', SHOP_PASSWORD: 'correct-horse' };
+// Only the last one says by its name what it is. Every way of typing has its own, or one would hide it for the others.
+const SECRETS = {
+  SHOP_FILL: 'hunter 2&!"ß',
+  SHOP_SEQUENCE: 'sesame-open-1',
+  SHOP_INSERT: 'swordfish-22',
+  SHOP_KEYS: 'tr0ub4dor&3',
+  SHOP_CUT: 'never-typed-44',
+  SHOP_AFTER: 'too-late-555',
+  SHOP_PASSWORD: 'correct-horse',
+};
 const env = { ...process.env, ...SECRETS, NO_COLOR: '1', XDG_CACHE_HOME: at('cache') };
 delete env.CI;
 
 const FILES = {
   'playwright.config.ts': `import { defineConfig } from '@playwright/test';
     export default defineConfig({
+      testMatch: process.env.SHOP_CASE ? 'broken.spec.ts' : 'a.spec.ts',
+      globalSetup: process.env.SHOP_CASE === 'setup' ? './setup.ts' : undefined,
       use: { baseURL: 'http://127.0.0.1:4481', actionTimeout: 900, trace: 'on' },
       reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }]],
       webServer: { command: 'node server.mjs', port: 4481, reuseExistingServer: false } });`,
@@ -29,34 +39,53 @@ const FILES = {
         : '<input aria-label="Name"><input type="password" aria-label="Password">');
     }).listen(4481, '127.0.0.1');`,
   'a.spec.ts': `import { test, expect } from '@playwright/test';
-const secret = process.env.SHOP_ENTRY!;
+const { SHOP_FILL: secret, SHOP_SEQUENCE, SHOP_INSERT, SHOP_KEYS, SHOP_CUT, SHOP_AFTER, SHOP_PASSWORD } = process.env as Record<string, string>;
 const [key, pin] = ['7', '123'];
 test('fills', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Name').fill('Ada');
   await page.getByLabel('Password').fill(secret);
-  await page.getByLabel('Password').pressSequentially(secret);
-  await page.keyboard.insertText(secret);
-  console.log('typed ' + secret + ' for ' + process.env.SHOP_PASSWORD);
+  await page.getByLabel('Password').pressSequentially(SHOP_SEQUENCE);
+  await page.keyboard.insertText(SHOP_INSERT);
+  console.log('typed ' + secret + ' for ' + SHOP_PASSWORD);
+  console.log([SHOP_SEQUENCE, SHOP_INSERT].join(' and '));
   await page.goto('/?password=' + encodeURIComponent(secret));
   await expect(page.getByRole('heading')).toHaveText(secret);
 });
 test('types', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Name').focus();
-  await page.keyboard.type('Grace\\t' + secret);
+  await page.keyboard.type('Grace\\t' + SHOP_KEYS);
   await page.getByLabel('Password').press(key);
   await page.getByLabel('Name').press('x');
   await page.getByLabel('Password').fill(pin);
-  await test.step('says ' + secret, () => { throw new Error(secret + ' is wrong'); });
+  await test.step('says ' + SHOP_KEYS, () => { throw new Error(SHOP_KEYS + ' is wrong'); });
+});
+test('is cut off', async ({ page }) => {
+  test.setTimeout(1500);
+  await page.goto('/');
+  await page.getByLabel('Name').focus();
+  await page.keyboard.type('Grace\\t' + SHOP_CUT, { delay: 400 });
+});
+test('refuses ' + SHOP_PASSWORD, () => {});
+test.afterAll(async ({ browser }) => {
+  const page = await browser.newPage();
+  await page.goto('http://127.0.0.1:4481/');
+  await page.getByLabel('Pasword').fill(SHOP_AFTER, { timeout: 300 });
 });
 `,
+  'setup.ts': `export default () => { throw new Error('cannot sign in with ' + process.env.SHOP_PASSWORD); };`,
+  'broken.spec.ts': `import { test } from '@playwright/test';
+test('is there', () => {});
+if (process.env.SHOP_CASE === 'load') throw new Error('cannot load with ' + process.env.SHOP_PASSWORD);`,
 };
 for (const [name, content] of Object.entries(FILES)) writeFileSync(at(name), content);
 
-const run = (...options) => new Promise((resolve) => {
-  execFile(binary, options, { cwd: directory, env, maxBuffer: 1 << 28 }, (error, stdout, stderr) => resolve(stdout + stderr));
+const runIn = (more, ...options) => new Promise((resolve) => {
+  execFile(binary, options, { cwd: directory, env: { ...env, ...more }, maxBuffer: 1 << 28 }, (error, stdout, stderr) => resolve(stdout + stderr));
 });
+
+const run = (...options) => runIn({}, ...options);
 
 /** What a coding agent is told. */
 async function askAsAgent() {
@@ -103,26 +132,34 @@ const titles = /(?:press|fill)\('(?:7|123)'\)/;
 const leaks = (name, text) => text.split('\n').filter((line) => titles.test(line) || spellings.some((spelled) => line.includes(spelled)))
   .map((line) => `${name}: ${line.slice(0, 300)}`);
 
+/** The names of all files, and what leaks into them. */
+function search() {
+  const files = [...written(directory)];
+  return { names: files.map(([name]) => name), found: files.flatMap(([name, content]) => leaks(name, content.toString('utf8'))) };
+}
+
 try {
   const told = { list: await run('check'), watch: await run('check', '--watch'), json: await run('check', '--reporter=json') };
   told.agent = await askAsAgent();
-  const found = Object.entries(told).flatMap(([name, text]) => leaks(name, text));
-  const names = [];
-  for (const [name, content] of written(directory)) {
-    names.push(name);
-    found.push(...leaks(name, content.toString('utf8')));
-  }
+  await run('check');
+  const { names, found } = search();
+  const files = Object.fromEntries(['.everytest/last-run.json', 'report.json', 'report.xml'].map((name) => {
+    assert(names.includes(name), `${name} is not in ${names.join(', ')}`);
+    return [name, readFileSync(at(name), 'utf8')];
+  }));
+  told.setup = await runIn({ SHOP_CASE: 'setup' }, 'check');
+  told.load = await runIn({ SHOP_CASE: 'load' }, 'check');
+  // The kept test writes its trace again when another run lets go of it.
+  told.kept = await run('check', '--continue=always', '--grep=fills');
+  told.other = await run('check', '--grep=refuses');
+  found.push(...search().found, ...Object.entries(told).flatMap(([name, text]) => leaks(name, text)));
   assert.deepEqual(found, []);
 
   // All of it is there, and says what it does not show.
-  for (const name of ['.everytest/last-run.json', 'report.json', 'report.xml']) {
-    assert(names.includes(name), `${name} is not in ${names.join(', ')}`);
-    assert.match(readFileSync(at(name), 'utf8'), /•••/, name);
-  }
+  for (const [name, text] of Object.entries({ ...told, ...files })) assert.match(text, /•••/, name);
   if (!byNode) assert(names.some((name) => name.endsWith('.zip/test.trace')), names.join(', '));
-  for (const [name, text] of Object.entries(told)) assert.match(text, /•••/, name);
-  JSON.parse(readFileSync(at('report.json'), 'utf8'));
-  const last = readFileSync(at('.everytest/last-run.json'), 'utf8');
+  JSON.parse(files['report.json']);
+  const last = files['.everytest/last-run.json'];
   for (const title of ["fill('Ada')", "press('x')", "fill('•••')", "press('•••')"]) assert(last.includes(title), `${title} is not in ${last}`);
   console.log(`mask.mjs: nothing leaks into ${names.length} files`);
 } finally {

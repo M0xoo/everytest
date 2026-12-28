@@ -60,7 +60,7 @@ pub fn failed_last(root: &Path) -> Option<HashSet<String>> {
 }
 
 pub fn keep_failed(tests: &mut Vec<Test>, failed: &HashSet<String>, projects: &[Project], root: &Path) {
-    tests.retain(|test| failed.contains(&identity(test, projects, root)));
+    tests.retain(|test| failed.contains(&identity(test, projects, root)) || failed.contains(&test.id));
 }
 
 /// Leaves the tests whose file changed since `reference`, or something that it imports.

@@ -6,13 +6,13 @@ use serde_json::Value;
 pub const HIDDEN: &str = "•••";
 
 /// The secrets of a run. The title of every step and every text that is written goes through [`Mask::clean`].
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Mask {
     /// The longest first, as one may be a part of another.
     entries: Vec<Entry>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Entry {
     text: String,
     instead: String,
@@ -21,9 +21,10 @@ struct Entry {
 }
 
 impl Mask {
-    /// Begins another run. One that goes on with a kept test does not type again what that has typed.
-    pub fn begin(&mut self, goes_on: bool) {
-        self.entries.retain(|entry| goes_on && entry.is_sure);
+    /// Begins another run in `env`. What a kept test has typed stays hidden as long as it is there.
+    pub fn begin<'a>(&mut self, has_kept: bool, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
+        self.entries.retain(|entry| has_kept && entry.is_sure);
+        self.read_env(env);
     }
 
     /// Takes the secrets that an environment has by name.
@@ -79,9 +80,7 @@ impl Mask {
     /// Hides every secret in `said`, also as an address, JSON or a page spells it.
     pub fn clean(&self, said: &mut String) {
         for Entry { text, instead, .. } in &self.entries {
-            if said.contains(&**text) || said.contains(['%', '+']) {
-                replace(said, text, instead);
-            }
+            replace(said, text, instead);
         }
     }
 
@@ -107,9 +106,12 @@ fn replace(said: &mut String, text: &str, instead: &str) {
     /// A shorter one may be a part of another word or number by chance.
     const LONG: usize = 8;
     let is_long = text.len() >= LONG;
+    let Some(first) = text.bytes().next() else { return };
+    let may_begin = |byte: &u8| *byte == first || *byte == b'%' || *byte == b'+' && first == b' ';
     let mut clean = String::new();
     let (mut at, mut from) = (0, 0);
-    while at < said.len() {
+    while let Some(next) = said.as_bytes()[at..].iter().position(may_begin) {
+        at += next;
         let found = encoded(&said.as_bytes()[at..], text);
         if let Some(length) = found.filter(|length| is_long || stands_alone(said.as_bytes(), at, at + length)) {
             clean += &said[from..at];
@@ -129,6 +131,9 @@ fn replace(said: &mut String, text: &str, instead: &str) {
 /// How long `text` is at the start of `said`, where any part of it may be percent-encoded. Browsers, forms and scripts each
 /// choose others.
 fn encoded(said: &[u8], text: &str) -> Option<usize> {
+    if said.starts_with(text.as_bytes()) {
+        return Some(text.len());
+    }
     let mut at = 0;
     for byte in text.bytes() {
         at += match said.get(at)? {
@@ -145,8 +150,14 @@ fn hex(digits: &[u8]) -> Option<u8> {
     u8::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()
 }
 
-/// Whether no word or number goes on around that part of `said`.
+/// Whether no word, number or path goes on around that part of `said`, and it is no function that is called.
 fn stands_alone(said: &[u8], start: usize, end: usize) -> bool {
+    let is_joined = |byte: Option<&u8>| byte.is_some_and(|byte| b"/-_".contains(byte));
+    let has_ending = said.get(end) == Some(&b'.') && said.get(end + 1).is_some_and(u8::is_ascii_alphanumeric);
+    let is_called = said.get(end) == Some(&b'(');
+    if is_joined(start.checked_sub(1).and_then(|at| said.get(at))) || is_joined(said.get(end)) || has_ending || is_called {
+        return false;
+    }
     let goes_on =
         |inside: u8, outside: Option<&u8>| inside.is_ascii_alphanumeric() && outside.is_some_and(u8::is_ascii_alphanumeric);
     let is_after_code = start >= 3 && said[start - 3] == b'%' && hex(&said[start - 2..start]).is_some();
@@ -172,6 +183,7 @@ mod tests {
             let said = format!("/é?a=1+1&password={spelled}&b=%20ü");
             assert_eq!(cleaned(&["p@ß 1!"], &said), "/é?a=1+1&password=•••&b=%20ü", "{spelled}");
         }
+        assert_eq!(cleaned(&["abc%25defg"], "abc%25defg, abc%2525defg"), "•••, •••");
         assert_eq!(cleaned(&["p@ß 1!"], "100%, p%40 and +"), "100%, p%40 and +");
         assert_eq!(cleaned(&["a\"b\\c"], r#"{"password":"a\"b\\c"}"#), r#"{"password":"•••"}"#);
         assert_eq!(cleaned(&["a&b<c"], "<p>a&amp;b&lt;c</p>"), "<p>•••</p>");
@@ -187,6 +199,8 @@ mod tests {
         assert_eq!(cleaned(&["123", "password", "\n"], "123 input[type=password]"), "123 input[type=password]");
         assert_eq!(cleaned(&["1234"], "1234, 12345, a1234, ?pin=%201234"), "•••, 12345, a1234, ?pin=%20•••");
         assert_eq!(cleaned(&["hunter 2"], "ahunter 22"), "a•••2");
+        let code = "tests/admin/admin.spec.ts: admin('a'), no-admin";
+        assert_eq!(cleaned(&["admin"], &format!("{code} is not admin.")), format!("{code} is not •••."));
     }
 
     #[test]
@@ -203,9 +217,9 @@ mod tests {
         assert_eq!(clean(&mask), "fill('Ada') failed");
         mask.hide("fill('Ada')", "fill('•••')");
         mask.know("fill('Ada')", true);
-        mask.begin(true);
+        mask.begin(true, []);
         assert_eq!(clean(&mask), "fill('•••') failed");
-        mask.begin(false);
+        mask.begin(false, []);
         assert_eq!(clean(&mask), "fill('Ada') failed");
     }
 

@@ -136,6 +136,7 @@ pub fn localize(event: &mut Event, root: &Path) {
 pub fn clean(event: &mut Event, mask: &Mask) {
     let clean = |said: &mut String| mask.clean(said);
     match event {
+        Event::Found { tests } => tests.iter_mut().flat_map(|test| &mut test.titles).for_each(clean),
         Event::StepBegan { title, .. } => clean(title),
         Event::StepEnded { title, error, .. } => title.iter_mut().chain(error).for_each(clean),
         Event::Screen { shows: Shown::Text(said), .. } | Event::Printed { text: said, .. } => clean(said),

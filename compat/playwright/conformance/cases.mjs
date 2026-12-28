@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { read } from '../../real/judge.mjs';
+import { read } from './report.mjs';
 
 const [everytest, ...asked] = process.argv.slice(2);
 const playwright = resolve(import.meta.dirname, 'node_modules/.bin/playwright');

@@ -5,7 +5,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { failures, flip, judge, listed, read } from './judge.mjs';
+import { read } from '../playwright/conformance/report.mjs';
+import { failures, flip, judge, listed } from './judge.mjs';
 
 const [recipeFile, work, everytest, results] = process.argv.slice(2).map((path) => resolve(path));
 const recipe = JSON.parse(readFileSync(recipeFile, 'utf8'));

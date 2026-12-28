@@ -221,7 +221,7 @@ impl Host {
                 let port = server.port;
                 (server, port)
             } else {
-                (Server::in_container(wanted, 27017, "/data/db", &[], &[IN_CONTAINER, SETTINGS].concat())?, 27017)
+                (Server::in_container(wanted, &[27017], "/data/db", &[], &[IN_CONTAINER, SETTINGS].concat())?, 27017)
             };
             starts(&server, inside).await?;
             let address = format!("mongodb://127.0.0.1:{}/?directConnection=true", server.port);

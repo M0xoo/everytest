@@ -1,5 +1,6 @@
 //! What plugins for the services of an app have in common: starting a server, and waiting until something is written.
 
+mod messages;
 mod server;
 
 use std::time::Duration;
@@ -11,7 +12,10 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-pub use crate::server::{Server, folders, path, random};
+pub use crate::{
+    messages::{Message, check, shown},
+    server::{Server, folders, path, random},
+};
 
 /// How long to wait before looking again at a service that cannot tell when it changes.
 pub const PAUSE: Duration = Duration::from_millis(15);

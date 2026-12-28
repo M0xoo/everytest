@@ -203,7 +203,7 @@ impl Host for Postgres {
             Some(Server::from_script(INSTALLED, &arguments, &environment)?)
         } else if wanted.contains([':', '/']) {
             let command: Vec<_> = ["postgres"].into_iter().chain(SETTINGS).collect();
-            Some(Server::in_container(wanted, 5432, "/everytest", &environment, &command)?)
+            Some(Server::in_container(wanted, &[5432], "/everytest", &environment, &command)?)
         } else {
             let known = "an address, an image such as postgres:18 or mysql:9, or \"postgres\", \"mysql\" or \"mariadb\" for the one that is installed";
             return Err(PluginError::invalid(format!("the server {wanted:?} is not known; it can be {known}")));

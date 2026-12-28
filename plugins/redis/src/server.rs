@@ -168,7 +168,7 @@ impl Host {
             // The image takes no password but as an argument, so one is set once it runs.
             let name = if wanted.contains("valkey") { "valkey-server" } else { "redis-server" };
             let command: Vec<_> = [name].into_iter().chain(settings).chain(["--protected-mode", "no"]).collect();
-            Some(Server::in_container(wanted, 6379, "/data", &[], &command)?)
+            Some(Server::in_container(wanted, &[6379], "/data", &[], &command)?)
         };
         let is_container = server.is_some() && !matches!(wanted, "redis" | "valkey");
         let mut address = match &server {

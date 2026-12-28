@@ -38,6 +38,8 @@ pub struct Server {
     said: Arc<Mutex<VecDeque<String>>>,
     ended: watch::Receiver<bool>,
     pub port: u16,
+    /// All ports, if it listens on more than one.
+    pub ports: Vec<u16>,
 }
 
 /// A name or a password that nobody else has.
@@ -63,15 +65,18 @@ pub fn folders(parent: &str, start: &str, below: &str) -> Vec<PathBuf> {
 }
 
 impl Server {
-    /// Starts `server`, which listens on `port` in the container and keeps its data below `data`.
-    pub fn in_container(image: &str, port: u16, data: &str, environment: &[(&str, &str)], server: &[&str]) -> Result<Self> {
+    /// Starts `server`, which listens on `ports` in the container and keeps its data below `data`.
+    pub fn in_container(image: &str, ports: &[u16], data: &str, environment: &[(&str, &str)], server: &[&str]) -> Result<Self> {
         let is_there = |name: &&str| path().iter().any(|folder| folder.join(name).is_file());
         let program = ["docker", "podman"].into_iter().find(is_there);
         let program = program.ok_or_else(|| PluginError::invalid(format!("starting {image} needs docker or podman")))?;
-        let outside = free_port()?;
+        let outside = ports.iter().map(|_| free_port()).collect::<Result<Vec<_>>>()?;
         let mut command = Command::new(program);
         command.args(["run", "--rm", "-i", "--label", "everytest", "--name", &format!("everytest-{}", random())]);
-        command.args(["-p", &format!("127.0.0.1:{outside}:{port}"), "--tmpfs", data]);
+        for (outside, inside) in outside.iter().zip(ports) {
+            command.args(["-p", &format!("127.0.0.1:{outside}:{inside}")]);
+        }
+        command.args(["--tmpfs", data]);
         for (name, value) in environment {
             // Only the name is an argument, as everybody on this computer can read those.
             command.args(["-e", name]).env(name, value);
@@ -85,10 +90,10 @@ impl Server {
         let port = free_port()?;
         let mut command = Command::new("sh");
         command.args(["-c", script, "sh", &port.to_string()]).args(arguments).envs(environment.iter().copied());
-        Self::start(command, port)
+        Self::start(command, vec![port])
     }
 
-    fn start(mut command: Command, port: u16) -> Result<Self> {
+    fn start(mut command: Command, ports: Vec<u16>) -> Result<Self> {
         // In a group of its own, as Ctrl-C would end it before it has cleaned up.
         command.process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut process = command.spawn().map_err(|error| PluginError::internal(format!("cannot start the server: {error}")))?;
@@ -97,7 +102,7 @@ impl Server {
         if let Some(output) = process.stderr.take() {
             tokio::spawn(listen(output, Arc::clone(&said), end));
         }
-        Ok(Self { process: Mutex::new(Some(process)), said, ended, port })
+        Ok(Self { process: Mutex::new(Some(process)), said, ended, port: ports[0], ports })
     }
 
     /// Fails when the server is not running any more.

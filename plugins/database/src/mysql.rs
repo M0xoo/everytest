@@ -255,7 +255,7 @@ impl Host for Mysql {
         } else if matches!(wanted, "mysql" | "mariadb") {
             Some(start_installed(wanted, &environment)?)
         } else {
-            Some(Server::in_container(wanted, 3306, "/var/lib/mysql", &environment, &SETTINGS)?)
+            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql", &environment, &SETTINGS)?)
         };
         let address = match &server {
             Some(server) => read_address(&format!("mysql://root:{password}@127.0.0.1:{}/", server.port))?,

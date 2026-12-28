@@ -64,6 +64,14 @@
       "needs": "macOS, Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('finds the orders of Ada', async ({ mongodb }) => {", "  await mongodb.insert('orders', [{ customer: 'Ada', total: 12.5 }, { customer: 'Bob', total: 3 }]);", "  await expect(mongodb.find('orders', { customer: 'Ada' })).toHaveDocuments([{ total: 12.5 }]);", "});"],
       "options": { "under": "mongodbOptions", "list": [["server", "A server that runs already, an image to start one from, or <code>mongodb</code> for the one that is installed"], ["url", "The one database that all tests use"], ["fresh", "Deletes all documents at the url before each test"]] }
+    },
+    {
+      "id": "rabbitmq", "picture": "database", "name": "RabbitMQ", "program": "everytest-rabbitmq", "fixture": "rabbitmq", "guide": "rabbitmq", "actions": true, "tags": ["rabbitmq", "amqp", "queue", "messages", "events"],
+      "summary": "What your app sends through RabbitMQ.",
+      "about": "Sends messages through RabbitMQ, and waits until your app has sent or got one, without taking it from the queue. Every test gets a virtual host of its own.",
+      "needs": "macOS, Linux",
+      "example": ["import { test, expect } from 'everytest';", "", "test('sends a mail to Ada', async ({ rabbitmq }) => {", "  await rabbitmq.declare('mails');", "  await rabbitmq.publish('mails', { to: 'ada@example.com', tries: 0 });", "  await expect(rabbitmq.published('mails')).toContainMessage({ to: 'ada@example.com' });", "});"],
+      "options": { "under": "rabbitmqOptions", "list": [["server", "A server that runs already, or an image to start one from"], ["management", "Where the management plugin of that server is, if not at port 15672"]] }
     }
   ],
   "ideas": [

@@ -17,6 +17,7 @@ everytest-playwright = { path = "crates/playwright" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 everytest-service-sdk = { path = "crates/service-sdk" }
+amqprs = { version = "2.1", features = ["tls"] }
 base64 = "0.22"
 brotli = "9"
 bytes = "1"
@@ -40,7 +41,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-platform-verifier = "0.7"
 rusqlite = { version = "0.41", features = ["bundled"] }
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"

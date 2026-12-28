@@ -10,6 +10,7 @@
     "mysql",
     "redis",
     "mongodb",
+    "rabbitmq",
     "terminal",
     "android",
     "ios",

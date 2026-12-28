@@ -207,6 +207,12 @@ impl Engine {
         }
     }
 
+    /// Ends what an interrupted run left, without waiting for its tests.
+    pub async fn abandon(&mut self) {
+        self.crew.workers.clear();
+        self.crew.stop().await;
+    }
+
     /// Lets a kept test clean up after itself.
     pub async fn let_go(&mut self) {
         if let Some(kept) = self.kept.take() {

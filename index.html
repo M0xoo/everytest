@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EveryTest: one tool to test everything you ship</title>
+<meta name="description" content="Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Fast, open source, and made for coding agents and people. Coming soon.">
+<link rel="canonical" href="https://everytest.dev/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="EveryTest">
+<meta property="og:title" content="EveryTest: one tool to test everything you ship">
+<meta property="og:description" content="Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Coming soon.">
+<meta property="og:url" content="https://everytest.dev/">
+<meta property="og:image" content="https://everytest.dev/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="EveryTest: a dock with a web page, a terminal, an Android phone and an iPhone plugged in, and a plugin about to join them">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="EveryTest: one tool to test everything you ship">
+<meta name="twitter:description" content="Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Coming soon.">
+<meta name="twitter:image" content="https://everytest.dev/share.jpg">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/host-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>{let s;try{s=localStorage.theme}catch{}const h=document.documentElement;h.dataset.theme=s||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');h.classList.add('js')}</script>
+<script type="module" src="home.js" onerror="document.documentElement.classList.remove('js')"></script>
+</head>
+<body>
+<header><nav class="wrap top" aria-label="Main"><a class="brand" href="./"><svg viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="17" width="24" height="8" rx="2.5" fill="currentColor"/><rect x="3" y="4" width="8" height="11" rx="2" fill="currentColor"/><rect x="14.5" y="1" width="8" height="11" rx="2" fill="#ffc400"/></svg>EveryTest</a><a href="https://github.com/M0xoo/everytest">GitHub</a><button class="theme" aria-label="Switch between light and dark"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"/></svg></button></nav></header>
+<main>
+<div class="wrap open"><h1>One tool to test everything you ship</h1><div><p>Web pages, phones, Mac apps, terminals, APIs and databases, tested the same way. Fast, and made for coding agents and people.</p><div class="act"><a class="btn" href="https://github.com/M0xoo/everytest">Follow it on GitHub</a><b>Coming soon</b></div></div></div>
+<div class="stage" id="stage"><picture><source srcset="poster-dark.jpg" media="(prefers-color-scheme:dark)"><img src="poster-light.jpg" width="1440" height="620" alt="A dock with a web page, a terminal, an Android phone and an iPhone plugged in, and a plugin about to join them"></picture></div>
+<div class="bays" role="group" aria-label="Play a test"></div>
+
+<section><div class="wrap split points"><h2>One way to test all of it</h2><dl>
+<div><dt>Your Playwright tests, as they are</dt><dd>TypeScript tests run in Rust, without starting Node. A file that still needs Node runs there. Browsers are Chromium, Chrome and Edge for now.</dd></div>
+<div><dt>Failures that say how to fix them</dt><dd>You see the closest match, the steps so far and the page as text. An agent can work from that alone, without a screenshot.</dd></div>
+<div><dt>Everything is a plugin</dt><dd>If a program can drive it, EveryTest can test it. Write a plugin in any language, alone, with no change in EveryTest.</dd></div>
+</dl></div></section>
+
+<section><div class="wrap"><div class="head"><h2>One test, done in a tenth of a second</h2><p>Quick enough to run after every edit, by you or by an agent.</p></div>
+<div class="bars"><div class="bar"><span>Playwright</span><div><i style="--n:1.42"></i><b>1.42 s</b></div></div><div class="bar us"><span>EveryTest, first run</span><div><i style="--n:.33"></i><b>0.33 s</b></div></div><div class="bar us"><span>EveryTest, after that</span><div><i style="--n:.09"></i><b>0.09 s</b></div></div></div>
+<p class="fine">One TodoMVC test with one worker: the median of 9 runs with Playwright 1.66.1, on the middle one of three GitHub Actions runners with Ubuntu 24.04 and 2 processors. After the first run, a session stays ready in the background.</p></div></section>
+</main>
+<section class="end"><div class="wrap"><h2>The first release is on its way</h2><p>EveryTest is open source and written in Rust. Follow the work on GitHub.</p><a class="btn" href="https://github.com/M0xoo/everytest">Follow it on GitHub</a>
+<footer><span>EveryTest</span><a href="https://github.com/M0xoo/everytest">GitHub</a></footer></div></section>
+</body>
+</html>

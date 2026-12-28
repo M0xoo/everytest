@@ -224,7 +224,8 @@ impl Translator<'_> {
                 }
                 if import.specifiers.is_none() {
                     // Only for what it does when it is loaded.
-                    let local = format!("import {from}").into();
+                    let local = Name::from(format!("import {from}"));
+                    self.used.insert(Arc::clone(&local));
                     imports.push(Import { from, what: Imported::Everything, local });
                 }
             }

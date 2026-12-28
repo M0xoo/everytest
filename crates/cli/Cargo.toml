@@ -11,10 +11,11 @@ clap.workspace = true
 everytest-engine.workspace = true
 everytest-maestro.workspace = true
 everytest-protocol.workspace = true
+everytest-webdriver.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 
 [lints]
 workspace = true

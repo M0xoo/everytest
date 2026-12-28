@@ -125,6 +125,9 @@ impl Plugin for Android {
             seen.lines.splice(..0, phone.crashes().await);
             return to_json(&seen);
         }
+        if let Some(answer) = phone.for_other_clients(action, &usage).await? {
+            return to_json(&answer);
+        }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {
             return to_json(&phone.answer(action, &usage).await?);
         }
@@ -289,6 +292,20 @@ impl Phone {
         let logged = self.device.adb.shell(&format!("logcat -d -v raw -b crash -T '{}'", self.since)).await.unwrap_or_default();
         let lines = logged.lines().filter(|line| !line.starts_with("---------"));
         lines.take(15).map(|line| line.replace('\t', "  ")).collect()
+    }
+
+    /// What only `everytest appium` asks for, whose clients have their own idea of a screen.
+    async fn for_other_clients(&self, action: &str, usage: &Usage) -> Result<Option<Value>> {
+        let first = usage.args.first().unwrap_or(&Value::Null);
+        Ok(Some(match action {
+            "ask" => self.device.ask(first.clone()).await?,
+            "about" => json!({ "serial": self.device.adb.serial, "package": self.package }),
+            "install" => {
+                let app = first["app"].as_str().ok_or_else(|| PluginError::invalid("expected { app }"))?;
+                self.device.install(&self.directory.join(app), first["grants"] == true).await?.into()
+            }
+            _ => return Ok(None),
+        }))
     }
 
     async fn answer(&self, action: &str, usage: &Usage) -> Result<Value> {

@@ -1,0 +1,51 @@
+# Tests written for Appium
+
+Such tests are programs in Java, Python, JavaScript, C# or Ruby that send WebDriver commands over HTTP. `everytest appium` answers
+them in Appium's place and drives the device through EveryTest's own plugins. The tests stay as they are:
+
+```sh
+everytest appium                    # instead of `appium`, on the same port
+everytest appium -- npm run e2e     # or: start it, run this, stop it
+```
+
+## Design
+
+- **Server.** HTTP/1.1 on `127.0.0.1:4723`, with and without the old prefix `/wd/hub`. Another address has to be asked for with
+  `--address`. Requests that a web page sends are refused.
+- **Sessions.** The capabilities say which plugin a session gets: `platformName: Android` is `plugins/android`. Each session has a
+  device for itself. Several at once get several emulators, up to `--devices`, and one more waits until a device is free. A real
+  phone is only used if `appium:udid` names it.
+- **Elements.** A command looks at the whole screen once and finds what it needs here, in Rust: identifiers, XPath over the tree of
+  the app, `UiSelector`. An element is known by what the system calls it. If that is gone it is looked for again the way it was found,
+  and otherwise is a stale element reference.
+- **Waiting.** Appium waits before every search until the app has been quiet for half a second. Here an element that was not there
+  before the last touch is answered at once. Whatever the touch may still change waits as it does with Appium: elements that were there
+  before, texts and attributes, lists, and that something is missing.
+- **Evidence.** A session is what a test is to the rest of EveryTest: it has steps, one for each command, with the locator, the time
+  and the error, and a picture of the screen when a command fails. `appium:name`, or the name that a cloud capability gives, is its
+  title. A server cannot know what the test asserts, so a session is not reported as passed or failed.
+- **What is missing says so.** A command or `mobile:` command that is not there is answered with `unknown command` and its name.
+  A capability that would change the test and is not supported refuses the session.
+
+What cannot work: `appium:automationName` of drivers and plugins that others write (Espresso, Flutter, image search), as their code
+runs inside of Appium. JavaScript that starts Appium itself through its Node API has to be told the address instead.
+
+Running WebdriverIO's specs inside of EveryTest's engine was looked at and left out for now: nearly all the time goes into the
+device and the waiting, which the server already saves for every language.
+
+## What tests use
+
+Counted in the end-to-end tests of 35 open source projects, by how many of them use something.
+
+| Projects | |
+|---|---|
+| 30 and more | click, find one or many, text, by id, is displayed |
+| 25 to 29 | type, by accessibility id, by XPath, screenshot, attributes, execute script, place and size, size of the window |
+| 20 to 24 | clear, start and stop an app, by class name, is enabled, pointer actions, keys and back |
+| 15 to 19 | `-android uiautomator`, page source, links, the keyboard |
+| 10 to 14 | contexts of web views, activities, alerts, iOS predicates, orientation, install and remove, settings, implicit wait, state of an app |
+| 5 to 9 | clipboard, is selected, iOS class chains, reset, files, by name, `UiScrollable`, biometrics, logs |
+| fewer | network, background, recording, notifications, place on earth, lock |
+
+In XPath they use `contains`, `or`, `and`, `starts-with`, `not`, `following-sibling`, `ancestor`, `normalize-space` and `text`; in
+`UiSelector` `resourceId`, `text`, `textContains`, `description`, `className`, `scrollable` and `childSelector`.

@@ -1,0 +1,423 @@
+"""What tests do to an app, written as a team would for Appium. Those named `test_fails_…` have to fail everywhere."""
+
+import base64
+import re
+import time
+
+import pytest
+from appium.webdriver.common.appiumby import AppiumBy
+from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.remote.command import Command
+from selenium.webdriver.support import expected_conditions as expected
+from selenium.webdriver.support.ui import WebDriverWait
+
+SHOP = "org.everytest.shop"
+TEXT = "android.widget.TextView"
+
+
+def by_id(driver, name):
+    return driver.find_element(AppiumBy.ID, f"{SHOP}:id/{name}")
+
+
+def status(driver):
+    return by_id(driver, "status").text
+
+
+def finger(driver, *fingers):
+    """Each finger is a list of (x, y, milliseconds to get there); it comes down at the first."""
+    sources = []
+    for index, (first, *rest) in enumerate(fingers):
+        steps = [{"type": "pointerMove", "duration": 0, "x": first[0], "y": first[1]}, {"type": "pointerDown", "button": 0}]
+        steps += [{"type": "pointerMove", "duration": takes, "x": x, "y": y} for x, y, takes in rest]
+        steps += [{"type": "pointerUp", "button": 0}]
+        sources.append({"type": "pointer", "id": f"finger{index}", "parameters": {"pointerType": "touch"}, "actions": steps})
+    driver.execute(Command.W3C_ACTIONS, {"actions": sources})
+
+
+def center(element):
+    rect = element.rect
+    return rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2
+
+
+# --- finding ---
+
+
+def test_finds_by_every_strategy(driver, tell):
+    ways = {
+        "id": (AppiumBy.ID, f"{SHOP}:id/title"),
+        "short id": (AppiumBy.ID, "title"),
+        "accessibility id": (AppiumBy.ACCESSIBILITY_ID, "Title of the page"),
+        "class": (AppiumBy.CLASS_NAME, "android.widget.EditText"),
+        "xpath": (AppiumBy.XPATH, "//android.widget.TextView[@text='Shopping']"),
+        "uiautomator": (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().text("Shopping")'),
+    }
+    tell(**{name: driver.find_element(*way).text for name, way in ways.items()})
+
+
+XPATHS = [
+    "//android.widget.Button",
+    "//android.widget.Button[@text='Add']",
+    "//android.widget.Button[contains(@text, 'l')]",
+    "//*[@resource-id='org.everytest.shop:id/add']/following-sibling::android.widget.Button[1]",
+    "//*[@text='Details']/preceding-sibling::*",
+    "//*[@text='Details']/..",
+    "(//android.widget.Button)[last()]",
+    "//android.widget.ListView/android.widget.TextView[2]",
+    "//*[starts-with(@text, 'Item 1')]",
+    "//*[@clickable='true' and not(@enabled='false')]",
+    "//*[@content-desc='pad' or @text='Slow']",
+    "//*[normalize-space(@text)='Item 3']",
+    "//android.widget.ListView//*[position()<3]",
+    "/hierarchy/android.widget.FrameLayout",
+    "//*[contains(text(), 'Add')]",
+    "//android.widget.TextView[@index=1]",
+    "//*[@text='Add'] | //*[@text='Slow']",
+    "//*[matches(@text, 'Item [12]$')]",
+]
+
+
+@pytest.mark.parametrize("path", XPATHS)
+def test_xpath(driver, tell, path):
+    found = driver.find_elements(AppiumBy.XPATH, path)
+    tell(found=[(element.get_attribute("class"), element.text) for element in found])
+
+
+SELECTORS = [
+    'new UiSelector().className("android.widget.Button")',
+    'new UiSelector().className("android.widget.Button").instance(1)',
+    'new UiSelector().textContains("item 1")',
+    'new UiSelector().textStartsWith("ITEM 2")',
+    'new UiSelector().textMatches("Item [12]")',
+    'new UiSelector().resourceId("org.everytest.shop:id/row").instance(2)',
+    'new UiSelector().resourceIdMatches(".*:id/(add|slow)")',
+    'new UiSelector().description("pad")',
+    'new UiSelector().descriptionContains("PAGE")',
+    'new UiSelector().className("android.widget.ListView").childSelector(new UiSelector().text("Item 2"))',
+    'new UiSelector().className("android.widget.ListView").childSelector(new UiSelector().className("android.widget.TextView"))',
+    'new UiSelector().text("Add").fromParent(new UiSelector().text("Slow"))',
+    'new UiSelector().clickable(true).enabled(false)',
+    'new UiSelector().checkable(true).checked(false)',
+    'new UiSelector().scrollable(true)',
+    'new UiSelector().className("android.widget.Button").index(1)',
+]
+
+
+@pytest.mark.parametrize("selector", SELECTORS)
+def test_ui_selector(driver, tell, selector):
+    found = driver.find_elements(AppiumBy.ANDROID_UIAUTOMATOR, selector)
+    tell(found=[(element.get_attribute("class"), element.text) for element in found])
+    one = driver.find_element(AppiumBy.ANDROID_UIAUTOMATOR, selector)
+    tell(first=one.text)
+
+
+def test_finds_in_an_element(driver, tell):
+    list = by_id(driver, "list")
+    ways = [
+        (AppiumBy.CLASS_NAME, TEXT),
+        (AppiumBy.XPATH, "//android.widget.TextView"),
+        (AppiumBy.XPATH, ".//android.widget.TextView[1]"),
+        (AppiumBy.XPATH, "//android.widget.Button"),
+        (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().textContains("Item")'),
+        (AppiumBy.CLASS_NAME, "android.widget.ListView"),
+    ]
+    tell(found=[[element.text for element in list.find_elements(*way)] for way in ways])
+
+
+@pytest.mark.parametrize("way", [(AppiumBy.XPATH, "//*[@text='a'"), (AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().nothing()"), ("no strategy", "a")])
+def test_says_that_a_locator_is_wrong(driver, tell, way):
+    with pytest.raises(WebDriverException) as raised:
+        driver.find_element(*way)
+    tell(error=type(raised.value).__name__)
+
+
+def test_waits_implicitly(driver):
+    driver.implicitly_wait(5)
+    try:
+        by_id(driver, "slow").click()
+        driver.find_element(AppiumBy.XPATH, "//*[@text='Loaded']")
+        began = time.monotonic()
+        assert driver.find_elements(AppiumBy.ID, f"{SHOP}:id/nothing") == []
+        assert time.monotonic() - began >= 5
+    finally:
+        driver.implicitly_wait(0)
+
+
+# --- what elements say ---
+
+
+ATTRIBUTES = [
+    "text", "content-desc", "contentDescription", "resource-id", "resourceId", "class", "className", "package", "name", "checkable", "checked",
+    "clickable", "enabled", "focusable", "focused", "long-clickable", "longClickable", "password", "scrollable", "selected", "displayed", "bounds", "hint",
+]
+
+
+@pytest.mark.parametrize("name", ["title", "item", "add", "organic", "off", "list"])
+def test_attributes(driver, tell, name):
+    element = by_id(driver, name)
+    tell(**{attribute: element.get_attribute(attribute) for attribute in ATTRIBUTES})
+    tell(rect=element.rect, shown=element.is_displayed(), usable=element.is_enabled(), chosen=element.is_selected())
+
+
+def test_an_attribute_that_is_not_there(driver, tell):
+    with pytest.raises(WebDriverException) as raised:
+        by_id(driver, "title").get_attribute("colour")
+    tell(error=type(raised.value).__name__)
+
+
+def test_page_source(driver, tell):
+    source = driver.page_source
+    nodes = re.findall(r"<([\w.]+) ([^>]*?)/?>", source)
+    kept = ["index", "package", "class", "text", "content-desc", "resource-id", "bounds", "clickable", "enabled", "scrollable", "displayed", "hint"]
+    tell(nodes=[[name, *(f"{key}={value}" for key, value in re.findall(r'([\w-]+)="([^"]*)"', rest) if key in kept)] for name, rest in nodes if name != "xml"])
+
+
+def test_window(driver, tell):
+    tell(size=driver.get_window_size(), rect=driver.get_window_rect(), orientation=driver.orientation)
+    tell(package=driver.current_package, activity=driver.current_activity, context=driver.current_context)
+
+
+def test_screenshots(driver, tell):
+    sizes = [base64.b64decode(picture)[16:24].hex() for picture in [driver.get_screenshot_as_base64(), by_id(driver, "add").screenshot_as_base64]]
+    tell(sizes=sizes)
+
+
+# --- touching ---
+
+
+def test_types_and_adds(driver, tell):
+    field = by_id(driver, "item")
+    field.send_keys("Milk")
+    tell(typed=field.text)
+    field.send_keys(" and eggs")
+    tell(more=field.text)
+    by_id(driver, "add").click()
+    tell(status=status(driver), after=field.text)
+
+
+def test_clears(driver, tell):
+    field = by_id(driver, "item")
+    field.send_keys("Milk")
+    field.clear()
+    tell(cleared=field.text)
+    field.send_keys("Tee mit Käse 🧀")
+    tell(other=field.text)
+
+
+def test_enter_ends_a_text(driver, tell):
+    by_id(driver, "item").send_keys("Milk\n")
+    tell(status=status(driver), field=by_id(driver, "item").text)
+
+
+def test_keys(driver, tell):
+    by_id(driver, "item").click()
+    ActionChains(driver).send_keys("Rye").perform()
+    tell(typed=by_id(driver, "item").text)
+    driver.press_keycode(67)
+    tell(erased=by_id(driver, "item").text)
+    driver.press_keycode(66)
+    tell(status=status(driver))
+
+
+def test_keyboard(driver, tell):
+    by_id(driver, "item").click()
+    WebDriverWait(driver, 10).until(lambda driver: driver.is_keyboard_shown())
+    driver.hide_keyboard()
+    tell(shown=driver.is_keyboard_shown(), title=by_id(driver, "title").text)
+
+
+def test_typing_where_nothing_can_be(driver, tell):
+    with pytest.raises(WebDriverException) as raised:
+        by_id(driver, "title").send_keys("Milk")
+    tell(error=type(raised.value).__name__)
+
+
+def test_checks_a_box(driver, tell):
+    box = by_id(driver, "organic")
+    box.click()
+    tell(checked=box.get_attribute("checked"), selected=box.is_selected())
+
+
+def test_a_disabled_button(driver, tell):
+    by_id(driver, "off").click()
+    tell(status=status(driver))
+
+
+def test_reads_what_comes_a_little_later(driver, tell):
+    by_id(driver, "slow").click()
+    tell(status=status(driver))
+
+
+def test_the_same_button_on_every_page(driver, tell):
+    by_id(driver, "next").click()
+    for _ in range(4):
+        by_id(driver, "next").click()
+    tell(title=by_id(driver, "title").text)
+    driver.back()
+    tell(back=by_id(driver, "title").text)
+
+
+def test_an_element_of_a_page_that_is_gone(driver, tell):
+    row = driver.find_elements(AppiumBy.ID, f"{SHOP}:id/row")[0]
+    field = by_id(driver, "item")
+    by_id(driver, "next").click()
+    for name, element in {"one of many": row, "alone": field}.items():
+        with pytest.raises(WebDriverException) as raised:
+            element.text
+        tell(**{name: type(raised.value).__name__})
+
+
+def test_finds_an_element_again(driver, tell):
+    title = by_id(driver, "title")
+    by_id(driver, "next").click()
+    tell(title=title.text)
+
+
+def test_long_press(driver, tell):
+    row = driver.find_element(AppiumBy.XPATH, "//*[@text='Item 2']")
+    driver.execute_script("mobile: longClickGesture", {"elementId": row.id, "duration": 1000})
+    tell(status=status(driver))
+
+
+def test_pointer_actions(driver, tell):
+    x, y = center(by_id(driver, "pad"))
+    finger(driver, [(x, y)])
+    tell(tap=status(driver))
+    finger(driver, [(x, y), (x, y, 900)])
+    tell(hold=status(driver))
+    finger(driver, [(x, y + 40), (x, y - 40, 300)])
+    tell(move=status(driver))
+    finger(driver, [(x - 60, y)], [(x + 60, y)])
+    tell(two=status(driver))
+
+
+def test_taps_at_a_place(driver, tell):
+    x, y = center(by_id(driver, "pad"))
+    driver.execute_script("mobile: clickGesture", {"x": x, "y": y})
+    tell(click=status(driver))
+    driver.tap([(x, y)], 900)
+    tell(tap=status(driver))
+
+
+def test_swipes(driver, tell):
+    first = by_id(driver, "row").text
+    driver.execute_script("mobile: swipeGesture", {"elementId": by_id(driver, "list").id, "direction": "up", "percent": 0.7})
+    tell(moved=by_id(driver, "row").text != first)
+
+
+def test_scrolls_to_an_element(driver, tell):
+    row = driver.find_element(AppiumBy.ANDROID_UIAUTOMATOR, 'new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text("Item 30"))')
+    tell(text=row.text, shown=row.is_displayed())
+    row = driver.find_element(AppiumBy.ANDROID_UIAUTOMATOR, 'new UiScrollable(new UiSelector().scrollable(true)).scrollTextIntoView("Item 3")')
+    tell(back=row.text)
+
+
+def test_scrolls_until_the_end(driver, tell):
+    area = by_id(driver, "list")
+    for count in range(20):
+        if not driver.execute_script("mobile: scrollGesture", {"elementId": area.id, "direction": "down", "percent": 1.0}):
+            break
+    tell(ended=count < 19, last=driver.find_elements(AppiumBy.ID, f"{SHOP}:id/row")[-1].text)
+
+
+# --- the app and the device ---
+
+
+def test_a_dialog(driver, tell):
+    by_id(driver, "ask").click()
+    tell(title=driver.find_element(AppiumBy.ID, "android:id/alertTitle").text, behind=len(driver.find_elements(AppiumBy.XPATH, "//*[@text='Shopping']")))
+    tell(text=driver.switch_to.alert.text)
+    driver.find_element(AppiumBy.ID, "android:id/button2").click()
+    tell(kept=status(driver))
+    by_id(driver, "ask").click()
+    driver.switch_to.alert.accept()
+    tell(emptied=status(driver))
+
+
+def test_no_dialog(driver, tell):
+    with pytest.raises(WebDriverException) as raised:
+        driver.switch_to.alert.accept()
+    tell(error=type(raised.value).__name__)
+
+
+def test_stops_and_starts_the_app(driver, tell):
+    tell(front=driver.query_app_state(SHOP))
+    driver.press_keycode(3)
+    time.sleep(1)
+    tell(behind=driver.query_app_state(SHOP))
+    driver.activate_app(SHOP)
+    tell(again=driver.query_app_state(SHOP), status=status(driver))
+    tell(stopped=driver.terminate_app(SHOP), state=driver.query_app_state(SHOP))
+    driver.activate_app(SHOP)
+    tell(started=status(driver), other=driver.is_app_installed("org.example.nothing"), shop=driver.is_app_installed(SHOP))
+
+
+def test_goes_to_the_background(driver, tell):
+    by_id(driver, "item").send_keys("Milk")
+    driver.background_app(1)
+    tell(kept=by_id(driver, "item").text)
+
+
+def test_opens_a_link(driver, tell):
+    driver.execute_script("mobile: deepLink", {"url": "shop://milk", "package": SHOP})
+    tell(status=status(driver))
+
+
+def test_turns(driver, tell):
+    driver.orientation = "LANDSCAPE"
+    try:
+        tell(landscape=driver.orientation, size=driver.get_window_size())
+    finally:
+        driver.orientation = "PORTRAIT"
+    tell(portrait=driver.orientation)
+
+
+def test_files(driver, tell):
+    path = "/data/local/tmp/everytest-compat.txt"
+    driver.push_file(path, base64.b64encode("Käse\n".encode() * 30_000).decode())
+    tell(length=len(base64.b64decode(driver.pull_file(path))))
+
+
+def test_settings(driver, tell):
+    driver.update_settings({"waitForIdleTimeout": 100})
+    tell(now=driver.get_settings()["waitForIdleTimeout"])
+    driver.update_settings({"waitForIdleTimeout": 10000})
+
+
+def test_a_command_that_is_not_there(driver, tell):
+    with pytest.raises(WebDriverException) as raised:
+        driver.execute_script("mobile: makeCoffee", {})
+    tell(error=type(raised.value).__name__)
+
+
+# --- these have to fail ---
+
+
+def test_fails_a_wrong_text(driver):
+    by_id(driver, "add").click()
+    assert status(driver) == "Added Milk"
+
+
+def test_fails_a_missing_element(driver):
+    by_id(driver, "nothing").click()
+
+
+def test_fails_waiting_for_what_does_not_come(driver):
+    WebDriverWait(driver, 3).until(expected.visibility_of_element_located((AppiumBy.ID, f"{SHOP}:id/nothing")))
+
+
+def test_fails_a_button_that_is_off(driver):
+    WebDriverWait(driver, 3).until(expected.element_to_be_clickable((AppiumBy.ID, f"{SHOP}:id/off"))).click()
+
+
+def test_fails_what_is_only_further_down(driver):
+    driver.find_element(AppiumBy.XPATH, "//*[@text='Item 40']")
+
+
+def test_fails_an_app_that_is_not_there(driver):
+    driver.activate_app("org.example.nothing")
+
+
+def test_fails_a_dialog_that_covers_the_button(driver):
+    by_id(driver, "ask").click()
+    driver.find_element(AppiumBy.XPATH, "//*[@text='Add']").click()

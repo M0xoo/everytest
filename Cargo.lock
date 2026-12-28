@@ -488,6 +488,7 @@ dependencies = [
  "everytest-engine",
  "everytest-maestro",
  "everytest-protocol",
+ "everytest-webdriver",
  "rmcp",
  "serde",
  "serde_json",
@@ -657,6 +658,20 @@ dependencies = [
  "swash",
  "tokio",
  "unicode-width",
+]
+
+[[package]]
+name = "everytest-webdriver"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "everytest-protocol",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "regress",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -955,6 +970,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",

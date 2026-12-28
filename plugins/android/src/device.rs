@@ -123,7 +123,7 @@ impl Device {
     }
 
     /// Asks the helper, which is started when there is none.
-    async fn ask(&self, message: Value) -> Result<Value> {
+    pub async fn ask(&self, message: Value) -> Result<Value> {
         let mut helper = self.helper.lock().await;
         let mut running = match helper.take() {
             Some(running) => running,

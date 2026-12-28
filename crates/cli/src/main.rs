@@ -1,3 +1,4 @@
+mod appium;
 mod flows;
 mod mcp;
 
@@ -28,6 +29,8 @@ enum Command {
     /// Run tests; takes the options of `playwright test`
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
+    /// Answer tests that were written for Appium, in any language, in its place
+    Appium(appium::AppiumArgs),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
     /// Stop the background session that makes the next run in this folder start faster
@@ -160,6 +163,7 @@ impl CarryOn {
 async fn main() -> ExitCode {
     let passed = match Cli::parse().command {
         Command::Check(args) => check(*args).await,
+        Command::Appium(args) => appium::serve(args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Session => session::serve(env::current_dir().unwrap_or_default()).await.map(|()| true),

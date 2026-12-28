@@ -1,0 +1,147 @@
+package org.everytest.shop;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+
+/** One screen with everything that tests do to an app. */
+public final class Main extends Activity {
+    private final List<String> items = new ArrayList<>();
+    private TextView status;
+    private EditText item;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setFitsSystemWindows(true);
+
+        TextView title = add(page, new TextView(this), R.id.title);
+        title.setText("Shopping");
+        title.setContentDescription("Title of the page");
+        item = add(page, new EditText(this), R.id.item);
+        item.setHint("What do you need?");
+        item.setSingleLine(true);
+        item.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        item.setOnEditorActionListener((view, action, event) -> {
+            if (event != null && event.getAction() != KeyEvent.ACTION_DOWN) return true;
+            put();
+            return true;
+        });
+
+        LinearLayout buttons = add(page, new LinearLayout(this), View.NO_ID);
+        button(buttons, R.id.add, "Add", view -> put());
+        button(buttons, R.id.next, "Details", view -> startActivity(new android.content.Intent(this, Details.class)));
+        button(buttons, R.id.slow, "Slow", view -> {
+            say("Loading");
+            view.postDelayed(() -> say("Loaded"), 300);
+        });
+        button(buttons, R.id.ask, "Ask", view -> new AlertDialog.Builder(this)
+                .setTitle("Empty the list?")
+                .setMessage("It cannot be brought back.")
+                .setPositiveButton("Empty", (dialog, which) -> say("Emptied"))
+                .setNegativeButton("Keep", (dialog, which) -> say("Kept"))
+                .show());
+        button(buttons, R.id.off, "Off", view -> { }).setEnabled(false);
+
+        CheckBox organic = add(page, new CheckBox(this), R.id.organic);
+        organic.setText("Organic only");
+        status = add(page, new TextView(this), R.id.status);
+        SharedPreferences kept = getPreferences(MODE_PRIVATE);
+        status.setText("Started " + kept.getInt("starts", 0));
+        kept.edit().putInt("starts", kept.getInt("starts", 0) + 1).commit();
+
+        TextView pad = add(page, new TextView(this), R.id.pad);
+        pad.setText("Pad");
+        pad.setContentDescription("pad");
+        pad.setMinHeight(150);
+        pad.setOnTouchListener(this::touched);
+
+        for (int number = 1; number <= 40; number++) items.add("Item " + number);
+        ListView list = add(page, new ListView(this), R.id.list);
+        list.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
+            @Override
+            public View getView(int position, View old, ViewGroup parent) {
+                View row = super.getView(position, old, parent);
+                row.setId(R.id.row);
+                return row;
+            }
+        });
+        list.setOnItemClickListener((parent, view, position, id) -> say("Chose " + items.get(position)));
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            say("Held " + items.get(position));
+            return true;
+        });
+        setContentView(page);
+        open(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        open(intent);
+    }
+
+    private void open(android.content.Intent intent) {
+        if (intent.getData() != null) say("Opened " + intent.getData());
+    }
+
+    private int mostFingers;
+    private float beganAt;
+
+    private boolean touched(View view, MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            mostFingers = 1;
+            beganAt = event.getY();
+        }
+        mostFingers = Math.max(mostFingers, event.getPointerCount());
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            boolean isLong = event.getEventTime() - event.getDownTime() >= 700;
+            boolean hasMoved = Math.abs(event.getY() - beganAt) > 40;
+            say(mostFingers + " finger" + (hasMoved ? " moved" : isLong ? " held" : " tapped"));
+        }
+        return true;
+    }
+
+    private void put() {
+        String wanted = item.getText().toString();
+        say(wanted.isEmpty() ? "Nothing to add" : "Added " + wanted);
+        item.setText("");
+    }
+
+    private void say(String text) {
+        status.setText(text);
+    }
+
+    private static <T extends View> T add(ViewGroup page, T view, int id) {
+        view.setId(id);
+        page.addView(view);
+        return view;
+    }
+
+    private Button button(ViewGroup page, int id, String text, View.OnClickListener onClick) {
+        Button button = add(page, new Button(this), id);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setMinimumWidth(0);
+        button.setMinWidth(0);
+        button.setOnClickListener(onClick);
+        return button;
+    }
+}

@@ -12,7 +12,7 @@ It runs Playwright suites as they are, and is written in Rust.
 
 ## An example
 
-This test uses a web page and a terminal ([`examples/shop`](examples/shop)):
+One test for a web page and one for a terminal ([`examples/shop`](examples/shop)):
 
 ```ts
 import { test, expect } from 'everytest';
@@ -39,7 +39,7 @@ $ everytest check
   2 passed (0.25s)
 ```
 
-When the test asks for a button that is not there, it says what is:
+When a test asks for a button that is not there, it says what is:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/images/failure-dark.png">
@@ -69,7 +69,8 @@ Web tests use the Chromium that Playwright downloaded, or an installed Chrome or
 Or let a coding agent do it. Paste this in the project you want to test:
 
 ```text
-Set up EveryTest from https://github.com/M0xoo/everytest and read its skill. Then run this project's tests with it, or write a first one if there are none.
+Set up EveryTest from https://github.com/M0xoo/everytest and read its skill.
+Then run this project's tests with it, or write a first one if there are none.
 ```
 
 ## What it can test

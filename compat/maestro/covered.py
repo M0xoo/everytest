@@ -144,15 +144,15 @@ def main():
     parser.add_argument("results", nargs="+", type=Path, help="what measure.py and effects.py wrote")
     options = parser.parse_args()
     proofs, seen, both_ways = {}, set(), set()
-    flows_of = {(on, effect["name"]): effect["commands"] for effect in yaml.safe_load((HERE / "effects/effects.yaml").read_text()) for on in effect["platforms"]}
+    named_effects = {(on, effect["name"]): effect for effect in yaml.safe_load((HERE / "effects/effects.yaml").read_text()) for on in effect["platforms"]}
     for result in options.results:
         result = json.loads(result.read_text())
         if "effects" in result:
             both_ways.update(name for way in result.get("both ways", []) if not way["wrong"] for name in way["proves"])
             for effect in result["effects"]:
-                if not effect["wrong"]:
-                    seen.update(of_effect(effect, flows_of[result["platform"], effect["name"]]))
-                    for used in of_commands(flows_of[result["platform"], effect["name"]], HERE):
+                if not effect["wrong"] and "on purpose" not in named_effects[result["platform"], effect["name"]]:
+                    seen.update(of_effect(effect, named_effects[result["platform"], effect["name"]]["commands"]))
+                    for used in of_commands(named_effects[result["platform"], effect["name"]]["commands"], HERE):
                         proofs.setdefault(used, {}).setdefault(result["platform"], f"effect {effect['name']}")
             continue
         platform, runs = result["platform"], [run for run in result["runs"] if run["round"] > 0]

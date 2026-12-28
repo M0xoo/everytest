@@ -62,7 +62,9 @@ test('an empty window can be written to', async ({ page }) => {
 
 test('windows that close themselves say so', async ({ page, context }) => {
   const [popup] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Open' }).click()]);
-  await Promise.all([popup.waitForEvent('close'), popup.getByRole('button', { name: 'Close' }).click()]);
+  // The window can be gone before the click that closes it is done, which then fails.
+  const click = popup.getByRole('button', { name: 'Close' }).click();
+  await Promise.all([popup.waitForEvent('close'), click.catch((error) => expect(error.message).toContain('closed'))]);
   expect(popup.isClosed()).toBe(true);
   expect(context.pages()).toEqual([page]);
   await expect(popup.locator('h1').click()).rejects.toThrow('closed');

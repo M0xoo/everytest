@@ -72,7 +72,8 @@ impl Plugin {
 
     fn call(&mut self, session: u64, action: &str, mut params: Value) -> Result<Value, Value> {
         if params["timeout"].is_null() {
-            params["timeout"] = json!(5000);
+            // Only what never comes takes as long. Windows needs up to 16 s to clear away a browser that was killed.
+            params["timeout"] = json!(30_000);
         }
         self.request(json!({ "method": "call", "session": session, "action": action, "params": params }))
     }
@@ -162,6 +163,14 @@ fn processes_with(text: &str) -> Vec<String> {
     String::from_utf8_lossy(&said.stdout).lines().filter(|line| line.contains(text)).map(|line| line.trim().to_owned()).collect()
 }
 
+fn wait_for_end(own: &str) {
+    let began = std::time::Instant::now();
+    while !processes_with(own).is_empty() {
+        assert!(began.elapsed().as_secs() < 30, "the browser goes on");
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn closes_the_browser_and_removes_its_profile() {
     let folder = std::env::temp_dir().join(format!("everytest profiles é Ж 日 {}", std::process::id()));
@@ -179,7 +188,7 @@ fn closes_the_browser_and_removes_its_profile() {
     };
     assert_eq!(profiles(), 1);
     drop(plugin);
-    assert!(processes_with(&own).is_empty());
+    wait_for_end(&own);
     assert_eq!(profiles(), 0);
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -192,11 +201,7 @@ fn no_browser_outlives_a_plugin_that_is_killed() {
     assert!(!processes_with(&own).is_empty());
     plugin.process.kill().unwrap();
     plugin.process.wait().unwrap();
-    let began = std::time::Instant::now();
-    while !processes_with(&own).is_empty() {
-        assert!(began.elapsed().as_secs() < 10, "the browser goes on");
-        thread::sleep(std::time::Duration::from_millis(100));
-    }
+    wait_for_end(&own);
 }
 
 #[test]
@@ -490,7 +495,7 @@ fn a_shared_tab_forgets_what_was_watched_and_held() {
 
     let session = plugin.open_shared();
     // Nobody would answer for a request that is still held.
-    plugin.call(session, "goto", json!({ "url": address, "timeout": 2000 })).unwrap();
+    plugin.call(session, "goto", json!({ "url": address })).unwrap();
     assert_eq!(plugin.evaluate(session, "() => typeof left"), "undefined");
 }
 

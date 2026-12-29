@@ -27,7 +27,7 @@ jobs:
             git remote add origin "https://github.com/$1"
             git config remote.origin.promisor true
             git config remote.origin.partialclonefilter blob:none
-            printf '%s\n' '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '!node_modules' '!*.min.js' | git sparse-checkout set --no-cone --stdin
+            printf '%s\n' '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '*.css' '*.scss' '*.less' '!node_modules' '!*.min.js' | git sparse-checkout set --no-cone --stdin
             timeout 900 git fetch -q --depth=1 --filter=blob:none origin "$2" && timeout 900 git checkout -q FETCH_HEAD || echo "$1 failed"
           }
           export -f fetch

@@ -6,6 +6,7 @@ frameLocator opener pause pdf removeLocatorHandler requests routeFromHAR routeWe
 contentFrame highlight describe waitForFunction newCDPSession serviceWorkers setDefaultTimeout setDefaultNavigationTimeout setHTTPCredentials contexts version
 browserType isConnected newBrowserCDPSession startTracing sizes timing serverAddr securityDetails headerValues args timestamp element'''.split()
 WAYS = {name: re.compile(r'\.%s\s*(?:<[^()<>]*>)?\(' % name) for name in METHODS}
+WAYS['describe'] = re.compile(r'(?<!test)\.describe\s*\(')
 WAYS |= {name + '.': re.compile(r'\.%s\.' % name) for name in ('clock', 'tracing', 'coverage', 'localStorage', 'sessionStorage')}
 kind = lambda what: what if what.endswith('()') else re.sub(r"'[^']*'", "'…'", what)
 tests, node, errors, calls = (collections.defaultdict(set) for _ in range(4))

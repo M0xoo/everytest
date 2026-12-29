@@ -97,6 +97,10 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
         window = Watched(frame: UIScreen.main.bounds)
         window?.rootViewController = page
         window?.makeKeyAndVisible()
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [self] _ in
+            Told.tell("styles", ["screen": UIScreen.main.traitCollection.userInterfaceStyle.rawValue, "window": window!.traitCollection.userInterfaceStyle.rawValue,
+                "page": page.traitCollection.userInterfaceStyle.rawValue, "state": UIApplication.shared.applicationState.rawValue, "in a scene": window!.windowScene == nil ? 0 : 1])
+        }
         return true
     }
 

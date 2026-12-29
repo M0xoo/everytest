@@ -195,3 +195,35 @@ test('a trace of a failure, and only of that', async ({ project, terminal }) => 
   const failed = events.find(({ type, error }) => type === 'after' && error);
   expect(JSON.stringify(failed)).toContain('no element matches');
 });
+
+const plain = (name: string) => `import { test } from '@playwright/test';\ntest('${name}', () => {});\n`;
+// Something that only Node can run.
+const GAP = 'const read = () => new Response().body!.pipeThrough(new TextDecoderStream());\n';
+
+for (const testDir of ['.', './', 'tests/..']) {
+  test(`Node finds the tests of a file that is left to it, with testDir ${testDir}`, async ({ project }) => {
+    project.write({
+      'playwright.config.ts': `export default { testDir: '${testDir}' };`,
+      'tests/a.spec.ts': plain('in Rust'),
+      'b.spec.ts': plain('in Node') + GAP,
+    });
+    const { stdout, said, exitCode } = await project.check();
+    expect(said).toContain('b.spec.ts:3: `TextDecoderStream`');
+    expect(stdout).toContain('in Node');
+    expect(stdout).toContain('  2 passed (');
+    expect(exitCode).toBe(0);
+  });
+}
+
+test('a file that is left to Node cannot come back without its tests', async ({ project }) => {
+  // Whether none is there or none came back looks the same.
+  project.write({ 'a.spec.ts': plain('in Rust'), 'b.spec.ts': "import '@playwright/test';\n" + GAP });
+  const lost = await project.check();
+  expect(lost.said).toContain('Error: EveryTest left ./b.spec.ts to Node, which found no tests in it\n');
+  expect(lost.exitCode).toBe(1);
+  // Tests that nobody asked for are not lost.
+  project.write({ 'b.spec.ts': plain('in Node') + GAP });
+  const chosen = await project.check('--grep', 'in Rust');
+  expect(chosen.stdout).toContain('  1 passed (');
+  expect(chosen.exitCode).toBe(0);
+});

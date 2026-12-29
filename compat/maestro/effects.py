@@ -42,6 +42,8 @@ TOOLS = {"Maestro": compare.with_maestro, "EveryTest": compare.with_everytest}
 NOTHING = [{"evalScript": "${1}"}]
 # Pixels that a finger moves a page by are never quite the same twice.
 ABOUT = {"scrolled": 0.1}
+# Two scrolls of Maestro's itself end some pixels apart, which shows or hides the lines of a row at the top and at the bottom.
+AT_THE_EDGES = 2
 
 
 class Listener(server.Echo):
@@ -90,7 +92,9 @@ class Android:
 
     def screen(self):
         self.shell("uiautomator dump /sdcard/effects.xml")
-        return {"on the screen": re.findall(r' text="([^"]+)"', self.shell("cat /sdcard/effects.xml"))}
+        texts = re.findall(r' text="([^"]+)"', self.shell("cat /sdcard/effects.xml"))
+        # The apps that Maestro installs take room too.
+        return {"on the screen": [text for text in texts if not text.endswith(" free")]}
 
     def begin(self):
         self.shell("input keyevent KEYCODE_HOME; am force-stop com.android.settings")
@@ -218,6 +222,9 @@ def is_same(one, other):
     for name in one:
         if name in ABOUT and one[name] and other[name]:
             if abs(one[name] - other[name]) > ABOUT[name] * max(abs(one[name]), abs(other[name])):
+                return False
+        elif name == "on the screen" and one[name] and other[name]:
+            if len(set(one[name]) ^ set(other[name])) > AT_THE_EDGES:
                 return False
         elif one[name] != other[name]:
             return False

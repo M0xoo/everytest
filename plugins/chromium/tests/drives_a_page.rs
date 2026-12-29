@@ -191,6 +191,22 @@ fn a_click_waits_for_what_a_script_moves() {
 }
 
 #[test]
+fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
+    click_while(
+        "",
+        "for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame); \
+         let start; \
+         const step = (now) => { \
+           start ??= now; \
+           const part = Math.min((now - start) / 500, 1); \
+           button.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         requestAnimationFrame(step)",
+    );
+}
+
+#[test]
 fn a_click_waits_for_a_frame_that_a_script_moves() {
     let mut plugin = Plugin::start();
     let session = plugin.open();
@@ -213,7 +229,8 @@ fn click_while(html: &str, begin: &str) {
     let session = plugin.open();
     let html = format!("{html}<button onclick=\"o.textContent=isMoving\">Pay</button><p id=o>-</p>");
     plugin.call(session, "goto", page(&html)).unwrap();
-    let begin = format!("() => {{ globalThis.isMoving = true; const button = document.querySelector('button'); {begin}; }}");
+    let begin =
+        format!("async () => {{ globalThis.isMoving = true; const button = document.querySelector('button'); {begin}; }}");
     plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
     plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
     assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");

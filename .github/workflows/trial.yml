@@ -22,7 +22,7 @@ jobs:
         working-directory: compat/playwright/conformance
       - run: |
           for build in before fixed; do
-            [ $build = before ] && git checkout -q HEAD~2 -- crates plugins || git checkout -q HEAD -- crates plugins
+            [ $build = before ] && git checkout -q HEAD~4 -- crates plugins || git checkout -q HEAD -- crates plugins
             cargo build --release --locked
             mkdir "$RUNNER_TEMP/$build"
             find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$RUNNER_TEMP/$build/" \;

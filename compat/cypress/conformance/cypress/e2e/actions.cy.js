@@ -208,7 +208,7 @@ describe('the keyboard', () => {
   it('types into the field that a press on what is around it focuses', () => {
     show('<div id="around" style="width:200px"><input id="f" value="ab" style="width:190px"></div><script>heard = []; for (const name of ["focus", "input", "change", "blur"]) f.addEventListener(name, () => heard.push(name + f.value))</script>');
     cy.get('#around').type('cd');
-    cy.get('#f').should('have.value', 'abcd').then(($f) => note('focused', $f[0].ownerDocument.activeElement)).blur();
+    cy.get('#f').should('have.value', 'abcd').then(($f) => { note('focused', $f[0].ownerDocument.activeElement); }).blur();
     cy.window().then(({ heard }) => note('heard', [...heard]));
   });
 
@@ -408,6 +408,11 @@ describe('other things done to elements', () => {
     events();
     cy.get('#i').blur();
     events('blur');
+  });
+
+  it('refuses to take the focus from a number', () => {
+    failsWith('failed because it requires');
+    cy.wrap(5).blur();
   });
 
   it('refuses the focus for what cannot have it', () => {

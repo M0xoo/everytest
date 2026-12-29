@@ -140,9 +140,8 @@ const checkSubject = (command, subject) => {
   if (!wanted.length || ([kinds].flat().includes('optional') && !isDefined(subject))) return;
   if (wanted.some((kind) => KINDS[kind]?.(subject))) return;
   const last = previousName(command);
-  const all = wanted.length > 1 ? ` one of the following types: \`${wanted.join('` or `')}\`` : '';
   stop(
-    `\`cy.${name}()\` failed because it requires ${wanted[0] === 'element' && !all ? 'a DOM element' : all || `a \`${wanted[0]}\``}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
+    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
   );
 };
 

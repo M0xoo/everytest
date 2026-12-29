@@ -293,7 +293,7 @@ describe('an assertion behind commands in a callback', () => {
   Cypress.Commands.add('seenFirst', () => cy.get('#a').should('be.visible'));
   Cypress.Commands.add('pressed', () => cy.get('#a').click());
   Cypress.Commands.add('told', () => { cy.get('#a'); cy.log('told'); });
-  Cypress.Commands.add('first', () => { const first = cy.get('#a'); cy.get('#b'); return first; });
+  Cypress.Commands.add('givesFirst', () => { const first = cy.get('#a'); cy.get('#b'); return first; });
   Cypress.Commands.add('inside', { prevSubject: 'element' }, ($a) => cy.wrap($a).find('.never', { timeout: 300 }));
   beforeEach(() => {
     seen.length = 0;
@@ -330,7 +330,7 @@ describe('an assertion behind commands in a callback', () => {
     looked();
   });
   it('sees what a command gives that is not its last', () => {
-    cy.first().should(look).then((value) => note('given', value));
+    cy.givesFirst().should(look).then((value) => note('given', value));
     looked();
   });
   it('sees what a within gives', () => {

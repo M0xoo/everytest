@@ -398,7 +398,7 @@ action('focus', async function (subject, options = {}) {
     if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
   }, options.timeout ?? setting('defaultCommandTimeout'));
   await settle();
-}, { subject: ['element', 'window', 'document'] });
+}, { subject: ['element', 'window'] });
 
 action('blur', async function (subject, options = {}) {
   this.limit = Infinity;
@@ -418,7 +418,7 @@ action('blur', async function (subject, options = {}) {
     send(element, 'FocusEvent', 'focusout', { cancelable: false });
   }
   await settle();
-}, { subject: ['element', 'window', 'document'] });
+}, { subject: ['element', 'window'] });
 
 action('submit', async function (subject) {
   this.limit = Infinity;

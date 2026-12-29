@@ -326,7 +326,7 @@ const typed = async (command, subject, text, options) => {
     if (options.force || !isInside(activeOf(doc), element)) focusOn(element);
     // What is no field itself may give the focus to one inside.
     if (!options.force && !isTypeable(first) && [null, doc.body].includes(activeOf(doc))) {
-      stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${first.outerHTML.slice(0, 100)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
+      stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${shortHtml(first)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
     }
     const field = isTextField(element) ? element : activeOf(doc);
     if (field && isTextField(field) && !carets.has(field)) setCaret(field, field.value.length);
@@ -355,7 +355,7 @@ action('clear', async function (subject, options = {}) {
   await retry(() => {
     for (const element of ask().toArray()) {
       if (!isTextField(element) && !element.isContentEditable) {
-        stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${element.outerHTML.slice(0, 100)}\`\n\n${CLEARABLE()}`);
+        stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${shortHtml(element)}\`\n\n${CLEARABLE()}`);
       }
     }
   }, options.timeout ?? setting('defaultCommandTimeout'));

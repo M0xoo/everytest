@@ -204,7 +204,7 @@ for (const runtime of ['', 'node']) {
       shop.readOnce();
       shop.edit('playwright.config.ts', 'reuseExistingServer: false', 'reuseExistingServer: true');
       project.write({ '.log': '' });
-      const server = spawn(process.execPath, ['server.mjs'], { cwd: project.directory, stdio: 'ignore' });
+      const server = spawn('node', ['server.mjs'], { cwd: project.directory, stdio: 'ignore' });
       try {
         await expect.poll(() => shop.log()).toEqual(['start']);
         await shop.run();

@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs,
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, is_separator},
     rc::Rc,
     time::Duration,
 };
@@ -266,7 +266,7 @@ impl Worker {
                 live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()])
             {
                 let shown = path.to_string_lossy();
-                if live.is_none() && (!project.matches.match_any(&shown) || project.ignores.match_any(&shown)) {
+                if live.is_none() && (!project.matches.match_path(&shown) || project.ignores.match_path(&shown)) {
                     continue;
                 }
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
@@ -538,7 +538,8 @@ impl Worker {
         let titles = test.titles();
         let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
         let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
-        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&titles.join(" "))), hash);
+        let mut folder =
+            shortened(&format!("{}-{}", without_kind(&file).replace(is_separator, "-"), for_path(&titles.join(" "))), hash);
         // Runs of a test that may exist next to each other.
         if !project.name.is_empty() {
             folder += &format!("-{}", for_path(&project.name));

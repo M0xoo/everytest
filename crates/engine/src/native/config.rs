@@ -15,6 +15,7 @@ use super::{
     value::{Fields, Flow, Regex, Stop, Value},
 };
 use crate::{
+    run::in_either_spelling,
     web_server::WebServer,
     worker::{self, Shard, Snapshots},
 };
@@ -122,6 +123,10 @@ impl Patterns {
 
     pub fn match_any(&self, text: &str) -> bool {
         self.0.iter().any(|pattern| pattern.matches(text))
+    }
+
+    pub fn match_path(&self, path: &str) -> bool {
+        in_either_spelling(path, |path| self.match_any(path))
     }
 }
 
@@ -398,4 +403,17 @@ pub fn describe(project: &Project) -> Value {
         ("use", project.options.clone()),
     ];
     Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_files_by_patterns() {
+        let file = Path::new("shop").join("tests").join("a.spec.ts");
+        let matches = |glob: &str| Patterns::read(&glob.into()).ok().unwrap().match_path(&file.to_string_lossy());
+        assert!(["tests/**", "**/tests/*.spec.ts", "a.spec.ts"].into_iter().all(matches));
+        assert!(!["test/**", "tests/b.spec.ts"].into_iter().any(matches));
+    }
 }

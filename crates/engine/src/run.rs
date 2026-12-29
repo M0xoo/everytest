@@ -38,13 +38,16 @@ pub struct Filter {
 impl Filter {
     /// Whether it is about this file. It is a part of its path, or a regular expression for one.
     pub fn matches(&self, path: &str) -> bool {
-        let means = |path: &str| {
+        in_either_spelling(path, |path| {
             path.contains(&self.file)
                 || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
-        };
-        // Windows knows both ways to write a path.
-        means(path) || cfg!(windows) && means(&path.replace('\\', "/"))
+        })
     }
+}
+
+/// Whether a path is meant. Windows knows two ways to write one.
+pub fn in_either_spelling(path: &str, means: impl Fn(&str) -> bool) -> bool {
+    means(path) || cfg!(windows) && means(&path.replace('\\', "/"))
 }
 
 impl From<&str> for Filter {
@@ -392,7 +395,9 @@ fn empty(folder: &Path, config: &Config, directory: &Path, console: &Console) ->
         found => found.map_err(failed())?.file_type(),
     };
     if !kind.is_dir() {
-        return fs::remove_file(folder).map_err(failed());
+        // Windows deletes a link to a folder as it does a folder.
+        let gone = fs::remove_file(folder).or_else(|error| fs::remove_dir(folder).map_err(|_| error));
+        return gone.map_err(failed());
     }
     let folder = fs::canonicalize(folder).map_err(failed())?;
     let test_folders = config.described["projects"].as_array().into_iter().flatten();

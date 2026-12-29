@@ -825,7 +825,11 @@ impl Plugin for Chromium {
             return Ok(());
         }
         let disposal = session.context.of(json!({}));
-        drop(session.cdp.send(None, "Target.disposeBrowserContext", disposal));
+        let cdp = Arc::clone(&session.cdp);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), page::LOADED.notified()).await;
+            drop(cdp.send(None, "Target.disposeBrowserContext", disposal));
+        });
         Ok(())
     }
 

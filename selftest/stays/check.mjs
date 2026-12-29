@@ -99,6 +99,10 @@ for (const [name, env] of [['', {}], ...(isMac ? [[', apps that are shown', { SH
   check(`several apps at once${name}`, most(seen) >= 2, most(seen));
 }
 
+const four = await use(everytest, 4);
+check('four apps at once', four.code === 0 && isWritten(four.logs) && most(four.seen) >= 4, most(four.seen));
+check('they take neither the mouse nor the front window', new Set(four.seen.map(({ mouse }) => String(mouse))).size === 1 && four.seen.every(({ front }) => front === watcher.pid));
+
 const alone = await use(everytest, 1);
 check('with one worker never two apps', alone.code === 0 && most(alone.seen) === 1, most(alone.seen));
 for (const action of ['click', 'text']) {

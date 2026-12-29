@@ -21,6 +21,54 @@ env:
   ONLY: ${{ inputs.only }}
   MAESTRO_CLI_NO_ANALYTICS: "1"
 jobs:
+  selftest:
+    name: self-tests, with and without the fixes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
+      NO_COLOR: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+          npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: cargo build --release --locked
+      - run: node selftest/run.mjs maestro
+      - name: Take the fixes out
+        run: |
+          python3 - <<'END'
+          from pathlib import Path
+          file = Path("plugins/web/src/browser.rs")
+          text = file.read_text()
+          for old, new, times in (
+              ("Math.sign(share) * Math.round(Math.abs(share) * size)", "Math.round(share * size)", 1),
+              ('"count": 1 }', '"count": 2 }', 2),
+              ("Point { x: point.x.floor(), y: point.y.floor() }", "Point { ..*point }", 1),
+          ):
+              assert text.count(old) == times, (old, text.count(old))
+              text = text.replace(old, new)
+          file.write_text(text)
+          END
+          git diff
+          cargo build --release --locked
+      - name: Without them, exactly their three tests fail
+        run: |
+          set +e
+          node selftest/run.mjs maestro > "$RUNNER_TEMP/said" 2>&1
+          ended=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/said"
+          test "$ended" -ne 0 || exit 1
+          for name in 'a page goes back as far as it went' 'a page hears of two clicks, and of no double click' 'a place in percent is a whole pixel'; do
+            grep -qF "$name" "$RUNNER_TEMP/said" || { echo "passes without its fix: $name"; exit 1; }
+          done
+          grep -qE '(^|[^0-9])3 failed' "$RUNNER_TEMP/said"
+        shell: bash
   web:
     if: contains(inputs.platforms || 'web', 'web')
     runs-on: ubuntu-24.04
@@ -37,6 +85,15 @@ jobs:
           python3 compat/maestro/ends.py --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
             --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
             --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          SE_AVOID_STATS: "true"
+      - name: What they do to a page
+        if: always()
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
+          python3 compat/maestro/effects.py web --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
+            --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           SE_AVOID_STATS: "true"

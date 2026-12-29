@@ -2,8 +2,9 @@
 
 use std::{
     collections::BTreeMap,
-    env, fs, io,
-    os::fd::{AsRawFd, OwnedFd, RawFd},
+    env,
+    ffi::OsString,
+    fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -17,13 +18,16 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
-    net::unix::pipe,
-    process::{Child, Command},
+    process::Command,
     sync::Mutex,
     time::{sleep, timeout},
 };
 
-use crate::{cdp::Cdp, socket::Remote};
+use crate::{
+    cdp::Cdp,
+    process::{self, Process},
+    socket::Remote,
+};
 
 const PIPE: &str = "--remote-debugging-pipe";
 
@@ -154,7 +158,10 @@ impl Launch {
 /// Many Linux systems, containers above all, do not let Chromium build its sandbox. Other test tools leave it out too.
 #[cfg(target_os = "linux")]
 const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
-#[cfg(not(target_os = "linux"))]
+/// Chrome and Edge may start themselves again, and the new process does not get our pipes.
+#[cfg(windows)]
+const PLATFORM_FLAGS: &[&str] = &["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"];
+#[cfg(target_os = "macos")]
 const PLATFORM_FLAGS: &[&str] = &[];
 
 /// More flags for the browser, separated by spaces.
@@ -163,11 +170,11 @@ const MORE_FLAGS: &str = "EVERYTEST_CHROMIUM_FLAGS";
 pub struct Browser {
     pub cdp: Arc<Cdp>,
     /// Nothing for a browser that somebody else started.
-    process: Option<Process>,
+    started: Option<Started>,
 }
 
-struct Process {
-    child: Mutex<Child>,
+struct Started {
+    process: Mutex<Process>,
     profile: PathBuf,
     /// The profile stays when the browser ends.
     is_kept: bool,
@@ -182,7 +189,7 @@ const ANNOUNCEMENT: Duration = Duration::from_secs(30);
 impl Browser {
     pub async fn launch(launch: &Launch) -> Result<Self> {
         if let Some(remote) = &launch.remote {
-            return Ok(Self { cdp: remote.connect().await?, process: None });
+            return Ok(Self { cdp: remote.connect().await?, started: None });
         }
         static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
         let executable = launch.executable()?;
@@ -190,16 +197,16 @@ impl Browser {
         let own = || env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
         let profile = launch.profile.clone().unwrap_or_else(own);
         fs::create_dir_all(&profile).map_err(PluginError::internal)?;
-        let (cdp, child) =
+        let (cdp, process) =
             spawn(&executable, launch, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
-        let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
-        Ok(Self { cdp, process: Some(process) })
+        let started = Started { process: Mutex::new(process), profile, is_kept: launch.profile.is_some() };
+        Ok(Self { cdp, started: Some(started) })
     }
 
     /// Where others can join it, and the number of its process.
     pub async fn endpoint(&self) -> Result<(String, Option<u32>)> {
         let private = || PluginError::invalid("nobody else can join this browser");
-        let Process { child, profile, .. } = self.process.as_ref().ok_or_else(private)?;
+        let Started { process, profile, .. } = self.started.as_ref().ok_or_else(private)?;
         let file = profile.join("DevToolsActivePort");
         let written = async {
             loop {
@@ -215,64 +222,43 @@ impl Browser {
         };
         let late = |_| PluginError::timeout("the browser did not say where it can be joined");
         let address = timeout(ANNOUNCEMENT, written).await.map_err(late)?;
-        Ok((address, child.lock().await.id()))
+        Ok((address, process.lock().await.id()))
     }
 
     pub async fn stop(&self) {
-        let Some(Process { child, profile, is_kept }) = &self.process else { return self.cdp.hang_up() };
-        let mut child = child.lock().await;
+        let Some(Started { process, profile, is_kept }) = &self.started else { return self.cdp.hang_up() };
+        let mut process = process.lock().await;
         if *is_kept {
             drop(self.cdp.send(None, "Browser.close", json!({})));
-            let _ = timeout(FAREWELL, child.wait()).await;
+            let _ = timeout(FAREWELL, process.ended()).await;
         }
-        // Killing it fails only when it is already gone.
-        let _ = child.kill().await;
+        process.kill().await;
         if !is_kept {
-            let _ = fs::remove_dir_all(profile);
+            remove(profile).await;
         }
     }
 }
 
-fn spawn(executable: &Path, launch: &Launch, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {
-    let (browser_reads, we_write) = io::pipe()?;
-    let (we_read, browser_writes) = io::pipe()?;
-    let (reads, writes) = (browser_reads.as_raw_fd(), browser_writes.as_raw_fd());
+/// Windows holds on to files for a moment after those who had them open are gone.
+async fn remove(folder: &Path) {
+    const TRIES: usize = if cfg!(windows) { 100 } else { 1 };
+    for _ in 0..TRIES {
+        if fs::remove_dir_all(folder).is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
 
+fn spawn(executable: &Path, launch: &Launch, profile: &Path) -> io::Result<(Arc<Cdp>, Process)> {
+    let mut folder = OsString::from("--user-data-dir=");
+    folder.push(profile);
     let mut command = Command::new(executable);
-    command
-        .args(launch.flags())
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    command.args(launch.flags()).arg(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     if let Some(env) = &launch.env {
         command.env_clear().envs(env);
     }
-    // SAFETY: the closure runs between fork and exec and only calls `fcntl` and `dup2`, which are
-    // async-signal-safe. Both descriptors outlive the spawn below.
-    unsafe {
-        command.pre_exec(move || install_pipes(reads, writes));
-    }
-    let process = command.spawn()?;
-
-    let sender = pipe::Sender::from_owned_fd(OwnedFd::from(we_write))?;
-    let receiver = pipe::Receiver::from_owned_fd(OwnedFd::from(we_read))?;
-    Ok((Cdp::connect(sender, receiver), process))
-}
-
-/// Chromium reads commands from descriptor 3 and writes replies to descriptor 4.
-fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
-    let check = |fd: RawFd| if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(fd) };
-    // SAFETY: plain descriptor calls on descriptors this process owns. Moving both out of the way
-    // first keeps the first `dup2` from closing the second one's source.
-    unsafe {
-        let reads = check(libc::fcntl(reads, libc::F_DUPFD_CLOEXEC, 10))?;
-        let writes = check(libc::fcntl(writes, libc::F_DUPFD_CLOEXEC, 10))?;
-        check(libc::dup2(reads, 3))?;
-        check(libc::dup2(writes, 4))?;
-    }
-    Ok(())
+    process::start(command)
 }
 
 impl Launch {
@@ -282,6 +268,11 @@ impl Launch {
             return None;
         }
         let executable = self.executable().ok()?;
+        if cfg!(windows) {
+            // Asked for its version, it would open a window instead.
+            let why = "it ended before it answered; it has to be Chromium 117 or newer";
+            return Some(PluginError::internal(format!("{}: {why}", executable.display())));
+        }
         let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
         if said.status.success() {
             return None;
@@ -339,6 +330,16 @@ fn places(channel: &str) -> Option<Vec<String>> {
     if cfg!(target_os = "macos") {
         return Some(vec![format!("/Applications/{mac}{title}.app/Contents/MacOS/{mac}{title}")]);
     }
+    if cfg!(windows) {
+        let folder = match (name, variant) {
+            ("chromium", _) => "Chromium".to_owned(),
+            (_, "canary") => format!("{} SxS", mac.replacen(' ', r"\", 1)),
+            _ => format!("{}{title}", mac.replacen(' ', r"\", 1)),
+        };
+        let program = if name == "msedge" { "msedge" } else { "chrome" };
+        let roots = ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"].into_iter().filter_map(|root| env::var(root).ok());
+        return Some(roots.map(|root| format!(r"{root}\{folder}\Application\{program}.exe")).collect());
+    }
     let suffix = if variant.is_empty() { String::new() } else { format!("-{variant}") };
     let folder = format!("{}{suffix}/{name}", linux[0]);
     Some([folder].into_iter().chain(linux[1..].iter().map(|path| format!("{path}{suffix}"))).collect())
@@ -346,8 +347,12 @@ fn places(channel: &str) -> Option<Vec<String>> {
 
 /// The newest build of a kind that Playwright users already have on disk.
 fn downloaded(kind: &str, names: &[&str]) -> Option<PathBuf> {
-    let home = PathBuf::from(env::var_os("HOME")?);
-    let cache = if cfg!(target_os = "macos") { "Library/Caches/ms-playwright" } else { ".cache/ms-playwright" };
+    let (home, cache) = match env::consts::OS {
+        "macos" => ("HOME", "Library/Caches/ms-playwright"),
+        "windows" => ("LOCALAPPDATA", "ms-playwright"),
+        _ => ("HOME", ".cache/ms-playwright"),
+    };
+    let home = PathBuf::from(env::var_os(home)?);
     let cache = env::var_os("PLAYWRIGHT_BROWSERS_PATH").map_or_else(|| home.join(cache), PathBuf::from);
     let mut builds: Vec<(u32, PathBuf)> = fs::read_dir(cache)
         .ok()?
@@ -364,7 +369,7 @@ fn downloaded(kind: &str, names: &[&str]) -> Option<PathBuf> {
             .flat_map(|folder| {
                 names.iter().flat_map(move |name| {
                     let app = folder.join(format!("{name}.app/Contents/MacOS/{name}"));
-                    [folder.join(name), app]
+                    [folder.join(format!("{name}{}", env::consts::EXE_SUFFIX)), app]
                 })
             })
             .find(|path| path.is_file())

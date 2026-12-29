@@ -3,7 +3,6 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    os::unix::fs::PermissionsExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     thread,
 };
@@ -146,8 +145,59 @@ fn follows_a_click_into_the_next_document() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
+/// How many processes have this text in their command line, as the system tells it.
+fn processes_with(text: &str) -> usize {
+    let mut command = if cfg!(windows) {
+        let mut shell = Command::new("powershell");
+        shell.args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"]);
+        shell
+    } else {
+        let mut list = Command::new("ps");
+        list.args(["-A", "-ww", "-o", "args="]);
+        list
+    };
+    let said = command.output().unwrap();
+    assert!(said.status.success());
+    String::from_utf8_lossy(&said.stdout).lines().filter(|line| line.contains(text)).count()
+}
+
+#[test]
+fn closes_the_browser_and_removes_its_profile() {
+    let folder = std::env::temp_dir().join(format!("everytest profiles é Ж 日 {}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let place = folder.to_str().unwrap();
+    let mut plugin = Plugin::start_in(&[("TMPDIR", place), ("TMP", place), ("TEMP", place)]);
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>here</p>")).unwrap();
+    assert!(processes_with(&own) > 0);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    drop(plugin);
+    assert_eq!(processes_with(&own), 0);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn no_browser_outlives_a_plugin_that_is_killed() {
+    let mut plugin = Plugin::start();
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    plugin.open();
+    assert!(processes_with(&own) > 0);
+    plugin.process.kill().unwrap();
+    plugin.process.wait().unwrap();
+    let began = std::time::Instant::now();
+    while processes_with(&own) > 0 {
+        assert!(began.elapsed().as_secs() < 10, "the browser goes on");
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn says_why_a_browser_does_not_start() {
+    use std::os::unix::fs::PermissionsExt;
+
     let browser = std::env::temp_dir().join(format!("everytest-no-browser-{}", std::process::id()));
     let script = "#!/bin/sh\necho 'error while loading shared libraries: libnspr4.so' >&2\nexit 127\n";
     std::fs::write(&browser, script).unwrap();

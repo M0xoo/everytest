@@ -99,7 +99,7 @@ test('on a phone the reason is above the screen, and the failures are turned one
   await expect(page.locator('.switch summary')).toHaveText('Tinmug / All runs');
   await expect(page.getByRole('link', { name: 'Team' })).toBeHidden();
   await page.locator('.switch summary').click();
-  for (const name of [/^shop-web 4/, 'Projects and keys', 'Machines', 'Team']) await expect(page.getByRole('link', { name })).toBeVisible();
+  for (const name of [/^shop-web 4/, 'Projects and keys', 'Machines', 'Team']) await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
 });
 

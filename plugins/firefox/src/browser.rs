@@ -23,7 +23,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::bidi::Bidi;
+use crate::{bidi::Bidi, page::Tree};
 
 /// What our own script and those of the test use to reach us.
 pub const CHANNEL: &str = "everytest";
@@ -55,6 +55,20 @@ const PREFERENCES: &[(&str, &str)] = &[
     ("ui.systemUsesDarkTheme", "0"),
     ("ui.useOverlayScrollbars", "1"),
 ];
+
+/// Has the first document of a window that a page opened wait until we know the window and have set it up.
+pub const HOLD: &str = "() => {
+    const ready = new Set();
+    const isReady = (page) => page.isDiscarded || ready.has(String(page.browserId));
+    const observe = (subject, topic, id) => {
+        if (topic === 'everytest-ready') return void ready.add(id);
+        const { loadInfo } = subject.QueryInterface(Ci.nsIChannel);
+        if (loadInfo.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
+        const page = loadInfo.targetBrowsingContext;
+        if (page?.crossGroupOpener && !isReady(page)) Services.tm.spinEventLoopUntil('everytest', () => isReady(page));
+    };
+    for (const topic of ['http-on-opening-request', 'everytest-ready']) Services.obs.addObserver(observe, topic);
+}";
 
 /// Which browser it is and how it is started.
 #[derive(Clone, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -157,6 +171,13 @@ async fn join(process: &mut Child) -> Result<Arc<Bidi>> {
     ];
     for reply in sent {
         reply.await?;
+    }
+    let Tree { contexts } = bidi.request("browsingContext.getTree", json!({ "moz:scope": "chrome", "maxDepth": 0 })).await?;
+    let first = contexts.first().ok_or_else(|| PluginError::internal("the browser has no window"))?;
+    let hold = json!({ "functionDeclaration": HOLD, "awaitPromise": false, "target": { "context": first.context } });
+    let answer: Value = bidi.request("script.callFunction", hold).await?;
+    if let Some(problem) = answer["exceptionDetails"]["text"].as_str() {
+        return Err(PluginError::internal(problem));
     }
     Ok(bidi)
 }

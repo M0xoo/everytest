@@ -76,6 +76,23 @@ test('two contexts', async ({ page, browser }) => {
   expect(exitCode, said).toBe(0);
 });
 
+test('the mouse reaches all of a page that is larger than the window', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': CONFIG,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test.use({ viewport: { width: 2400, height: 1700 } });
+test('far away', async ({ page }) => {
+  await page.setContent('<button style="position: fixed; right: 0; bottom: 0" onclick="this.textContent = \\'clicked\\'">far</button>');
+  await page.getByRole('button').click();
+  await expect(page.getByRole('button')).toHaveText('clicked');
+  await page.setViewportSize({ width: 2700, height: 1900 });
+  await page.mouse.click(2695, 1895);
+});`,
+  });
+  const { said, exitCode } = await project.check();
+  expect(exitCode, said).toBe(0);
+});
+
 test('stops a download', async ({ project, place }) => {
   project.write({
     'everytest.config.ts': CONFIG,
@@ -145,10 +162,10 @@ test('says what Firefox cannot do', async ({ project }) => {
   project.write({
     'everytest.config.ts': CONFIG,
     'a.spec.ts': `import { test } from 'everytest';
-test.use({ isMobile: true });
-test('mobile', async ({ page }) => { await page.setContent('<p>here</p>'); });`,
+test.use({ bypassCSP: true });
+test('policy', async ({ page }) => { await page.setContent('<p>here</p>'); });`,
   });
   const { said, exitCode } = await project.check();
   expect(exitCode).toBe(1);
-  expect(said).toContain('options.isMobile is not supported in Firefox');
+  expect(said).toContain('bypassCSP');
 });

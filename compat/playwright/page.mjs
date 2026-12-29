@@ -386,6 +386,8 @@ export class Page extends Emitter(Finders(Object)) {
     return new Locator(this, parts, title);
   }
   async _call(action, params, timeout, around) {
+    // Trial only.
+    if (process.env.EVERYTEST_TRIAL_PAUSE && /^(click|fill|press|key_|type|focus|insert)/.test(action)) await sleep(Number(process.env.EVERYTEST_TRIAL_PAUSE));
     const { test } = current;
     if (this.#preparing) await this.#preparing;
     if (test) test.lastCall = { page: this, target: undefined };

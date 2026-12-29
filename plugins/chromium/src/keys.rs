@@ -9,6 +9,18 @@ pub fn mac_commands(modifiers: u8, code: &str) -> &'static [&'static str] {
     known.map_or(&[], |(_, _, plain, shifted)| if extends { shifted } else { plain })
 }
 
+/// Whether the key puts the caret elsewhere in a text or selects some of it, without changing it.
+pub fn moves_caret(modifiers: u8, code: &str) -> bool {
+    if code.starts_with("Arrow") || matches!(code, "Home" | "End" | "PageUp" | "PageDown") {
+        return true;
+    }
+    if cfg!(target_os = "macos") {
+        mac_commands(modifiers, code).iter().any(|command| command.starts_with("move") || *command == "selectAll")
+    } else {
+        modifiers & CONTROL != 0 && code == "KeyA"
+    }
+}
+
 type Commands = &'static [&'static str];
 
 /// The modifiers besides shift, the key, and what it does without and with shift.
@@ -53,3 +65,21 @@ const MAC_COMMANDS: &[(u8, &str, Commands, Commands)] = &[
     (CONTROL, "ArrowUp", &["scrollPageUp"], &[]),
     (CONTROL, "ArrowDown", &["scrollPageDown"], &[]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_keys_that_move_the_caret() {
+        let select_all = if cfg!(target_os = "macos") { META } else { CONTROL };
+        for (modifiers, code) in [(0, "ArrowUp"), (SHIFT, "ArrowLeft"), (0, "Home"), (CONTROL, "End"), (select_all, "KeyA")] {
+            assert!(moves_caret(modifiers, code), "{modifiers} {code}");
+        }
+        for (modifiers, code) in
+            [(0, "Enter"), (0, "Tab"), (0, "Backspace"), (0, "KeyA"), (select_all, "KeyB"), (select_all, "KeyZ")]
+        {
+            assert!(!moves_caret(modifiers, code), "{modifiers} {code}");
+        }
+    }
+}

@@ -141,13 +141,14 @@ impl Way {
             }
             Self::Plugin { plugin, target } => {
                 let failed = |error: PluginError| Error::Setup(error.message);
-                let (session, events) = plugin.open(&**target).await.map_err(|error| match error.code {
+                let refused = |error: PluginError| match error.code {
                     ErrorCode::Invalid => Trouble::Refused(failed(error)),
                     _ => Trouble::Final(failed(error)),
-                })?;
+                };
+                let (session, events) = plugin.open(&**target).await.map_err(refused)?;
                 let ends = Ends::Session { plugin: Arc::clone(plugin), session };
                 let start = Start { command: command.to_owned() };
-                plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(failed)?;
+                plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(refused)?;
                 Ok(through_plugin(Arc::clone(plugin), session, events, ends))
             }
         }

@@ -225,7 +225,7 @@ pub async fn check_in(
         let failed = |trouble: Trouble| {
             Error::Setup(format!(
                 "cannot run tests in the sandbox `{plugin}` that {} asks for: {trouble}\n  Without `machine` there, they run in a \
-                 folder of their own, which keeps nothing on this computer from them",
+                 folder of their own on this computer, and can read your other files",
                 file.display()
             ))
         };

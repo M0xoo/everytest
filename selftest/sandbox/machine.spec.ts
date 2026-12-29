@@ -1,0 +1,98 @@
+// What EveryTest asks of a plugin for sandboxes, and what it says when that one cannot do it.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, Shop, test as base } from './shop';
+
+const PLUGIN = readFileSync(join(__dirname, 'rooms.mjs'), 'utf8');
+
+const test = base.extend<{ asked: () => string[] }>({
+  shop: async ({ shop, project }, use) => {
+    shop.write({ 'rooms.mjs': PLUGIN });
+    shop.edit('everytest.yml', 'sandbox:\n', `sandbox:\n  machine: { plugin: ./rooms.mjs, folder: ${shop.seen} }\n`);
+    shop.env.XDG_CONFIG_HOME = project.at('config');
+    // As if somebody had agreed to it in a terminal.
+    const checksums = [createHash('sha256').update(PLUGIN).digest('hex')];
+    project.write({ 'config/everytest/agreed.json': JSON.stringify({ checksums }) });
+    await use(shop);
+  },
+  asked: async ({ project }, use) => {
+    await use(() => project.read('seen/asked').trim().split('\n'));
+  },
+});
+
+const without = (shop: Shop, what: string) => shop.edit('everytest.yml', 'rooms.mjs,', `rooms.mjs, without: ${what},`);
+
+test('sets up once, and later runs go on from there', async ({ shop, project, asked }) => {
+  const first = await shop.check();
+  expect(first.said).toContain('1 passed');
+  expect(first.exitCode).toBe(0);
+  expect(project.read('shop/left.txt')).toBe('from the test');
+  expect(asked()).toEqual(['open from', 'open', 'keep', 'closed', 'open from', 'closed']);
+  shop.edit('a.spec.ts', ".toBe('x')", ".toBe('xx')");
+  const second = await shop.check();
+  expect(second.said).toContain('1 passed');
+  expect(second.said).not.toContain('Setting up');
+  expect(asked().slice(6)).toEqual(['open from', 'closed']);
+  expect(shop.setups()).toBe(1);
+  await expect.poll(() => shop.left()).toEqual([]);
+});
+
+test('does the setup again in a fresh one when its files have changed', async ({ shop, asked }) => {
+  await shop.check();
+  shop.write({ lock: '2' });
+  const { said, exitCode } = await shop.check();
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  expect(asked().slice(6)).toEqual(['open from', 'open', 'keep', 'closed', 'open from', 'closed']);
+  expect(shop.setups()).toBe(2);
+});
+
+test('goes on in the same one when the plugin cannot keep any', async ({ shop, asked }) => {
+  without(shop, 'keep');
+  const { said, exitCode } = await shop.check();
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+  expect(asked()).toEqual(['open from', 'open', 'closed']);
+  expect(shop.setups()).toBe(1);
+});
+
+test('a setup that fails is not kept', async ({ shop, asked }) => {
+  shop.edit('everytest.yml', "printf '' > orders", 'echo no such package >&2; exit 7');
+  const { said, exitCode } = await shop.check();
+  expect(said).toContain('failed (exit status: 7), so no test ran:\n    no such package');
+  expect(exitCode).toBe(1);
+  expect(asked()).toEqual(['open from', 'open', 'closed']);
+});
+
+test('a sandbox that ends in the middle ends the run, and fails no test', async ({ shop }) => {
+  shop.edit('a.spec.ts', "  writeFileSync('left.txt'", "  writeFileSync(process.env.SEEN + '/over', '');\n  await new Promise(() => {});\n  writeFileSync('left.txt'");
+  const { said, exitCode } = await shop.check();
+  expect(said).toContain('the run did not end, as its sandbox is gone: it reached its limit');
+  expect(said).not.toContain('failed');
+  expect(exitCode).toBe(1);
+  await expect.poll(() => shop.left()).toEqual([]);
+});
+
+test('says why there can be no sandbox, and runs nothing instead', async ({ shop }) => {
+  without(shop, 'virtualization');
+  const { said, exitCode } = await shop.check();
+  expect(said).toContain('everytest.yml asks for: this computer offers no virtualization');
+  expect(said).not.toContain('What was kept');
+  expect(exitCode).toBe(1);
+  expect(shop.setups()).toBe(0);
+  expect(shop.servers()).toEqual([]);
+});
+
+test('a plugin that only connects is no sandbox', async ({ shop }) => {
+  const { said, exitCode } = await shop.run(['check'], { ROOMS_KINDS: 'connection' });
+  expect(said).toContain('the plugin ./rooms.mjs is no sandbox');
+  expect(exitCode).toBe(1);
+  expect(shop.setups()).toBe(0);
+});
+
+test('is not left out when the tests go to another machine', async ({ shop }) => {
+  const { said, exitCode } = await shop.check('--on', 'ssh://box');
+  expect(said).toContain('everytest.yml asks for the sandbox `./rooms.mjs`, which EveryTest cannot start on another machine yet');
+  expect(exitCode).toBe(1);
+});

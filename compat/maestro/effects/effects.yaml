@@ -1,43 +1,49 @@
 # What the commands that change something have to change. `reads` is the state that shows it, read from outside both tools.
-# `proves` names what is taken out of the flow once, after which that state has to be another one.
-- {name: start, platforms: [android, web], reads: [starts], proves: [launchApp], commands: [launchApp]}
+# `proves` names what is taken out of the flow once, after which that state has to be another one. `first` comes before the flow.
+- {name: start, platforms: [android, ios, web], reads: [starts], proves: [launchApp], commands: [launchApp]}
 - name: arguments
-  platforms: [android]
+  platforms: [android, ios]
   reads: [arguments]
   proves: [launchApp.arguments]
   commands:
     - launchApp: {arguments: {name: Ada, times: 3, half: 0.5, isNew: true}}
 - name: stays-open
-  platforms: [android]
+  platforms: [android, ios]
   reads: [starts]
   proves: [launchApp.stopApp]
   commands: [launchApp, launchApp: {stopApp: false}]
 - name: starts-clean
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [starts]
   proves: [launchApp.clearState]
   commands: [launchApp, launchApp: {clearState: true}]
-- {name: cleared, platforms: [android, web], reads: [starts], proves: [clearState], commands: [launchApp, clearState, launchApp]}
-- {name: stopped, platforms: [android], reads: [is running], proves: [stopApp], commands: [launchApp, stopApp]}
-- {name: killed, platforms: [android], reads: [is running], proves: [killApp], commands: [launchApp, pressKey: Home, killApp]}
+- {name: cleared, platforms: [android, ios, web], reads: [starts], proves: [clearState], commands: [launchApp, clearState, launchApp]}
+- {name: forgets-secrets, platforms: [ios], reads: [starts in keychain], proves: [clearKeychain], commands: [launchApp, stopApp, clearKeychain, launchApp]}
+- name: starts-without-secrets
+  platforms: [ios]
+  reads: [starts in keychain]
+  proves: [launchApp.clearKeychain]
+  commands: [launchApp, launchApp: {clearKeychain: true}]
+- {name: stopped, platforms: [android, ios], reads: [is running], proves: [stopApp], commands: [launchApp, stopApp]}
+- {name: killed, platforms: [android, ios], reads: [is running], proves: [killApp], commands: [launchApp, pressKey: Home, killApp]}
 - name: denied-at-start
-  platforms: [android]
+  platforms: [android, ios]
   reads: [permissions]
   proves: [launchApp.permissions]
   commands: [launchApp: {permissions: {all: deny, camera: allow}}]
 - name: allowed
-  platforms: [android]
+  platforms: [android, ios]
   reads: [permissions]
   proves: [setPermissions]
   commands: [setPermissions: {permissions: {camera: allow, location: deny}}]
-- {name: tap, platforms: [android, web], reads: [taps], proves: [tapOn], commands: [launchApp, tapOn: Tap me]}
+- {name: tap, platforms: [android, ios, web], reads: [taps], proves: [tapOn], commands: [launchApp, tapOn: Tap me]}
 - name: tap-often
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [taps]
   proves: [tapOn.repeat]
   commands: [launchApp, tapOn: {text: Tap me, repeat: 3, delay: 400}]
 - name: tap-a-point
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [side]
   proves: [tapOn.point]
   commands: [launchApp, tapOn: {id: ".*pair", point: "90%,50%"}]
@@ -47,110 +53,119 @@
   proves: [doubleTapOn]
   commands: [launchApp, assertVisible: Double me, doubleTapOn: Double me]
   on purpose: {Maestro: {touches: 2, doubles: 0}, EveryTest: {touches: 2, doubles: 1}}
+- {name: tap-twice, platforms: [ios], reads: [touches, doubles], proves: [doubleTapOn], commands: [launchApp, doubleTapOn: Double me]}
 - name: tap-twice
   platforms: [web]
   reads: [clicks, doubles, apart]
   proves: [doubleTapOn]
   commands: [launchApp, doubleTapOn: Double me]
   on purpose: {Maestro: {clicks: [1, 1], doubles: 0}, EveryTest: {clicks: [1, 2], doubles: 1}}
-- {name: hold, platforms: [android, web], reads: [holds], proves: [longPressOn], commands: [launchApp, longPressOn: Hold me]}
+- {name: hold, platforms: [android, ios, web], reads: [holds], proves: [longPressOn], commands: [launchApp, longPressOn: Hold me]}
 - name: type
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [inputText]
   commands: [launchApp, tapOn: Write here, inputText: "Ada & Grace, 1+1=2?"]
 - name: erase-some
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [eraseText, eraseText.charactersToErase]
   commands: [launchApp, tapOn: Write here, inputText: camera, eraseText: {charactersToErase: 3}]
 - name: erase-all
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [eraseText]
   commands: [launchApp, tapOn: Write here, inputText: camera, eraseText, inputText: x]
 - name: paste
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [setClipboard, pasteText]
   commands: [launchApp, tapOn: Write here, setClipboard: Grace, pasteText]
 - name: copy
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [copyTextFrom]
   commands: [launchApp, copyTextFrom: Tap me, tapOn: Write here, pasteText]
 - name: key
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [pressKey]
   commands: [launchApp, tapOn: Write here, inputText: camera, pressKey: Backspace]
 - {name: home, platforms: [android], reads: [in front], proves: [pressKey], commands: [launchApp, pressKey: Home]}
+- {name: home, platforms: [ios], reads: [leaves], proves: [pressKey], commands: [launchApp, pressKey: Home]}
+- {name: enter, platforms: [ios], reads: [returns], proves: [pressKey], commands: [launchApp, tapOn: Write here, pressKey: Enter]}
 - {name: back, platforms: [android], reads: [backs], proves: [back], commands: [launchApp, back]}
 - name: hides-keyboard
-  platforms: [android]
+  platforms: [android, ios]
   reads: [keyboard]
   proves: [hideKeyboard]
   commands: [launchApp, tapOn: Write here, hideKeyboard]
-- {name: random-email, platforms: [android, web], reads: [text], proves: [inputRandomEmail], like: ".+@.+[.].+", commands: [launchApp, tapOn: Write here, inputRandomEmail]}
-- {name: random-name, platforms: [android, web], reads: [text], proves: [inputRandomPersonName], like: "[^ ]+( [^ ]+)+", commands: [launchApp, tapOn: Write here, inputRandomPersonName]}
-- {name: random-city, platforms: [android, web], reads: [text], proves: [inputRandomCityName], like: "[A-Z].+", commands: [launchApp, tapOn: Write here, inputRandomCityName]}
-- {name: random-country, platforms: [android, web], reads: [text], proves: [inputRandomCountryName], like: "[A-Z].+", commands: [launchApp, tapOn: Write here, inputRandomCountryName]}
-- {name: random-color, platforms: [android, web], reads: [text], proves: [inputRandomColorName], like: "[a-z ]+", commands: [launchApp, tapOn: Write here, inputRandomColorName]}
+- {name: random-email, platforms: [android, ios, web], reads: [text], proves: [inputRandomEmail], like: ".+@.+[.].+", commands: [launchApp, tapOn: Write here, inputRandomEmail]}
+- {name: random-name, platforms: [android, ios, web], reads: [text], proves: [inputRandomPersonName], like: "[^ ]+( [^ ]+)+", commands: [launchApp, tapOn: Write here, inputRandomPersonName]}
+- {name: random-city, platforms: [android, ios, web], reads: [text], proves: [inputRandomCityName], like: "[A-Z].+", commands: [launchApp, tapOn: Write here, inputRandomCityName]}
+- {name: random-country, platforms: [android, ios, web], reads: [text], proves: [inputRandomCountryName], like: "[A-Z].+", commands: [launchApp, tapOn: Write here, inputRandomCountryName]}
+- {name: random-color, platforms: [android, ios, web], reads: [text], proves: [inputRandomColorName], like: "[a-z ]+", commands: [launchApp, tapOn: Write here, inputRandomColorName]}
 - name: random-text
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [inputRandomText, inputRandomText.length]
   like: "[a-zA-Z]{5}"
   commands: [launchApp, tapOn: Write here, inputRandomText: {length: 5}]
 - name: random-number
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [text]
   proves: [inputRandomNumber, inputRandomNumber.length]
   like: "[0-9]{5}"
   commands: [launchApp, tapOn: Write here, inputRandomNumber: {length: 5}]
-- {name: scroll, platforms: [android, web], reads: [scrolled], proves: [scroll], commands: [launchApp, assertVisible: Tap me, scroll]}
-- {name: swipe-direction, platforms: [android, web], reads: [scrolled], proves: [swipe], commands: [launchApp, assertVisible: Tap me, swipe: {direction: UP}]}
+- {name: scroll, platforms: [android, ios, web], reads: [scrolled], proves: [scroll], commands: [launchApp, assertVisible: Tap me, scroll]}
+- {name: swipe-direction, platforms: [android, ios, web], reads: [scrolled], proves: [swipe], commands: [launchApp, assertVisible: Tap me, swipe: {direction: UP}]}
 - name: swipe-points
-  platforms: [android]
+  platforms: [android, ios]
   reads: [scrolled]
   proves: [swipe]
   commands: [launchApp, assertVisible: Tap me, swipe: {start: "50%,70%", end: "50%,40%", duration: 1500}]
 - name: swipe-from
-  platforms: [android]
+  platforms: [android, ios]
   reads: [scrolled]
   proves: [swipe]
   commands: [launchApp, swipe: {from: Row 2, direction: UP, duration: 1500}]
 - name: scroll-until
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [scrolled]
   proves: [scrollUntilVisible]
   commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
-- {name: link, platforms: [android], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
+- {name: link, platforms: [android, ios], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
 - {name: link, platforms: [web], reads: [link], proves: [openLink], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1&more=2"]}
 # A page only gets to say that it is dark when the browser is not closed at once.
-- {name: dark, platforms: [android], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
+- {name: dark, platforms: [android, ios], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
 - {name: dark, platforms: [web], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
-- {name: dark-toggled, platforms: [android], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
+- {name: dark-toggled, platforms: [android, ios], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
 - {name: dark-toggled, platforms: [web], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode, assertVisible: It is dark]}
 - {name: offline, platforms: [android], reads: [is offline], proves: [setAirplaneMode], commands: [setAirplaneMode: enabled]}
 - {name: offline-toggled, platforms: [android], reads: [is offline], proves: [toggleAirplaneMode], commands: [toggleAirplaneMode]}
 - {name: turned, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, setOrientation: LANDSCAPE_LEFT]}
 - {name: upside-down, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, setOrientation: UPSIDE_DOWN]}
-- {name: place, platforms: [android], reads: [place], proves: [setLocation], commands: [launchApp, setLocation: {latitude: 52.3676, longitude: 4.9041}]}
+- name: turned
+  platforms: [ios]
+  reads: [held]
+  first: [setOrientation: PORTRAIT]
+  proves: [setOrientation]
+  commands: [launchApp, setOrientation: LANDSCAPE_LEFT]
+- {name: place, platforms: [android, ios], reads: [place], proves: [setLocation], commands: [launchApp, setLocation: {latitude: 52.3676, longitude: 4.9041}]}
 - name: journey
-  platforms: [android]
+  platforms: [android, ios]
   reads: [place]
   proves: [travel]
   commands: [launchApp, travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}]
-- {name: media, platforms: [android], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
-- {name: picture, platforms: [android, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
+- {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
+- {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
 - name: picture-of-part
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [picture]
   proves: [takeScreenshot.cropOn]
   commands: [launchApp, takeScreenshot: {path: shot, cropOn: Tap me}]
 - name: film
-  platforms: [android, web]
+  platforms: [android, ios, web]
   reads: [is filmed]
   proves: [startRecording]
   commands: [launchApp, startRecording: film, tapOn: Tap me, stopRecording]

@@ -114,6 +114,7 @@ const page = {
     // Before the page listens, as its window has the focus all along.
     if (!isBridge) win.focus();
     watchErrors(win);
+    sayFocus(win);
     win.alert = (text) => void tell('window:alert', text);
     win.confirm = (text) => !tell('window:confirm', text).includes(false);
     win.prompt = () => null;

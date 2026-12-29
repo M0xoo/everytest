@@ -26,6 +26,8 @@ pub enum Output {
     Out(String),
     Err(String),
     Event(Box<Event>),
+    /// The folder that this run is kept in, if [`Options::tells_where`].
+    Kept(PathBuf),
 }
 
 impl Output {
@@ -33,6 +35,7 @@ impl Output {
         match self {
             Self::Out(text) | Self::Err(text) => mask.clean(text),
             Self::Event(event) => event::clean(event, mask),
+            Self::Kept(_) => {}
         }
     }
 
@@ -42,6 +45,7 @@ impl Output {
             Self::Out(text) => print!("{text}"),
             Self::Err(text) => eprint!("{text}"),
             Self::Event(event) => println!("{}", serde_json::to_string(event).unwrap_or_default()),
+            Self::Kept(_) => {}
         }
     }
 }
@@ -67,6 +71,8 @@ struct Shared {
     is_pictured: AtomicBool,
     /// Keeps the run.
     record: Mutex<Option<Record>>,
+    /// Where it does.
+    folder: Mutex<Option<PathBuf>>,
     /// What there is to say about the run, once that is known.
     known: Mutex<Arc<OnceLock<event::Run>>>,
     /// When the run began, and the root of its project.
@@ -141,9 +147,13 @@ impl Console {
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
         if !goes_on {
             *self.shared.record.lock().unwrap() = None;
+            *self.shared.folder.lock().unwrap() = None;
             *self.shared.known.lock().unwrap() = Arc::default();
         }
         let known = self.shared.known.lock().unwrap().clone();
+        if options.tells_where && goes_on {
+            self.tell_where();
+        }
         if let Some(run) = known.get() {
             if options.watch {
                 self.tell(Output::Event(Box::new(Event::Run(run.clone()))));
@@ -154,7 +164,15 @@ impl Console {
         let Some(run) = run else { return };
         let (told, asked) = channel();
         if is_kept && !goes_on {
-            *self.shared.record.lock().unwrap() = Some(Record::begin(root.to_owned(), asked));
+            let console = self.clone();
+            let tells_where = options.tells_where;
+            let begun = move |folder: &Path| {
+                *console.shared.folder.lock().unwrap() = Some(folder.to_owned());
+                if tells_where {
+                    console.tell_where();
+                }
+            };
+            *self.shared.record.lock().unwrap() = Some(Record::begin(root.to_owned(), asked, begun));
         }
         if options.watch {
             let run = run.await;
@@ -168,6 +186,13 @@ impl Console {
                 let _ = known.set(run.clone());
                 told.send(run)
             });
+        }
+    }
+
+    fn tell_where(&self) {
+        let folder = self.shared.folder.lock().unwrap().clone();
+        if let Some(folder) = folder {
+            self.tell(Output::Kept(folder));
         }
     }
 

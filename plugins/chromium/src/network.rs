@@ -3,39 +3,11 @@
 use std::collections::BTreeSet;
 
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
+use everytest_web::params::{Credentials, Decision, Topic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cdp::Event, page::Page, settings::Credentials};
-
-/// Kinds of events a test can ask for. Each costs messages, so none is on from the start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Topic {
-    Network,
-    Sockets,
-    Console,
-    Dialog,
-    FileChooser,
-    Lifecycle,
-}
-
-/// How a held request goes on.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Decision {
-    Continue {
-        #[serde(flatten)]
-        changes: serde_json::Map<String, Value>,
-    },
-    Fulfill {
-        #[serde(flatten)]
-        answer: serde_json::Map<String, Value>,
-    },
-    Abort {
-        reason: String,
-    },
-}
+use crate::{cdp::Event, page::Page};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -285,13 +257,10 @@ impl Page {
             return Ok(());
         }
         match topic {
-            // Bodies up to this size come along with the request.
-            Topic::Network | Topic::Sockets => {
-                self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
-            }
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
+            Topic::Network | Topic::Sockets => self.tab.follow_requests().await,
             Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
         }
     }
@@ -308,7 +277,7 @@ impl Page {
     }
 
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
-        // They only last while the network is watched.
+        // Takes them back at the end.
         self.watch(Topic::Network).await?;
         self.tab.send_to_all("Network.setExtraHTTPHeaders", json!({ "headers": headers })).await.map(drop)
     }
@@ -384,9 +353,7 @@ impl Page {
     pub async fn stop_watching(&self) -> Result<()> {
         let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
-        if topics.contains(&Topic::Network) || topics.contains(&Topic::Sockets) {
-            self.send("Network.disable", json!({})).await?;
-        }
+        self.tab.leave_requests().await?;
         if topics.contains(&Topic::FileChooser) {
             self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false })).await?;
         }

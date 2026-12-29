@@ -17,7 +17,7 @@ use std::fmt::Write;
 pub use agent::act;
 pub use client::{Ending, attach, check};
 pub use kit::{create, examine};
-pub use machines::read_yaml;
+pub use machines::{names, read_yaml};
 use sha2::{Digest, Sha256};
 pub use trust::settings;
 

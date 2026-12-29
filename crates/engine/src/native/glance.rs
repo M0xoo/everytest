@@ -67,6 +67,11 @@ async fn look(world: &World, test: &RunningTest, wants_picture: bool) -> Option<
     connection.glance(world, wants_picture).await
 }
 
+/// Like [`tenths`], as a longer number may come out of JSON as another one.
+fn rounded(milliseconds: f64) -> f64 {
+    (milliseconds.max(0.0) * 10.0).round() / 10.0
+}
+
 /// Tells of a request that has ended.
 pub fn request(world: &World, request: &Request) {
     let Some(test) = world.test() else { return };
@@ -76,8 +81,8 @@ pub fn request(world: &World, request: &Request) {
         let since = (now - timing.start).max(0.0);
         Event::Request {
             test: test.id.clone(),
-            start: (tenths(test.started.elapsed()) - since).max(0.0),
-            duration: timing.total().max(0.0),
+            start: rounded(tenths(test.started.elapsed()) - since),
+            duration: rounded(timing.total()),
             method: request.method(),
             url: request.url(),
             kind: request.resource_type().to_owned(),

@@ -8,7 +8,7 @@ use std::{
 
 use everytest_engine::{Error, Result};
 use everytest_protocol::{
-    Method, SessionId,
+    ErrorCode, Method, PluginError, SessionId,
     connection::{DATA, Data, ENDED, Ended, SAID, START, Said, Start, Target, WRITE},
     from_json,
 };
@@ -19,6 +19,7 @@ use tokio::{
 };
 
 use crate::{
+    client::{Attempt, Trouble},
     machines::{Connection, Machine},
     plugin::{Event, Plugin},
 };
@@ -90,12 +91,15 @@ pub enum Way {
 
 impl Way {
     /// Starts `command`, a line for the shell of the machine.
-    pub async fn start(&self, command: &str) -> Result<Stream> {
+    pub async fn start(&self, command: &str) -> Attempt<Stream> {
         match self {
-            Self::Command(way) => through_command(way, command),
+            Self::Command(way) => Ok(through_command(way, command)?),
             Self::Plugin { plugin, target } => {
-                let failed = |error: everytest_protocol::PluginError| Error::Setup(error.message);
-                let (session, events) = plugin.open(&**target).await.map_err(failed)?;
+                let failed = |error: PluginError| Error::Setup(error.message);
+                let (session, events) = plugin.open(&**target).await.map_err(|error| match error.code {
+                    ErrorCode::Invalid => Trouble::Refused(failed(error)),
+                    _ => Trouble::Final(failed(error)),
+                })?;
                 let ends = Ends::Session { plugin: Arc::clone(plugin), session };
                 let start = Start { command: command.to_owned() };
                 plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(failed)?;

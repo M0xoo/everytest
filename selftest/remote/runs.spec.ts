@@ -1,5 +1,7 @@
 // What a run on another machine gives, next to the same run here.
-import { counting, expect, test } from './office';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { counting, expect, test, type Office } from './office';
 
 const AFAR = ['check', '--on', 'office'];
 
@@ -78,7 +80,8 @@ test('reads', () => {
   expect(await office.there('ls -a; ls tls 2>/dev/null || true')).not.toMatch(/^(\.env|local\.json|server\.key)$/m);
   // Nor can others who use the machine read what did go there.
   expect(await office.there('ls -ld ..')).toMatch(/^drwx------/);
-  expect(stderr).toContain('local.json stays on this computer, as Git ignores it');
+  expect(stderr).toMatch(/local\.json stays on this computer, as Git ignores it\. If tests need it, copy it to .*shop on box/);
+  expect(stderr).toMatch(/Not sent, as they look like secrets and are not in Git: tls\/server\.key\. If tests need one, copy it to .*shop on box/);
   expect(stderr).toContain('the project reads it: SHOP_TOKEN');
   expect(stdout + stderr).not.toContain('abc');
 });
@@ -189,6 +192,63 @@ test.describe('machines.yml', () => {
 
   test('can list machines, of which the first that answers is taken', async ({ office }) => {
     office.write({ 'machines.yml': 'office:\n  machines:\n    linux: [{ ssh: "127.0.0.1:1" }, { ssh: box }]\n' });
+    const { stderr, exitCode } = await office.run(AFAR);
+    expect(exitCode).toBe(0);
+    expect(stderr).toContain('cannot connect to 127.0.0.1:1');
+    expect(stderr).toContain('Running on box');
+  });
+});
+
+test('names a file that nobody can read, and sends nothing', async ({ office }) => {
+  office.write({ 'data/locked.txt': '1' });
+  await office.here('chmod 000 data/locked.txt');
+  const { stderr, exitCode } = await office.run(AFAR);
+  expect(exitCode).toBe(1);
+  expect(stderr).toContain('cannot read data/locked.txt on this computer, so nothing was sent');
+});
+
+test('names the variables a test reads, and no file it never asked for', async ({ office }) => {
+  office.write({
+    '.env': 'SHOP=1',
+    'tests/reads.spec.ts': `import { test, expect } from 'everytest';\ntest('reads', () => {\n  const { SHOP_URL } = process.env;\n  expect(SHOP_URL ?? process.env['SHOP_KEY']).toBe('x');\n});\n`,
+  });
+  const { stderr } = await office.run(AFAR, { SHOP_URL: 'x', SHOP_KEY: 'x' });
+  expect(stderr).toContain('the project reads it: SHOP_KEY, SHOP_URL');
+  expect(stderr).not.toContain('.env stays');
+});
+
+test('keeps its own files apart from those of a project called like them', async ({ office }) => {
+  for (const name of ['runs', 'used']) {
+    await office.here(`cp -R . ../${name}`);
+    const { stdout, exitCode } = await office.runIn(join(office.folder, name), AFAR);
+    expect(stdout).toContain('1 passed');
+    expect(exitCode).toBe(0);
+    expect(await office.here(`git -C ../${name} status --short`)).toBe('');
+  }
+});
+
+test.describe('a machine', () => {
+  test.skip(!!process.env.SELFTEST_SSH_CONFIG, 'only the machine these tests start is ours to change');
+  const home = (office: Office) => join(office.folder, 'machine', 'my home');
+
+  test('may print something at login that has no end of a line', async ({ office }) => {
+    for (const file of ['.zprofile', '.profile']) writeFileSync(join(home(office), file), `printf '\\033]0;box\\007Loading... '\n`);
     expect((await office.run(AFAR)).exitCode).toBe(0);
+  });
+
+  test('may have a shell that takes no -lc', async ({ office }) => {
+    const shell = join(office.folder, 'tcsh');
+    writeFileSync(shell, '#!/bin/sh\n[ "$1" = -c ] || { echo "Unknown option: $1" >&2; exit 1; }\nexec sh -c "$2"\n', { mode: 0o755 });
+    await office.here(`sed -i.bak 's#^SetEnv#SetEnv "SHELL=${shell}"#' ../machine/sshd_config && kill -HUP $(cat ../machine/pid) && sleep 1`);
+    expect((await office.run(AFAR)).exitCode).toBe(0);
+  });
+
+  test('that lets nobody write is no machine that is away', async ({ office }) => {
+    await office.here(`mkdir -p "${home(office)}/.cache/everytest" && chmod 555 "${home(office)}/.cache/everytest"`);
+    const { stderr, exitCode } = await office.run(AFAR);
+    await office.here(`chmod 755 "${home(office)}/.cache/everytest"`);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('box answers, but EveryTest cannot be set up there');
+    expect(stderr).not.toContain('broken pipe');
   });
 });

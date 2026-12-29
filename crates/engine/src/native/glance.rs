@@ -36,12 +36,21 @@ pub async fn during<T>(world: &World, test: &Rc<RunningTest>, work: impl Future<
     }
 }
 
-/// Tells how the screen looks, unless it still looks the same.
+/// Tells how the screen looks, unless it still looks the same. No step waits for a picture that nobody asked for.
 pub async fn take(world: &World, test: &RunningTest) {
+    tell(world, test, world.console.is_pictured()).await;
+}
+
+/// The same with a picture in any case, for a test that failed.
+pub async fn take_last(world: &World, test: &RunningTest) {
+    tell(world, test, true).await;
+}
+
+async fn tell(world: &World, test: &RunningTest, wants_picture: bool) {
     let at = tenths(test.started.elapsed());
-    let Ok(Some(shows)) = timeout(PATIENCE, look(world, test)).await else { return };
+    let Ok(Some(shows)) = timeout(PATIENCE, look(world, test, wants_picture)).await else { return };
     let mut hasher = DefaultHasher::new();
-    let (Shown::Picture(said) | Shown::Text(said)) = &shows;
+    let (Shown::Picture(said) | Shown::File(said) | Shown::Text(said)) = &shows;
     said.hash(&mut hasher);
     let look = hasher.finish();
     if test.glanced.replace(look) != look {
@@ -49,13 +58,18 @@ pub async fn take(world: &World, test: &RunningTest) {
     }
 }
 
-async fn look(world: &World, test: &RunningTest) -> Option<Shown> {
+async fn look(world: &World, test: &RunningTest, wants_picture: bool) -> Option<Shown> {
     let last = test.last_call.borrow().clone();
-    if let Some(last) = last.filter(|last| !last.page.is_closed()) {
+    if let Some(last) = last.filter(|last| wants_picture && !last.page.is_closed()) {
         return last.page.glance(world).await.map(Shown::Picture);
     }
     let connection = test.connections.borrow().last().cloned()?;
-    connection.glance(world).await
+    connection.glance(world, wants_picture).await
+}
+
+/// Like [`tenths`], as a longer number may come out of JSON as another one.
+fn rounded(milliseconds: f64) -> f64 {
+    (milliseconds.max(0.0) * 10.0).round() / 10.0
 }
 
 /// Tells of a request that has ended.
@@ -67,8 +81,8 @@ pub fn request(world: &World, request: &Request) {
         let since = (now - timing.start).max(0.0);
         Event::Request {
             test: test.id.clone(),
-            start: (tenths(test.started.elapsed()) - since).max(0.0),
-            duration: timing.total().max(0.0),
+            start: rounded(tenths(test.started.elapsed()) - since),
+            duration: rounded(timing.total()),
             method: request.method(),
             url: request.url(),
             kind: request.resource_type().to_owned(),

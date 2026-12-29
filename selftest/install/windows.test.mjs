@@ -59,13 +59,24 @@ for (const shell of ['powershell', 'pwsh']) {
     const { bin, run, install } = user();
     const { all, status } = install({}, shell);
     assert.equal(status, 0, all);
-    assert.match(all, /Installed everytest \d/);
+    assert.match(all, /Installed everytest \d.*, with the plugins android, database, desktop/);
     assert.ok(existsSync(join(bin, 'everytest-desktop.exe')));
     const checked = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
     assert.match(checked.all, /1 passed/);
     assert.equal(checked.status, 0);
   });
 }
+
+test('says that a kind of test is not there yet', () => {
+  const { project, bin, run, install } = user();
+  install();
+  for (const [fixture, what] of [['page', 'web pages'], ['terminal', 'programs in a terminal']]) {
+    writeFileSync(join(project, 'tests/hello.spec.ts'), `import { test } from 'everytest';\ntest('needs it', async ({ ${fixture} }) => {});\n`);
+    const { all, status } = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
+    assert.ok(all.includes(`EveryTest cannot test ${what} on Windows yet`), all);
+    assert.equal(status, 1);
+  }
+});
 
 test('updates while it runs, and keeps other plugins', async () => {
   const { bin, install } = user();

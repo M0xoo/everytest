@@ -83,7 +83,8 @@ function Install-EveryTest {
     Get-ChildItem $bin -Force -Filter '.install.*' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   }
 
-  Write-Host "Installed $version in $bin"
+  $plugins = Get-ChildItem $bin -Filter 'everytest-*.exe' | ForEach-Object { $_.BaseName -replace '^everytest-' }
+  Write-Host "Installed $version in $bin, with the plugins $($plugins -join ', ')"
   if (($env:Path -split ';') -contains $bin) { return }
   if ($env:EVERYTEST_NO_MODIFY_PATH -eq '1') {
     Write-Host "Put this folder on your PATH: $bin"

@@ -21,7 +21,10 @@ use super::{
     settings, steps,
     value::{Fields, Flow, Local, Stop, Value},
 };
-use crate::{plugins::Need, worker::BROWSER};
+use crate::{
+    plugins::{self, Need},
+    worker::BROWSER,
+};
 
 /// Options that change how tests run or what a page sees.
 pub const OPTIONS: &[&str] = &[
@@ -458,7 +461,10 @@ pub fn plugins(table: &Table, names: &[Name]) -> Flow<BTreeSet<Need>> {
 
 fn find(table: &Table, name: &str) -> Flow<Rc<Definition>> {
     let found = table.get(name).cloned().or_else(|| from_plugin(name));
-    found.ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")))
+    found.ok_or_else(|| match plugins::not_here_yet(name) {
+        Some(why) => Stop::error(why),
+        None => Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")),
+    })
 }
 
 thread_local! {

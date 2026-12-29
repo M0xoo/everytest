@@ -119,6 +119,8 @@ class Android:
 
     def state(self):
         lines = self.adb("logcat", "-d", "-v", "raw", "-s", "Effects:I").splitlines()
+        print("SAID", *lines[-4:], sep="\n  ")
+        print("PHONE", *re.findall(r".*(?:dev\.everytest\.effects|mock provider|dev\.mobile).*", self.shell("dumpsys location"))[-40:], sep="\n  ", flush=True)
         told = next((json.loads(line) for line in reversed(lines) if line.startswith("{")), {})
         granted = re.findall(r"(android\.permission\.\w+): granted=(\w+)", self.shell(f"dumpsys package {APP}"))
         front = re.search(r"ResumedActivity.*? (\S+)/", self.shell("dumpsys activity activities"))

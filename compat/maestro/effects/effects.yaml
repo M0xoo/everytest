@@ -214,7 +214,7 @@
 # Until the app says so: a tool that lets go of the place at its end may do so before the app hears of it.
 - name: place
   platforms: [android, ios]
-  reads: [place]
+  reads: [place, may be found, heard from, starts, permissions]
   proves: [setLocation]
   commands:
     - launchApp

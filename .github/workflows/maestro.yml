@@ -52,20 +52,12 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME_17_X64/bin:$PATH"
           pip install --quiet --break-system-packages pyyaml==6.0.3
           compat/maestro/effects/app/build.sh "$RUNNER_TEMP/effects.apk"
-          (while true; do
-            date +%T
-            adb shell dumpsys location | grep -nE 'provider( \[|:)|last location|mock|dev\.everytest\.effects|dev\.mobile' | cut -c1-260
-            sleep 1
-          done > places.txt 2>&1) &
-          for only in place journey; do
+          for only in place; do
             python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
               --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
               --only "$only" || true
             adb logcat -d -v raw -s Effects:I | tail -1
           done
-          kill %1
-          echo "== the phone"
-          awk '/^[0-9][0-9]:/ {at=$0; next} {sub(/^[0-9]+:/, "")} !seen[$0]++ {print at, $0}' places.txt | head -300
         shell: bash
       - name: Bugs put in on purpose
         if: matrix.part == 'planted'

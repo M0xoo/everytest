@@ -392,6 +392,10 @@ impl Tracing {
                 }
                 chunk.say(None, json!({ "type": "frame-snapshot", "snapshot": snapshot }));
             }
+            "browser" => {
+                let said = json!({ "type": "event", "time": wall(), "class": "Browser", "method": "launched", "params": data });
+                chunk.say(None, said);
+            }
             "input" => {
                 let mut said = json!({ "type": "input", "callId": data["call"] });
                 if !data["point"].is_null() {

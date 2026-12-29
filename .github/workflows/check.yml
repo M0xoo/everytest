@@ -39,6 +39,14 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked
+      - name: Test with a disk that gets full
+        run: |
+          truncate -s 3G "$RUNNER_TEMP/small.img"
+          mkfs.ext4 -q "$RUNNER_TEMP/small.img"
+          sudo mkdir /mnt/small-disk
+          sudo mount -o loop "$RUNNER_TEMP/small.img" /mnt/small-disk
+          sudo chmod 1777 /mnt/small-disk
+          SMALL_DISK=/mnt/small-disk cargo test --locked -p everytest-chromium --test drives_a_page -- --ignored
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -72,10 +80,12 @@ jobs:
             run: |
               node compare.mjs "$EVERYTEST"
               EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
-          # one spec per feature, which Rust runs without any help from Node
-          - name: verdicts with Node, features, examples
+          # what programs that show a run get to know, and one spec per feature, which Rust runs without any help from Node
+          - name: verdicts with Node, watch, features, examples
             run: |
               EVERYTEST_RUNTIME=node node compare.mjs "$EVERYTEST"
+              node watch.mjs "$EVERYTEST"
+              EVERYTEST_RUNTIME=node node watch.mjs "$EVERYTEST"
               node features.mjs "$EVERYTEST"
               for example in terminal pages shop api database; do
                 echo "== examples/$example"

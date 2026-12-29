@@ -75,7 +75,17 @@ The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` an
 | `closed` | The session is gone |
 | `internal` | Your plugin failed |
 
-There are no others: an unknown code ends your plugin. `timeout` is shown as a `TimeoutError`, the rest only with their message. Keep that to one line.
+EveryTest treats any other code like `internal`. `timeout` is shown as a `TimeoutError`, the rest only with their message. Keep that to one line.
+
+## Versions
+
+`protocol` is 1. It stays 1 when something is added: a field, an action, a kind, a method, an event or a code. So a plugin you write today works with later versions of EveryTest, and one that uses something new works with older ones, without the new part. This needs one thing from you: **do without what you do not know**.
+
+- Ignore fields you do not know. `hello` says which protocol EveryTest speaks. Answer with yours, whatever that number is.
+- Answer an unknown action with the code `unsupported`, and an unknown method with `null`.
+- EveryTest leaves out actions of a kind it does not know, and ignores events it does not know.
+
+The number goes up only if something old gets another meaning. A plugin with a higher number than EveryTest speaks does not start, and the message says which of the two to update.
 
 ## The view of a failed test
 

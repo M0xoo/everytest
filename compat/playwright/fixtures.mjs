@@ -65,12 +65,13 @@ const EMPTY = new Map();
 const extended = new WeakMap();
 
 /** `table` with one more layer on top. The same layers give the same definitions, which is how tests share worker fixtures. */
-function extend(table, layer, add) {
+function extend(table, layer, add, checks = false) {
   if (!extended.has(table)) extended.set(table, new WeakMap());
   const known = extended.get(table);
   if (!known.has(layer)) {
     const next = new Map(table);
     for (const [name, declared] of Object.entries(layer)) add(next, name, declared);
+    if (checks) for (const name of Object.keys(layer)) check(next.get(name), next);
     known.set(layer, next);
   }
   return known.get(layer);
@@ -78,16 +79,41 @@ function extend(table, layer, add) {
 
 const declare = (table, name, declared) => table.set(name, definition(name, declared, table.get(name)));
 
-function configure(table, name, value) {
-  const known = table.get(name);
-  if (value !== undefined && (known?.option || !known)) table.set(name, definition(name, [value, { option: true }], known));
+/** Gives an option what the config says for it, if it says something. */
+function set(table, name, value) {
+  if (value !== undefined) table.set(name, definition(name, [value, { option: true }], table.get(name)));
 }
 
-/** The fixtures visible to a test, by name. Later layers wrap earlier ones. */
+/** Fails for a fixture that cannot be set up before itself. */
+function check(item, table, above = []) {
+  if (above.includes(item)) {
+    const circle = [...above.slice(above.indexOf(item)), item].map(({ name }) => `"${name}"`);
+    throw new Error(`the fixtures ${circle.join(' -> ')} form a dependency cycle`);
+  }
+  for (const name of item.needs) {
+    if (name === item.name && !item.previous) throw new Error(`the "${name}" fixture references itself, but does not have a base implementation`);
+    const needed = name === item.name ? item.previous : table.get(name);
+    if (needed) check(needed, table, [...above, item]);
+  }
+}
+
+/**
+ * The fixtures visible to a test, by name. Later layers wrap earlier ones, and suites have the last word. The config sets an
+ * option where that is declared, so fixtures that build on the option get what the config says.
+ */
 export function resolveFixtures(layers, projectUse, suiteUses) {
-  let table = [BUILT_IN, ...layers].reduce((below, layer) => extend(below, layer, declare), EMPTY);
-  table = extend(table, projectUse, configure);
-  return suiteUses.reduce((below, uses) => extend(below, uses, declare), table);
+  let table = extend(extend(EMPTY, BUILT_IN, declare), projectUse, (next, name, value) => next.get(name)?.option && set(next, name, value));
+  for (const layer of layers) {
+    table = extend(table, layer, (next, name, declared) => {
+      declare(next, name, declared);
+      if (Array.isArray(declared) && declared[1]?.option) set(next, name, projectUse[name]);
+      else if (!next.get(name).option && projectUse[name] !== undefined) {
+        throw new Error(`the config sets the "${name}" fixture, but only options can be set there: declare it with { option: true }`);
+      }
+    }, true);
+  }
+  table = extend(table, projectUse, (next, name, value) => next.has(name) || set(next, name, value));
+  return suiteUses.reduce((below, uses) => extend(below, uses, declare, true), table);
 }
 
 /** Options that are the same for all tests of a worker, in Playwright. */

@@ -746,12 +746,20 @@
     return Object.keys(changed).some((property) => !STILL.test(property));
   }
 
+  /** Where an element that an animation runs on was last. */
+  const places = new WeakMap();
+
   /** An element still being moved by an animation would be missed. */
   function isMoving(element) {
     for (let node = element; node; node = parentOf(node)) {
       const running = node.getAnimations().find(moves);
       if (!running) continue;
-      hindrance = ['still', running.transitionProperty ?? running.animationName ?? 'an animation'];
+      const place = placeOf(element);
+      const hasMoved = place !== (places.get(element) ?? place);
+      places.set(element, place);
+      const name = running.transitionProperty ?? running.animationName ?? 'an animation';
+      // Only an element that changes its place keeps us waiting. For any other we wait to be sure.
+      hindrance = hasMoved ? ['still', name] : ['notice', name];
       return true;
     }
     return false;
@@ -771,6 +779,7 @@
    */
   function stoodStill(element) {
     const known = looks.get(element);
+    hindrance = known?.hasMoved ? ['still'] : ['notice', 'drawing'];
     if (known) return known.place === placeOf(element);
     const look = {};
     looks.set(element, look);
@@ -782,6 +791,7 @@
           for (const wake of waiting) wake();
           setTimeout(() => looks.delete(element));
         } else if (before === undefined || waiting.size > 0) {
+          look.hasMoved = before !== undefined;
           compare(place);
         } else {
           looks.delete(element);
@@ -872,10 +882,11 @@
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
     const isStill = stoodStill(element);
+    const unsure = hindrance;
     const hit = hitTest(point);
     hindrance = ['covered', hit && nameless(hit)];
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
-    hindrance = ['still'];
+    hindrance = unsure;
     if (!isStill && !isFirstLook) return `${describe(element)} is still moving`;
     return { element, point };
   }
@@ -1609,7 +1620,6 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
-        hindrance = ['still'];
         if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         holderOf(drawnOf(element), element).scrollIntoViewIfNeeded(true);
         return { value: null };
@@ -1663,7 +1673,6 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
-        hindrance = ['still'];
         if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         element.scrollIntoViewIfNeeded(true);
         const { x, y, width, height } = element.getBoundingClientRect();

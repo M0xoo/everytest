@@ -122,6 +122,25 @@ test('a button that slides for 600 ms is what the app does', async ({ project })
   expect(sums.still, JSON.stringify(sums)).toBeLessThan(700);
 });
 
+test('a button that a script moves for 600 ms is what the app does', async ({ project }) => {
+  const body = `test('clicks', async ({ page }) => {
+    await page.goto('/plain');
+    await page.getByRole('button').evaluate((button) => {
+      const start = performance.now();
+      const step = () => {
+        const part = Math.min((performance.now() - start) / 600, 1);
+        button.style.marginLeft = part * 200 + 'px';
+        if (part < 1) requestAnimationFrame(step);
+      };
+      step();
+    });
+    await page.getByRole('button').click();
+  });`;
+  const sums = spent(await run(project, body));
+  expect(sums.still, JSON.stringify(sums)).toBeGreaterThan(450);
+  expect(sums.still, JSON.stringify(sums)).toBeLessThan(700);
+});
+
 test('an animation that moves nothing is not the time of the app', async ({ project }) => {
   const ran = await run(project, animated('borderRadius', '9px'));
   const sums = spent(ran);

@@ -48,7 +48,6 @@ pub struct Finding {
 /// A test, its moments, and its actions in order.
 struct Seen<'a> {
     test: &'a Ran,
-    duration: u64,
     segments: Vec<Segment<'a>>,
     actions: Vec<&'a Step>,
 }
@@ -64,10 +63,10 @@ pub fn advise(run: &Run) -> Vec<Finding> {
     let seen: Vec<_> = run
         .ran()
         .filter(|(test, _)| test.verdict == "passed")
-        .map(|(test, duration)| {
+        .map(|(test, _)| {
             let mut steps = Vec::new();
             actions(&test.steps, &mut steps);
-            Seen { test, duration, segments: test.segments(), actions: steps }
+            Seen { test, segments: test.segments(), actions: steps }
         })
         .collect();
     // Tests that run next to each other save time next to each other.
@@ -185,9 +184,9 @@ fn sign_in<'a>(run: &Run, seen: &[Seen<'a>], side_by_side: f64) -> (Option<Findi
             title.contains("passw")
                 && (title.contains(".fill(") || title.contains(".presssequentially(") || title.contains(".type("))
         };
-        let Some(typed) = test.actions.iter().position(|step| is_password(step)) else { continue };
+        let Some(typed) = test.actions.iter().position(is_password) else { continue };
         let sends = |step: &&Step| step.title.contains(".click(") || step.title.contains(".press(");
-        let Some(sent) = test.actions[typed + 1..].iter().position(|step| sends(step)) else { continue };
+        let Some(sent) = test.actions[typed + 1..].iter().position(sends) else { continue };
         let steps = &test.actions[..=typed + 1 + sent];
         let began = tenths(steps[0].start);
         let over = |step: &Step| tenths(step.start + step.duration);

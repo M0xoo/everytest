@@ -163,6 +163,15 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
 
 const told = async (event, ...given) => project.handlers.get(event)?.(...given);
 
+/** The page tells the time of day, a timeline begins with its test. */
+const sinceBegin = (steps, began) =>
+  steps.map((step) => ({
+    ...step,
+    start: Math.max(0, step.start - began),
+    duration: step.unfinished ? Math.max(0, performance.timeOrigin + performance.now() - step.start) : step.duration,
+    steps: sinceBegin(step.steps, began),
+  }));
+
 const runFile = async ({ file, tests }) => {
   const { support, config } = project;
   const spec = specOf(file);
@@ -179,11 +188,11 @@ const runFile = async ({ file, tests }) => {
     begun.set(index, performance.now());
     connection.send({ begin: { index } });
   };
-  const end = (index, status, errors = [], state = status) => {
+  const end = (index, status, errors = [], state = status, steps = []) => {
     if (!left.delete(index)) return;
     begin(index);
     seen.push({ index, state });
-    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: [], page_errors: [], page: null } });
+    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: null } });
   };
   const load = async (origin, resumed) => {
     await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed));
@@ -191,7 +200,7 @@ const runFile = async ({ file, tests }) => {
   };
   const says = {
     begin: ({ index }) => begin(index),
-    end: ({ index, errors }) => end(index, errors.length ? 'failed' : 'passed', errors),
+    end: ({ index, errors, steps }) => end(index, errors.length ? 'failed' : 'passed', errors, undefined, steps),
     skip: ({ index }) => end(index, 'skipped', [], 'pending'),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {

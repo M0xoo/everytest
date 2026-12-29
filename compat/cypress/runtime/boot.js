@@ -22,7 +22,7 @@ for (const [key, session] of given.resumed?.sessions ?? []) sessions.set(key, se
 const told = (error) => ({ name: error.name, message: String(error.message), stack: String(error.stack ?? ''), place: error.place ?? null });
 const report = {
   begin: (test) => say('begin', { index: test.index }),
-  end: (test, errors, attempts) => say('end', { index: test.index, errors: errors.map(told), attempts }),
+  end: (test, errors, attempts, steps) => say('end', { index: test.index, errors: errors.map(told), attempts, steps }),
   skip: (test) => say('skip', { index: test.index }),
   leave: (test) => say('leave', { index: test.index }),
   again: (test, errors) => say('again', { index: test.index, errors: errors.map(told) }),

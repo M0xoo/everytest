@@ -325,11 +325,11 @@ class Run {
     const isAwake = (test) => !test.isPending() && isForHere(test);
     const first = tests.find((test) => isAwake(test) && !resumed.isDone(test));
     if (first) {
+      if (suite.hooks.before.length) this.begin(first);
       for (const hook of suite.hooks.before) {
         const error = await this.hook(hook, first);
         if (error) {
           // The first test takes the blame, and no other test of the suite runs.
-          this.report.begin(first);
           await this.finish(first, [error], hook);
           for (const test of tests) if (test !== first && isAwake(test)) this.report.leave(test);
           for (const test of tests) if (!isAwake(test)) this.report.skip(test);
@@ -362,11 +362,20 @@ class Run {
     return stopped && stopped !== suite ? stopped : undefined;
   }
 
+  /** A test begins with the first hook that runs for it. */
+  begin(test) {
+    if (this.latest === test) return;
+    this.letGo();
+    this.latest = test;
+    state.steps = [];
+    this.report.begin(test);
+  }
+
   letGo() {
     if (!this.held) return;
-    const { test, errors, attempts } = this.held;
+    const { test, errors, attempts, steps } = this.held;
     this.held = null;
-    this.report.end(test, errors, attempts);
+    this.report.end(test, errors, attempts, steps);
   }
 
   async hook(hook, test) {
@@ -375,22 +384,25 @@ class Run {
     applySettings(settingsOf({ parent: hook.parent }));
     const context = hook.parent.ctx;
     context.currentTest = test;
+    const { steps } = state;
     try {
-      const error = await run(hook, context);
-      return error && hookError(error, hook);
-    } catch (skipped) {
-      if (!(skipped instanceof Skipped)) throw skipped;
-      return skipped;
+      await noted(steps, `"${hook.hookName}" hook`, 'hook', async (step) => {
+        state.steps = step.steps;
+        const error = await run(hook, context);
+        if (error) throw hookError(error, hook);
+      });
+    } catch (error) {
+      return error;
+    } finally {
+      state.steps = steps;
     }
   }
 
   /** Runs a test as often as it may be tried. Answers the suite of a hook that failed. */
   async test(test) {
-    this.letGo();
-    this.latest = test;
+    this.begin(test);
     const attempts = [];
     const suites = suitesAbove(test.parent);
-    this.report.begin(test);
     for (let attempt = resumed.attempt(test); ; attempt++) {
       test.attempt = attempt;
       test._currentRetry = attempt;
@@ -450,9 +462,10 @@ class Run {
       attempts.push(test.state);
       if (errors.length && attempt < retriesOf(test)) {
         this.report.again(test, errors);
+        state.steps = [];
         continue;
       }
-      this.held = { test, errors, attempts };
+      this.held = { test, errors, attempts, steps: state.steps };
       return blamed;
     }
   }
@@ -460,7 +473,7 @@ class Run {
   async finish(test, errors) {
     test.state = 'failed';
     await endOfTest(test, errors);
-    this.report.end(test, errors, ['failed']);
+    this.report.end(test, errors, ['failed'], state.steps);
   }
 }
 

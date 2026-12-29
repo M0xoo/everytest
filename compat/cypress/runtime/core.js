@@ -16,6 +16,8 @@ const state = {
   /** The commands that have begun and not ended, the innermost last. */
   running: [],
   queue: [],
+  /** What the test did so far, or the hook that runs. */
+  steps: [],
   /** Set while a callback of `should` runs, where commands make no sense. */
   isAsserting: false,
   /** Ends the test from outside its commands. */
@@ -368,6 +370,32 @@ const childAlone = ({ name, args }) =>
     ? stop(`\`cy.${name}()\` failed because it is not chained off a command that yields a subject.\n\n\`cy.${name}()\` runs on the subject yielded by the command it is chained off, so calling it directly off \`cy\` gives it no subject. Chain it off a command that yields a subject, such as \`cy.get()\` or \`cy.wrap()\`.`)
     : stop(`Oops, it looks like you are trying to call a child command before running a parent command.\n\nYou wrote code that looks like this:\n\n\`\`cy.${name}(${args.map((one) => (typeof one === 'string' ? `"${one}"` : describeSubject(one))).join(', ')})\`\`\n\nA child command must be chained after a parent because it operates on a previous subject.\n\nFor example - if we were issuing the child command \`click\`...\n\ncy\n  .get('button') // parent command must come first\n  .click()       // then child command comes second`);
 
+/** How many arguments of a command are shown, where the others can be secret. */
+const SHOWN = { type: 0, exec: 0, setCookie: 1, task: 1, request: 1, invoke: 1 };
+
+const titleOf = ({ name, args, isFirst, definition }) => {
+  const isHidden = SHOWN[name] === 0 || (definition?.isOwn !== true && !definition?.isQuery) || args.some((one) => one?.log === false);
+  const shown = args.slice(0, SHOWN[name]).filter((one) => ['string', 'number', 'boolean'].includes(typeof one)).map((one) => JSON.stringify(one));
+  const text = isHidden ? (args.length ? '…' : '') : shown.join(', ');
+  return `${isFirst ? 'cy' : ''}.${name}(${text.length > 100 ? `${text.slice(0, 100)}…` : text})`;
+};
+
+/** Notes what `work` does and how long it takes, below what `into` holds. */
+const noted = async (into, title, kind, work) => {
+  const began = pristine.now();
+  const step = { title, kind, start: performance.timeOrigin + began, duration: 0, error: null, unfinished: true, steps: [] };
+  into.push(step);
+  try {
+    return await work(step);
+  } catch (error) {
+    step.error = String(error?.message ?? error).split('\n')[0];
+    throw error;
+  } finally {
+    step.duration = Math.round((pristine.now() - began) * 10) / 10;
+    step.unfinished = false;
+  }
+};
+
 /** Runs commands one after another, also those that are added meanwhile. Answers the chain of the last one. */
 const runList = async (list, outer) => {
   const run = state.run;
@@ -377,20 +405,28 @@ const runList = async (list, outer) => {
     if (state.run !== run) return new Promise(() => {});
     command.before ??= list.slice(0, at).findLast((one) => one.chain === command.chain && !isAssertion(one)) ?? list[at - 1] ?? outer;
     last = command.chain;
-    if (command.isDone) continue;
+    const steps = outer?.step?.steps ?? state.steps;
+    if (command.isDone) {
+      // It held together with the command before it.
+      if (!command.step) await noted(steps, titleOf(command), 'call', (step) => (command.step = step));
+      continue;
+    }
     state.current = command;
-    await page.stable();
-    if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
-    tell('command:start', command);
-    if (isAssertion(command)) {
-      if (command.isFirst) childAlone(command);
-      await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
-    } else if (command.definition.isQuery) await runQuery(command, list, at);
-    else await runAction(command, list, at);
-    command.isDone = true;
-    tell('command:end', command);
-    const late = command.nested;
-    if (command.definition.isQuery && late.length) await runList(late, command);
+    await noted(steps, titleOf(command), 'call', async (step) => {
+      command.step = step;
+      await page.stable();
+      if (!command.definition) stop(`Could not find a command for: \`${command.name}\`.`);
+      tell('command:start', command);
+      if (isAssertion(command)) {
+        if (command.isFirst) childAlone(command);
+        await runAssertions(command.before, [command, ...assertionsBehind(list, at)]);
+      } else if (command.definition.isQuery) await runQuery(command, list, at);
+      else await runAction(command, list, at);
+      command.isDone = true;
+      tell('command:end', command);
+      const late = command.nested;
+      if (command.definition.isQuery && late.length) await runList(late, command);
+    });
   }
   return last;
 };

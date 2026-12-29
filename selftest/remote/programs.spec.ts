@@ -91,7 +91,7 @@ test('programs that are missing are fetched once', async ({ release }) => {
 
 test('two runs can fetch them at once', async ({ release }) => {
   const env = { EVERYTEST_DOWNLOADS: `${release.address}/good` };
-  for (const { stdout } of await Promise.all([release.run(env), release.run(env)])) expect(stdout).toContain('1 passed');
+  for (const { stdout, stderr } of await Promise.all([release.run(env), release.run(env)])) expect(stdout, stderr).toContain('1 passed');
   expect(readdirSync(release.kept)).toEqual([SYSTEM]);
 });
 

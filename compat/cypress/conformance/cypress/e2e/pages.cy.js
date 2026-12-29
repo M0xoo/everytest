@@ -179,6 +179,24 @@ describe('time', () => {
     show('<p id="p">x</p><script>setTimeout(() => { p.textContent = Date.now() }, 50)</script>');
     cy.get('#p').should('have.text', '0');
   });
+  for (const [name, given] of Object.entries({ all: [], 'the date': [0, ['Date']], 'the timers': [0, ['setTimeout', 'clearTimeout']] })) {
+    it(`leaves the rest as it was, with ${name} stopped`, () => {
+      const TIMED = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'queueMicrotask', 'Date'];
+      const isNative = (value) => (value === undefined ? 'missing' : /\[native code\]/.test(Function.prototype.toString.call(value)));
+      cy.clock(...given);
+      show('<p>one</p>');
+      cy.window().then((win) => {
+        note('its own', TIMED.map((one) => [one, isNative(win[one])]));
+        const { performance } = win;
+        note('performance', [Object.prototype.toString.call(performance), performance instanceof win.Performance, isNative(performance.now), typeof performance.timeOrigin, typeof performance.timing]);
+        note('its functions', ['getEntries', 'getEntriesByType', 'mark', 'measure', 'toJSON'].map((one) => [one, isNative(performance[one])]));
+        note('entries', Array.isArray(performance.getEntriesByType?.('navigation')) && performance.getEntriesByType('navigation').length);
+        win.before = [performance.now(), win.Date.now()];
+      });
+      cy.tick(5000);
+      cy.window().then((win) => { note('went on by 5 seconds', [win.performance.now() - win.before[0] >= 5000, win.Date.now() - win.before[1] >= 5000]); });
+    });
+  }
   it('moves on again in the next test', () => {
     show('<p id="p">x</p><script>setTimeout(() => { p.textContent = "ran" }, 50)</script>');
     cy.get('#p').should('have.text', 'ran');

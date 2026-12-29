@@ -47,10 +47,11 @@ const ofEveryTest = (path) => {
 /** What the pages say of their own work, each by the last it said. */
 const pages = new Map();
 const listener = createServer(async (request, response) => {
+  const came = Date.now();
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
   const { searchParams } = new URL(request.url, 'http://localhost');
-  const from = Number(searchParams.get('from'));
+  const from = came - Number(searchParams.get('now'));
   const parts = JSON.parse(Buffer.concat(chunks).toString() || '[]');
   pages.set(searchParams.get('page'), parts.map(([start, end], index) => [from + start, from + Math.min(end, parts[index + 1]?.[0] ?? Infinity)]));
   response.writeHead(204).end();
@@ -91,12 +92,13 @@ async function run(tool, name) {
   if (tool === 'everytest' && !existsSync(path)) console.log(`${name} wrote no report:\n${text.slice(-6000)}`);
   const tests = tool === 'cypress' ? ofCypress(report) : existsSync(path) ? ofEveryTest(path) : {};
   const effect = between.take();
+  const waits = effect.filter(([, path]) => path === '/testData/seed').length;
   const app = union([...between.busy(), ...[...pages.values()].flat()]) / 1000;
   writeFileSync(join(output, `${name}.effect.json`), effect.map((one) => JSON.stringify(one)).join('\n'));
   for (const line of text.split('\n').filter((one) => /is tried again|\(failed\)/.test(one))) console.log(`${name}: ${line.trim()}`);
   const count = (state) => Object.values(tests).filter(([one]) => one === state).length;
   console.log(`${name}: ${seconds.toFixed(1)} s, exit code ${code}, ${count('passed')} passed, ${count('failed')} failed, ${count('left out')} left out, ${effect.length} requests that change something`);
-  return { seconds, tests, effect, app };
+  return { seconds, tests, effect, app, waits };
 }
 
 /** Every test that ends differently. Answers how many end the same. */
@@ -149,8 +151,17 @@ writeFileSync(support, before);
 // last change. The lower of the two is taken off both.
 const index = join(project, 'build/index.html');
 const page = readFileSync(index, 'utf8');
-const recorder = readFileSync(join(import.meta.dirname, '../speed/recorder.js'), 'utf8').replace('`/worked?', '`http://localhost:3002/worked?from=${performance.timeOrigin}&');
-writeFileSync(index, page.replace('<head>', () => `<head><script>${recorder}</script>`));
+const recorder = readFileSync(join(import.meta.dirname, '../speed/recorder.js'), 'utf8');
+// A test may stop the clock of the page, but not that of its events.
+const watch = [
+  ['performance.now.bind(performance)', "() => new Event('time').timeStamp"],
+  ['window.setTimeout.bind(window)', '(tell) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = tell; port2.postMessage(0); }'],
+  ['`/worked?', '`http://localhost:3002/worked?now=${now()}&'],
+].reduce((text, [old, now]) => {
+  if (text.split(old).length !== 2) throw new Error(`the recorder has not ${old} once`);
+  return text.replace(old, () => now);
+}, recorder);
+writeFileSync(index, page.replace('<head>', () => `<head><script>${watch}</script>`));
 const works = { cypress: [], everytest: [] };
 for (let round = 1; round <= 3; round++) {
   for (const tool of round % 2 ? ['cypress', 'everytest'] : ['everytest', 'cypress']) {
@@ -158,6 +169,12 @@ for (let round = 1; round <= 3; round++) {
     if (!pages.size) throw new Error('no page told of its work');
   }
 }
+// A server that takes 200 ms more to begin a test has to be seen as the app's.
+const slower = {};
+between.state.wait = 200;
+for (const tool of ['cypress', 'everytest']) slower[tool] = await run(tool, `${tool}-slower`);
+between.state.wait = 0;
+for (const [tool, { app: took, waits }] of Object.entries(slower)) console.log(`${tool}: with ${(waits * 0.2).toFixed(1)} s more at the server the app works ${took.toFixed(1)} s`);
 writeFileSync(index, page);
 const app = Math.min(...Object.values(works).map(middle));
 for (const [tool, runs] of Object.entries(works)) {
@@ -170,4 +187,4 @@ const wrong = { cypress: await run('cypress', 'cypress-wrong'), everytest: await
 console.log(`with a server that is wrong: ${compare(wrong.cypress, wrong.everytest)} tests end the same`);
 between.close();
 listener.close();
-writeFileSync(join(output, 'result.json'), JSON.stringify({ all, paused, works, wrong }));
+writeFileSync(join(output, 'result.json'), JSON.stringify({ all, paused, works, slower, wrong }));

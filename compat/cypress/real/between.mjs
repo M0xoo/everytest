@@ -15,7 +15,7 @@ const plain = (path) => path.replace(/\?.*/, '').replace(/\/[\w-]{8,}(?=\/|$)/g,
 export const stand = async ({ port, server, faults = [] }) => {
   const seen = [];
   const busy = [];
-  const state = { isWrong: false };
+  const state = { isWrong: false, wait: 0 };
   const between = createServer(async (request, response) => {
     const began = Date.now();
     response.on('close', () => busy.push([began, Date.now()]));
@@ -26,6 +26,7 @@ export const stand = async ({ port, server, faults = [] }) => {
     const answer = (status) => {
       if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) seen.push([method, plain(url), shapeOf(body.toString(), headers['content-type']), status]);
     };
+    if (state.wait && url === '/testData/seed') await new Promise((done) => setTimeout(done, state.wait));
     const fault = state.isWrong && faults.find(([concerns]) => concerns(method, url, body.toString()));
     if (fault) {
       const [, status, text] = fault;

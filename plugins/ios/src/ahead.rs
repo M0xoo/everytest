@@ -71,12 +71,12 @@ fn not_begun<'a>(processes: &'a str, udid: &str) -> Vec<(libc::id_t, &'a str)> {
 
 fn role(pid: libc::id_t) -> libc::c_int {
     // SAFETY: it only takes numbers.
-    unsafe { libc::getpriority(ROLE, pid) }
+    unsafe { libc::getpriority(ROLE as _, pid) }
 }
 
 fn set_role(pid: libc::id_t, role: libc::c_int) -> bool {
     // SAFETY: it only takes numbers.
-    unsafe { libc::setpriority(ROLE, pid, role) == 0 }
+    unsafe { libc::setpriority(ROLE as _, pid, role) == 0 }
 }
 
 #[cfg(test)]
@@ -104,9 +104,9 @@ mod tests {
         let mut other = Command::new("sleep").arg("10").kill_on_drop(true).spawn().unwrap();
         let pid = other.id().unwrap();
         let before = role(pid);
-        assert!(set_role(pid, SEEN));
+        assert!(set_role(pid, SEEN), "{}", std::io::Error::last_os_error());
         assert_eq!(role(pid), SEEN);
-        assert!(set_role(pid, before));
+        assert!(set_role(pid, before), "{}", std::io::Error::last_os_error());
         assert_eq!(role(pid), before);
         other.kill().await.unwrap();
     }

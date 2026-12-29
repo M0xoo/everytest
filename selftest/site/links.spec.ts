@@ -15,6 +15,7 @@ const test = base.extend<{ site: string }>({
     const isSource = (file: string) => !/site\/(node_modules|dist)/.test(file);
     cpSync(join(ROOT, 'site'), project.at('site'), { recursive: true, filter: isSource });
     symlinkSync(modules, project.at('site/node_modules'));
+    cpSync(join(ROOT, 'install.sh'), project.at('install.sh'));
     const { said, exitCode } = await project.run(['node', 'site/build.mjs']);
     expect(said).toMatch(/^\d+ docs pages, \d+ plugins\n$/);
     expect(exitCode).toBe(0);

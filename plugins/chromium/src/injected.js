@@ -1528,6 +1528,10 @@
       // Many apps only listen to what they show once it is drawn.
       if (attempts > 1 || isTreeFresh) await new Promise(whenDrawn);
       isFirstLook = false;
+      const still = await until(attempt, Math.max(end - performance.now(), 0));
+      if (!('ok' in still)) return still;
+      // What the last input made the page do comes before the next press.
+      await new Promise((resolve) => requestIdleCallback(resolve, { timeout: 200 }));
       return until(attempt, Math.max(end - performance.now(), 0));
     },
 

@@ -586,6 +586,7 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "everytest-plugin-sdk",
+ "everytest-web",
  "libc",
  "reqwest",
  "serde",
@@ -677,6 +678,7 @@ dependencies = [
  "base64",
  "everytest-app-sdk",
  "everytest-plugin-sdk",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -769,10 +771,12 @@ dependencies = [
  "everytest-engine",
  "everytest-protocol",
  "everytest-remote",
+ "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "regress",
  "reqwest",
  "serde",
  "serde_json",
@@ -795,6 +799,7 @@ dependencies = [
 name = "everytest-store"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "everytest-plugin-sdk",
  "rusqlite",
  "serde_json",
@@ -818,6 +823,18 @@ dependencies = [
  "tokio",
  "unicode-width",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "everytest-web"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

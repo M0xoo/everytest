@@ -8,6 +8,7 @@ mod node;
 mod output;
 pub mod paths;
 mod plugins;
+mod record;
 mod report;
 mod run;
 mod runtime;
@@ -23,7 +24,7 @@ use everytest_protocol::mask::Mask;
 
 pub use event::Event;
 pub use output::Output;
-pub use run::{Engine, Filter, Options};
+pub use run::{Engine, Filter, KEEP_AFTER, Options};
 pub use runtime::cache;
 pub use selection::changed_since;
 pub use worker::Shard;

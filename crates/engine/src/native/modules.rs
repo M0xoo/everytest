@@ -7,7 +7,11 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
 };
 
 use everytest_language::{Export, Imported, Module, Name, Position};
@@ -15,7 +19,7 @@ use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
 use everytest_playwright::{Obstacle, Translation, translate};
 
 use super::{
-    World, artifacts, bridge, browser, builtins, clock,
+    STACK, World, artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
     expect::{self, Expect},
     history,
@@ -153,10 +157,44 @@ enum State {
 #[derive(Default)]
 pub struct Translated {
     files: Mutex<HashMap<(PathBuf, bool), Arc<File>>>,
+    /// Those that were just read because a worker is about to ask for them.
+    ahead: Mutex<HashMap<PathBuf, Arc<File>>>,
 }
 
 impl Translated {
+    fn read_ahead(&self, paths: &[&PathBuf], threads: usize) {
+        /// Fewer are read sooner than a thread starts.
+        const EACH: usize = 16;
+        let threads = threads.min(paths.len() / EACH);
+        if threads < 2 {
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        let work = || {
+            while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if let Ok(file) = self.read(path, false) {
+                    self.ahead.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), file);
+                }
+            }
+        };
+        thread::scope(|scope| {
+            let helpers: Vec<_> =
+                (1..threads).filter_map(|_| thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work).ok()).collect();
+            work();
+            for helper in helpers {
+                let _ = helper.join();
+            }
+        });
+    }
+
+    fn forget_ahead(&self) {
+        self.ahead.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     fn read(&self, path: &Path, is_script: bool) -> Flow<Arc<File>> {
+        if !is_script && let Some(file) = self.ahead.lock().unwrap_or_else(PoisonError::into_inner).remove(path) {
+            return Ok(file);
+        }
         let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
         let key = (path.to_owned(), is_script);
         let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
@@ -359,6 +397,17 @@ fn complete(path: PathBuf) -> Option<PathBuf> {
 impl Modules {
     pub fn new(translated: Arc<Translated>) -> Self {
         Self { translated, ..Self::default() }
+    }
+
+    /// Reads the files that will be asked for next, on this many threads. What is wrong with one is told when it is asked for.
+    pub fn read_ahead(&self, paths: &[PathBuf], threads: usize) {
+        let unread: Vec<_> = paths.iter().filter(|path| !self.files.borrow().contains_key(*path)).collect();
+        self.translated.read_ahead(&unread, threads);
+    }
+
+    /// From now on files are read when they are asked for.
+    pub fn forget_ahead(&self) {
+        self.translated.forget_ahead();
     }
 
     /// Reads `path` and everything it imports, and answers what keeps it from running.

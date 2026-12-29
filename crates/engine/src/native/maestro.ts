@@ -115,6 +115,8 @@ const SHORT = {
   stopApp: "appId",
   takeScreenshot: "path",
 };
+// Maestro takes 400 ms to move the mouse to a place, also when it is there. This is from press to press, the median of 100.
+const TAPS_APART = 527;
 const NOT_SELECTING = ["delay", "label", "optional", "point", "repeat", "retryTapIfNoChange", "waitToSettleTimeoutMs", "waitUntilVisible"];
 
 const pause = (time) => new Promise((done) => setTimeout(done, time));
@@ -385,7 +387,7 @@ class Flow {
     const times = taps ?? count(repeat, 1);
     const before = isTrue(retryTapIfNoChange) ? await this.app.outline() : undefined;
     const touch = async () => {
-      await target.tapAt({ ...place, held, times, apart: Number(delay) }, patience(given));
+      await target.tapAt({ ...place, held, times, apart: Math.max(Number(delay), this.platform === "web" ? TAPS_APART : 0) }, patience(given));
       await this.settle(given);
     };
     await touch();

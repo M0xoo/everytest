@@ -128,6 +128,13 @@ test('both taps of two go to the same place, whatever is there by then', async (
   await on(page, '- doubleTapOn: Press\n- assertVisible: Pressed 2\n', info, check);
 });
 
+test('two taps are as far apart as with Maestro, and further when a flow says so', async ({ check }, info) => {
+  const page = `<button onclick="apart.textContent = last && event.timeStamp - last > 515 ? 'Far' : 'Near'; last = event.timeStamp">Press</button><p id="apart"></p><script>let last = 0</script>`;
+  await on(page, '- doubleTapOn: Press\n- assertVisible: Far\n', info, check);
+  const slow = '- tapOn:\n    text: Press\n    repeat: 2\n    delay: 1500\n- assertVisible: Far\n';
+  await on(page.replace('515', '1450'), slow, info, check);
+});
+
 test('a page hears of every key, as from a keyboard', async ({ check }, info) => {
   const page = `<input id="field" onkeydown="keys.textContent += ' ' + event.key"><p id="keys">Keys</p>`;
   const flow = '- tapOn:\n    id: field\n- inputText: Ab+c\n- eraseText: 2\n- assertVisible: Keys Shift A b Shift \\+ c Backspace Backspace\n';

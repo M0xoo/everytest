@@ -108,7 +108,8 @@ for (const file of FILES) {
         const given = command.match(/everytest ((?:check|stop|mcp|test)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
         expect(known).toMatch(new RegExp(`^  ${given[0]} `, 'm'));
         if (given[0] === 'stop') expect((await shop.run(['everytest', ...given])).exitCode).toBe(0);
-        if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed')) continue;
+        // `--on` needs a machine: selftest/remote has one.
+        if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed') || given.includes('--on')) continue;
         const { exitCode, said } = await shop.run(['everytest', ...given, '--list', '--pass-with-no-tests'].filter((word, i, all) => all.indexOf(word) === i));
         expect(said).toMatch(/\d+ tests/);
         expect(exitCode).toBe(0);

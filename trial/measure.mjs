@@ -41,7 +41,7 @@ const BEFORE = 'owner_spares,batch';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
 Object.assign(STAND_IN, { before_with: 'with' });
 Object.assign(VARIANTS, { late: '' });
-Object.assign(VARIANTS, { light_now: '', light_taken: '', light_drawn: '' });
+Object.assign(VARIANTS, { light_main: '', light_now: '', light_taken: '', light_drawn: '' });
 const started = {};
 const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 const state = () => {
@@ -59,7 +59,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const report = join(results, 'report.json');
   rmSync(report, { force: true });
   const off = VARIANTS[variant];
-  const [program, verb] = off === null ? [playwright, 'test'] : [variant === 'late' ? process.env.LATE : everytest, 'check'];
+  const [program, verb] = off === null ? [playwright, 'test'] : [variant === 'light_main' ? join(dirname(everytest), '../main/everytest') : everytest, 'check'];
   const used = join(results, 'used.json'), watch = process.env.WATCH && spawn('python3', ['-I', join(import.meta.dirname, 'watch.py'), used], { stdio: 'inherit' });
   if (watch) { rmSync(used, { force: true }); spawnSync('sleep', ['0.3']); }
   const program_ = join(results, 'program'), first = state();

@@ -11,17 +11,18 @@ concurrency:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: relink, run: "tiptap 10 playwright,light_now,light_taken,light_drawn src/Examples/AutolinkValidation/index" }
+          - { name: relink, run: "tiptap 10 playwright,light_main,light_now,light_taken,light_drawn src/Examples/AutolinkValidation/index" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
@@ -29,6 +30,11 @@ jobs:
           cargo build --release --locked
           mkdir -p got/built
           find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} got/built/ \;
+          git worktree add "$RUNNER_TEMP/main" db905df
+          (cd "$RUNNER_TEMP/main" && cargo build --release --locked --target-dir "$RUNNER_TEMP/target")
+          mkdir -p got/main
+          find "$RUNNER_TEMP/target/release" -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} got/main/ \;
+          ! cmp got/built/everytest got/main/everytest
       - run: npm install --global --force corepack@0.37.0 && corepack enable
       - run: |
           set -- $RUN

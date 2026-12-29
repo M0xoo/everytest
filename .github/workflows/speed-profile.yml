@@ -20,11 +20,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           git config --global user.name bench; git config --global user.email bench@users.noreply.github.com
-          git fetch -q --unshallow origin main http-without-certificates devices-once
-          git worktree add -q ../main origin/main 2>/dev/null || git worktree add -q ../main "$(git ls-remote origin refs/heads/main | cut -f1)"
+          git fetch -q --unshallow origin main http-without-certificates devices-once own-files read-once
+          git worktree add -q ../main "$(git ls-remote origin refs/heads/main | cut -f1)"
           git worktree add -q ../both "$(git ls-remote origin refs/heads/devices-once | cut -f1)"
-          git -C ../both merge -q --no-edit "$(git ls-remote origin refs/heads/http-without-certificates | cut -f1)"
-          for which in main both; do
+          head() { git ls-remote origin "refs/heads/$1" | cut -f1; }
+          git -C ../both merge -q --no-edit "$(head http-without-certificates)"
+          git worktree add -q --detach ../own "$(git -C ../both rev-parse HEAD)"
+          git -C ../own merge -q --no-edit "$(head own-files)"
+          git worktree add -q --detach ../all "$(git -C ../own rev-parse HEAD)"
+          git -C ../all merge -q --no-edit "$(head read-once)"
+          for which in main both own all; do
             (cd "../$which" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
             mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
           done
@@ -33,9 +38,9 @@ jobs:
           CARGO_PROFILE_RELEASE_STRIP: none
       - name: The new self-tests, which have to fail on main and pass with the changes
         run: |
-          here=$PWD; cd ../both
-          EVERYTEST_RUNNER=$here/main/everytest EVERYTEST_UNDER_TEST=$here/both/everytest node selftest/run.mjs core -- imports certificates
-          if EVERYTEST_RUNNER=$here/both/everytest EVERYTEST_UNDER_TEST=$here/main/everytest node selftest/run.mjs core -- imports; then echo "main has no such bug"; exit 1; fi
+          here=$PWD; cd ../all
+          EVERYTEST_RUNNER=$here/main/everytest EVERYTEST_UNDER_TEST=$here/all/everytest node selftest/run.mjs core -- imports certificates running reading carry-on
+          if EVERYTEST_RUNNER=$here/all/everytest EVERYTEST_UNDER_TEST=$here/main/everytest node selftest/run.mjs core -- imports; then echo "main has no such bug"; exit 1; fi
       - run: |
           sudo apt-get install -qy strace linux-tools-common linux-tools-$(uname -r) > /dev/null
           version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
@@ -47,44 +52,50 @@ jobs:
           import { spawn, spawnSync } from 'node:child_process';
           import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
           import { join, resolve } from 'node:path';
-          const suites = resolve('bench/suites/api'), builds = { main: resolve('main/everytest'), both: resolve('both/everytest') }, hurl = process.env.HURL;
+          const suites = resolve('bench/suites/api'), builds = Object.fromEntries(['main', 'both', 'own', 'all'].map((name) => [name, resolve(name, 'everytest')])), hurl = process.env.HURL;
           const effects = resolve('fx'); mkdirSync(effects);
           const env = { ...process.env, EFFECTS: effects, NO_COLOR: '1' }; delete env.CI; delete env.GITHUB_ACTIONS;
           const server = spawn('node', [join(suites, 'server.mjs')], { env, stdio: 'ignore' });
           await new Promise((done) => setTimeout(done, 500));
-          for (const [folder, end] of [['playwright', '.spec.ts'], ['hurl', '.hurl']]) {
-            cpSync(join(suites, folder), folder, { recursive: true });
-            for (const file of readdirSync(folder).filter((file) => file.endsWith(end)))
-              for (let i = 2; i <= 125; i++) writeFileSync(join(folder, file.replace(end, `-${i}${end}`)), readFileSync(join(folder, file)));
+          for (const copies of [1, 25, 125]) for (const [folder, end] of [['playwright', '.spec.ts'], ['hurl', '.hurl']]) {
+            const at = `${folder}-${copies}`; cpSync(join(suites, folder), at, { recursive: true });
+            for (const file of readdirSync(at).filter((file) => file.endsWith(end)))
+              for (let i = 2; i <= copies; i++) writeFileSync(join(at, file.replace(end, `-${i}${end}`)), readFileSync(join(at, file)));
           }
           const serverTicks = () => { const f = readFileSync(`/proc/${server.pid}/stat`, 'utf8').split(' '); return (Number(f[13]) + Number(f[14])) * 10; };
           const opened = () => { const [names, values] = readFileSync('/proc/net/snmp', 'utf8').split('\n').filter((l) => l.startsWith('Tcp:')).map((l) => l.split(' ')); return Number(values[names.indexOf('PassiveOpens')]); };
-          cpSync(join(suites, 'playwright'), 'one', { recursive: true });
           const cases = {};
-          for (const [name, e] of Object.entries(builds)) {
-            cases[`${name}, 1 test`] = ['one', [e, 'check', '--no-session', '-g', 'answers in JSON']];
-            cases[`${name}, 8 tests, 4 at once`] = ['one', [e, 'check', '--no-session', '-j', '4']];
-            cases[`${name}, 1000 tests, list only`] = ['playwright', [e, 'check', '--no-session', '--list']];
-          }
-          cases['hurl, 1 test'] = ['hurl', [hurl, '--test', 'answers-in-json.hurl']];
-          for (const j of [1, 2, 4]) {
-            for (const [name, e] of Object.entries(builds)) cases[`${name}, 1000 tests, ${j} at once`] = ['playwright', [e, 'check', '--no-session', '-j', String(j)]];
-            cases[`hurl, 1000 tests, ${j} at once`] = ['hurl', ['sh', '-c', `exec ${hurl} --test --jobs ${j} *.hurl`]];
-          }
-          console.log('| Medians of 15 | wall ms | processor of the tool ms | processor of the server ms | connections |\n|---|---|---|---|---|');
+          const tools = { ...Object.fromEntries(Object.entries(builds).map(([name, e]) => [name, (copies, j) => [`playwright-${copies}`, [e, 'check', '--no-session', '-j', String(j)]]])),
+            hurl: (copies, j) => [`hurl-${copies}`, ['sh', '-c', `exec ${hurl} --test --jobs ${j} *.hurl`]] };
+          for (const [name, e] of Object.entries(builds)) cases[`1 test | ${name}`] = ['playwright-1', [e, 'check', '--no-session', '-g', 'answers in JSON']];
+          cases['1 test | hurl'] = ['hurl-1', [hurl, '--test', 'answers-in-json.hurl']];
+          for (const [copies, j] of [[1, 4], [25, 1], [25, 4], [125, 1], [125, 2], [125, 4]])
+            for (const [name, how] of Object.entries(tools)) cases[`${copies * 8} tests, ${j} at once | ${name}`] = how(copies, j);
+          for (const [name, e] of Object.entries(builds)) cases[`1000 tests, list only | ${name}`] = ['playwright-125', [e, 'check', '--no-session', '--list']];
+          const did = {}, differ = new Set();
           const seen = {};
-          for (let round = 0; round < 16; round++) for (const [name, [cwd, [command, ...args]]] of Object.entries(cases)) {
+          const all = Object.entries(cases);
+          for (let round = 0; round <= 20; round++) for (const [name, [cwd, [command, ...args]]] of round % 2 ? all : all.toReversed()) {
+            writeFileSync('fx/log', '');
             await fetch('http://127.0.0.1:4311/forget');
             const before = [serverTicks(), opened()], began = performance.now();
             const run = spawnSync('/usr/bin/time', ['-f', '%U %S', '-o', '/tmp/time', command, ...args], { cwd, env, stdio: 'ignore' });
             const wall = performance.now() - began;
             if (run.status) throw new Error(`${name} failed`);
             const [user, system] = readFileSync('/tmp/time', 'utf8').trim().split(' ').map(Number);
+            const [what, tool] = name.split(' | '), log = readFileSync('fx/log', 'utf8').split('\n').filter((line) => line && !line.includes('/forget')).sort().join('\n');
+            did[what] ??= log; if (did[what] !== log) differ.add(name);
             if (round) (seen[name] ??= []).push([wall, (user + system) * 1000, serverTicks() - before[0], opened() - before[1]]);
           }
-          for (const [name, all] of Object.entries(seen)) console.log(`| ${name} | ${[0, 1, 2, 3].map((i) => all.map((r) => r[i]).sort((a, b) => a - b)[7].toFixed(1)).join(' | ')} |`);
+          console.log(differ.size ? `\nDID SOMETHING ELSE: ${[...differ].join('; ')}\n` : '');
+          console.log('| Medians of 20 rounds | tool | wall ms | fastest | slowest | processor of the tool ms | processor of the server ms | connections |\n|---|---|---|---|---|---|---|---|');
+          const middle = (values) => { const sorted = values.toSorted((a, b) => a - b); return (sorted[9] + sorted[10]) / 2; };
+          for (const [name, runs] of Object.entries(seen)) {
+            const walls = runs.map(([wall]) => wall);
+            console.log(`| ${name} | ${[middle(walls), Math.min(...walls), Math.max(...walls), ...[1, 2, 3].map((i) => middle(runs.map((run) => run[i])))].map((value) => value.toFixed(1)).join(' | ')} |`);
+          }
           await fetch('http://127.0.0.1:4311/forget');
-          const perf = spawnSync('perf', ['record', '-e', 'cpu-clock', '-F', '4999', '--call-graph', 'dwarf,16384', '-o', '/tmp/perf.data', builds.both, 'check', '--no-session', '-j', '4'], { cwd: 'playwright', env, encoding: 'utf8' });
+          const perf = spawnSync('perf', ['record', '-e', 'cpu-clock', '-F', '4999', '--call-graph', 'dwarf,16384', '-o', '/tmp/perf.data', builds.all, 'check', '--no-session', '-j', '4'], { cwd: 'playwright-125', env, encoding: 'utf8' });
           console.log(perf.status, perf.stderr.slice(-300));
           server.kill();
           END

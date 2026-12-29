@@ -559,8 +559,8 @@ impl Driver for Device {
 
     async fn press(&self, key: &str) -> Result<()> {
         let (key, modifiers) = keys::parse(key)?;
-        // The key itself does nothing on newer versions of iOS, and the character does.
-        if key == "\u{8}" && modifiers == 0 {
+        // The keys themselves do nothing on newer versions of iOS, and the characters do.
+        if ["\r", "\u{8}"].contains(&key.as_str()) && modifiers == 0 {
             return self.type_text(&key).await;
         }
         self.touched();

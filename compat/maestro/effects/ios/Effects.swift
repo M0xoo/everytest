@@ -205,6 +205,7 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
         pair.accessibilityIdentifier = "pair"
 
         let list = UIStackView(arrangedSubviews: [button("Tap me") { Told.count("taps") }, twice, hold, field, later, late, never, locked, pair])
+        list.accessibilityIdentifier = "list"
         list.axis = .vertical
         list.alignment = .leading
         for row in 1...60 {

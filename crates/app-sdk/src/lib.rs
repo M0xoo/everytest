@@ -106,7 +106,7 @@ pub fn actions() -> Vec<Action> {
         (
             ActionKind::Act,
             "drag",
-            "Move a finger from one place to another; { from: { x, y }, to: { x, y }, held, duration }, as parts of the screen from 0 to 1",
+            "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
         ),
         (
             ActionKind::Act,
@@ -503,8 +503,7 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 true => Point { y: start.y, ..goal },
                 false => goal,
             };
-            let held = Duration::from_millis(first["held"].as_u64().unwrap_or_default());
-            let line = Finger { held, ..gesture::line(start, goal, duration) };
+            let line = gesture::line(start, goal, duration);
             while !driver.drag(&line).await? {
                 refused(end).await?;
             }

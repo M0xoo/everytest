@@ -107,6 +107,12 @@ test.describe('on a server that runs', () => {
     await expect.poll(() => hosts(project), { timeout: 20_000 }).toEqual(['/', 'everytest_fedcba9876543210_0', 'everytest_of_somebody']);
   });
 
+  test('misses no message when two runs make virtual hosts at the same time', async ({ project }) => {
+    project.write({ 'a.spec.ts': ALONE.replace('i < 24', 'i < 100') });
+    const runs = await Promise.all([project.check('--workers', '8'), project.check('--workers', '8')]);
+    for (const { said } of runs) expect(said).toContain('100 passed');
+  });
+
   test('does what each step asks for, as another client sees it', async ({ project }) => {
     const { username, password } = new URL(address!);
     // The virtual host is there only as long as the test, which holds on until all was read.

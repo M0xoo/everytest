@@ -54,19 +54,36 @@ pub fn wait_for(app: &str) {
     let ignore = words(&[IGNORE]);
     let headers: Vec<_> = words(&HEADERS).iter().filter_map(|header| about(app, header)).collect();
     let mut answered = None;
+    let mut before = String::new();
+    note("waits");
     // It is started for a dialog and ends some time after, and is in front as soon as the dialog is there.
     let mut center = Finder::new(SHOWN_BY);
     let end = Instant::now() + COMES_WITHIN;
     while Instant::now() < end {
         let dialogs = center.find().and_then(|pid| Node::app(pid).windows());
+        let state = format!("{:?}", dialogs.as_ref().map(Vec::len));
+        if state != before {
+            note(&format!("windows {state}"));
+            before = state;
+        }
         for dialog in dialogs.unwrap_or_default() {
             let number = dialog.window_number();
             if answered != number && answer(&dialog, &headers, &ignore) {
+                note("answered");
                 answered = number;
             }
         }
         thread::sleep(PAUSE);
     }
+}
+
+/// Only for the trial.
+fn note(what: &str) {
+    use std::io::Write;
+    let Some(to) = env::var_os("DIALOG_TRACE") else { return };
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis();
+    let file = fs::OpenOptions::new().append(true).create(true).open(to);
+    let _ = file.and_then(|mut file| file.write_all(format!("{at} {} {what}\n", std::process::id()).as_bytes()));
 }
 
 fn answer(dialog: &Node, headers: &[String], ignore: &[String]) -> bool {

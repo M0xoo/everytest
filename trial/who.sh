@@ -1,29 +1,37 @@
 new=$1; old=$2; out=$3
+reports() { ls ~/Library/Logs/DiagnosticReports | grep -c '^Notes'; }
 echo mine > "$RUNNER_TEMP/mine.txt"; open -a TextEdit "$RUNNER_TEMP/mine.txt"; sleep 3
-osascript -l JavaScript selftest/desktop/screen.js 600 > "$out/seen.log" 2>&1 & watcher=$!
+osascript -l JavaScript selftest/desktop/screen.js 900 > "$out/seen.log" 2>&1 & watcher=$!
 sleep 1
-crashes() {
-  from=$(wc -l < "$out/seen.log"); before=$(ls ~/Library/Logs/DiagnosticReports | grep -c '^Notes')
-  (cd examples/desktop && "$2" check --no-session --workers="$4" --repeat-each="$3" --grep 'notices a crash' notes.spec.ts | tail -1)
-  for i in $(seq 60); do [ "$(ls ~/Library/Logs/DiagnosticReports | grep -c '^Notes')" -gt "$before" ] && break; sleep 1; done; sleep 8
-  python3 - "$1" "$out/seen.log" "$from" "$(($(ls ~/Library/Logs/DiagnosticReports | grep -c '^Notes') - before))" <<'P'
+begins() { name=$1; from=$(wc -l < "$out/seen.log"); before=$(reports); }
+ends() {
+  sleep "$1"
+  python3 - "$name" "$out/seen.log" "$from" "$(($(reports) - before))" <<'P'
 import json, sys
 name, file, first, reports = sys.argv[1:]
-seen = [json.loads(line[5:]) for line in open(file).readlines()[int(first):] if line.startswith('SEEN ')]
-lost, since, shown = [], None, 0
+seen = [json.loads(line[5:]) for line in open(file).readlines()[max(0, int(first) - 1):] if line.startswith('SEEN ')]
+lost, since = [], None
 for one in seen:
     away = one['front'] != 'TextEdit'
-    if away and since is None: since = one['at']
-    if not away and since is not None: lost.append(one['at'] - since); since = None
-    shown += any(window['owner'] == 'UserNotificationCenter' for window in one['shown'])
-print(f'RESULT {name}: {reports} reports, the front lost {len(lost)} times for {lost} ms{", and not given back" if since else ""}; the dialog in {shown} of {len(seen)} records; it is still there: {any(w["owner"] == "UserNotificationCenter" for w in seen[-1]["shown"]) if seen else "?"}')
+    if away and since is None: since, who = one['at'], one['front']
+    if not away and since is not None: lost.append((one['at'] - since, who)); since = None
+print(f'RESULT {name}: {reports} reports, the front lost {len(lost)} times: {lost} ms{", and not given back" if since else ""}')
+for before, one in zip(seen, seen[1:]):
+    if before['front'] != one['front']: print('  FRONT', one['at'], one['front'])
 P
 }
-crashes 'new, the first crash of this Mac' "$new" 1 1
-crashes 'new, one after another' "$new" 12 1
-crashes 'new, four at once' "$new" 12 4
-ps -axo etime,command | grep '[i]gnore-crash-of' | head -30 | sed 's/^/HELPER /'
-sleep 62; echo "HELPERS after a minute: $(pgrep -f 'ignore-crash-of' | wc -l)"
-crashes 'main, one after another' "$old" 4 1
-osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Ignore" of windows' || true
+crashes() { (cd examples/desktop && "$1" check --no-session --workers=1 --repeat-each="$2" --grep 'notices a crash' notes.spec.ts | tail -1); }
+export DIALOG_TRACE=$out/helper.log
+begins 'new, the first crash of this Mac'; crashes "$new" 1; ends 45
+for i in 1 2 3; do begins "new, alone $i"; crashes "$new" 1; ends 8; done
+begins 'new, six in a row'; crashes "$new" 6; ends 12
+cat "$out/helper.log" | sed 's/^/HELPER /' | head -200
+sleep 50
+notes=$PWD/examples/desktop/app/build/Notes.app/Contents/MacOS/Notes
+cc -o "$RUNNER_TEMP/caught" trial/caught.c
+begins 'the program itself, not by open'; "$notes" & pid=$!; sleep 4; ends 0
+begins 'the same crashes'; kill -TRAP $pid; ends 8
+begins 'the program itself, its crash comes to us'; "$RUNNER_TEMP/caught" "$notes" & sleep 4; ends 0
+begins 'that crashes'; pkill -TRAP -x Notes; ends 8
+begins 'main, alone'; crashes "$old" 1; ends 8
 kill $watcher

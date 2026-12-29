@@ -31,6 +31,6 @@ export default defineConfig({
 });
 ```
 
-The files have the same form as those Playwright writes.
+The files are written in the form of Playwright's `json` and `junit` reports.
 
 > Tests that still run in Node leave out their annotations and ids.

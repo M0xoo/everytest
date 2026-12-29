@@ -85,7 +85,7 @@ function remove(directory: string) {
     const took = performance.now() - began;
     try {
       rmSync(directory, { recursive: true, force: true });
-      if (tries) appendFileSync(process.env.HELD!, `${took.toFixed(1)} ms, ${tries} tries, ${error.code} ${error.syscall ?? ''}, ${test.info().title}${who}\n`);
+      if (tries) appendFileSync(process.env.HELD!, `${took.toFixed(1)} ms, ${tries} tries, ${error.code} ${error.syscall ?? ''}, ${test.info().titlePath.join(' > ')}${who}\n`);
       return;
     } catch (caught) {
       error = caught;
@@ -96,7 +96,7 @@ function remove(directory: string) {
       who = '\n' + execFileSync('powershell', ['-NoProfile', '-Command', list]).toString();
     }
     if (took > 15_000) {
-      appendFileSync(process.env.HELD!, `NEVER, ${test.info().title}${who}\n`);
+      appendFileSync(process.env.HELD!, `NEVER, ${test.info().titlePath.join(' > ')}${who}\n`);
       throw error;
     }
   }

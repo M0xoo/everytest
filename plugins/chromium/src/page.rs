@@ -87,14 +87,13 @@ impl Page {
         Ok(Self::of(target, tab))
     }
 
-    /// Stands for a service worker, which runs scripts without a document.
+    /// Stands for a service worker, which runs scripts without a document. It waits until it is let go.
     pub fn service(cdp: &Arc<Cdp>, target: String, session: String, url: String) -> Self {
         let page = Self::waiting(cdp, target, session);
         page.tab.state.send_modify(|state| {
             state.is_service = true;
             state.main_mut().url = url;
         });
-        page.tab.let_go();
         page
     }
 

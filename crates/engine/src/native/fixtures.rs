@@ -51,6 +51,7 @@ pub const OPTIONS: &[&str] = &[
     "proxy",
     "reducedMotion",
     "screen",
+    "serviceWorkers",
     "storageState",
     "testIdAttribute",
     "timezoneId",
@@ -405,7 +406,7 @@ impl Pool {
                 Source::Playwright => {
                     let factory = [
                         (Name::from("request"), Value::Host(Rc::new(RequestFactory)) as Value),
-                        ("devices".into(), super::config::devices()),
+                        ("devices".into(), Value::clone(&world.devices)),
                     ];
                     (Value::object(factory.into_iter().chain(BrowserType::all()).collect()), Ending::None)
                 }

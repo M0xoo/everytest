@@ -1040,6 +1040,10 @@ async fn change_routes(
         for page in context.open_pages() {
             page.hold_requests(world).await;
         }
+        if owner.kind() == "context" {
+            let held = context.ask(world, "hold_worker_requests", &json!({ "patterns": routes.patterns() })).await;
+            held.map_err(|error| failed("context.route()", &error))?;
+        }
         Ok(())
     })
     .await

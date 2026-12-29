@@ -255,3 +255,39 @@ test('counts', () => expect(twice(2)).toBe(4));`,
     });
   }
 });
+
+test('many files are read ahead by several workers, and each stays itself', async ({ project }) => {
+  const names = Array.from({ length: 40 }, (_, i) => `${i + 10}.spec.ts`);
+  const text = (name: string) => `import { test } from 'everytest';\ntest('is ${name}', () => {});`;
+  project.write(Object.fromEntries(names.map((name) => [name, text(name)])));
+  const passed = (said: string) => [...said.matchAll(/✓ (\S+):2 › is (\S+)/g)].map(([, file, title]) => `${file} ${title}`).sort();
+  const all = names.map((name) => `${name} ${name}`);
+  expect(passed((await project.check('-j', '4', '--reporter', 'list')).stdout)).toEqual(all);
+
+  // One that is broken is named, as when files are read one by one.
+  project.write({ '30.spec.ts': 'test(' });
+  const [several, one] = [await project.check('-j', '4'), await project.check('-j', '1')];
+  expect(several.said).toContain('30.spec.ts');
+  expect(several.said.match(/30\.spec\.ts.*/g)).toEqual(one.said.match(/30\.spec\.ts.*/g));
+  expect([several.exitCode, one.exitCode]).toEqual([1, 1]);
+
+  // A session runs what a file says now.
+  project.write({ '30.spec.ts': text('30.spec.ts') });
+  expect(passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout)).toEqual(all);
+  project.edit('30.spec.ts', 'is 30.spec.ts', 'is changed');
+  const changed = passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout);
+  expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
+});
+
+test('a session sees where a name of the tsconfig leads now', async ({ project }) => {
+  const paths = (to: string) => JSON.stringify({ compilerOptions: { paths: { '@/who': [`./${to}.ts`] } } });
+  project.write({
+    'one.ts': "export const who = 'one';",
+    'two.ts': "export const who = 'two';",
+    'tsconfig.json': paths('one'),
+    'a.spec.ts': "import { test } from 'everytest';\nimport { who } from '@/who';\ntest(`is ${who}`, () => {});",
+  });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is one');
+  project.write({ 'tsconfig.json': paths('two') });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is two');
+});

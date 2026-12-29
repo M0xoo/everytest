@@ -19,8 +19,8 @@ export default {
       folder,
       repeat: cypress.repeat,
       edit: { file: cypress.edit.file, right: cypress.edit.right, wrong: cypress.edit.wrong },
-      run: ({ everytest: binary, report, warm, only }) => ({
-        command: [binary, 'check', ...(warm ? [] : ['--no-session']), '--reporter', 'list,junit', ...(only ? ['clearing', '-g', REPAIRED] : [])],
+      run: ({ everytest: binary, report, warm, only, atOnce }) => ({
+        command: [binary, 'check', ...(warm ? [] : ['--no-session']), '-j', String(atOnce), '--reporter', 'list,junit', ...(only ? ['clearing', '-g', REPAIRED] : [])],
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: join(report, 'report.xml') },
       }),
     },

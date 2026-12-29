@@ -1,13 +1,17 @@
 //! Loads test files and what they import.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, LazyCell, OnceCell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
 };
 
 use everytest_language::{Export, Imported, Module, Name, Position};
@@ -15,7 +19,7 @@ use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
 use everytest_playwright::{GLOBAL, Obstacle, Translation, translate};
 
 use super::{
-    World,
+    STACK, World,
     aliases::Aliases,
     artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
@@ -40,6 +44,8 @@ const REQUIRED: &str = "module.exports";
 #[derive(Default)]
 pub struct Exports {
     values: RefCell<Fields>,
+    /// Values that are only made for those who use them.
+    late: HashMap<Name, Rc<LazyCell<Value>>>,
     variables: RefCell<HashMap<Name, (Rc<Scope>, Name)>>,
     passed_on: RefCell<HashMap<Name, (Rc<Exports>, Imported)>>,
     /// The files all of whose names are passed on.
@@ -73,6 +79,9 @@ impl Exports {
         if let Some(value) = self.values.borrow().get(name) {
             return Some(value.clone());
         }
+        if let Some(value) = self.late.get(name) {
+            return Some(Value::clone(value));
+        }
         if let Some((scope, local)) = self.variables.borrow().get(name) {
             return scope.get(local);
         }
@@ -88,7 +97,7 @@ impl Exports {
     }
 
     fn names(&self) -> BTreeSet<Name> {
-        let mut names: BTreeSet<Name> = self.values.borrow().keys().cloned().collect();
+        let mut names: BTreeSet<Name> = self.values.borrow().keys().chain(self.late.keys()).cloned().collect();
         names.extend(self.variables.borrow().keys().cloned());
         names.extend(self.passed_on.borrow().keys().cloned());
         if !self.is_searched.replace(true) {
@@ -162,10 +171,69 @@ enum State {
     Loaded(Rc<Exports>),
 }
 
+/// The files of a run, translated once for all its workers.
+#[derive(Default)]
+pub struct Translated {
+    files: Mutex<HashMap<(PathBuf, bool), Arc<File>>>,
+    /// Those that were just read because a worker is about to ask for them.
+    ahead: Mutex<HashMap<PathBuf, Arc<File>>>,
+}
+
+impl Translated {
+    fn read_ahead(&self, paths: &[&PathBuf], threads: usize) {
+        /// Fewer are read sooner than a thread starts.
+        const EACH: usize = 16;
+        let threads = threads.min(paths.len() / EACH);
+        if threads < 2 {
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let aliases = Aliases::default();
+            while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if let Ok(file) = self.read(path, false, &aliases) {
+                    self.ahead.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), file);
+                }
+            }
+        };
+        thread::scope(|scope| {
+            let helpers: Vec<_> =
+                (1..threads).filter_map(|_| thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work).ok()).collect();
+            work();
+            for helper in helpers {
+                let _ = helper.join();
+            }
+        });
+    }
+
+    fn forget_ahead(&self) {
+        self.ahead.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    fn read(&self, path: &Path, is_script: bool, aliases: &Aliases) -> Flow<Arc<File>> {
+        if !is_script && let Some(file) = self.ahead.lock().unwrap_or_else(PoisonError::into_inner).remove(path) {
+            return Ok(file);
+        }
+        let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
+        let key = (path.to_owned(), is_script);
+        let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        // A test may have written it anew.
+        if let Some(file) = files().get(&key).filter(|file| file.source == source) {
+            return Ok(Arc::clone(file));
+        }
+        let file = Arc::new(self::translated(path, source, is_script, aliases)?);
+        files().insert(key, Arc::clone(&file));
+        Ok(file)
+    }
+}
+
 /// The files read so far. They stay the same for a whole run.
 #[derive(Default)]
 pub struct Modules {
-    files: RefCell<HashMap<PathBuf, Rc<File>>>,
+    translated: Arc<Translated>,
+    /// What `@playwright/test` exports, the same for every file.
+    playwright: OnceCell<Rc<Exports>>,
+    files: RefCell<HashMap<PathBuf, Arc<File>>>,
     aliases: Aliases,
     evaluated: RefCell<HashMap<PathBuf, State>>,
     suites: RefCell<HashMap<PathBuf, Rc<Suite>>>,
@@ -212,6 +280,36 @@ impl File {
             })
     }
 }
+
+/// Methods that some value has here.
+static KNOWN_METHODS: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
+    let known = [
+        artifacts::METHODS,
+        builtins::METHODS,
+        process::METHODS,
+        selector::METHODS,
+        windows::METHODS,
+        history::METHODS,
+        workers::METHODS,
+        browser::METHODS,
+        launched::METHODS,
+        electron::METHODS,
+        clock::METHODS,
+        sockets::METHODS,
+        tracing::METHODS,
+        request::METHODS,
+        expect::METHODS,
+        declare::METHODS,
+        expect::UTILITIES,
+        &["env", "defineConfig", "mergeExpects", "mergeTests"],
+    ];
+    known.into_iter().flatten().copied().collect()
+});
+
+/// Names that every file can use.
+static KNOWN: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
+    builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect()
+});
 
 /// What Node knows besides what is known here. Any other name is not defined there either.
 const OF_NODE: &[&str] = &[
@@ -331,9 +429,24 @@ pub fn complete(path: PathBuf) -> Option<PathBuf> {
 }
 
 impl Modules {
+    pub fn new(translated: Arc<Translated>) -> Self {
+        Self { translated, ..Self::default() }
+    }
+
+    /// Reads the files that will be asked for next, on this many threads. What is wrong with one is told when it is asked for.
+    pub fn read_ahead(&self, paths: &[PathBuf], threads: usize) {
+        let unread: Vec<_> = paths.iter().filter(|path| !self.files.borrow().contains_key(*path)).collect();
+        self.translated.read_ahead(&unread, threads);
+    }
+
+    /// From now on files are read when they are asked for.
+    pub fn forget_ahead(&self) {
+        self.translated.forget_ahead();
+    }
+
     /// Reads `path` and everything it imports, and answers what keeps it from running.
     pub fn read(&self, path: &Path) -> Flow<Vec<Gap>> {
-        let mut read: Vec<(PathBuf, Rc<File>)> = Vec::new();
+        let mut read: Vec<(PathBuf, Arc<File>)> = Vec::new();
         let mut pending = vec![path.to_owned()];
         let mut scripts = HashSet::new();
         while let Some(path) = pending.pop() {
@@ -343,19 +456,19 @@ impl Modules {
             let known = self.files.borrow().get(&path).cloned();
             let file = match known {
                 Some(file) => file,
-                None => Rc::new(self::read(&path, scripts.contains(&path), &self.aliases)?),
+                None => self.translated.read(&path, scripts.contains(&path), &self.aliases)?,
             };
             scripts.extend(file.imports.values().filter_map(|found| match found {
                 Found::Script(path) => Some(path.clone()),
                 _ => None,
             }));
             pending.extend(file.files().map(Path::to_owned));
-            self.files.borrow_mut().insert(path.clone(), Rc::clone(&file));
+            self.files.borrow_mut().insert(path.clone(), Arc::clone(&file));
             read.push((path, file));
         }
         self.leave_to_node(&read);
         // Only what the test still reaches without Node counts.
-        let mut reached: Vec<(PathBuf, Rc<File>)> = Vec::new();
+        let mut reached: Vec<(PathBuf, Arc<File>)> = Vec::new();
         let mut pending = vec![path.to_owned()];
         while let Some(path) = pending.pop() {
             if reached.iter().any(|(known, _)| *known == path) {
@@ -371,27 +484,7 @@ impl Modules {
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
-            let known = [
-                artifacts::METHODS,
-                builtins::METHODS,
-                process::METHODS,
-                selector::METHODS,
-                windows::METHODS,
-                history::METHODS,
-                workers::METHODS,
-                browser::METHODS,
-                launched::METHODS,
-                electron::METHODS,
-                clock::METHODS,
-                sockets::METHODS,
-                tracing::METHODS,
-                request::METHODS,
-                expect::METHODS,
-                declare::METHODS,
-                expect::UTILITIES,
-                &["env", "defineConfig", "mergeExpects", "mergeTests"],
-            ];
-            known.iter().any(|methods| methods.contains(&&**name))
+            KNOWN_METHODS.contains(&**name)
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
         };
@@ -411,7 +504,7 @@ impl Modules {
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
     /// the files they import, since a file must not run twice.
-    fn leave_to_node(&self, read: &[(PathBuf, Rc<File>)]) {
+    fn leave_to_node(&self, read: &[(PathBuf, Arc<File>)]) {
         let reach = |start: &Path, stops: &dyn Fn(&File) -> bool| {
             let mut reached = HashSet::from([start.to_owned()]);
             let mut pending = vec![start.to_owned()];
@@ -462,7 +555,7 @@ impl Modules {
     /// The files that are not what they were when they were read.
     pub fn changed(&self) -> Vec<PathBuf> {
         let files = self.files.borrow();
-        let is_changed = |(path, file): &(&PathBuf, &Rc<File>)| content(path).ok().as_ref() != Some(&file.source);
+        let is_changed = |(path, file): &(&PathBuf, &Arc<File>)| content(path).ok().as_ref() != Some(&file.source);
         files.iter().filter(is_changed).map(|(path, _)| path.clone()).collect()
     }
 
@@ -508,7 +601,7 @@ impl Modules {
             Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, file, from).await,
             Some(Found::Remote) => remote(world, path, file, from).await,
             Some(Found::File(path) | Found::Script(path)) => self.exports(world, path).await,
-            _ => Ok(Exports::of(playwright(world))),
+            _ => Ok(Rc::clone(self.playwright.get_or_init(|| Rc::new(playwright(world))))),
         }
     }
 
@@ -595,8 +688,7 @@ async fn remote(world: &Rc<World>, path: &Path, file: &File, from: &Name) -> Flo
     }
 }
 
-fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
-    let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
+fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -> Flow<File> {
     if path.extension().is_some_and(|extension| extension == "json") {
         let json =
             serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
@@ -606,9 +698,7 @@ fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
     if path.extension().is_some_and(|extension| ["css", "less", "scss"].iter().any(|style| extension == *style)) {
         return Ok(File { source, ..File::default() });
     }
-    let known: HashSet<_> =
-        builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
-    let is_known = |name: &str| known.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
+    let is_known = |name: &str| KNOWN.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
     let translated = match () {
         () if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
         () if is_script => everytest_maestro::script(&source, path, is_known),
@@ -620,12 +710,12 @@ fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
     let mut borrowed = HashSet::new();
     let is_common = module.exports.is_empty() && globals.iter().any(|(name, _)| matches!(&**name, "module" | "exports"));
-    for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
+    for (name, at) in globals.iter().filter(|(name, _)| !KNOWN.contains(&**name)) {
         if is_common && matches!(&**name, "module" | "exports") {
             continue;
         }
         let member = name.strip_prefix(GLOBAL);
-        if member.is_some_and(|member| known.contains(member) && !member.starts_with("__")) {
+        if member.is_some_and(|member| KNOWN.contains(member) && !member.starts_with("__")) {
             continue;
         }
         if bridge::GLOBALS.contains(&member.unwrap_or(&**name)) {
@@ -687,7 +777,7 @@ fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
 }
 
 /// What `@playwright/test` exports.
-fn playwright(world: &World) -> Fields {
+fn playwright(world: &World) -> Exports {
     let config = Value::pure("defineConfig", |arguments| match arguments {
         [config] => Ok(config.clone()),
         _ => Err(Stop::gap("defineConfig() with several configs")),
@@ -695,11 +785,10 @@ fn playwright(world: &World) -> Fields {
     let merge = Value::pure("mergeTests", declare::merge);
     let timeout =
         Value::pure("TimeoutError", |arguments| Ok(builtins::error("TimeoutError", &builtins::argument(arguments, 0).to_text())));
-    [
+    let values = [
         ("default", world.test_function.clone()),
         ("test", world.test_function.clone()),
         ("expect", Expect::base()),
-        ("devices", super::config::devices()),
         ("errors", Value::object([(Name::from("TimeoutError"), timeout)].into_iter().collect())),
         ("selectors", Value::Host(Rc::clone(&world.selectors) as _)),
         ("defineConfig", config),
@@ -711,5 +800,7 @@ fn playwright(world: &World) -> Fields {
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))
     .chain(BrowserType::all())
-    .collect()
+    .collect();
+    let late = HashMap::from([("devices".into(), Rc::clone(&world.devices))]);
+    Exports { values: RefCell::new(values), late, ..Exports::default() }
 }

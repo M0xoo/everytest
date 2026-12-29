@@ -192,6 +192,7 @@ impl Scope {
 }
 
 const ACTIONS: &[(&str, &str)] = &[
+    ("hold_worker_requests", "Does nothing: what service workers ask for cannot be held in Firefox"),
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
     ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
@@ -317,6 +318,8 @@ impl Plugin for Firefox {
                 let page = Page::open(bidi, &session.user, false).await?;
                 return to_json(&session.pages.add(page, &session.events));
             }
+            // Firefox tells nobody what its service workers ask for.
+            "hold_worker_requests" => return to_json(&()),
             "cookies" | "add_cookie" => return cookies::act(session, action, params).await,
             _ => {}
         }

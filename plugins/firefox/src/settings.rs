@@ -3,7 +3,10 @@
 use std::sync::atomic::Ordering;
 
 use everytest_plugin_sdk::{PluginError, Result};
-use everytest_web::params::{Media, Settings, Viewport};
+use everytest_web::{
+    NO_SERVICE_WORKERS,
+    params::{Media, Settings, Viewport},
+};
 use serde_json::{Map, Value, json};
 
 use crate::page::Page;
@@ -88,6 +91,10 @@ impl Page {
         if let Some(offline) = settings.offline {
             let conditions = if offline { json!({ "type": "offline" }) } else { Value::Null };
             sent.push(bidi.send("emulation.setNetworkConditions", of(json!({ "networkConditions": conditions }))));
+        }
+        if settings.service_workers.as_deref() == Some("block") {
+            let script = json!({ "functionDeclaration": format!("() => {{ {NO_SERVICE_WORKERS} }}") });
+            sent.push(bidi.send("script.addPreloadScript", of(script)));
         }
         for reply in sent {
             reply.await?;

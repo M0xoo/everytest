@@ -11,3 +11,7 @@ pub const INJECTED: &str = include_str!("injected.js");
 pub const WORLD: &str = "everytest";
 /// What pages call to reach the test.
 pub const BINDING: &str = "__everytest_call";
+/// Takes the service workers away. Pages are told that all went well, as Playwright does.
+pub const NO_SERVICE_WORKERS: &str = "if (self.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => {
+  console.warn('Service Worker registration blocked by EveryTest');
+};";

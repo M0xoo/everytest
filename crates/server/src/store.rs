@@ -7,12 +7,15 @@ use everytest_protocol::{
     Method, PluginError, SessionId,
     connection::Target,
     from_json,
-    store::{Change, Entry, KIND, READ, Read, WRITE, Write},
+    store::{Change, Entry, KIND, LIST, List, READ, Read, WRITE, Write},
 };
 use everytest_remote::plugin::{Plugin, locate};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::config::Chosen;
+
+/// How many entries are asked for at once.
+const PAGE: usize = 500;
 
 /// A plugin with the one session that the server has of it.
 pub struct Opened {
@@ -60,6 +63,26 @@ impl Store {
         Ok(Some(Found { value, version: entry.version }))
     }
 
+    /// All entries whose keys begin with `prefix`, with what comes after it.
+    pub async fn list<T: DeserializeOwned>(&self, prefix: &str) -> std::result::Result<Vec<(String, Found<T>)>, PluginError> {
+        let mut all = Vec::new();
+        let mut after = None;
+        loop {
+            let list = List { prefix: prefix.to_owned(), after: after.take(), limit: PAGE };
+            let entries: Vec<Entry> = self.0.ask(LIST, &list).await?;
+            let is_last = entries.len() < PAGE;
+            after = entries.last().map(|entry| entry.key.clone());
+            for Entry { key, value, version } in entries {
+                let value = serde_json::from_value(value);
+                let value = value.map_err(|error| PluginError::internal(format!("cannot read the entry {key}: {error}")))?;
+                all.push((key.strip_prefix(prefix).unwrap_or_default().to_owned(), Found { value, version }));
+            }
+            if is_last {
+                return Ok(all);
+            }
+        }
+    }
+
     /// Whether all of it was written. If not, something else was faster, and nothing was.
     pub async fn write(&self, changes: Vec<Change>) -> std::result::Result<bool, PluginError> {
         self.0.ask(WRITE, &Write { changes }).await
@@ -69,6 +92,10 @@ impl Store {
 /// An entry that must not be there yet.
 pub fn new(key: String, value: &impl Serialize, expires: Option<u64>) -> Change {
     Change { key, version: None, value: Some(serde_json::json!(value)), expires }
+}
+
+pub fn changed(key: String, version: u64, value: &impl Serialize) -> Change {
+    Change { key, version: Some(version), value: Some(serde_json::json!(value)), expires: None }
 }
 
 pub fn removed(key: String, version: u64) -> Change {

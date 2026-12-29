@@ -915,7 +915,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 key: String,
             }
             let Named { key } = from_json(params)?;
-            page.catch_up().await;
+            if action == "key_down" {
+                page.catch_up_for(&key, 0).await;
+            } else {
+                page.catch_up().await;
+            }
             let sent = if action == "key_down" { page.key_down(&key) } else { page.key_up(&key) };
             sent?.await?;
             to_json(&page.settle(&page.root(), deadline).await?)

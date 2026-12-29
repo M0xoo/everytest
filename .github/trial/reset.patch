@@ -1,0 +1,41 @@
+diff --git a/plugins/chromium/src/page.rs b/plugins/chromium/src/page.rs
+index ccbacb6e..ca2a3244 100644
+--- a/plugins/chromium/src/page.rs
++++ b/plugins/chromium/src/page.rs
+@@ -231,21 +231,27 @@ impl Page {
+             browser_context_id: Option<String>,
+         }
+         *self.tab.reporter.lock().unwrap() = None;
++        let began = Instant::now();
++        let note = |step: &str| eprintln!("reset {} ms: {step}", began.elapsed().as_millis());
+         let targets: Targets = self.tab.cdp.request(None, "Target.getTargets", json!({})).await?;
+         let of_context = |target: &&Target| target.r#type == "page" && target.browser_context_id == context.0;
+         if targets.target_infos.iter().filter(of_context).count() != 1 {
+             return Ok(false);
+         }
+ 
++        note("targets");
+         self.tab.forget_commands();
+         self.stop_watching().await?;
+         let init_scripts = std::mem::take(&mut *self.init_scripts.lock().unwrap());
+         for identifier in init_scripts {
+             self.send("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": identifier })).await?;
+         }
++        note("watching");
+         // Leaving first, so that nothing the page does on its way out survives.
+         self.inject::<()>("leave", &(), deadline).await?;
+-        self.goto(&self.root(), "about:blank", None, LoadState::Load, deadline).await?;
++        note("left");
++        self.goto(&self.root(), "about:blank", None, LoadState::Load, deadline).await.inspect_err(|error| note(&format!("goto {error:?}")))?;
++        note("blank");
+         let origins = {
+             let state = self.tab.state.borrow();
+             if state.closed || state.had_foreign_frames {
+@@ -270,6 +276,7 @@ impl Page {
+         for reply in cleanup {
+             timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
+         }
++        note("clean");
+         self.tab.state.send_modify(|state| state.origins.clear());
+         Ok(true)
+     }

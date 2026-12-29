@@ -397,7 +397,7 @@ impl<'s> Run<'s> {
                     tell(
                         show,
                         format!(
-                            "  Waiting for another run of this project on {name}; `everytest attach` shows it, and Ctrl-C only ends the waiting"
+                            "  Waiting for another run of this project on {name}; `everytest attach` shows it, and ending this only ends the waiting"
                         ),
                     );
                 }

@@ -52,9 +52,13 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME_17_X64/bin:$PATH"
           pip install --quiet --break-system-packages pyyaml==6.0.3
           compat/maestro/effects/app/build.sh "$RUNNER_TEMP/effects.apk"
-          python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+          for only in place journey; do
+            python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
+              --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
+              --only "$only" | tee -a "$GITHUB_STEP_SUMMARY" || failed=1
+          done
+          cargo test --locked -p everytest-android a_place_is_kept -- --ignored --test-threads=1 || failed=1
+          exit ${failed:-0}
         shell: bash
       - name: Bugs put in on purpose
         if: matrix.part == 'planted'

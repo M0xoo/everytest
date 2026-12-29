@@ -69,6 +69,7 @@ sealed class Workbench : Form {
         bench.MenuItems.Add("&Open file…", delegate {
             using (var dialog = new OpenFileDialog { Title = "Choose a drawing" }) status.Text = dialog.ShowDialog(this) == DialogResult.OK ? "Opened" : "Nothing chosen";
         });
+        Effects.Watch(this);
     }
 
     static TabPage Page(string name, Control inside) {

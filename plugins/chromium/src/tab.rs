@@ -2,7 +2,7 @@
 //! loaded, and which of the browser's processes shows it.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use crate::{
-    cdp::{Cdp, Event, LET_GO, Line, Pending},
+    cdp::{Cdp, Event, Heard, LET_GO, Line, Pending},
     film::Film,
     network::{Gate, refuse, translate},
     order::Order,
@@ -414,11 +414,17 @@ impl Tab {
     /// Keeps the tab's [`State`] current from its event stream.
     async fn track(self: Arc<Self>, mut events: Line) {
         let mut order = Order::default();
+        // Nobody goes on before what happened earlier is known.
+        let mut answers = VecDeque::new();
         loop {
             let deadline = order.deadline();
             let next = tokio::select! {
-                event = events.recv() => match event {
-                    Some(event) => order.hear(event),
+                heard = events.next() => match heard {
+                    Some(Heard::Event(event)) => order.hear(event),
+                    Some(Heard::Reply(answer)) => {
+                        answers.push_back((Instant::now(), answer));
+                        Vec::new()
+                    }
                     None => break,
                 },
                 () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => order.overdue(Instant::now()),
@@ -426,7 +432,11 @@ impl Tab {
             for event in next {
                 self.notice(&event);
             }
+            while let Some((_, answer)) = answers.pop_front_if(|(then, _)| order.is_told(*then)) {
+                answer.tell();
+            }
         }
+        answers.into_iter().for_each(|(_, answer)| answer.tell());
         self.state.send_modify(|state| state.closed = true);
         self.report("page_gone", &());
     }

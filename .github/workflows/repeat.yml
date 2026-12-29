@@ -11,7 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: quiet, commit: d03b9e002b724d6b68ca6ff0670ade1821de5782 }
+          - { name: quiet, commit: 5e46bbf57b607f980ef3379a116401ceb8313a64 }
+          - { name: trips, commit: 1e1bfcf55ac57795ee98b04ac3fbce5fc884e202 }
           - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
     name: build ${{ matrix.name }}
     steps:
@@ -38,11 +39,12 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
-          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "moved,quiet", round: 1 }
-          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "quiet,moved", round: 2 }
-          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "moved,quiet", round: 3 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "trips,quiet,moved", round: 1 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "moved,trips,quiet", round: 2 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "quiet,moved,trips", round: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,3 +62,36 @@ jobs:
       - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json ${{ matrix.builds }} "$WHAT"
         env:
           WHAT: ${{ matrix.what }}
+  cost:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - { project: quill, node: 22, rounds: 6 }
+          - { project: epic-stack, node: 22, rounds: 6 }
+          - { project: bulletproof-react, node: 22, rounds: 8 }
+          - { project: actual, node: 24, rounds: 4, shard: 1/4 }
+          - { project: uptime-kuma, node: 26, rounds: 4 }
+    name: cost ${{ matrix.project }}
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: trial
+          path: ours
+      - run: mv ours/trial . && rm -rf ours
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          merge-multiple: true
+      - run: for file in built-*.tar; do tar -xf "$file"; done
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node trial/rounds.mjs trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright moved=built/moved/everytest quiet=built/quiet/everytest trips=built/trips/everytest | tee -a "$GITHUB_STEP_SUMMARY"

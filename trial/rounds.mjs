@@ -1,6 +1,6 @@
 // usage: node rounds.mjs <recipe.json> <rounds> <name=binary|playwright>...: the whole suite with each of them in turns
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -27,13 +27,13 @@ for (const { command, url } of recipe.start ?? []) {
 const arms = given.map((one) => ({ name: one.split('=')[0], binary: one.split('=')[1], passed: 0, flaky: 0, failed: 0, resets: 0, reasons: {}, seconds: [] }));
 const all = (suite) => [...(suite.specs ?? []), ...(suite.suites ?? []).flatMap(all)];
 const start = Date.now();
-for (let round = 0; round < Number(rounds) && Date.now() - start < 65 * 60_000; round++) {
+for (let round = 0; round < Number(rounds) && Date.now() - start < 40 * 60_000; round++) {
   for (const arm of [...arms.slice(round % arms.length), ...arms.slice(0, round % arms.length)]) {
     const [command, ...before] = arm.binary === 'playwright' ? ['playwright', 'test'] : [resolve(arm.binary), 'check', '--no-session'];
     const file = `${results}/${arm.name}-${round}.json`;
     const args = [...before, ...(recipe.projects ?? []).map((project) => `--project=${project}`), '--retries=0', '--workers=1', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
-    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 30 * 60_000, killSignal: 'SIGINT', env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: file } });
+    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 30 * 60_000, killSignal: 'SIGINT', env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: file, EVERYTEST_TRIAL_IDLE: `${results}/idle-${arm.name}.txt` } });
     arm.seconds.push(((Date.now() - began) / 1000).toFixed(1));
     let report;
     try {
@@ -65,4 +65,10 @@ const middle = (list) => [...list].map(Number).sort((a, b) => a - b)[Math.floor(
 console.log('| | passed | failed | resets | median s | seconds of each round |\n|---|---|---|---|---|---|');
 for (const { name, passed, failed, resets, seconds } of arms) console.log(`| ${name} | ${passed} | ${failed} | ${resets} | ${middle(seconds)} | ${seconds.join(', ')} |`);
 for (const { name, reasons } of arms) for (const [why, count] of Object.entries(reasons)) console.log(`\n${name}, ${count} times: ${why}`);
+for (const { name } of arms) if (existsSync(`${results}/idle-${name}.txt`)) {
+  const waits = readFileSync(`${results}/idle-${name}.txt`, 'utf8').trim().split('\n').map((line) => line.split(' '));
+  const times = waits.map(([time]) => Number(time)).sort((a, b) => a - b);
+  const at = (share) => times[Math.min(times.length - 1, Math.floor(times.length * share))];
+  console.log(`\n${name}: ${times.length} presses waited for an idle page, the time ran out ${waits.filter(([, ranOut]) => ranOut === 'true').length} times; ms median ${at(0.5)}, 90% ${at(0.9)}, 99% ${at(0.99)}, most ${at(1)}, all ${Math.round(times.reduce((a, b) => a + b, 0))}`);
+}
 process.exit();

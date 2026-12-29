@@ -568,6 +568,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-cloud"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-database"
 version = "0.0.1"
 dependencies = [

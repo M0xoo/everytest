@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use everytest_protocol::event::{EVENTS, Event, PICTURES, Shown};
+use everytest_protocol::event::{EVENTS, Event, PICTURES, Run, Shown};
 use reqwest::{Method, RequestBuilder};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{
@@ -38,7 +38,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const BATCH: usize = 1 << 20;
 
 /// Why something did not arrive.
-enum Failed {
+pub enum Failed {
     /// It never will.
     Refused(String),
     /// It may if it is tried again.
@@ -67,6 +67,11 @@ fn variable(name: &str) -> Option<String> {
 }
 
 /// Sends the run of this command.
+/// The server that `EVERYTEST_SERVER` names, or the only one that this user knows.
+pub fn server() -> Result<Server, everytest_engine::Error> {
+    Server::at(&chosen(variable("EVERYTEST_SERVER").as_deref(), &read(&file()?)?)?)
+}
+
 pub struct Sender {
     folder: mpsc::UnboundedSender<PathBuf>,
     over: watch::Sender<bool>,
@@ -84,9 +89,8 @@ impl Sender {
                 Some(folder) = folders.recv() => folder,
                 _ = is_over.wait_for(|is_over| *is_over) => return Ok(None),
             };
-            let address = file().and_then(|file| chosen(variable("EVERYTEST_SERVER").as_deref(), &read(&file)?));
-            let server = address.and_then(|address| Server::at(&address)).map_err(|error| error.to_string())?;
-            send(Sending::new(server, proof, folder), is_over).await
+            let server = server().map_err(|error| error.to_string())?;
+            send(&mut Sending::new(server, proof, folder), is_over).await
         });
         Self { folder, over, sending }
     }
@@ -103,15 +107,22 @@ impl Sender {
     pub async fn finish(self) {
         self.over.send_replace(true);
         match self.sending.await {
-            Ok(Ok(Some(page))) => eprintln!("  This run: {page}"),
-            Ok(Ok(None)) => {}
-            Ok(Err(reason)) => eprintln!("  ! the server does not have all of this run: {reason}"),
-            Err(error) => eprintln!("  ! the server does not have all of this run: {error}"),
+            Ok(sent) => say(sent),
+            Err(error) => say(Err(error.to_string())),
         }
     }
 }
 
-async fn send(mut sending: Sending, mut over: watch::Receiver<bool>) -> Result<Option<String>, String> {
+/// Says where a run is now, or why it is not.
+pub fn say(sent: Result<Option<String>, String>) {
+    match sent {
+        Ok(Some(page)) => eprintln!("  This run: {page}"),
+        Ok(None) => {}
+        Err(reason) => eprintln!("  ! the server does not have all of this run: {reason}"),
+    }
+}
+
+pub async fn send(sending: &mut Sending, mut over: watch::Receiver<bool>) -> Result<Option<String>, String> {
     let mut late = None;
     loop {
         // Asked first: what is there afterwards is all.
@@ -120,7 +131,7 @@ async fn send(mut sending: Sending, mut over: watch::Receiver<bool>) -> Result<O
             late = Some(Instant::now() + PATIENCE);
         }
         match sending.go_on(is_over).await {
-            Ok(()) if is_over => return Ok(sending.page),
+            Ok(()) if is_over => return Ok(sending.page.clone()),
             Err(Failed::Refused(reason)) => return Err(reason),
             Err(Failed::Unreachable(reason)) if late.is_some_and(|late| Instant::now() > late) => return Err(reason),
             Ok(()) | Err(Failed::Unreachable(_)) => {}
@@ -132,15 +143,15 @@ async fn send(mut sending: Sending, mut over: watch::Receiver<bool>) -> Result<O
     }
 }
 
-struct Sending {
-    server: Server,
+pub struct Sending {
+    pub server: Server,
     proof: Proof,
     /// What it is asked with, once that is known.
-    key: Option<String>,
-    folder: PathBuf,
+    pub key: Option<String>,
+    pub folder: PathBuf,
     /// The id of the run there, once it has begun.
     id: Option<String>,
-    page: Option<String>,
+    pub page: Option<String>,
     /// How much of the file was read.
     read: u64,
     /// Lines that the server does not have.
@@ -152,7 +163,7 @@ struct Sending {
 }
 
 impl Sending {
-    fn new(server: Server, proof: Proof, folder: PathBuf) -> Self {
+    pub fn new(server: Server, proof: Proof, folder: PathBuf) -> Self {
         Self {
             server,
             proof,
@@ -224,11 +235,16 @@ impl Sending {
 
     async fn begin(&mut self) -> Result<String, Failed> {
         let first = self.waiting.first().and_then(|line| serde_json::from_str(line).ok());
+        let Some(Event::Run(run)) = first else { return Err(Failed::Refused("nobody knows what ran".into())) };
+        self.enlist(run, false).await
+    }
+
+    /// Tells the server of a run.
+    pub async fn enlist(&mut self, run: Run, machine: bool) -> Result<String, Failed> {
         self.key = Some(match &self.proof {
             Proof::Key(key) => key.clone(),
             Proof::Job { project } => self.job(project).await?,
         });
-        let Some(Event::Run(run)) = first else { return Err(Failed::Refused("nobody knows what ran".into())) };
         let run = NewRun {
             id: run.id,
             branch: run.branch,
@@ -236,7 +252,7 @@ impl Sending {
             person: run.person,
             agent: run.agent,
             ci: run.ci,
-            machine: false,
+            machine,
         };
         let run = serde_json::to_vec(&run).map_err(|error| Failed::Refused(error.to_string()))?;
         let request = self.server.request(Method::POST, "/v1/runs").header("content-type", "application/json").body(run);
@@ -309,7 +325,7 @@ impl Sending {
         Ok(())
     }
 
-    async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
+    pub async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
         let address = &self.server.address;
         let unreachable = |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", error.without_url()));
         let request = match &self.key {

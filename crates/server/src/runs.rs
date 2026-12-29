@@ -224,7 +224,7 @@ impl Accounts {
     }
 
     /// The run, if it is one that `key` may write.
-    async fn own(&self, key: &KeyFor, id: &str) -> Result<Known, Refused> {
+    pub async fn own(&self, key: &KeyFor, id: &str) -> Result<Known, Refused> {
         let known = self.known(id).await?.filter(|known| known.account == key.account);
         known.filter(|known| known.run.value.project == key.project).ok_or_else(no_run)
     }
@@ -538,6 +538,33 @@ impl Accounts {
                 }
             }
         }))
+    }
+
+    pub async fn stop_run(&self, me: &str, id: &str) -> Result<(), Refused> {
+        self.seen(me, id, Role::Member).await?;
+        self.stop(id).await
+    }
+
+    /// The same for whoever sends the run.
+    pub async fn stop_own_run(&self, key: &KeyFor, id: &str) -> Result<(), Refused> {
+        self.own(key, id).await?;
+        self.stop(id).await
+    }
+
+    /// Ends a run that waits or goes on. Its machine is taken from it at once.
+    async fn stop(&self, id: &str) -> Result<(), Refused> {
+        while let Some(Known { key, run: Found { value: mut run, version }, .. }) = self.known(id).await? {
+            if !matches!(run.state(), State::Waiting | State::Running) {
+                break;
+            }
+            (run.state, run.why) = (State::Stopped, Some("somebody stopped it".into()));
+            let change = Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) };
+            if self.store.write(vec![change]).await? {
+                self.wake();
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Removes a run and everything that belongs to it.

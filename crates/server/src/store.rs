@@ -1,17 +1,19 @@
 //! What the server knows, wherever the plugin keeps it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_engine::{Error, Result};
 use everytest_protocol::{
     Method, PluginError, SessionId,
-    connection::Target,
+    connection::{self, Data, Start, Target},
     from_json,
     store::{Change, DROP, Drop, Entry, FETCH, Fetch, KEEP, KIND, Keep, LIST, List, READ, Read, WRITE, Write},
 };
-use everytest_remote::plugin::{Plugin, locate};
+use everytest_remote::plugin::{Event, Plugin, locate};
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Map;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::config::Chosen;
 
@@ -22,6 +24,7 @@ const PAGE: usize = 500;
 pub struct Opened {
     plugin: Plugin,
     session: SessionId,
+    directory: PathBuf,
 }
 
 impl Opened {
@@ -35,7 +38,36 @@ impl Opened {
         let target = Target { directory: directory.to_owned(), options: chosen.options };
         let opened = plugin.open(&target).await;
         let (session, _) = opened.map_err(|error| Error::Setup(format!("the plugin {name} does not start: {error}")))?;
-        Ok(Self { plugin, session })
+        Ok(Self { plugin, session, directory: directory.to_owned() })
+    }
+
+    pub fn is_also(&self, kind: &str) -> bool {
+        self.plugin.manifest.kinds.iter().any(|known| known == kind)
+    }
+
+    /// Starts `command` on a machine that this plugin has.
+    pub async fn connect(
+        &self,
+        machine: &str,
+        command: String,
+    ) -> std::result::Result<(SessionId, UnboundedReceiver<Event>), PluginError> {
+        let options = Map::from_iter([("machine".to_owned(), machine.into())]);
+        let target = Target { directory: self.directory.clone(), options };
+        let (session, events) = self.plugin.open(&target).await?;
+        let started = self.plugin.ask(Method::Call, Some(session), Some(connection::START), &Start { command }).await;
+        if let Err(error) = started {
+            self.disconnect(session);
+            return Err(error);
+        }
+        Ok((session, events))
+    }
+
+    pub async fn pass_on(&self, session: SessionId, data: Vec<u8>) -> std::result::Result<(), PluginError> {
+        self.plugin.ask(Method::Call, Some(session), Some(connection::WRITE), &Data { data }).await.map(|_| ())
+    }
+
+    pub fn disconnect(&self, session: SessionId) {
+        self.plugin.tell(Method::Close, session);
     }
 
     pub async fn ask<T: DeserializeOwned>(&self, action: &str, params: &impl Serialize) -> std::result::Result<T, PluginError> {

@@ -53,15 +53,8 @@ enum Ending {
     Interrupt,
     #[serde(rename = "SIGTERM")]
     Terminate,
-}
-
-impl Ending {
-    fn number(self) -> i32 {
-        match self {
-            Self::Interrupt => libc::SIGINT,
-            Self::Terminate => libc::SIGTERM,
-        }
-    }
+    #[serde(skip)]
+    Kill,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,15 +87,46 @@ pub struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        signal(self.process.id(), self.shutdown.as_ref().map_or(libc::SIGKILL, |shutdown| shutdown.signal.number()));
+        end(self.process.id(), self.shutdown.as_ref().map_or(Ending::Kill, |shutdown| shutdown.signal));
     }
 }
 
-fn signal(group: Option<u32>, signal: i32) {
+#[cfg(unix)]
+fn end(group: Option<u32>, ending: Ending) {
+    let signal = match ending {
+        Ending::Interrupt => libc::SIGINT,
+        Ending::Terminate => libc::SIGTERM,
+        Ending::Kill => libc::SIGKILL,
+    };
     if let Some(group) = group.and_then(|id| i32::try_from(id).ok()) {
         // SAFETY: signals the group a server leads, which we created for it.
         unsafe { libc::killpg(group, signal) };
     }
+}
+
+/// Ends the shell and what it started. Windows has no way to ask programs without a window, so that all are the same.
+#[cfg(windows)]
+fn end(leader: Option<u32>, _: Ending) {
+    if let Some(leader) = leader {
+        let mut command = std::process::Command::new("taskkill");
+        command.args(["/T", "/F", "/PID", &leader.to_string()]);
+        let _ = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+#[cfg(unix)]
+fn shell(command: &str) -> Command {
+    let mut shell = Command::new("sh");
+    shell.args(["-c", command]).process_group(0);
+    shell
+}
+
+#[cfg(windows)]
+fn shell(command: &str) -> Command {
+    let mut shell = Command::new("cmd");
+    // The shell has rules of its own for quotes, and takes off the outer ones.
+    shell.args(["/D", "/S", "/C"]).raw_arg(format!("\"{command}\""));
+    shell
 }
 
 impl Running {
@@ -112,7 +136,7 @@ impl Running {
         // Once the leader has ended it no longer has an id, but others of its group may go on.
         let group = self.process.id();
         if let Some(Shutdown { signal: ending, timeout: limit }) = self.shutdown {
-            signal(group, ending.number());
+            end(group, ending);
             if limit == 0 {
                 self.ended().await;
                 return self.printed().await;
@@ -120,7 +144,7 @@ impl Running {
             let _ = timeout(Duration::from_millis(limit), self.ended()).await;
         }
         // Some may have closed the port and still be there.
-        signal(group, libc::SIGKILL);
+        end(group, Ending::Kill);
         let _ = timeout(PATIENCE, self.ended()).await;
         self.printed().await;
     }
@@ -153,15 +177,13 @@ impl WebServer {
             }
             return Err(Error::Setup(format!("{address} is already in use; stop that server or set reuseExistingServer")));
         }
-        let mut process = Command::new("sh")
-            .args(["-c", &self.command])
+        let mut process = shell(&self.command)
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
             .spawn()
             .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
         let (ready, mut is_ready) = mpsc::unbounded_channel();
@@ -301,13 +323,18 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::time::Duration;
 
+    #[cfg(unix)]
     use tokio::time::sleep;
 
-    use super::{Ending, Pattern, Shutdown, WebServer, accepts, address_of, without_colors};
+    #[cfg(unix)]
+    use super::{Ending, Pattern, Shutdown};
+    use super::{WebServer, accepts, address_of, without_colors};
     use crate::output::Console;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn waits_for_what_the_server_prints() {
         let server = WebServer {
@@ -328,6 +355,7 @@ mod tests {
         assert_eq!(without_colors("\u{1b}[1;32mready\u{1b}[0m in 3s"), "ready in 3s");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn waits_for_what_the_shell_started() {
         // The shell ends at once; the server takes its time.
@@ -352,6 +380,7 @@ while True: listener.accept()";
         assert!(!accepts("127.0.0.1:47319").await);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn leaves_nobody_behind() {
         let folder = std::env::temp_dir().join(format!("everytest-behind-{}", std::process::id()));
@@ -373,6 +402,7 @@ while True: listener.accept()";
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn asks_a_server_to_end_only_if_the_config_says_so() {
         for (shutdown, said) in [(None, ""), (Some(Shutdown { signal: Ending::Interrupt, timeout: 5000 }), "bye")] {
@@ -392,6 +422,24 @@ while True: listener.accept()";
             assert_eq!(std::fs::read_to_string(&file).unwrap(), said);
             std::fs::remove_file(&file).unwrap();
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ends_what_the_shell_started() {
+        let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
+        let server = WebServer {
+            command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
+            cwd: std::env::temp_dir(),
+            url: Some("http://127.0.0.1:47319".to_owned()),
+            timeout: 20_000,
+            env: std::env::vars().collect(),
+            ..WebServer::default()
+        };
+        let running = server.start(Console::default(), false).await.unwrap().unwrap();
+        assert!(accepts("127.0.0.1:47319").await);
+        running.stop().await;
+        assert!(!accepts("127.0.0.1:47319").await);
     }
 
     #[test]

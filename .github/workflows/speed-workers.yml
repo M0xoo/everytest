@@ -23,7 +23,7 @@ jobs:
           head() { git ls-remote origin "refs/heads/$1" | cut -f1; }
           git worktree add -q --detach ../all "$(head devices-once)"
           for step in http-without-certificates own-files read-once known-names config-once; do git -C ../all merge -q --no-edit "$(head $step)"; done
-          (cd ../all && cargo build --release --locked -p everytest)
+          (cd ../all && cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
           rustc --edition 2024 -O -o quick-server bench/trial/server.rs
           version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
           curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"

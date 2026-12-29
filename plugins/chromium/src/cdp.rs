@@ -5,7 +5,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
 };
@@ -257,6 +257,8 @@ pub struct Cdp {
     writer: mpsc::UnboundedSender<Vec<u8>>,
     routes: Mutex<Routes>,
     next_id: AtomicU64,
+    /// It once did not empty its cache in time. A busy Edge can take half a minute.
+    pub keeps_cache: AtomicBool,
 }
 
 impl Cdp {
@@ -264,7 +266,10 @@ impl Cdp {
     /// [`Self::hear`].
     pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (writer, outgoing) = mpsc::unbounded_channel();
-        (Arc::new(Self { writer, routes: Mutex::default(), next_id: AtomicU64::new(1) }), outgoing)
+        (
+            Arc::new(Self { writer, routes: Mutex::default(), next_id: AtomicU64::new(1), keeps_cache: AtomicBool::default() }),
+            outgoing,
+        )
     }
 
     /// Takes in what the browser says.

@@ -187,13 +187,17 @@ impl App {
     pub async fn open_menu(&self, element: usize) -> Result<()> {
         let seen = self.last_seen();
         let area = seen.screen.elements.get(element).map(|element| element.area).unwrap_or_default();
-        self.use_first(seen.at(area.middle(), Some(element)), "AXShowMenu").await
-    }
-
-    /// The first of the nodes that can do it does it.
-    async fn use_first(&self, nodes: Vec<Node>, action: &'static str) -> Result<()> {
-        let used = act(move || nodes.iter().any(|node| node.can(action) && node.perform(action))).await?;
-        used.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
+        let nodes = seen.at(area.middle(), Some(element));
+        let mouse = self.mouse(&nodes)?;
+        // With AXShowMenu the app would not hear what the menu is for.
+        let open = move || {
+            let has_menu = nodes.iter().any(|node| node.can("AXShowMenu"));
+            if has_menu {
+                mouse.right_click(area.middle());
+            }
+            has_menu
+        };
+        act(open).await?.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
     }
 
     async fn focused(&self) -> Result<Option<Node>> {
@@ -548,7 +552,8 @@ impl Driver for App {
         let path = finger.path.clone();
         let root = self.root.clone();
         let drag = move || {
-            mouse.drag(&path);
+            // It takes in what was sent before the first answer by the time of the second.
+            mouse.drag(&path, || root.windows().is_some() && root.windows().is_some());
             root.windows().is_some()
         };
         // An app that hands something to other apps waits for the pointer, which is not ours to move.

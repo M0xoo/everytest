@@ -7,7 +7,7 @@ use std::{
     ptr,
     sync::LazyLock,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use core_foundation::{
@@ -43,6 +43,8 @@ pub const COMMAND: u64 = 1 << 20;
 
 const LEFT_DOWN: u32 = 1;
 const LEFT_UP: u32 = 2;
+const RIGHT_DOWN: u32 = 3;
+const RIGHT_UP: u32 = 4;
 const LEFT_DRAGGED: u32 = 6;
 const CLICKS: u32 = 1;
 /// The window an event is for, the one below the pointer, and the one there that takes events.
@@ -494,7 +496,8 @@ impl Mouse {
     fn send(&self, kind: u32, point: Point, clicks: i64) {
         // SAFETY: the event is ours to release.
         unsafe {
-            let event = CGEventCreateMouseEvent(ptr::null(), kind, Pair(point.x, point.y), 0);
+            let button = matches!(kind, RIGHT_DOWN | RIGHT_UP).into();
+            let event = CGEventCreateMouseEvent(ptr::null(), kind, Pair(point.x, point.y), button);
             CGEventSetTimestamp(event, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
             CGEventSetWindowLocation(event, Pair(point.x - self.corner.x, point.y - self.corner.y));
             CGEventSetIntegerValueField(event, CLICKS, clicks);
@@ -519,14 +522,24 @@ impl Mouse {
         }
     }
 
-    /// Along points, each a while after the first.
-    pub fn drag(&self, path: &[(Point, Duration)]) {
-        let ([(from, _), ..], [.., (to, _)]) = (path, path) else { return };
+    pub fn right_click(&self, point: Point) {
+        self.wake();
+        self.send(RIGHT_DOWN, point, 1);
+        self.send(RIGHT_UP, point, 1);
+    }
+
+    /// Along points, each a while after the first. An app that is behind would begin to drag once for every step that
+    /// waits for it, so `keeps_up` waits for the app and answers whether it did.
+    pub fn drag(&self, path: &[(Point, Duration)], keeps_up: impl Fn() -> bool) {
+        let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return };
         self.wake();
         self.send(LEFT_DOWN, *from, 1);
-        for steps in path.windows(2) {
-            thread::sleep(steps[1].1.saturating_sub(steps[0].1));
-            self.send(LEFT_DRAGGED, steps[1].0, 1);
+        let began = Instant::now();
+        let mut is_there = true;
+        for (point, at) in &path[1..] {
+            thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
+            self.send(LEFT_DRAGGED, *point, 1);
+            is_there = is_there && keeps_up();
         }
         self.send(LEFT_UP, *to, 1);
     }

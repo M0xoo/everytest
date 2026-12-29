@@ -1,6 +1,8 @@
 // The same tests with EveryTest and with Testcontainers in Vitest: node compare.mjs <everytest> <tests> first|next [rounds]
+// Every round is kept in results-<tests>-<part>.json.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 
 const [everytest, tests, part, rounds = '11'] = process.argv.slice(2);
@@ -17,6 +19,11 @@ const next = [
   { name: 'EveryTest, its session', folder: 'everytest', command: [everytest, 'check'] },
   { name: 'Testcontainers, a template by hand, reused', folder: 'template', command: vitest, env: REUSE },
 ];
+
+const HOW = {
+  snapshot: 'one container for the file, put back to its snapshot after each test',
+  template: 'one container for the run, a copy of a template database for each test',
+};
 
 // As on a developer's computer: EveryTest keeps no session where CI is set.
 delete process.env.CI;
@@ -66,6 +73,7 @@ function compare(title, tools) {
     const order = round % 2 ? tools.toReversed() : tools;
     for (const tool of order) times.get(tool).push(run(tool));
   }
+  keep(times);
   console.log(`\n### ${title}\n\n| | Median | Fastest | Slowest | Lines |\n|---|---|---|---|---|`);
   for (const [{ name, folder }, all] of times) {
     all.sort((a, b) => a - b);
@@ -73,6 +81,29 @@ function compare(title, tools) {
     console.log(`| ${name} | ${median} | ${fastest} | ${slowest} | ${lines(folder)} |`);
   }
   console.log('\nBefore that, psql read what every test had written, in two runs of each: all of it was there.');
+}
+
+/** Each rival next to EveryTest. A tool that failed a test, or did not write its rows, has ended all this before. */
+function keep(times) {
+  const packages = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).devDependencies;
+  const said = (command, ...given) => spawnSync(command, given, { cwd: here, encoding: 'utf8' }).stdout.trim();
+  const seconds = (all) => all.map((time) => time / 1000);
+  const count = Number(tests);
+  const [[, ours], ...rivals] = times;
+  const results = rivals.map(([{ folder, env }, all]) => ({
+    rival: folder === 'snapshot' ? 'Testcontainers, snapshot' : 'Testcontainers, template by hand',
+    tests: count,
+    mode: part,
+    // EveryTest has a worker for every second processor.
+    atOnce: { tool: Math.min(count, folder === 'snapshot' ? 1 : 8), everytest: Math.min(count, Math.max(1, availableParallelism() >> 1)) },
+    how: HOW[folder] + (env ? '; its container is reused, next to the session of EveryTest' : '; no container and no session of EveryTest is running'),
+    versions: { tool: `Testcontainers ${packages['@testcontainers/postgresql']}, Vitest ${packages.vitest}`, everytest: said(everytest, '--version') },
+    commit: said('git', 'rev-parse', 'HEAD'),
+    seconds: { tool: seconds(all), everytest: seconds(ours) },
+    same: [count, count],
+    effect: true,
+  }));
+  writeFileSync(join(here, `results-${tests}-${part}.json`), `${JSON.stringify(results, null, 2)}\n`);
 }
 
 /** What somebody has to write, without empty lines. */

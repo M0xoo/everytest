@@ -97,10 +97,6 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
         window = Watched(frame: UIScreen.main.bounds)
         window?.rootViewController = page
         window?.makeKeyAndVisible()
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [self] _ in
-            Told.tell("styles", ["screen": UIScreen.main.traitCollection.userInterfaceStyle.rawValue, "window": window!.traitCollection.userInterfaceStyle.rawValue,
-                "page": page.traitCollection.userInterfaceStyle.rawValue, "state": UIApplication.shared.applicationState.rawValue, "in a scene": window!.windowScene == nil ? 0 : 1])
-        }
         return true
     }
 
@@ -165,10 +161,12 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: Page, _) in
-            guard page.traitCollection.userInterfaceStyle == .dark else { return }
+        // A change that comes while the app starts is none for the page.
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [unowned self] timer in
+            guard traitCollection.userInterfaceStyle == .dark else { return }
             Told.tell("was dark", true)
-            page.late.text = "It is dark"
+            late.text = "It is dark"
+            timer.invalidate()
         }
 
         let twice = Twice()

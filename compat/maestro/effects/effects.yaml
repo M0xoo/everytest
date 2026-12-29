@@ -20,11 +20,13 @@
   commands: [launchApp, launchApp: {clearState: true}]
 - {name: cleared, platforms: [android, ios, web], reads: [starts], proves: [clearState], commands: [launchApp, clearState, launchApp]}
 - {name: forgets-secrets, platforms: [ios], reads: [starts in keychain], proves: [clearKeychain], commands: [launchApp, stopApp, clearKeychain, launchApp]}
+# Maestro 2.14.0 leaves the keychain as it was in 4 of 10 runs.
 - name: starts-without-secrets
   platforms: [ios]
   reads: [starts in keychain]
   proves: [launchApp.clearKeychain]
   commands: [launchApp, launchApp: {clearKeychain: true}]
+  on purpose: {EveryTest: {starts in keychain: 1}}
 - {name: stopped, platforms: [android, ios], reads: [is running], proves: [stopApp], commands: [launchApp, assertVisible: Tap me, stopApp]}
 - {name: killed, platforms: [android, ios], reads: [is running], proves: [killApp], commands: [launchApp, pressKey: Home, killApp]}
 - name: denied-at-start

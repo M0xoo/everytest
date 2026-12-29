@@ -1,5 +1,7 @@
 //! What a page sees of the world around it: its screen, language, place, permissions and connection.
 
+use std::sync::atomic::Ordering;
+
 use everytest_plugin_sdk::{PluginError, Result};
 use everytest_web::params::{Media, Settings, Viewport};
 use serde_json::{Map, Value, json};
@@ -98,6 +100,7 @@ impl Page {
         }
         if settings.java_script_disabled {
             self.chrome("(page) => { page.allowJavascript = false; }", &Value::Null).await?;
+            self.java_script_disabled.store(true, Ordering::Relaxed);
         }
         if settings.bypass_csp {
             return Err(PluginError::unsupported("bypassCSP"));

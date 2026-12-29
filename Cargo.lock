@@ -587,6 +587,7 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "everytest-plugin-sdk",
+ "everytest-web",
  "libc",
  "reqwest",
  "serde",
@@ -668,6 +669,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -845,6 +847,18 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "tokio",
+]
+
+[[package]]
+name = "everytest-web"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

@@ -141,6 +141,12 @@ impl Ground {
         Ok(())
     }
 
+    /// What the files say that a step waits for. When it is another, the steps have to be done again.
+    pub(crate) fn basis(&self) -> Vec<Option<String>> {
+        let state = |step: &Step| step.when.as_ref().map(|files| self.state(step, files, "").ok());
+        self.steps.iter().filter_map(state).collect()
+    }
+
     async fn take(&self, step: &Step, env: &HashMap<String, String>, console: &Console) -> Result<()> {
         let began = Instant::now();
         console.line(format_args!("  Setting up: {}", step.run));

@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
+use everytest_web::params::{Call, Elements, Outcome, Point};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::{
     cdp::SESSION_GONE,
-    input::Point,
     page::Page,
     tab::{ExceptionDetails, State, World},
 };
@@ -19,44 +19,10 @@ const GROUP: &str = "elements";
 const GRACE: Duration = Duration::from_millis(500);
 /// How long to wait before looking again for something in more than one document.
 const PAUSE: Duration = Duration::from_millis(20);
+/// How long to wait in a frame before looking again which one matches: at first, and at most.
+const STAYS: [Duration; 2] = [Duration::from_millis(100), Duration::from_secs(1)];
 /// Finds nothing in any document.
 const NOTHING: &str = r#"[{"kind":"nothing"}]"#;
-
-/// Elements to run something on.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
-pub struct Elements<'a> {
-    #[serde(borrow)]
-    pub target: Option<&'a RawValue>,
-    /// Everything that matches, instead of the one that must.
-    #[serde(default)]
-    all: bool,
-    /// The field, when `target` is its label.
-    #[serde(default)]
-    control: bool,
-    /// An element of `frame` that an event told about, instead of `target`.
-    #[serde(skip_serializing)]
-    pub node: Option<i64>,
-    #[serde(borrow, skip_serializing)]
-    frame: Option<&'a str>,
-}
-
-/// A function of the caller, and what to give it after its elements.
-#[derive(Deserialize)]
-pub struct Call<'a> {
-    pub function: String,
-    #[serde(borrow, default = "null")]
-    pub argument: &'a RawValue,
-    /// Objects of the page that earlier calls kept.
-    #[serde(default)]
-    pub handles: Vec<String>,
-    /// Leaves what it answers in the page, and answers where it is.
-    #[serde(default)]
-    pub keep: bool,
-}
-
-fn null() -> &'static RawValue {
-    RawValue::NULL
-}
 
 /// What a call that kept its answer left in the page. Only objects have an `object`; the rest is its `value`.
 #[derive(Serialize)]
@@ -107,37 +73,6 @@ struct Remote {
     description: Option<String>,
 }
 
-/// What the injected script answers.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Outcome {
-    Ok(Json),
-    /// It came about just now, so the page may not listen to what it shows yet.
-    Fresh(Json),
-    Timeout(String),
-    Invalid(String),
-    /// It took a while: the kinds of phases, what was in the way, and how many milliseconds ago each began.
-    Waited(Vec<(String, Option<String>, f64)>, Box<Outcome>),
-}
-
-/// Each lasted until the next began, and the last until now.
-fn note_waits(waits: Vec<(String, Option<String>, f64)>, ran_out: bool) {
-    let now = Instant::now();
-    let since = |ago: f64| Duration::try_from_secs_f64(ago / 1000.0).unwrap_or_default();
-    let ends: Vec<_> = waits.iter().skip(1).map(|(_, _, ago)| *ago).chain([0.0]).collect();
-    let last = waits.len() - 1;
-    for (at, ((kind, detail, ago), end)) in waits.into_iter().zip(ends).enumerate() {
-        let began = now.checked_sub(since(ago)).unwrap_or(now);
-        let lasted = since(ago - end);
-        if ran_out && at == last {
-            let detail = detail.map_or(kind.clone(), |detail| format!("{kind} {detail}"));
-            phases::note(phases::LIMIT, Some(detail), began, lasted);
-        } else {
-            phases::note(&kind, detail, began, lasted);
-        }
-    }
-}
-
 impl Page {
     /// The id of the main frame.
     pub fn root(&self) -> String {
@@ -164,10 +99,11 @@ impl Page {
         argument: impl Fn(&RawValue) -> A,
         deadline: Instant,
     ) -> Result<(T, String)> {
+        let mut stay = first_stay(target);
         loop {
             let missing = match self.locate(target).await? {
                 Place::Here { frame, target } => {
-                    match self.inject_in(&frame, function, &to_json(&argument(&target))?, deadline).await? {
+                    match self.stay_in(&frame, function, &to_json(&argument(&target))?, deadline, &mut stay).await? {
                         Some(answer) => return Ok((answer, frame)),
                         None => continue,
                     }
@@ -188,6 +124,32 @@ impl Page {
         }
     }
 
+    /// Like [`Self::inject_in`], but also `None` when it waited for `stay` in vain: another frame may match by now, as
+    /// in a page that loads the next one behind the one it shows.
+    async fn stay_in<T: DeserializeOwned>(
+        &self,
+        frame: &str,
+        function: &str,
+        argument: &RawValue,
+        deadline: Instant,
+        stay: &mut Option<Duration>,
+    ) -> Result<Option<T>> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(patience) = stay.filter(|stay| *stay < left) else {
+            return self.inject_in(frame, function, argument, deadline).await;
+        };
+        // Only the function itself gives up early. One that a busy page keeps from running would act later on.
+        match self.inject_for(frame, function, argument, patience, deadline).await {
+            Err(error) if error.code == ErrorCode::Timeout && Instant::now() < deadline => {
+                *stay = Some((patience * 2).min(STAYS[1]));
+                // What is there at the next look came about just now.
+                self.held().is_fresh = true;
+                Ok(None)
+            }
+            answer => answer,
+        }
+    }
+
     /// `None` when the document went away before the function answered.
     pub async fn inject_in<T: DeserializeOwned>(
         &self,
@@ -196,18 +158,23 @@ impl Page {
         argument: &RawValue,
         deadline: Instant,
     ) -> Result<Option<T>> {
-        let left = milliseconds(deadline.saturating_duration_since(Instant::now()));
+        self.inject_for(frame, function, argument, deadline.saturating_duration_since(Instant::now()), deadline).await
+    }
+
+    /// The function gives up after `patience`, and we no longer listen some time after `deadline`.
+    async fn inject_for<T: DeserializeOwned>(
+        &self,
+        frame: &str,
+        function: &str,
+        argument: &RawValue,
+        patience: Duration,
+        deadline: Instant,
+    ) -> Result<Option<T>> {
+        let left = milliseconds(patience);
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
         let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
-        let outcome = match from_json(Some(&*result))? {
-            Outcome::Waited(waits, outcome) => {
-                note_waits(waits, matches!(*outcome, Outcome::Timeout(_)));
-                *outcome
-            }
-            outcome => outcome,
-        };
-        match outcome {
+        match from_json::<Outcome>(Some(&*result))?.noted() {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
             Outcome::Fresh(value) => {
                 self.held().is_fresh = true;
@@ -253,7 +220,7 @@ impl Page {
                 Ok(Part { kind: "frame", id: None, .. }) => {
                     let owner = to_json(&std::mem::take(&mut rest))?;
                     let scope = Elements { target: Some(&owner), ..Elements::default() };
-                    let found = match self.nodes_in(&frame, &scope, Instant::now()).await {
+                    let found = match self.nodes_in(&frame, &scope, Instant::now(), &mut None).await {
                         Err(error) if error.code == ErrorCode::Timeout => {
                             return Ok(Place::Missing("no frame matches".to_owned()));
                         }
@@ -505,11 +472,12 @@ impl Page {
             return Ok((scope.frame.map_or_else(|| self.root(), str::to_owned), vec![node]));
         }
         let target = scope.target.unwrap_or(RawValue::NULL);
+        let mut stay = first_stay(target);
         loop {
             let nodes = match self.locate(target).await? {
                 Place::Here { frame, target } => {
                     let scope = Elements { target: Some(&target), ..*scope };
-                    self.nodes_in(&frame, &scope, deadline).await?.map(|nodes| (frame, nodes))
+                    self.nodes_in(&frame, &scope, deadline, &mut stay).await?.map(|nodes| (frame, nodes))
                 }
                 Place::Missing(_) if scope.all => return Ok((self.root(), Vec::new())),
                 Place::Missing(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
@@ -523,7 +491,13 @@ impl Page {
     }
 
     /// `None` when the document went away meanwhile.
-    async fn nodes_in(&self, frame: &str, scope: &Elements<'_>, deadline: Instant) -> Result<Option<Vec<Node>>> {
+    async fn nodes_in(
+        &self,
+        frame: &str,
+        scope: &Elements<'_>,
+        deadline: Instant,
+        stay: &mut Option<Duration>,
+    ) -> Result<Option<Vec<Node>>> {
         #[derive(Deserialize)]
         struct Found {
             result: Object,
@@ -532,7 +506,7 @@ impl Page {
         struct Described {
             node: Node,
         }
-        let Some(count) = self.inject_in::<u32>(frame, "find", &to_json(scope)?, deadline).await? else { return Ok(None) };
+        let Some(count) = self.stay_in::<u32>(frame, "find", &to_json(scope)?, deadline, stay).await? else { return Ok(None) };
         let Some(world) = self.context(frame, World::Injected) else { return Ok(None) };
         let found: Vec<_> = (0..count)
             .map(|index| {
@@ -659,6 +633,11 @@ impl Page {
 
 fn parse<'a, T: Deserialize<'a>>(value: &'a RawValue) -> Result<T> {
     serde_json::from_str(value.get()).map_err(|error| PluginError::invalid(format!("invalid target: {error}")))
+}
+
+/// How long to wait in the frame that `target` leads to, before looking again. Nothing in the main one, which stays.
+fn first_stay(target: &RawValue) -> Option<Duration> {
+    target.get().contains(r#""kind":"frame""#).then_some(STAYS[0])
 }
 
 /// What is left for the page. Cut to whole milliseconds, it would give up before its time.

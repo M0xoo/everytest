@@ -20,7 +20,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           git config --global user.name bench; git config --global user.email bench@users.noreply.github.com
-          git fetch -q --unshallow origin main http-without-certificates devices-once own-files read-once
+          git fetch -q --unshallow origin main http-without-certificates devices-once own-files read-once known-names config-once
           git worktree add -q ../main "$(git ls-remote origin refs/heads/main | cut -f1)"
           git worktree add -q ../both "$(git ls-remote origin refs/heads/devices-once | cut -f1)"
           head() { git ls-remote origin "refs/heads/$1" | cut -f1; }
@@ -28,7 +28,7 @@ jobs:
           git worktree add -q --detach ../own "$(git -C ../both rev-parse HEAD)"
           git -C ../own merge -q --no-edit "$(head own-files)"
           git worktree add -q --detach ../all "$(git -C ../own rev-parse HEAD)"
-          git -C ../all merge -q --no-edit "$(head read-once)"
+          for step in read-once known-names config-once; do git -C ../all merge -q --no-edit "$(head $step)"; done
           for which in main both own all; do
             (cd "../$which" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
             mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;

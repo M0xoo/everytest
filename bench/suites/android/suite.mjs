@@ -12,8 +12,8 @@ export default {
   tests: ['shows the settings', 'scrolls to what is further down', 'searches', 'comes back from a screen', 'finds a switch'],
   copies: 40,
   repaired: REPAIRED,
-  /** The phone's own log starts empty, so that it has what one run did. */
-  reset: () => adb('logcat', '-b', 'events', '-c'),
+  /** The phone's own log starts empty and has room for a long run, so that it has what one run did, and all of it. */
+  reset: () => ['-G16M', '-c'].forEach((option) => adb('logcat', '-b', 'events', option)),
   look: (folder) => writeFileSync(join(folder, 'log'), adb('logcat', '-b', 'events', '-d', '-v', 'brief', '-s', 'wm_create_activity', 'wm_finish_activity')),
   /** Which screens of the settings the phone opened, and which it closed because of Back. The first one opens as often as a tool starts the app. */
   effect: (lines) => lines('log').flatMap((line) => {

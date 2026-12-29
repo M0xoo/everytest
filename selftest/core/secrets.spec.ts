@@ -1,4 +1,4 @@
-// The environment and the input of a command can hold secrets, and reports get shared.
+// The environment and the input of a command can hold secrets, as can a password field, and reports get shared.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -79,3 +79,37 @@ test('answers of the MCP server', async ({ project, terminal }) => {
   expect(text(3)).toContain("terminal.exec([ 'no-such-program' ]");
   expect(stdout).not.toContain(SECRET);
 });
+
+// What a test types into another field is there to be read.
+const TYPES = `import { test, expect } from 'everytest';
+test.use({ trace: 'on' });
+test.beforeEach(({ page }) => page.setContent('<input aria-label="Name"><input type="password" aria-label="Password"><p></p>'));
+test('fills it in', async ({ page }) => {
+  await page.getByLabel('Name').fill('typed-by-ada');
+  await page.getByLabel('Password').fill(process.env.GIVEN!);
+  await expect(page.getByLabel('Password')).toHaveValue('something else', { timeout: 200 });
+});
+test('types it, and the page shows it', async ({ page }) => {
+  await page.evaluate(() => addEventListener('input', ({ target }) => (document.querySelector('p')!.textContent = (target as any).value)));
+  await page.getByLabel('Password').pressSequentially(process.env.GIVEN!);
+  console.log('typed', await page.getByLabel('Password').inputValue());
+  await expect(page.locator('p')).toHaveText('nothing', { timeout: 200 });
+});
+`;
+
+for (const runtime of [null, 'node']) {
+  for (const reporter of ['list', 'json', 'junit', 'blob']) {
+    test(`a password that a test types, ${reporter}${runtime ? ' in Node' : ''}`, async ({ project }) => {
+      project.write({ 'a.spec.ts': TYPES });
+      project.env.GIVEN = SECRET;
+      project.env.EVERYTEST_RUNTIME = runtime;
+      const { said, exitCode } = await project.check(`--reporter=${reporter}`);
+      expect(exitCode).toBe(1);
+      expect(said).not.toContain(SECRET);
+
+      const files = filesIn(project.directory).filter((path) => !path.endsWith('.spec.ts'));
+      expect(files.some((path) => read(path).includes('typed-by-ada'))).toBe(true);
+      expect(files.filter((path) => read(path).includes(SECRET))).toEqual([]);
+    });
+  }
+}

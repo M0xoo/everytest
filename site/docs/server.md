@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. So far people can sign in; projects, keys and runs come next.
+> This is not in a release yet. So far people can sign in, form teams, and make projects and keys; runs come next.
 
 A server is one program and one file. Write `server.yml`:
 
@@ -30,6 +30,7 @@ everytest server
 |---|---|
 | `listen` | The address and port on this computer. The server speaks HTTP, so put a proxy with a certificate in front of it |
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
+| `on` | What `--on` calls this server; `everytest` if you say nothing |
 | `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
 
@@ -42,6 +43,23 @@ everytest login --server https://tests.acme.com
 Your browser opens, and the command waits for it. With several ways to sign in, add one of them: `--with github`. After the first time you can leave `--server` out. `everytest logout` ends the sign-in on the server too.
 
 A sign-in lasts 90 days. It is kept in `~/.config/everytest/servers.json`, which only you can read. The server keeps a hash of it, and no password.
+
+## Teams
+
+Everybody who signs in gets an account of their own. One person can make one team, and invite others with a link that works once, for 7 days.
+
+| | Owner | Member | Viewer |
+|---|---|---|---|
+| See the team and its projects | yes | yes | yes |
+| Make projects, and keys for them | yes | yes | |
+| Limit or delete a project, end the keys of others | yes | | |
+| Invite, change roles, take people out, delete the team | yes | | |
+
+A team always has an owner. Who is taken out is out at once, and the keys they made stop.
+
+## Projects and keys
+
+A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
 
 ## Services to sign in with
 

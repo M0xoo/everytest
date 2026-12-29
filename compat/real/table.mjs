@@ -28,7 +28,7 @@ for (const found of all.filter(({ workers, time }) => !workers && !time)) {
   totals.rust += list.files - inNode;
   totals.node += inNode;
   row([name, `${list.playwright} / ${list.everytest}`, counts.tests, found.passed?.playwright.join(', ') ?? '-', found.passed?.everytest.join(', ') ?? '-', counts.same, counts.different, counts.unsteady, counts.failed,
-    flipped ? `${flipped.seen} of ${flipped.failed}` : '-', list.files - inNode, inNode, `${most(found, 'playwright')} / ${most(found, 'everytest')}`, ...times]);
+    flipped ? `${flipped.seen} of ${flipped.failed}${flipped.node ? `, ${flipped.node} files in Node` : ''}` : '-', list.files - inNode, inNode, `${most(found, 'playwright')} / ${most(found, 'everytest')}`, ...times]);
 }
 row(['**All**', '', totals.tests, '', '', totals.same, totals.different, totals.unsteady, '', '', totals.rust, totals.node, '', '', '', '']);
 console.log(`\nMedians of the rounds without a failure that comes and goes, their number in brackets, with the start of the project's own server, on ${all[0]?.processors} processors of GitHub.`);

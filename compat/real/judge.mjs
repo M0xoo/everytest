@@ -143,7 +143,11 @@ export function flip(tests, dependencies, path, wanted) {
     if (over < 0 || over > end) continue;
     const matched = source.slice(close + 1, over + 1);
     const turned = matcher[1] ? matched.replace(/^(\s*\.)not\./, '$1') : matched.replace(/^(\s*\.)/, '$1not.');
-    const twice = `void (${source.slice(begin, over + 1)}, ${source.slice(begin, close + 1)}${turned})`;
+    const [first, second] = [source.slice(begin, over + 1), `${source.slice(begin, close + 1)}${turned}`];
+    // Two plain statements where it is one, as Rust does not run a `void` with a comma in it.
+    const isStatement = /(^|[{};]|[)\]\w'"`])\s*\n\s*$/.test(source.slice(0, begin)) && !/(\b(else|do|return)|^\s*(if|for|while)\b.*\))\s*\n\s*$/m.test(source.slice(0, begin).split('\n').slice(-2).join('\n'))
+      && /^\s*(;|\n|$)/.test(source.slice(over + 1));
+    const twice = isStatement ? `${first}; ${second}` : `void (${first}, ${second})`;
     writeFileSync(path(file), source.slice(0, begin) + twice + source.slice(over + 1));
     files.add(file);
     planted.push({ file, line });
@@ -159,7 +163,9 @@ export function failures(planted, theirs, mine) {
     return names.map((name) => ({ name, playwright: theirs.tests.get(name), everytest: mine.tests.get(name) }));
   }).flat();
   const failing = seen.filter(({ playwright }) => playwright.verdict === 'failed');
-  const missed = failing.filter(({ everytest }) => everytest?.verdict !== 'failed');
+  const isTurned = ({ error }) => /\.not\.to[A-Z]/.test(plain(error ?? ''));
+  // One that fails at the expectation before it has not seen the one turned around.
+  const missed = failing.filter(({ playwright, everytest }) => everytest?.verdict !== 'failed' || isTurned(playwright) !== isTurned(everytest));
   const tell = ({ name, playwright, everytest }) => ({ name, playwright: playwright.error, everytest: everytest?.error ?? 'missing' });
-  return { planted: planted.length, failed: failing.length, seen: failing.length - missed.length, missed: missed.map(tell), reasons: failing.map(tell), problem: mine.problem };
+  return { planted: planted.length, failed: failing.length, seen: failing.length - missed.length, missed: missed.map(tell), reasons: failing.map(tell), problem: mine.problem, node: Number(plain(mine.output).match(/Node runs (\d+) of the test files/)?.[1] ?? 0) };
 }

@@ -1039,7 +1039,7 @@ fn changed(world: Rc<World>, change: Value, holder: Value, key: Name, inner_firs
             }
             Value::Object(object) => {
                 let names: Vec<_> = object.fields.borrow().keys().cloned().collect();
-                let mut made = Fields::new();
+                let mut made = Fields::default();
                 for name in names {
                     let kept = part(&value, Arc::clone(&name)).await?;
                     if !matches!(kept, Value::Undefined) {
@@ -1200,7 +1200,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
         (
             "fromEntries",
             Value::pure("fromEntries", |arguments| {
-                let mut fields = Fields::new();
+                let mut fields = Fields::default();
                 for pair in iterate(&argument(arguments, 0))? {
                     let mut pair = iterate(&pair)?.into_iter();
                     fields.insert(pair.next().unwrap_or_default().to_text().into(), pair.next().unwrap_or_default());
@@ -1268,9 +1268,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
             "parse",
             Value::native("parse", |world, arguments| async move {
                 let text = to_text(&argument(&arguments, 0));
-                let parsed =
-                    serde_json::from_str(&text).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))?;
-                let value = Value::from_json(&parsed);
+                let value = Value::parse(text.as_bytes())?;
                 let change = argument(&arguments, 1);
                 if !change.is_function() {
                     return Ok(value);

@@ -205,7 +205,7 @@ impl Worker {
                 let exports = self.world.modules.exports(&self.world, file).await?;
                 exports.get(&default).unwrap_or_default()
             }
-            None => Value::object(Fields::new()),
+            None => Value::object(Fields::default()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
         let config = config::settle(&config::replaced(&value, &start.overrides), root, &self.world.environment)?;
@@ -382,7 +382,7 @@ impl Worker {
 
     fn config(&self) -> Rc<Config> {
         self.config.clone().unwrap_or_else(|| {
-            let nothing = Value::object(Fields::new());
+            let nothing = Value::object(Fields::default());
             Rc::new(
                 config::settle(&nothing, &self.directory, &nothing)
                     .unwrap_or_else(|_| unreachable!("an empty config is a valid one")),

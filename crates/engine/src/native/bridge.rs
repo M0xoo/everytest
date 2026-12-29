@@ -408,7 +408,7 @@ impl Helper {
 }
 
 fn environment_of(world: &World) -> Fields {
-    if let Value::Object(environment) = &world.environment { environment.fields.borrow().clone() } else { Fields::new() }
+    if let Value::Object(environment) = &world.environment { environment.fields.borrow().clone() } else { Fields::default() }
 }
 
 /// An error of the helper, with the place in the project it came from.

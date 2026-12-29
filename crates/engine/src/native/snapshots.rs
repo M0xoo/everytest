@@ -245,7 +245,7 @@ impl Asked {
             if let Value::Object(_) = first { (first.field("name"), first) } else { (first, argument(arguments, 1)) };
         let mut options = match project.expect.get(matcher) {
             Some(Value::Object(usual)) => usual.fields.borrow().clone(),
-            _ => Fields::new(),
+            _ => Fields::default(),
         };
         // These are not for a config to say.
         for field in ["clip", "fullPage", "mask", "name", "omitBackground", "timeout"] {

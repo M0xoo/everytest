@@ -138,7 +138,7 @@ fn whole(value: &Value) -> Option<u32> {
 }
 
 fn merged(below: &Value, above: &Value) -> Fields {
-    let mut fields = Fields::new();
+    let mut fields = Fields::default();
     for value in [below, above] {
         if let Value::Object(object) = value {
             fields.extend(object.fields.borrow().clone());
@@ -172,7 +172,7 @@ fn usual_address(config: &Value, environment: &Value) -> Fields {
         variables.fields.borrow_mut().insert(NAME.into(), address.as_str().into());
     }
     let given = environment.field(NAME);
-    if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
+    if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::default() }
 }
 
 /// The variables a server gets from the config, beside those it names. `NO_COLOR` is for servers, too, where Playwright gives
@@ -205,7 +205,7 @@ fn shutdown(given: &Value) -> Option<Json> {
 pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> {
     let projects = match config.field("projects") {
         Value::List(projects) if !projects.borrow().is_empty() => projects.borrow().clone(),
-        _ => vec![Value::object(Fields::new())],
+        _ => vec![Value::object(Fields::default())],
     };
     let servers = match config.field("webServer") {
         Value::List(servers) => servers.borrow().clone(),
@@ -255,7 +255,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             expect_timeout: expect.get("timeout").and_then(Value::as_number).unwrap_or(5000.0),
             expect,
             output_dir: path(either("outputDir"), "test-results"),
-            metadata: first_of([either("metadata"), Value::object(Fields::new())]),
+            metadata: first_of([either("metadata"), Value::object(Fields::default())]),
             options: Value::object(options),
         }))
     });

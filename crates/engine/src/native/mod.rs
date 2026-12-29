@@ -144,7 +144,7 @@ impl World {
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
         }
-        let environment = Value::object(Fields::new());
+        let environment = Value::object(Fields::default());
         globals.declare(&"process".into(), process::process(&directory, environment.clone()));
         Rc::new(Self {
             directory,

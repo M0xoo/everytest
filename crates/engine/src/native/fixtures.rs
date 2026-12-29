@@ -281,7 +281,7 @@ impl Pool {
 
     /// The fixtures called `names`, as the object a test function gets.
     pub async fn values(self: &Rc<Self>, world: &Rc<World>, names: &[Name], table: &Table, info: &Value) -> Flow<Value> {
-        let mut values = Fields::new();
+        let mut values = Fields::default();
         for name in names {
             let definition = &find(table, name)?;
             values.insert(Arc::clone(name), self.get(world, definition, table, info).await?);
@@ -339,7 +339,7 @@ impl Pool {
                 return Err(Stop::error(format!("the \"{}\" fixture belongs to a test and cannot be used here", item.name)));
             }
 
-            let mut needs = Fields::new();
+            let mut needs = Fields::default();
             for name in &item.needs {
                 // A fixture that asks for its own name gets the one it replaces.
                 let needed = match &item.previous {

@@ -621,7 +621,8 @@ impl Modules {
         scope.declare(&"__dirname".into(), text(path.parent()));
         let address = url::Url::from_file_path(path).map(|address| address.to_string()).unwrap_or_default();
         let about = [("url", address.into()), ("filename", text(Some(path))), ("dirname", text(path.parent()))];
-        scope.declare(&"import.meta".into(), Value::object(about.map(|(name, value)| (name.into(), value)).into()));
+        scope
+            .declare(&"import.meta".into(), Value::object(about.into_iter().map(|(name, value)| (name.into(), value)).collect()));
         if is_built_in(path) {
             scope.declare(
                 &"waiting".into(),
@@ -656,7 +657,7 @@ impl Modules {
             }
         }
         let module = file.is_common.then(|| {
-            let all = Value::object(Fields::new());
+            let all = Value::object(Fields::default());
             exports.values.borrow_mut().insert(REQUIRED.into(), all.clone());
             let module = Value::object(Fields::from_iter([("exports".into(), all.clone())]));
             scope.declare(&"module".into(), module.clone());

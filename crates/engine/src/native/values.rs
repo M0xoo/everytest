@@ -111,7 +111,7 @@ pub fn visit(packed: &JsonValue, seen: &mut Vec<Value>, foreign: &dyn Fn(&Map<St
             value
         }
         "object" => {
-            let value = Value::object(Fields::new());
+            let value = Value::object(Fields::default());
             seen.push(value.clone());
             for entry in list("entries") {
                 let name = entry.get(0).and_then(JsonValue::as_str).unwrap_or_default();

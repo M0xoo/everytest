@@ -194,7 +194,7 @@ pub fn bind<'a>(world: &'a Rc<World>, scope: &'a Rc<Scope>, pattern: &'a Pattern
                 if let Some(rest) = rest {
                     let mut left = match &value {
                         Value::Object(object) => object.fields.borrow().clone(),
-                        _ => Fields::new(),
+                        _ => Fields::default(),
                     };
                     left.retain(|name, _| !fields.iter().any(|(taken, _)| taken == name));
                     scope.declare(rest, Value::object(left));
@@ -809,7 +809,7 @@ pub fn evaluate<'a>(world: &'a Rc<World>, expr: &'a Expr, scope: &'a Rc<Scope>) 
 
 /// The members of an object that is written out.
 async fn object(world: &Rc<World>, entries: &[Entry], scope: &Rc<Scope>) -> Flow<Fields> {
-    let mut fields = Fields::new();
+    let mut fields = Fields::default();
     for entry in entries {
         match entry {
             Entry::Field { key, value } => {

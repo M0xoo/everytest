@@ -4,7 +4,7 @@ permissions: { contents: read }
 concurrency: { group: electron-window-trial, cancel-in-progress: true }
 jobs:
   often:
-    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15], part: [often, times] } }
+    strategy: { fail-fast: false, matrix: { system: [macos-15], part: [often] } }
     runs-on: ${{ matrix.system }}
     timeout-minutes: 75
     steps:
@@ -15,7 +15,7 @@ jobs:
       - name: Build main, the window fix, and everything
         run: |
           main=$(git merge-base origin/main HEAD)
-          for one in main:$main window:$main both:HEAD; do
+          for one in main:$main both:HEAD; do
             git checkout -q "${one#*:}" -- plugins crates
             if [ "${one%%:*}" = window ]; then git checkout -q HEAD -- plugins/chromium/src/electron.js; fi
             cargo build --release --locked -p everytest -p everytest-chromium

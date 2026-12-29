@@ -228,6 +228,11 @@ impl Request {
         self.response.borrow().clone()
     }
 
+    /// Whether its answer has begun, and not ended.
+    pub fn is_arriving(&self) -> bool {
+        self.response.borrow().is_some() && self.end.get().is_none() && self.failure.borrow().is_none()
+    }
+
     pub fn timing(&self) -> Timing {
         let received = self.answered().map(|answer| answer.received.timing.clone()).unwrap_or_default();
         let at = |name: &str| received[name].as_f64().filter(|at| *at >= 0.0).unwrap_or(-1.0);

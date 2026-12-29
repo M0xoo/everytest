@@ -6,12 +6,17 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use everytest_language::Name;
 use serde_json::{Map, Value as Json, json};
 use sha1::{Digest, Sha1};
-use tokio::sync::Notify;
+use tokio::{
+    sync::Notify,
+    task::spawn_local,
+    time::{Instant, timeout_at},
+};
 use url::Url;
 
 use super::{
@@ -28,6 +33,9 @@ use crate::zip::{self, Archive};
 
 type Headers = Vec<(String, String)>;
 
+/// How long an answer may take to end once the context closes. A page can have it all before the browser says so.
+const PATIENCE: Duration = Duration::from_secs(1);
+
 /// Where the bodies go.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Content {
@@ -42,6 +50,14 @@ struct Seen {
     request: Rc<Request>,
     page: u64,
     body: RefCell<Option<Vec<u8>>>,
+}
+
+impl Seen {
+    async fn read(&self, world: &World) {
+        if let Some(answer) = self.request.answer().await {
+            *self.body.borrow_mut() = answer.body(world).await.ok();
+        }
+    }
 }
 
 struct Visit {
@@ -157,6 +173,25 @@ impl Recorder {
         }
     }
 
+    /// Reads the bodies of answers that have begun but not ended, as nobody tells it of their end any more.
+    async fn read_last(&self, world: &Rc<World>) {
+        if self.content == Content::Omit {
+            return;
+        }
+        let last = self.seen.borrow().iter().filter(|seen| seen.request.is_arriving()).cloned().collect::<Vec<_>>();
+        let last = last.into_iter().map(|seen| {
+            let world = Rc::clone(world);
+            spawn_local(async move { seen.read(&world).await })
+        });
+        let last = last.collect::<Vec<_>>();
+        let until = Instant::now() + PATIENCE;
+        for mut reading in last {
+            if timeout_at(until, &mut reading).await.is_err() {
+                reading.abort();
+            }
+        }
+    }
+
     fn new(
         context: &Context,
         path: PathBuf,
@@ -210,11 +245,8 @@ impl Recorder {
                 // It may be gone as soon as the page moves on.
                 self.reading.set(self.reading.get() + 1);
                 let (recorder, world) = (Rc::clone(self), Rc::clone(world));
-                tokio::task::spawn_local(async move {
-                    let body = seen.request.answer().await;
-                    if let Some(answer) = body {
-                        *seen.body.borrow_mut() = answer.body(&world).await.ok();
-                    }
+                spawn_local(async move {
+                    seen.read(&world).await;
                     recorder.reading.set(recorder.reading.get() - 1);
                     recorder.read.notify_waiters();
                 });
@@ -320,6 +352,7 @@ impl Recorder {
 
     /// Writes the archive, once every body has arrived.
     pub async fn finish(&self, world: &Rc<World>, context: &Context) -> Flow<()> {
+        self.read_last(world).await;
         self.settled().await;
         for page in context.open_pages() {
             let title = page.tell_plugin(world, "title", json!({})).await;

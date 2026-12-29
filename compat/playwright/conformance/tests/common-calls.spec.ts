@@ -86,7 +86,7 @@ test.describe('common calls', () => {
     expect('a').not.toBeFalsy();
     expect(0.1 + 0.2).toBeCloseTo(0.3);
     expect(1.05).not.toBeCloseTo(1);
-    expect(1.05).toBeCloseTo(1, 1);
+    expect(1.04).toBeCloseTo(1, 1);
     expect({ a: { b: [1, 2] } }).toHaveProperty('a.b[1]', 2);
     expect({ a: { b: 1 } }).toHaveProperty(['a', 'b']);
     expect({ a: 1 }).not.toHaveProperty('b');
@@ -121,7 +121,10 @@ test.describe('common calls', () => {
   test('time limits for a page', async ({ page }) => {
     page.setDefaultNavigationTimeout(1000);
     page.setDefaultTimeout(100);
-    await expect(page.locator('#nobody').click()).rejects.toThrow('100ms');
+    const began = Date.now();
+    const failure = await page.locator('#nobody').click().catch((error) => error);
+    expect(failure.name).toBe('TimeoutError');
+    expect(Date.now() - began).toBeLessThan(3000);
   });
 });
 

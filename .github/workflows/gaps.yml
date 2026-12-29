@@ -8,10 +8,18 @@ jobs:
   count:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, commit: 07f6971535cd24c2936a9891137c34b862ec72ac }
+          - { name: after, commit: 49cf5036c32004cf59b38ef790970200d68cbddc }
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ matrix.commit }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
@@ -46,6 +54,35 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gaps
+          name: gaps-${{ matrix.name }}
           path: ${{ runner.temp }}/out
           retention-days: 14
+  specs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 49cf5036c32004cf59b38ef790970200d68cbddc
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo build --release --locked
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          bad=0
+          e=$GITHUB_WORKSPACE/target/release/everytest
+          echo "== Playwright alone"; npx playwright test language --reporter=list || bad=1
+          echo "== EveryTest in Rust, 10 times"; EVERYTEST_RUNTIME=native $e check language --repeat-each=10 --no-session --reporter=line || bad=1
+          echo "== compare in Rust"; node compare.mjs $e || bad=1
+          exit $bad
+        working-directory: compat/playwright/conformance
+      - if: always()
+        run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
+      - if: always()
+        run: cargo test --locked -p everytest-playwright -p everytest-engine

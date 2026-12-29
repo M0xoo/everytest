@@ -352,7 +352,7 @@ impl<'a> Report<'a> {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
     }
 
-    fn title(&self, test: &Test) -> String {
+    pub fn title(&self, test: &Test) -> String {
         let file = test.file.strip_prefix(&self.config.root).unwrap_or(&test.file);
         self.title_at(test, &format!("{}:{}", file.display(), test.line))
     }

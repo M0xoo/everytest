@@ -104,6 +104,12 @@ impl Window {
         area_of(&RECT { left, top, right: left + width, bottom: top + height })
     }
 
+    /// Whether it is in no other window.
+    pub fn is_root(self) -> bool {
+        // SAFETY: only asks.
+        self.exists() && Self::from(unsafe { GetAncestor(self.handle(), GA_ROOT) }) == self
+    }
+
     /// Whether its app takes messages right now.
     pub fn answers(self) -> bool {
         self.ask(WM_NULL, 0, LPARAM(0)).is_some()

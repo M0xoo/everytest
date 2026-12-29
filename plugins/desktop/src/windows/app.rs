@@ -549,6 +549,12 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
         let known = node.know();
         let window = window_around(&nodes[at..]).unwrap_or_default();
         let is_window = window.exists() && window == known.window;
+        // Controls that their window draws get the focus with the mouse, and some only then take in what was written before.
+        let takes_focus =
+            matches!(role(&known), "option" | "row" | "treeitem" | "tab" | "radio" | "checkbox" | "switch" | "button");
+        if takes_focus && !is_window && window.is_root() && !window.is_from_forms() {
+            focus(node);
+        }
         let is_done = match role(&known) {
             "button" | "checkbox" | "radio" if is_window && (window.is_kind("BUTTON") || window.is_from_forms()) => {
                 window.press_button().is_ok()

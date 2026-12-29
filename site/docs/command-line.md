@@ -37,7 +37,7 @@ everytest check --grep "places an order"
 | `--trace <when>` | When to record a trace, such as `on` or `retain-on-failure` |
 | `--shuffle <seed>` | Run the tests in a random order. The same seed gives the same order; without one, the run prints it |
 | `--update-snapshots` | Write the snapshots that differ |
-| `--continue never` | Do not [keep a failed test](/docs/carry-on/) |
+| `--continue never` | Run from the start, and do not [keep a failed test](/docs/carry-on/) |
 | `--no-session` | Start from scratch and leave nothing running |
 | `-x` | Stop after the first failure |
 | `--record false` | Keep nothing of this run for [Studio](/docs/studio/) |

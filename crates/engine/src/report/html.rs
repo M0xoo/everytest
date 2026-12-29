@@ -145,7 +145,7 @@ fn tried(run: &Run, files: &mut Files) -> io::Result<Value> {
     }
     let said = result.said.iter().filter_map(|output| match output {
         Output::Out(text) | Output::Err(text) => Some(text.as_str()),
-        Output::Event(_) => None,
+        Output::Event(_) | Output::Kept(_) => None,
     });
     let status = match run.status() {
         "timedOut" => "failed",

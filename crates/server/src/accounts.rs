@@ -48,6 +48,8 @@ pub struct Accounts {
     pub address: Url,
     /// What `--on` calls it.
     pub on: String,
+    /// For how many days.
+    pub keep_runs: u32,
 }
 
 /// A browser that is at the service now.

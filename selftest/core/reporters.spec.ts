@@ -46,7 +46,7 @@ function junit(text: string) {
 function github(text: string) {
   const errors = text.split('\n').filter((line) => line.startsWith('::error'));
   // Without a place in the code, Playwright says only the file, and EveryTest where the test is.
-  const places = errors.map((line) => line.split('::')[1].replace(/(takes too long|should fail),line=.*/, '$1'));
+  const places = errors.map((line) => line.split('::')[1].replaceAll('\\', '/').replace(/(takes too long|should fail),line=.*/, '$1'));
   return [...new Set(places)].sort().join('\n');
 }
 
@@ -73,4 +73,43 @@ test.describe('for other programs', () => {
       expect(`${said}\n`).toMatchSnapshot(['reporters', `${name.replaceAll(' ', '-')}.txt`]);
     });
   }
+
+  test.describe('of a run that took too long', () => {
+    test.beforeEach(({ project }) => project.write({ 'tests/b.spec.ts': `import { test } from '@playwright/test';
+test('is over', () => {});
+test('goes on', () => new Promise(() => {}));
+test('comes later', () => {});` }));
+
+    test('junit', async ({ project }) => {
+      const { stdout, exitCode } = await run(project, ['b.spec', '--global-timeout=4000', '--reporter=junit']);
+      expect(exitCode).toBe(1);
+      expect(`${junit(stdout)}\n`).toMatchSnapshot(['reporters', 'junit-took-too-long.txt']);
+    });
+
+    // Playwright knows this status too, but says `skipped` when its worker does not stop in time.
+    test('json', async ({ project }) => {
+      const { stdout } = await project.check('b.spec', '--global-timeout=4000', '--reporter=json');
+      const { errors, stats, suites } = JSON.parse(stdout);
+      expect(errors).toEqual([{ message: 'Timed out waiting 4s for the test suite to run' }]);
+      expect(stats).toMatchObject({ expected: 1, skipped: 2, unexpected: 0, flaky: 0 });
+      const tests = suites[0].specs.map(({ tests: [{ status, results }] }) => [status, ...results.map((result) => result.status)]);
+      expect(tests).toEqual([['expected', 'passed'], ['skipped', 'interrupted'], ['skipped']]);
+    });
+  });
 });
+
+for (const runtime of ['native', 'node']) {
+  test(`a test that was running when the time was up, in ${runtime === 'node' ? 'Node' : 'Rust'}`, async ({ project }) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    project.write({ 'a.spec.ts': `import { test } from '@playwright/test';
+test('goes on', () => new Promise(() => {}));
+test('fails', () => { throw new Error('first'); });` });
+    const start = Date.now();
+    const { stdout } = await project.check('--global-timeout=4000', '--timeout=60000', '-j2', '--fully-parallel');
+    expect(Date.now() - start).toBeLessThan(30_000);
+    expect(stdout).toContain('1 failed, 1 interrupted');
+    const { totals, tests } = project.lastRun();
+    expect(totals).toMatchObject({ failed: 1, interrupted: 1, did_not_run: 0 });
+    expect(tests.map(({ verdict }) => verdict)).toEqual(['interrupted', 'failed']);
+  });
+}

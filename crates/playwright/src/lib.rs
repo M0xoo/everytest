@@ -15,6 +15,9 @@ use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
+/// What the name of something begins with that a file reads as a member of `globalThis`.
+pub const GLOBAL: &str = "globalThis.";
+
 /// A file in EveryTest's language, with what it expects from its surroundings.
 #[derive(Debug, Default)]
 pub struct Translation {

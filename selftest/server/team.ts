@@ -75,10 +75,10 @@ sign-in:
     token-url: ${service.address}/token
     person-url: ${service.address}/person
     scope: ""
-ci:
-  stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
     id: id
     name: login
+ci:
+  stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
 `,
       );
       const start = () => started([everytest, 'server'], folder, { STAND_IN_SECRET: SECRET });

@@ -162,7 +162,9 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: Page, _) in
-            if page.traitCollection.userInterfaceStyle == .dark { Told.tell("was dark", true) }
+            guard page.traitCollection.userInterfaceStyle == .dark else { return }
+            Told.tell("was dark", true)
+            page.late.text = "It is dark"
         }
 
         let twice = Twice()

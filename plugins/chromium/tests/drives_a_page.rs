@@ -487,7 +487,7 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
 }
 
-/// Containers give it 64 MB, and a page can be much slower with it.
+/// A page can be much slower with it. The machine these tests run on has room for the browser's files.
 /// The flags are what a test can see: a page that is only shown keeps nothing there, and how much slower it gets depends on
 /// the machine.
 #[cfg(target_os = "linux")]

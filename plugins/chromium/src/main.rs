@@ -48,7 +48,7 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-use trace::Wanted;
+use trace::{Tracing, Wanted};
 use windows::{Watch, keep_downloads};
 
 /// A page that takes longer to leave is replaced instead.
@@ -635,7 +635,14 @@ impl Plugin for Chromium {
         }
         if action == "trace" {
             session.is_altered.store(true, Ordering::Relaxed);
-            return to_json(&page.trace(&from_json(params)?).await?);
+            let wanted: Tracing = from_json(params)?;
+            page.trace(&wanted).await?;
+            if wanted.is_on()
+                && let Some(about) = session.desk.browser.lock().await.as_ref().and_then(|browser| browser.shared_memory.as_ref())
+            {
+                page.tab.report("browser", about);
+            }
+            return to_json(&());
         }
         if action == "film" {
             #[derive(Deserialize)]

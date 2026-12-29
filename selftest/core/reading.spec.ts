@@ -194,4 +194,6 @@ test('a trace of a failure, and only of that', async ({ project, terminal }) => 
   expect(events.some(({ type }) => type === 'context-options')).toBe(true);
   const failed = events.find(({ type, error }) => type === 'after' && error);
   expect(JSON.stringify(failed)).toContain('no element matches');
+  const launched = events.find(({ method }) => method === 'launched');
+  if (process.platform === 'linux') expect(launched.params.sharedMemory).toMatch(/^\//);
 });

@@ -588,7 +588,7 @@ function around(path, body) {
 async function findChanges({ run, index }) {
   const changed = [...loaded].filter(([path, source]) => !existsSync(path) || readFileSync(path, 'utf8') !== source).map(([path]) => path);
   const other = changed.find((path) => path !== run.file);
-  if (other) return { problem: `${relative(process.cwd(), other)} changed too` };
+  if (other) return { problem: `${relative(process.cwd(), other)} changed` };
   if (!changed.length) return { test: run.test, testChanged: false };
 
   const before = around(run.file, run.test.body);
@@ -596,7 +596,7 @@ async function findChanges({ run, index }) {
   const all = [...testsIn(root)];
   const test = all[index % all.length];
   // Hooks, fixtures and helpers have already run as they were.
-  if (!test || before !== around(run.file, test.body)) return { problem: 'more than the test itself changed' };
+  if (!test || before !== around(run.file, test.body)) return { problem: `${relative(process.cwd(), run.file)} changed outside of this test` };
   return { test, testChanged: true };
 }
 

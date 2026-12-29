@@ -74,7 +74,7 @@ function settle(config, root) {
       ignore_https_errors: server.ignoreHTTPSErrors ?? false,
       reuse: server.reuseExistingServer ?? false,
       timeout: server.timeout || 60_000,
-      env: texts({ BROWSER: 'none', FORCE_COLOR: '1', DEBUG_COLORS: '1', ...process.env, ...server.env }),
+      env: texts({ BROWSER: 'none', ...(!process.env.NO_COLOR && { FORCE_COLOR: '1', DEBUG_COLORS: '1' }), ...process.env, ...server.env }),
       name: server.name ?? null,
       prints_out: server.stdout === 'pipe',
       prints_err: (server.stderr ?? 'pipe') === 'pipe',

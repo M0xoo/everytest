@@ -172,10 +172,13 @@ fn usual_address(config: &Value, environment: &Value) -> Fields {
     if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
 }
 
-/// The variables a server gets from the config, beside those it names.
+/// The variables a server gets from the config, beside those it names. `NO_COLOR` is for servers, too, where Playwright gives
+/// them colors all the same.
 fn variables(environment: &Value, server: &Value) -> HashMap<String, String> {
-    let usual = [("BROWSER", "none"), ("FORCE_COLOR", "1"), ("DEBUG_COLORS", "1")];
-    let mut all: HashMap<_, _> = usual.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    let mut all = HashMap::from([("BROWSER".to_owned(), "none".to_owned())]);
+    if !environment.field("NO_COLOR").is_true() {
+        all.extend(["FORCE_COLOR", "DEBUG_COLORS"].map(|name| (name.to_owned(), "1".to_owned())));
+    }
     let given = merged(environment, &server.field("env")).into_iter().filter(|(name, value)| {
         !matches!(value, Value::Undefined) && !matches!(&**name, "TEST_WORKER_INDEX" | "TEST_PARALLEL_INDEX")
     });

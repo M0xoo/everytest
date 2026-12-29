@@ -18,22 +18,28 @@ alone() {
     began=$(date +%s); LEAVE=$how perl -e 'alarm 45; exec @ARGV' "$electron" $($isMac || echo --no-sandbox) example/app > alone.txt 2>&1; echo "alone, app.$how(): code $?, $(($(date +%s) - began)) s"
   done
 }
+sampled() { for pid in $(apps); do echo "== sample $pid"; ps -o pid,stat,etime,command -p "$pid" | cut -c1-150; sample "$pid" 1 -file "/tmp/et-samples/$pid" > /dev/null 2>&1; grep -A"$1" 'Call graph' "/tmp/et-samples/$pid" | cut -c1-170; echo "events:"; cat "/tmp/et-events/$pid.txt"; return 0; done; return 1; }
 ours 3 | tee first.txt; grep -q CLOSE first.txt || stop ours ours.txt
 echo "playwright: $(theirs 3)"; alone
 $isMac || exit 0
-open -a ScreenSaverEngine; sleep 4; killall ScreenSaverEngine
-seen=
-while [ $SECONDS -lt 1800 ]; do
-  took=$(ours 3); echo "$(date +%T) $(screen) $took"
-  if echo "$took" | grep -qE 'CLOSE.* 10[0-9]{3} '; then seen=1; break; fi
-  sleep 5
+# the recorder has to find an app that runs
+"$electron" example/app > alone.txt 2>&1 & running=$!; sleep 3; sampled 5 || { apps; ps -Ao pid,command | grep Electron | head -5; echo 'NOTHING RECORDED'; exit 1; }; kill $running
+slow() { grep -aqE 'CLOSE.* 10[0-9]{3} '; }
+seen=; launched=0
+while [ $SECONDS -lt 2700 ]; do
+  TIMES=3 perl -e 'alarm 200; exec @ARGV' "$bin" check --no-session --workers=4 --fully-parallel --repeat-each=40 -c own.config.ts own/ends.spec.ts > many.txt 2>&1
+  launched=$((launched + 123)); took=$(ours 3)
+  echo "$(date +%T) after $launched starts: $(tail -1 many.txt), slow in it: $(grep -aE 'CLOSE' many.txt | grep -cE ' 10[0-9]{3} '); $took"
+  if echo "$took" | slow || slow < many.txt; then seen=1; break; fi
 done
 [ -n "$seen" ] || { echo 'NEVER SLOW'; exit 0; }
-echo "== in that state, $(date +%T) $(screen)"
-ours 2 > now.txt & sleep 4
-for pid in $(apps); do echo "== sample $pid"; ps -o pid,stat,etime,command -p "$pid" | cut -c1-150; sample "$pid" 1 -file "/tmp/et-samples/$pid" > /dev/null 2>&1; grep -A70 'Call graph' "/tmp/et-samples/$pid" | cut -c1-170; echo "events:"; cat "/tmp/et-events/$pid.txt"; ps -Ao ppid=,pid=,stat=,command= | awk -v p="$pid" '$1 == p' | cut -c1-200; break; done
-wait; cat now.txt
+echo "== in that state, $(date +%T)"
+ours 2 > now.txt & sleep 5; sampled 90 || echo 'no app to sample'
+wait $!; cat now.txt
+echo "no size: $(NO_SIZE=1 ours 3)"
 echo "playwright: $(theirs 3)"; alone
-echo "== others"; ps -Ao pcpu,etime,comm | sort -rn | head -8
-log show --last 20s --style compact --predicate 'process == "Electron" OR process == "loginwindow" OR process == "launchservicesd"' 2>/dev/null | tail -60 | cut -c1-220
+echo "again: $(ours 2)"
+ls -t /tmp/et-events | head -40 | while read -r file; do tail -1 "/tmp/et-events/$file"; done | awk '{print $2, $3, $4}' | sort | uniq -c
+echo "== others"; ps -Ao pcpu,etime,comm | sort -rn | head -8; ipcs -a | tail -5; ps -A | wc -l
+log show --last 15s --style compact --predicate 'process == "Electron" OR process == "launchservicesd" OR process == "runningboardd"' 2>/dev/null | tail -60 | cut -c1-220
 exit 0

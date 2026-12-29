@@ -26,6 +26,8 @@ struct File {
 #[derive(Deserialize)]
 pub struct Chosen {
     pub plugin: String,
+    /// What people read, if not the name it has in the file.
+    pub title: Option<String>,
     #[serde(flatten)]
     pub options: Map<String, Value>,
 }
@@ -88,13 +90,14 @@ listen: 127.0.0.1:4300
 address: https://tests.acme.com
 store: { plugin: store, file: everytest.db }
 sign-in:
-  github: { plugin: oauth, service: github, client-id: abc, client-secret-env: GITHUB_SECRET }
+  github: { plugin: oauth, title: GitHub, service: github, client-id: abc, client-secret-env: GITHUB_SECRET }
 ";
 
     #[test]
     fn reads_the_plugins_and_what_they_get() {
         let config = parse(TEXT, PathBuf::new()).unwrap();
         assert_eq!((config.store.plugin.as_str(), &config.store.options["file"]), ("store", &"everytest.db".into()));
+        assert_eq!(config.sign_in["github"].title.as_deref(), Some("GitHub"));
         assert_eq!(config.sign_in["github"].options.len(), 3);
     }
 

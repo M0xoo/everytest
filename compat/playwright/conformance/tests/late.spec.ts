@@ -57,10 +57,12 @@ for (const [name, { html, late, act, left, is }] of Object.entries(cases)) {
     await page.goto('/');
     await page.evaluate(({ html, late }) => {
       document.body.innerHTML = '';
-      setTimeout(() => {
+      const show = () => {
         document.body.innerHTML = html;
         requestAnimationFrame(() => (0, eval)(late));
-      }, 150);
+      };
+      // An idle page is drawn at once. Right after it was drawn, the next time is a while away.
+      setTimeout(() => requestAnimationFrame(() => setTimeout(show)), 150);
     }, { html, late });
     const target = page.locator('#target');
     await expect(target).toBeVisible();

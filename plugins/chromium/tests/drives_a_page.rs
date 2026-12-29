@@ -521,7 +521,9 @@ fn acts_after_what_the_page_does_when_it_is_drawn() {
         for is_seen in [true, false] {
             plugin.call(session, "goto", page("")).unwrap();
             let show = format!("document.body.innerHTML = {html:?}; requestAnimationFrame(() => {{ {late} }})");
-            plugin.evaluate(session, &format!("() => {{ setTimeout(() => {{ {show} }}, 100) }}"));
+            // An idle page is drawn at once. Right after it was drawn, the next time is a while away.
+            let after_drawing = format!("requestAnimationFrame(() => setTimeout(() => {{ {show} }}))");
+            plugin.evaluate(session, &format!("() => {{ setTimeout(() => {after_drawing}, 100) }}"));
             if is_seen {
                 plugin.call(session, "wait_for", json!({ "target": target, "state": "visible" })).unwrap();
             }

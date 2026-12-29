@@ -51,8 +51,9 @@ pub fn socket(name: &str) -> PathBuf {
 
 /// Our own folder in the user's cache.
 pub fn cache() -> Option<PathBuf> {
-    let caches = env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
-    Some(caches.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?.join("everytest"))
+    let folder = |name: &str| env::var_os(name).filter(|path| !path.is_empty()).map(PathBuf::from);
+    let home = || if cfg!(windows) { env::home_dir() } else { folder("HOME") };
+    Some(folder("XDG_CACHE_HOME").or_else(|| Some(home()?.join(".cache")))?.join("everytest"))
 }
 
 /// Writes the runtime to the cache unless this version is there already, and answers where one of its files is.

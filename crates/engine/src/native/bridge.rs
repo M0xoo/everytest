@@ -5,7 +5,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    env, fs,
+    env,
     future::poll_fn,
     path::Path,
     pin::pin,
@@ -17,7 +17,6 @@ use everytest_language::Name;
 use serde_json::{Map, Value as Json, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixListener,
     process::{Child, Command},
     sync::{OnceCell, mpsc, oneshot},
 };
@@ -32,7 +31,12 @@ use super::{
     value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
     web::{self, Address, Bytes},
 };
-use crate::{output::Output, runtime, worker::forward};
+use crate::{
+    door::{self, Door},
+    output::Output,
+    runtime,
+    worker::forward,
+};
 
 /// Global names that lead to the helper.
 pub const GLOBALS: &[&str] = &[
@@ -151,15 +155,14 @@ impl Helper {
             let what = what.to_owned();
             move |error: std::io::Error| Stop::error(format!("cannot {what}: {error}"))
         };
-        let socket = runtime::socket(&format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker));
-        let _ = fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).map_err(failed("listen for the helper"))?;
+        let name = format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker);
+        let mut door = Door::open(&name).map_err(failed("listen for the helper"))?;
         let script = runtime::script("helper.mjs").map_err(|error| Stop::error(error.to_string()))?;
         let environment = environment_of(world);
         let mut process = Command::new("node")
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(script)
-            .arg(&socket)
+            .arg(door.place())
             .current_dir(&world.directory)
             .env_clear()
             .envs(environment.iter().map(|(name, value)| (name.to_string(), value.to_text())))
@@ -174,11 +177,10 @@ impl Helper {
             tokio::task::spawn_local(forward(out, Output::Out, world.console.clone()));
             tokio::task::spawn_local(forward(err, Output::Err, world.console.clone()));
         }
-        let stream = tokio::select! {
-            accepted = listener.accept() => accepted.map_err(failed("reach the helper"))?.0,
+        let (reader, writer) = tokio::select! {
+            accepted = door.accept() => accepted.map_err(failed("reach the helper"))?,
             _ = process.wait() => return Err(Stop::error("Node stopped before it could help; is it 22.15 or newer?")),
         };
-        let _ = fs::remove_file(&socket);
 
         let (outgoing, messages) = mpsc::unbounded_channel();
         let helper = Rc::new(Self {
@@ -191,7 +193,6 @@ impl Helper {
             shared: RefCell::default(),
             environment: RefCell::new(environment),
         });
-        let (reader, writer) = stream.into_split();
         tokio::task::spawn_local(write(writer, messages));
         tokio::task::spawn_local(listen(Rc::downgrade(&helper), Rc::downgrade(world), BufReader::new(reader)));
         Ok(helper)
@@ -424,7 +425,7 @@ fn thrown(error: &Json) -> Stop {
     })))
 }
 
-async fn write(mut writer: tokio::net::unix::OwnedWriteHalf, mut messages: mpsc::UnboundedReceiver<Json>) {
+async fn write(mut writer: door::Writer, mut messages: mpsc::UnboundedReceiver<Json>) {
     while let Some(message) = messages.recv().await {
         let mut line = message.to_string();
         line.push('\n');
@@ -434,7 +435,7 @@ async fn write(mut writer: tokio::net::unix::OwnedWriteHalf, mut messages: mpsc:
     }
 }
 
-async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<tokio::net::unix::OwnedReadHalf>) {
+async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door::Reader>) {
     let mut lines = reader.lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let (Some(helper), Some(world)) = (helper.upgrade(), world.upgrade()) else { return };

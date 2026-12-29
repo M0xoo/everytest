@@ -7,6 +7,7 @@ use std::{
 
 use serde_json::Value;
 
+use super::html;
 use crate::worker::Shard;
 
 /// How tests are shown as they finish.
@@ -22,6 +23,7 @@ pub enum Screen {
 pub enum Format {
     Json,
     Junit,
+    Html,
     Blob,
 }
 
@@ -30,6 +32,7 @@ impl Format {
         match self {
             Self::Json => "JSON",
             Self::Junit => "JUNIT",
+            Self::Html => "HTML",
             Self::Blob => "BLOB",
         }
     }
@@ -101,6 +104,7 @@ impl Reporters {
                 }
                 "json" => Format::Json,
                 "junit" => Format::Junit,
+                "html" => Format::Html,
                 "blob" => Format::Blob,
                 _ => {
                     reporters.elsewhere.push((name, options));
@@ -133,6 +137,12 @@ fn output_file(
 ) -> Option<PathBuf> {
     let from_env = |what: &str| env.get(&format!("PLAYWRIGHT_{}_OUTPUT_{what}", format.name())).filter(|value| !value.is_empty());
     let from_options = |name: &str| options[name].as_str();
+    if format == Format::Html {
+        let from_env = html::from_env(env, &["PLAYWRIGHT_HTML_OUTPUT_DIR", "PLAYWRIGHT_HTML_REPORT"]);
+        let folder = from_env.map(|folder| directory.join(folder));
+        let folder = folder.unwrap_or_else(|| root.join(from_options("outputFolder").unwrap_or("playwright-report")));
+        return Some(folder.join("index.html"));
+    }
     if let Some(file) = from_env("FILE") {
         return Some(directory.join(file));
     }
@@ -179,6 +189,17 @@ mod tests {
         let env = [("PLAYWRIGHT_JSON_OUTPUT_FILE", "b.json")];
         assert_eq!(file(json!({ "outputFile": "out/a.json" }), &env), Some("/here/b.json".into()));
         assert_eq!(file(json!({}), &[("PLAYWRIGHT_JSON_OUTPUT_NAME", "c.json")]), Some("/project/c.json".into()));
+    }
+
+    #[test]
+    fn puts_the_page_where_playwright_does() {
+        let file = |options: Value, env: &[(&str, &str)]| read(&json!([["html", options]]), env).documents.remove(0).file;
+        assert_eq!(file(Value::Null, &[]), Some("/project/playwright-report/index.html".into()));
+        assert_eq!(file(json!({ "outputFolder": "out" }), &[]), Some("/project/out/index.html".into()));
+        let env = [("PLAYWRIGHT_HTML_OUTPUT_DIR", "there")];
+        assert_eq!(file(json!({ "outputFolder": "out" }), &env), Some("/here/there/index.html".into()));
+        assert_eq!(file(Value::Null, &[("PLAYWRIGHT_HTML_REPORT", "old")]), Some("/here/old/index.html".into()));
+        assert_eq!(read(&json!("html"), &[]).screen, Screen::List);
     }
 
     #[test]

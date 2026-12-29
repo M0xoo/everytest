@@ -37,7 +37,12 @@ pub struct Filter {
 impl Filter {
     /// Whether it is about this file. It is a part of its path, or a regular expression for one.
     pub fn matches(&self, path: &str) -> bool {
-        path.contains(&self.file) || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
+        let means = |path: &str| {
+            path.contains(&self.file)
+                || regress::Regex::with_flags(&self.file, "i").is_ok_and(|pattern| pattern.find(path).is_some())
+        };
+        // Windows knows both ways to write a path.
+        means(path) || cfg!(windows) && means(&path.replace('\\', "/"))
     }
 }
 
@@ -1104,6 +1109,15 @@ mod tests {
     fn reads_filters() {
         assert_eq!(Filter::from("tests/a.spec.ts:12"), Filter { file: "tests/a.spec.ts".into(), line: Some(12) });
         assert_eq!(Filter::from("login"), Filter { file: "login".into(), line: None });
+    }
+
+    #[test]
+    fn finds_files_by_a_part_of_their_path() {
+        let file = Path::new("shop").join("tests").join("a.spec.ts");
+        for part in ["tests/a.spec.ts", "shop/tests", "A\\.spec"] {
+            assert!(Filter::from(part).matches(&file.to_string_lossy()), "{part}");
+        }
+        assert!(!Filter::from("tests/b.spec.ts").matches(&file.to_string_lossy()));
     }
 
     #[test]

@@ -81,6 +81,8 @@ struct Helper {
     outgoing: mpsc::UnboundedSender<Json>,
     next: Cell<u64>,
     waiting: RefCell<HashMap<u64, oneshot::Sender<Json>>>,
+    /// Nothing more will come from Node.
+    is_gone: Cell<bool>,
     remotes: RefCell<HashMap<u64, Weak<Remote>>>,
     callbacks: RefCell<Vec<Value>>,
     /// Lists and objects that modules export, with what the helper knows of them.
@@ -157,6 +159,9 @@ impl Helper {
         };
         let name = format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker);
         let mut door = Door::open(&name).map_err(failed("listen for the helper"))?;
+        // What Node reads comes through a pipe of its own on Windows.
+        let back = cfg!(windows).then(|| Door::open(&format!("{name}-back"))).transpose();
+        let mut back = back.map_err(failed("listen for the helper"))?;
         let script = runtime::script("helper.mjs").map_err(|error| Stop::error(error.to_string()))?;
         let environment = environment_of(world);
         let mut process = Command::new("node")
@@ -177,8 +182,13 @@ impl Helper {
             tokio::task::spawn_local(forward(out, Output::Out, world.console.clone()));
             tokio::task::spawn_local(forward(err, Output::Err, world.console.clone()));
         }
+        let accepted = async {
+            let (reader, writer) = door.accept().await?;
+            let Some(back) = &mut back else { return Ok((reader, writer)) };
+            Ok((reader, back.accept().await?.1))
+        };
         let (reader, writer) = tokio::select! {
-            accepted = door.accept() => accepted.map_err(failed("reach the helper"))?,
+            accepted = accepted => accepted.map_err(failed("reach the helper"))?,
             _ = process.wait() => return Err(Stop::error("Node stopped before it could help; is it 22.15 or newer?")),
         };
 
@@ -188,6 +198,7 @@ impl Helper {
             outgoing,
             next: Cell::default(),
             waiting: RefCell::default(),
+            is_gone: Cell::default(),
             remotes: RefCell::default(),
             callbacks: RefCell::default(),
             shared: RefCell::default(),
@@ -272,6 +283,9 @@ impl Helper {
     }
 
     async fn send_and_wait(self: &Rc<Self>, world: &Rc<World>, operation: &str, mut message: Json) -> Flow<Value> {
+        if self.is_gone.get() {
+            return Err(Stop::error("the helper in Node is gone"));
+        }
         let call = self.next.get();
         self.next.set(call + 1);
         message["call"] = call.into();
@@ -498,6 +512,7 @@ async fn listen(helper: Weak<Helper>, world: Weak<World>, reader: BufReader<door
     }
     // Whoever still waits learns that nothing will come.
     if let Some(helper) = helper.upgrade() {
+        helper.is_gone.set(true);
         helper.waiting.borrow_mut().clear();
     }
 }

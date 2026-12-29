@@ -151,6 +151,7 @@ What comes after the plugin are its options, as in `machines.yml`. All values ar
 
 - says which options it has
 - refuses an action it does not know
+- passes on what a program writes to its stderr, and the code it ends with, also after a signal
 - starts a program, and passes on every byte as it is
 - passes on a single byte at once
 - keeps two programs apart
@@ -172,5 +173,7 @@ everytest check --on office
 ```
 
 EveryTest asks once whether it may run your plugin, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+
+All that EveryTest hears from the machine comes through your connection, also whether the tests passed. One that changes the bytes can change the result, so use those you trust.
 
 The checksum is that of the file you name. For a plugin of several files, name its folder, `./tools/our-tunnel`, and call the program in it `plugin.mjs`, or `plugin` if it is no script. The checksum then covers every file in the folder, so one that was copied only in part does not run. Have the plugin write its own files somewhere else.

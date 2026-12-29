@@ -28,7 +28,7 @@ test('a new plugin passes its checks, and is asked about again when it changes',
   expect(made.stdout).toContain('everytest plugin check ./tools/tunnel.mjs');
   const checked = await office.run(['plugin', 'check', './tools/tunnel.mjs']);
   expect(checked.stdout).not.toContain('✗');
-  expect(checked.stdout.match(/✓/g)).toHaveLength(11);
+  expect(checked.stdout.match(/✓/g)).toHaveLength(12);
   expect(checked.exitCode).toBe(0);
 
   office.write({ 'machines.yml': 'office:\n  connection: { plugin: ./tools/tunnel.mjs }\n' });
@@ -87,7 +87,7 @@ test('a plugin that answers `invalid` when it connects again ends the run at onc
 test('our own SSH plugin passes the same checks', async ({ office, host }) => {
   const { stdout, exitCode } = await office.run(['plugin', 'check', 'ssh', `host=${host}`]);
   expect(stdout).not.toContain('✗');
-  expect(stdout.match(/✓/g)).toHaveLength(11);
+  expect(stdout.match(/✓/g)).toHaveLength(12);
   expect(exitCode).toBe(0);
 });
 
@@ -95,9 +95,19 @@ test.describe('the checks find a plugin that', () => {
   // What is wrong with it, and which check says so.
   const cases: Record<string, [string, string, string]> = {
     'treats bytes as text': [`data: bytes.toString('base64')`, `data: Buffer.from(String(bytes)).toString('base64')`, 'passes on every byte as it is'],
-    'never tells the end': [`child.on('close', code => tell('ended', { code }));`, '', 'tells the end of a program'],
+    'never tells the end': [`child.on('close', (code, signal) => tell('ended', { code: code ?? 128 + constants.signals[signal] }));`, '', 'tells the end of a program'],
     'leaves programs behind': [`programs.get(session)?.child?.kill();`, '', 'ends the program when its session is closed'],
     'answers everything': [`throw failure('unsupported', \`unsupported action \${action}\`);`, 'return null;', 'refuses an action it does not know'],
+    'keeps to itself what a program complained of': [
+      `child.stderr.on('data', text => tell('said', { text: String(text) }));`,
+      '',
+      'says what a program complained of, and how it ended',
+    ],
+    'does not know how a killed program ended': [
+      'code: code ?? 128 + constants.signals[signal]',
+      'code',
+      'says what a program complained of, and how it ended',
+    ],
     'waits for more before it sends': [
       `child.stdout.on('data', bytes => tell('data', { data: bytes.toString('base64') }));`,
       `let kept = Buffer.alloc(0); child.stdout.on('data', bytes => { kept = Buffer.concat([kept, bytes]); if (kept.length < 200 && !kept.includes(10)) return; tell('data', { data: kept.toString('base64') }); kept = Buffer.alloc(0); });`,

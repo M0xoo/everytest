@@ -16,7 +16,7 @@ use std::{
 use everytest_engine::{Error, Options, Output, Result, cache};
 use everytest_protocol::{
     ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
-    connection::{KIND, Target},
+    connection::{ENDED, Ended, KIND, SAID, START, Said, Start, Target},
     from_json,
 };
 use serde::Serialize;
@@ -60,6 +60,9 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         }
     };
     let file = if file.extension().is_some() { file.to_owned() } else { file.with_extension("mjs") };
+    if file.extension().is_none_or(|extension| extension != "mjs" && extension != "js") {
+        return Err(Error::Setup(format!("the example is in JavaScript, so {} has to end in .mjs", file.display())));
+    }
     if file.exists() {
         return Err(Error::Setup(format!("{} is there already", file.display())));
     }
@@ -223,6 +226,7 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
     };
     tell("says which options it has", names);
     tell("refuses an action it does not know", unknown_action(&way).await);
+    tell("says what a program complained of, and how it ended", endings(&way).await);
     if !tell("starts EveryTest on the machine", starts(&way).await) {
         return Ok(false);
     }
@@ -253,6 +257,52 @@ async fn unknown_action(way: &Way) -> Checked {
         }
         Ok(Ok(_)) => Err("the action \"fly\" was answered as if there was one".to_owned()),
         Err(_) => Err("the action \"fly\" was not answered".to_owned()),
+    }
+}
+
+/// Runs `command` on the machine, and answers what came on its stderr and how it ended.
+async fn ending(plugin: &Plugin, target: &Target, command: &str) -> std::result::Result<(String, Ended), String> {
+    let opened = timeout(SOON, plugin.open(target)).await.map_err(|_| "`open` was not answered".to_owned())?;
+    let (session, mut events) = opened.map_err(|error| format!("`open` failed: {error}"))?;
+    let started = plugin.ask(Method::Call, Some(session), Some(START), &Start { command: command.to_owned() }).await;
+    started.map_err(|error| format!("`start` failed: {error}"))?;
+    let heard = timeout(SOON, async {
+        let mut said = String::new();
+        while let Some((event, data)) = events.recv().await {
+            match event.as_str() {
+                SAID => said += &from_json::<Said>(data.as_deref()).map_err(|error| error.to_string())?.text,
+                ENDED => return Ok((said, from_json(data.as_deref()).map_err(|error| error.to_string())?)),
+                _ => {}
+            }
+        }
+        Err("the plugin stopped".to_owned())
+    });
+    let heard = heard.await.map_err(|_| format!("`{command}` ended, and there was no `ended`"))?;
+    plugin.tell(Method::Close, session);
+    heard
+}
+
+async fn endings(way: &Way) -> Checked {
+    let Way::Plugin { plugin, target } = way else { return Ok(String::new()) };
+    let (said, ended) = ending(plugin, target, "echo not today >&2; exit 7").await?;
+    if ended.code != Some(7) {
+        // The shell of Windows prints all of it.
+        let is_windows = said.contains("exit 7");
+        return if is_windows {
+            Ok("not on Windows".to_owned())
+        } else {
+            Err(format!("a program ended with 7, and `ended` said {ended:?}"))
+        };
+    }
+    if !said.contains("not today") {
+        return Err("a program wrote to its stderr, and there was no `said`".to_owned());
+    }
+    let (_, ended) = ending(plugin, target, "kill -9 $$").await?;
+    match ended {
+        Ended { lost: Some(_), .. } | Ended { code: Some(137), .. } => Ok(String::new()),
+        _ => {
+            Err(format!("a program was killed with signal 9, and `ended` has to have the code 137 or `lost`; it said {ended:?}"))
+        }
     }
 }
 

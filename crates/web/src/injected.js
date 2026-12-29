@@ -875,6 +875,7 @@
     const hit = hitTest(point);
     hindrance = ['covered', hit && nameless(hit)];
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
+    hindrance = ['still'];
     if (!isStill && !isFirstLook) return `${describe(element)} is still moving`;
     return { element, point };
   }
@@ -1608,6 +1609,7 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
+        hindrance = ['still'];
         if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         holderOf(drawnOf(element), element).scrollIntoViewIfNeeded(true);
         return { value: null };
@@ -1661,6 +1663,7 @@
         const element = one(target);
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
+        hindrance = ['still'];
         if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
         element.scrollIntoViewIfNeeded(true);
         const { x, y, width, height } = element.getBoundingClientRect();

@@ -57,7 +57,7 @@ pub fn agree_to_all(named: &[Named<'_>]) -> Result<()> {
     let new: Vec<_> = named.iter().filter(|named| !agreed.checksums.contains(&hash(named.content))).collect();
     let Some(first) = new.first() else { return Ok(()) };
     let changed = |named: &&Named<'_>| locked(named.by, named.name).is_some_and(|known| known != hash(named.content));
-    let has_changed = if new.iter().any(|named| changed(named)) { ", which is not the version in the lock file" } else { "" };
+    let has_changed = if new.iter().any(changed) { ", which is not the version in the lock file" } else { "" };
     let names = new.iter().map(|named| named.name).collect::<Vec<_>>();
     let (programs, them) = if new.len() == 1 {
         ("a program of its own to reach the machine", "It runs")

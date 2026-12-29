@@ -45,3 +45,7 @@ function join() {
   $('.join svg').innerHTML = out;
 }
 await document.fonts.ready; join(); addEventListener('resize', join);
+for (const stop of document.querySelectorAll('.stops button')) stop.onclick = () => {
+  for (const other of stop.parentElement.children) other.ariaPressed = other === stop;
+  for (const view of document.querySelectorAll('.views > div')) view.hidden = view.dataset.shot !== stop.dataset.shot;
+};

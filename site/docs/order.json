@@ -19,7 +19,8 @@
     "failures",
     "carry-on",
     "reports",
-    "speed"
+    "speed",
+    "teams"
   ] },
   { "title": "For agents", "pages": [
     "skill",

@@ -69,6 +69,8 @@ The page then: http://127.0.0.1:4391/cart "Tinmug"
 
 <section><div class="wrap split"><div class="txt"><h2>Fix it, then carry on from that step</h2><p>Run one test. If it fails late, it waits where it stopped, with its page and servers open. Run it again and it goes on from there.</p><p>Once it passes, the whole test runs once from the start to make sure.</p></div>
 <div class="legs"><div><p>Step 6 fails</p><div><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span class="stop">6</span><span class="rest">7</span><span class="rest">8</span></div></div><div><p>After your fix, only the rest runs</p><div><span class="kept">1</span><span class="kept">2</span><span class="kept">3</span><span class="kept">4</span><span class="kept">5</span><span class="go">6</span><span class="go">7</span><span class="go">8</span></div></div></div></div></section>
+
+{{part studio}}{{part teams}}
 </main>
 <section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Try it on your project</h2><p>The first release is on its way. Until then, build it from source once, then run it in a folder that has Playwright tests, or write your first test for a terminal program.</p></div><pre>git clone https://github.com/M0xoo/everytest
 cd everytest &amp;&amp; cargo build --release

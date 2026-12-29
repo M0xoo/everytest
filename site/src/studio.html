@@ -1,0 +1,11 @@
+<section id="studio"><div class="wrap"><div class="head"><h2>Watch your tests work</h2><p>Studio is a desktop app for the same tests. It shows the screen, each step in plain words, and a time line.</p></div>
+<div class="tour"><div class="stops" role="group" aria-label="Pictures of Studio">
+<button aria-pressed="true" data-shot="live"><b>Watch a run live</b><span>The screen as it changes, with every step next to it.</span></button>
+<button aria-pressed="false" data-shot="stopped"><b>Stop at the step that fails, carry on from there</b><span>You see what the step looked for, and what is closest to it. After the fix, the test goes on from that step.</span></button>
+{{if earlier-runs}}<button aria-pressed="false" data-shot="earlier"><b>Open an older run again</b><span>With its steps, its requests and the code as it was then.</span></button>{{end}}
+</div><div class="views">
+<div data-shot="live">{{shot studio-live "Studio during a run: the page of a shop, the steps of the test beside it, and the time line below"}}</div>
+<div data-shot="stopped" hidden>{{shot studio-stopped "Studio after a failure: the test waits at the step that failed, and the closest button on the page is offered instead"}}</div>
+{{if earlier-runs}}<div data-shot="earlier" hidden>{{shot studio-earlier "Studio with the list of earlier runs, and one of them open"}}</div>{{end}}
+</div></div>
+<p class="more"><a href="{{root}}docs/studio/">Read the Studio guide</a></p></div></section>

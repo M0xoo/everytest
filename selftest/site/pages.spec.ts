@@ -1,5 +1,5 @@
 // The site as it is built: there is a page for everything, and each fits a phone and a desktop, light and dark.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 import { CATALOG, PAGES, ROOT } from './docs';
@@ -30,6 +30,35 @@ test('every page names its address on everytest.dev', async ({ site }) => {
     expect(page).toContain(`<meta property="og:url" content="https://everytest.dev/${path}">`);
     const [, picture] = page.match(/<meta property="og:image" content="https:\/\/everytest\.dev\/([^"]+)">/)!;
     expect(existsSync(join(site, picture)), picture).toBe(true);
+  }
+});
+
+test('what is not there yet leaves no trace, and what is shown needs its pictures', async ({ terminal }) => {
+  const copy = mkdtempSync('/tmp/everytest-site-');
+  cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|\.webp$/.test(file) || file.includes('/plugins/') });
+  symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
+  cpSync(join(ROOT, 'install.sh'), join(copy, 'install.sh'));
+  const build = (features: Record<string, boolean>, show = '') => {
+    writeFileSync(join(copy, 'site/src/features.json'), JSON.stringify(features));
+    return terminal.exec(['node', join(copy, 'site/build.mjs')], { env: { SITE_SHOW: show } });
+  };
+  const home = () => readFileSync(join(copy, 'site/dist/index.html'), 'utf8');
+  try {
+    const none = { studio: false, 'earlier-runs': false, teams: false };
+    expect((await build(none)).exitCode).toBe(0);
+    expect(home()).not.toMatch(/studio|teams|shots\/|\{\{/i);
+    expect(existsSync(join(copy, 'site/dist/docs/teams'))).toBe(false);
+
+    expect((await build(none, 'studio,teams')).exitCode).toBe(0);
+    expect(home()).toContain('id="studio"');
+    expect(home()).toContain('id="teams"');
+    expect(home()).not.toContain('earlier');
+
+    const { exitCode, stderr } = await build({ ...none, teams: true });
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('shots/teams-fix-light.webp is not there');
+  } finally {
+    rmSync(copy, { recursive: true });
   }
 });
 

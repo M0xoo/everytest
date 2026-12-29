@@ -33,7 +33,7 @@ pub struct FlowArgs {
     app: Option<PathBuf>,
 }
 
-fn variable(text: &str) -> Result<(String, String), String> {
+pub fn variable(text: &str) -> Result<(String, String), String> {
     let parts = text.split_once('=').ok_or_else(|| "it has to be like `NAME=value`".to_owned())?;
     Ok((parts.0.to_owned(), parts.1.to_owned()))
 }

@@ -48,11 +48,16 @@ class Listener(server.Echo):
     """Hears from the page what reached it."""
 
     told = {}
+    one_by_one = threading.Lock()
 
     def do_POST(self):
         if self.path != "/did":
             return self.answer()
-        Listener.told = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        said = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        # What a page says at almost the same time does not always arrive in its order.
+        with Listener.one_by_one:
+            if said["at"] >= Listener.told.get("at", 0):
+                Listener.told = said
         self.send_response(204)
         self.end_headers()
 

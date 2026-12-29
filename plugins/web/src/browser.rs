@@ -414,17 +414,17 @@ impl Driver for Browser {
         Ok(())
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
         self.touched();
-        let Some((start, _)) = finger.path.first() else { return Ok(()) };
+        let Some((start, _)) = finger.path.first() else { return Ok(true) };
         if start.x >= OPTIONS && start.y >= OPTIONS {
             let option = json!([{ "value": ((start.y - OPTIONS) / OPTION.y).floor() }]);
-            return self.ask_any(CHOOSE, &option).await.map(drop);
+            return self.ask_any(CHOOSE, &option).await.map(|_| true);
         }
         // Maestro only knows whole pixels.
         let whole = |point: &Point| Point { x: point.x.floor(), y: point.y.floor() };
         if finger.path.len() == 1 {
-            return self.click(whole(start), finger.held).await;
+            return self.click(whole(start), finger.held).await.map(|()| true);
         }
         let (_, page) = self.page().await?;
         let touch = |kind: &str, point: Option<&Point>| {
@@ -438,7 +438,7 @@ impl Driver for Browser {
             tokio::time::sleep_until(begun + *at).await;
             touch("touchMove", Some(&whole(point))).await?;
         }
-        touch("touchEnd", None).await.map(drop)
+        touch("touchEnd", None).await.map(|_| true)
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {

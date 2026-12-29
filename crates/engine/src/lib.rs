@@ -23,6 +23,7 @@ mod zip;
 use everytest_protocol::mask::Mask;
 
 pub use event::Event;
+pub use native::is_script;
 pub use output::Output;
 pub use run::{Engine, Filter, KEEP_AFTER, Options};
 pub use runtime::cache;

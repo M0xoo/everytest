@@ -2,10 +2,11 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    fs,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 #[cfg(windows)]
@@ -98,6 +99,7 @@ type Kind = fn(String) -> Output;
 
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
+    server: WebServer,
     process: Child,
     #[cfg(windows)]
     job: Group,
@@ -163,6 +165,14 @@ fn grouped(shell: &Child) -> std::io::Result<Group> {
 fn shell(command: &str) -> Command {
     let mut shell = Command::new("sh");
     shell.args(["-c", command]).process_group(0);
+    // A script that runs us with `&` ignores the signal for all that it starts, and a shell cannot trap it then.
+    // SAFETY: `signal` is async-signal-safe.
+    unsafe {
+        shell.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
     shell
 }
 
@@ -209,6 +219,21 @@ impl Running {
         let _ = timeout(Duration::from_millis(200), async { while self.printing.join_next().await.is_some() {} }).await;
     }
 
+    /// Starts it anew, as whoever changed it expects.
+    pub async fn restart(self, console: Console, color: bool) -> Result<Option<Self>> {
+        let server = self.server.clone();
+        self.stop().await;
+        server.start(console, color).await
+    }
+
+    pub fn command(&self) -> &str {
+        &self.server.command
+    }
+
+    pub fn is(&self, server: &WebServer) -> bool {
+        self.server.command == server.command && self.server.url == server.url
+    }
+
     /// The command runs in a shell, which may end before the server it started.
     async fn ended(&mut self) {
         let _ = self.process.wait().await;
@@ -221,6 +246,41 @@ impl Running {
 }
 
 impl WebServer {
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
+
+    /// The files of the server with their time and size, leaving out what tools make and the file of the test.
+    /// None if there are too many to look at.
+    pub fn files(&self, test: &Path) -> Option<HashMap<PathBuf, (SystemTime, u64)>> {
+        // Beyond that, looking would take longer than a restart.
+        const MOST: usize = 20_000;
+        let mut folders = vec![self.cwd.clone()];
+        let mut found = HashMap::new();
+        let mut seen = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                if name == "node_modules" || name == "test-results" || name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                seen += 1;
+                if seen > MOST {
+                    return None;
+                }
+                let (path, Ok(about)) = (entry.path(), entry.metadata()) else { continue };
+                if about.is_dir() {
+                    folders.push(path);
+                } else if path != test
+                    && let Ok(modified) = about.modified()
+                {
+                    found.insert(path, (modified, about.len()));
+                }
+            }
+        }
+        Some(found)
+    }
+
     /// Starts the server and waits until it is ready; `None` when one already runs.
     pub async fn start(self, console: Console, color: bool) -> Result<Option<Running>> {
         let address = self.url.as_deref().map(address_of).transpose()?;
@@ -259,6 +319,7 @@ impl WebServer {
             printing.spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
         }
         let mut running = Running {
+            server: self.clone(),
             #[cfg(windows)]
             job: grouped(&process).map_err(Error::io(format!("cannot run `{}`", self.command)))?,
             process,
@@ -494,6 +555,9 @@ while True: listener.accept()";
     #[cfg(unix)]
     #[tokio::test]
     async fn asks_a_server_to_end_only_if_the_config_says_so() {
+        // As in a script that runs us with `&`.
+        // SAFETY: only changes what this process does with the signal.
+        let before = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
         for (shutdown, said) in [(None, ""), (Some(Shutdown { signal: Ending::Interrupt, timeout: 5000 }), "bye")] {
             let kind = if shutdown.is_some() { "asked" } else { "ended" };
             let file = std::env::temp_dir().join(format!("everytest-{kind}-{}", std::process::id()));
@@ -511,6 +575,8 @@ while True: listener.accept()";
             assert_eq!(std::fs::read_to_string(&file).unwrap(), said);
             std::fs::remove_file(&file).unwrap();
         }
+        // SAFETY: as above.
+        unsafe { libc::signal(libc::SIGINT, before) };
     }
 
     /// The server of the next test, which runs this program again.
@@ -522,23 +588,38 @@ while True: listener.accept()";
         std::thread::sleep(Duration::from_secs(60));
     }
 
-    #[tokio::test]
-    async fn ends_what_the_shell_started() {
+    fn listening() -> WebServer {
         let program = std::env::current_exe().unwrap();
-        let server = WebServer {
+        WebServer {
             command: format!("\"{}\" --exact web_server::tests::listens --ignored --nocapture", program.display()),
             cwd: std::env::temp_dir(),
             timeout: 20_000,
             env: std::env::vars().collect(),
             out_when_ready: Some(Pattern { source: r"port (?<port>\d+)".to_owned(), flags: String::new() }),
             ..WebServer::default()
-        };
-        let mut running = server.start(Console::default(), false).await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn ends_what_the_shell_started() {
+        let mut running = listening().start(Console::default(), false).await.unwrap().unwrap();
         let address = format!("127.0.0.1:{}", running.told["PORT"]);
         assert!(accepts(&address).await);
         running.address = Some(address.clone());
         running.stop().await;
         assert!(!accepts(&address).await);
+    }
+
+    #[tokio::test]
+    async fn a_restart_ends_what_the_shell_started() {
+        let mut running = listening().start(Console::default(), false).await.unwrap().unwrap();
+        let before = format!("127.0.0.1:{}", running.told["PORT"]);
+        running.address = Some(before.clone());
+        let again = running.restart(Console::default(), false).await.unwrap().unwrap();
+        let after = format!("127.0.0.1:{}", again.told["PORT"]);
+        assert_ne!(before, after);
+        assert!(!accepts(&before).await && accepts(&after).await);
+        again.stop().await;
     }
 
     #[tokio::test]

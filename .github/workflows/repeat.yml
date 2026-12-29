@@ -99,5 +99,7 @@ jobs:
           for build in before order; do echo "##### pages $build"; EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session pages-in-order $ARGS || true; done
           echo "##### all features order"; EVERYTEST_RUNTIME=native ../../../../built/order/everytest check --no-session --retries=0 --reporter=list 2>&1 | grep -E '✗|passed' || true
           cd ..
-          for build in newctx order; do for runtime in "" node; do echo "##### whole comparison $build $runtime"; EVERYTEST_RUNTIME=$runtime node compare.mjs ../../../built/$build/everytest || true; done; done
+          compare() { echo "##### whole comparison $1 of its own"; node compare.mjs ../../../built/$1/everytest || true; echo "##### whole comparison $1 node"; EVERYTEST_RUNTIME=node node compare.mjs ../../../built/$1/everytest || true; }
+          mv tests/order.spec.ts /tmp/; compare newctx
+          mv /tmp/order.spec.ts tests/; git checkout tests/settings.spec.ts; compare order
         working-directory: compat/playwright/conformance

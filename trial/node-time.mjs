@@ -45,11 +45,51 @@ const shim = join(work, 'shim');
 mkdirSync(shim, { recursive: true });
 writeFileSync(join(shim, 'node'), `#!/bin/bash
 args=()
-for one in "$@"; do [ "$one" = --enable-source-maps ] && [ "$WITHOUT_MAPS" = 1 ] || args+=("$one"); done
+for one in "$@"; do
+  if [ -n "$HELPER" ] && [[ "$one" == *helper.mjs ]]; then
+    cp "$HELPER" "$(dirname "$one")/helper-$(basename "$HELPER")"
+    one="$(dirname "$one")/helper-$(basename "$HELPER")"
+    echo used >> "$HELPER.used"
+  fi
+  args+=("$one")
+done
 case "$*" in *helper.mjs*) [ -n "$NOTES" ] && exec '${process.execPath}' --import '${join(import.meta.dirname, 'notes.mjs')}' "\${args[@]}" ;; esac
 exec '${process.execPath}' "\${args[@]}"
 `);
 chmodSync(join(shim, 'node'), 0o755);
+
+// --- the helper, with one cause after the other taken away ---
+const original = readFileSync(join(import.meta.dirname, '../compat/playwright/helper.mjs'), 'utf8');
+const ENVIRONMENT = [
+  [`function environmentChanges() {
+  const changed = [];
+  for (const name of new Set([...Object.keys(environment), ...Object.keys(process.env)])) {
+    if (environment[name] !== process.env[name]) changed.push([name, process.env[name] ?? null]);
+  }
+  if (changed.length) environment = { ...process.env };
+  return changed;
+}`, `function environmentChanges() {
+  const now = { ...process.env };
+  const changed = Object.keys(now).filter((name) => environment[name] !== now[name]).map((name) => [name, now[name]]);
+  for (const name of Object.keys(environment)) if (!(name in now)) changed.push([name, null]);
+  environment = now;
+  return changed;
+}`],
+  ['function applyEnvironment(changed) {', 'function applyEnvironment(changed) {\n  if (!changed.length) return;'],
+];
+const PROXIES = [['const isMadeUp = (value) => types.isProxy(value) && Reflect.ownKeys(value).length === 0;',
+  "const isMadeUp = (value) => types.isProxy(value) && (Reflect.ownKeys(value).length === 0 || Object.keys(value).some((name) => typeof value[name] === 'function'));"]];
+const SHARED = [['function changes() {', 'function changes() {\n  return [];']];
+const NONE = [['function environmentChanges() {', 'function environmentChanges() {\n  return [];']];
+const HELPERS = { environment: ENVIRONMENT, proxies: PROXIES, shared: SHARED, both: [...ENVIRONMENT, ...PROXIES], all: [...ENVIRONMENT, ...NONE, ...PROXIES, ...SHARED] };
+for (const [name, changes] of Object.entries(HELPERS)) {
+  let text = original;
+  for (const [from, to] of changes) {
+    if (text.split(from).length !== 2) throw new Error(`not there once: ${from}`);
+    text = text.replace(from, () => to);
+  }
+  writeFileSync(join(work, `${name}.mjs`), text);
+}
 
 const server = spawn('bash', ['-c', 'PORT=3000 CI=1 PLAYWRIGHT_TEST_BASE_URL=http://localhost:3000 npm run start:mocks'], { cwd: folder, env, stdio: 'ignore', detached: true });
 for (let tries = 0; spawnSync('curl', ['-s', '-o', '/dev/null', 'http://127.0.0.1:3000']).status !== 0; tries++) {
@@ -62,8 +102,9 @@ const ours = { EVERYTEST_CHROMIUM: LIGHT, EVERYTEST_WITHOUT: '', PATH: `${shim}:
 const NOTES = join(results, 'notes');
 mkdirSync(NOTES, { recursive: true });
 const VARIANTS = {
-  playwright: {}, playwright_with_maps: { NODE_OPTIONS: '--enable-source-maps' },
-  everytest: ours, everytest_without_maps: { ...ours, WITHOUT_MAPS: '1' }, everytest_noted: { ...ours, NOTES },
+  playwright: {}, everytest: ours,
+  ...Object.fromEntries(Object.keys(HELPERS).map((name) => [name, { ...ours, HELPER: join(work, `${name}.mjs`) }])),
+  everytest_noted: { ...ours, NOTES },
 };
 const GREP = 'Users can (create notes|edit notes|delete notes|update their basic info|update their password)|Search from home page';
 const ran = [];
@@ -90,6 +131,7 @@ for (let round = 0; round <= rounds; round++) {
   }
 }
 process.kill(-server.pid);
+for (const name of Object.keys(HELPERS)) if (!existsSync(join(work, `${name}.mjs.used`))) throw new Error(`the helper ${name} was never used`);
 writeFileSync(join(results, 'ran.json'), JSON.stringify(ran));
 
 const middle = (list) => { const s = [...list].sort((a, b) => a - b); return (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2; };
@@ -126,13 +168,13 @@ for (const { marks } of windows) {
     if (one.way === 'out' && open.has(one.reply)) {
       const asked = open.get(one.reply);
       open.delete(one.reply);
-      const known = byName.get(asked.what) ?? { times: 0, ms: 0, cpu: 0 };
-      byName.set(asked.what, { times: known.times + 1, ms: known.ms + one.at - asked.at, cpu: known.cpu + one.cpu - asked.cpu });
+      const known = byName.get(asked.what) ?? { times: 0, ms: 0, cpu: 0, bytes: 0 };
+      byName.set(asked.what, { times: known.times + 1, ms: known.ms + one.at - asked.at, cpu: known.cpu + one.cpu - asked.cpu, bytes: known.bytes + one.bytes });
       total.calls++;
     }
   }
 }
 const count = windows.length;
 console.log(`\n${count} logins noted; for each: ${(total.calls / count).toFixed(1)} calls into Node, ${(total.node / count).toFixed(1)} ms with a call open (${(total.cpu / count).toFixed(1)} ms of it Node computes), ${(total.engine / count).toFixed(1)} ms without\n`);
-console.log('| call | times a login | ms a login | of it computed |\n|---|---|---|---|');
-for (const [what, { times, ms, cpu }] of [...byName].sort(([, a], [, b]) => b.ms - a.ms).slice(0, 25)) console.log(`| \`${what}\` | ${(times / count).toFixed(1)} | ${(ms / count).toFixed(2)} | ${(cpu / count).toFixed(2)} |`);
+console.log('| call | times a login | ms a login | of it computed | bytes answered |\n|---|---|---|---|---|');
+for (const [what, { times, ms, cpu, bytes }] of [...byName].sort(([, a], [, b]) => b.ms - a.ms).slice(0, 25)) console.log(`| \`${what}\` | ${(times / count).toFixed(1)} | ${(ms / count).toFixed(2)} | ${(cpu / count).toFixed(2)} | ${Math.round(bytes / times)} |`);

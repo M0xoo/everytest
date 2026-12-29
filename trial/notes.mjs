@@ -18,7 +18,7 @@ function note(way, bytes) {
   rests[way] = lines.pop();
   for (const line of lines) {
     const { call, reply, op, name, specifier, callback } = JSON.parse(line);
-    held.push({ way, at, cpu: (user + system) / 1000, call, reply, what: op ? `${op} ${name ?? specifier ?? ''}`.trim() : callback ? 'callback' : undefined });
+    held.push({ way, at, bytes: line.length, cpu: (user + system) / 1000, call, reply, what: op ? `${op} ${name ?? specifier ?? ''}`.trim() : callback ? 'callback' : undefined });
   }
   if (held.length > 500) flush();
 }

@@ -287,7 +287,9 @@ impl Page {
         match topic {
             // Bodies up to this size come along with the request.
             Topic::Network | Topic::Sockets => {
-                self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
+                // What is asked of the page later comes after it anyway.
+                drop(self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })));
+                Ok(())
             }
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)

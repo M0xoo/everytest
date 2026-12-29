@@ -6,7 +6,11 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cdp::ContextId, network::Topic, page::Page};
+use crate::{
+    cdp::{ContextId, Pending},
+    network::Topic,
+    page::Page,
+};
 
 /// Pages are told that all went well, as Playwright does.
 const NO_SERVICE_WORKERS: &str = "if (self.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => {
@@ -123,6 +127,9 @@ impl Settings {
             let unlimited = json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
             sent.push(page.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
         }
+        if let Some(names) = &self.permissions {
+            sent.push(self.grant(names, page, context)?);
+        }
         if let Some((timezone, reply)) = timezone {
             reply.await.map_err(|_| PluginError::invalid(format!("unknown time zone `{timezone}`")))?;
         }
@@ -136,18 +143,15 @@ impl Settings {
         for reply in sent {
             reply.await?;
         }
-        if let Some(names) = &self.permissions {
-            self.grant(names, page, context).await?;
-        }
         if let Some(credentials) = &self.http_credentials {
             page.sign_in_with(credentials.clone()).await?;
         }
         Ok(())
     }
 
-    async fn grant(&self, names: &[String], page: &Page, context: &ContextId) -> Result<()> {
+    fn grant(&self, names: &[String], page: &Page, context: &ContextId) -> Result<Pending> {
         if names.is_empty() {
-            return page.browser("Browser.resetPermissions", context.of(json!({}))).await;
+            return Ok(page.tab.cdp.send(None, "Browser.resetPermissions", context.of(json!({}))));
         }
         let known = |name: &String| {
             PERMISSIONS
@@ -158,7 +162,7 @@ impl Settings {
         };
         let permissions = names.iter().map(known).collect::<Result<Vec<_>>>()?;
         let grant = context.of(json!({ "permissions": permissions, "origin": self.origin }));
-        page.browser("Browser.grantPermissions", without_nulls(grant)).await
+        Ok(page.tab.cdp.send(None, "Browser.grantPermissions", without_nulls(grant)))
     }
 }
 

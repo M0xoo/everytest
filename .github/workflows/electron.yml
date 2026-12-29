@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: electron-${{ github.event.pull_request.number || github.run_id }}
+  group: electron-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 jobs:
   electron:

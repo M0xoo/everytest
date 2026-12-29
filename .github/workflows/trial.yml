@@ -1,0 +1,27 @@
+name: Crashes on newer macOS
+on: { push: { branches: [desktop-crash-trial] } }
+permissions: { contents: read }
+concurrency: { group: desktop-crash-trial, cancel-in-progress: true }
+jobs:
+  crashes:
+    strategy: { fail-fast: false, matrix: { system: [macos-15, macos-26, xcode-27] } }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: examples/desktop/app/build.sh
+      - run: bash trial/crashes.sh
+      - run: cargo test --locked -p everytest-desktop
+        if: ${{ !cancelled() }}
+      - run: cargo build --release --locked
+        if: ${{ !cancelled() }}
+      - run: ../../target/release/everytest check
+        if: ${{ !cancelled() }}
+        working-directory: examples/desktop
+      - if: ${{ !cancelled() }}
+        working-directory: selftest/desktop
+        run: |
+          echo mine > "$RUNNER_TEMP/mine.txt" && open -a TextEdit "$RUNNER_TEMP/mine.txt" && sleep 3
+          mkdir "$RUNNER_TEMP/judge"; find ../../target/release -maxdepth 1 -type f -perm +111 -exec cp {} "$RUNNER_TEMP/judge" \;
+          EVERYTEST_UNDER_TEST=$GITHUB_WORKSPACE/target/release/everytest "$RUNNER_TEMP/judge/everytest" check --no-session

@@ -20,7 +20,7 @@ test('goes on while the connection breaks again and again', async ({ terminal, o
   await expect(terminal).toHaveExitCode(0);
   const said = await terminal.output();
   expect(counted(said.replaceAll('\r', ''))).toEqual(upTo(LINES));
-  expect(said).toContain('The run goes on there');
+  expect(said).toContain('The run should go on there');
   expect(said).toContain('1 passed');
 });
 
@@ -35,7 +35,7 @@ test('starts once, whenever the connection breaks before', async ({ office }) =>
     const { stdout, stderr, exitCode } = await run;
     if (exitCode !== 0) {
       // Before the machine was reached there is nothing to go back to.
-      expect(stderr).toContain('cannot reach box');
+      expect(stderr).toContain('cannot connect to box');
       continue;
     }
     expect(counted(stdout)).toEqual(upTo(5));
@@ -76,7 +76,7 @@ test('stops over there when it is interrupted here', async ({ terminal, office }
   await expect(terminal).toHaveExitCode(130);
   const { stderr, exitCode } = await office.run(['attach']);
   expect(exitCode).toBe(1);
-  expect(stderr).toContain('it was stopped');
+  expect(stderr).toContain('this run was stopped before it was over');
 });
 
 for (const kind of ['command', 'plugin']) {
@@ -110,18 +110,35 @@ test('has nothing to attach to in a new folder', async ({ office }) => {
 test.describe('without a way in', () => {
   const cases = {
     stranger: 'Run `ssh stranger` once and compare the fingerprint',
-    locked: 'accepts none of your SSH keys',
+    locked: 'lets none of your SSH keys in',
     nobody: 'Connection refused',
+    // The machine itself is fine; the one on the way to it lets nobody in, or asks something.
+    behind: 'the jump host on the way to behind answers, but lets none of your SSH keys in',
+    asking: 'does not know the jump host on the way to asking yet',
   };
   for (const [name, words] of Object.entries(cases)) {
-    test(`says why: ${name}`, async ({ office }) => {
+    test(`says why: ${name}`, async ({ terminal, office }) => {
       test.skip(!!process.env.SELFTEST_SSH_CONFIG, 'only the machine these tests start has such hosts');
-      const { stderr, exitCode } = await office.run(['check', '--on', `ssh://${name}`]);
-      expect(exitCode).toBe(1);
-      expect(stderr).toContain(`cannot reach ${name}`);
+      await begin({ terminal, office }, ['check', '--on', `ssh://${name}`]);
+      await expect(terminal).toHaveExitCode(1, { timeout: 15_000 });
+      const stderr = (await terminal.output()).replace(/\s+/g, ' ');
+      expect(stderr).toContain(`cannot connect to ${name}`);
       expect(stderr).toContain(words);
     });
   }
+
+  test('shows what a command wants while it waits', async ({ terminal, office }) => {
+    office.write({
+      'machines.yml': 'office:\n  connection: { command: "./tunnel box" }\n',
+      tunnel: '#!/bin/sh\necho "To sign in, visit https://login.example.com/a/1" >&2\nuntil [ -f signed-in ]; do sleep 0.1; done\nexec ssh "$@"\n',
+    });
+    await office.here('chmod +x tunnel');
+    await begin({ terminal, office });
+    await terminal.submit('y');
+    await expect(terminal.getByText('visit https://login.example.com/a/1')).toBeVisible({ timeout: 15_000 });
+    await office.here('touch signed-in');
+    await expect(terminal).toHaveExitCode(0);
+  });
 
   test('says that a machine never answers', async ({ terminal, office }) => {
     office.write({ 'machines.yml': 'office:\n  connection: { command: "sleep 100; :" }\n' });

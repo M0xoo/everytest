@@ -30,6 +30,7 @@ mod launched;
 mod line;
 mod looks;
 mod modules;
+pub use files::is_script;
 pub use modules::resolve;
 mod network;
 mod overlays;

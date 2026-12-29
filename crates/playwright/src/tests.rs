@@ -57,6 +57,14 @@ fn knows_what_a_file_needs_from_outside() {
 }
 
 #[test]
+fn knows_what_is_read_from_all_there_is() {
+    let translation =
+        typescript("globalThis.btoa('a'); global.process; globalThis.a = 1; function f(global) { return global.b; }");
+    let globals: Vec<_> = translation.globals.iter().map(|(name, _)| &**name).collect();
+    assert_eq!(globals, ["globalThis.btoa", "globalThis.process", "globalThis"]);
+}
+
+#[test]
 fn reports_broken_files() {
     let error = translate("const a = ;", Path::new("a.ts")).unwrap_err();
     assert_eq!((error.at.line, error.at.column), (1, 11));

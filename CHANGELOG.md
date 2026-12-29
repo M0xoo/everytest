@@ -21,8 +21,9 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   commands leave the same behind:
   - on Android 16: `addMedia`, `back`, `clearState`, `copyTextFrom`, `eraseText`, `hideKeyboard`, `inputText`, the `inputRandom`
     commands, `killApp`, `launchApp` with `arguments` and `permissions`, `longPressOn`, `openLink`, `pasteText`, `pressKey`,
-    `scrollUntilVisible`, `setAirplaneMode`, `setClipboard`, `setDarkMode`, `setPermissions`, `startRecording`, `swipe` from an
-    element, `takeScreenshot`, `tapOn`, `toggleAirplaneMode` and `toggleDarkMode`
+    `scrollUntilVisible`, `setAirplaneMode`, `setClipboard`, `setDarkMode`, `setLocation`, `setOrientation`, `setPermissions`,
+    `startRecording`, `stopApp`, `takeScreenshot`, `tapOn`, `toggleAirplaneMode`, `toggleDarkMode` and `travel`; `scroll` and
+    `swipe` as well, except right after the app starts, when Maestro's finger moves nothing
   - on the web: `clearState`, `copyTextFrom`, `eraseText`, `inputText`, the `inputRandom` commands, `launchApp`, `longPressOn`,
     `pasteText`, `pressKey`, `setClipboard`, `startRecording`, `takeScreenshot` with `cropOn` and `tapOn`
 

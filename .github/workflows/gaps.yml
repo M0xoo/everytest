@@ -8,22 +8,21 @@ jobs:
   count:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: before, commit: 49cf5036c32004cf59b38ef790970200d68cbddc }
-          - { name: after, commit: 22568ee121adf62da09ba6589a143fd54ceceef4 }
-    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.commit }}
+          fetch-depth: 0
+          ref: 22568ee121adf62da09ba6589a143fd54ceceef4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
-      - run: cargo test --release --locked -p everytest-engine --lib --no-run
+      - run: |
+          mkdir -p "$RUNNER_TEMP/readers"
+          for turn in before:49cf5036c32004cf59b38ef790970200d68cbddc after:22568ee121adf62da09ba6589a143fd54ceceef4; do
+            git checkout -q "${turn#*:}"
+            cp "$(cargo test --release --locked -p everytest-engine --lib --no-run --message-format=json | python3 -c "import json, sys; print([m['executable'] for m in map(json.loads, sys.stdin) if m.get('executable')][-1])")" "$RUNNER_TEMP/readers/${turn%%:*}"
+          done
       # only text to read: nothing of the projects runs
       - run: |
           mkdir -p "$RUNNER_TEMP/survey"
@@ -45,15 +44,30 @@ jobs:
           GIT_TERMINAL_PROMPT: 0
           GIT_LFS_SKIP_SMUDGE: 1
       - run: |
-          export OUT=$RUNNER_TEMP/out READER=$(cargo test --release --locked -p everytest-engine --lib --no-run --message-format=json | python3 -c "import json, sys; print([m['executable'] for m in map(json.loads, sys.stdin) if m.get('executable')][-1])")
-          mkdir -p "$OUT" && echo "$READER"
-          python3 trial/list.py "$RUNNER_TEMP/survey" 40 > "$OUT/files.txt" 2> "$OUT/gaps.txt"
-          wc -l "$OUT/files.txt"
-          timeout 2100 xargs -P 4 -d '\n' -n 1 bash trial/one.sh < "$OUT/files.txt" && echo "ALL READ" >> "$OUT/gaps.txt" || echo "xargs ended with $?"
-          python3 trial/count.py "$OUT/gaps.txt" "$RUNNER_TEMP/survey"
+          export OUT=$RUNNER_TEMP/out && mkdir -p "$OUT"
+          python3 trial/list.py "$RUNNER_TEMP/survey" 12 > "$OUT/files.txt" 2> "$OUT/found.txt"
+          cat > "$RUNNER_TEMP/turns.py" <<'END'
+          import collections, json, os, statistics, subprocess, sys
+          out, temp = os.environ['OUT'], os.environ['RUNNER_TEMP']
+          took = collections.defaultdict(lambda: collections.defaultdict(list))
+          files = open(out + '/files.txt').read().split()
+          for turn in range(11):
+              for file in files:
+                  for name in (['before', 'after'] if turn % 2 else ['after', 'before']):
+                      said = subprocess.run([f'{temp}/readers/{name}', '--ignored', '--nocapture', 'what_goes_to_node'], env={**os.environ, 'SURVEY': file}, capture_output=True, text=True).stdout
+                      found = json.loads(said[said.index('GAPS {') + 5:].splitlines()[0]) if 'GAPS {' in said else None
+                      if found and not found['error'] and turn: took[file][name].append(found['ms'])
+          projects = collections.defaultdict(list)
+          for file, both in took.items():
+              projects[file[len(temp + '/survey/'):].split('/')[0]].append([statistics.median(both[name]) for name in ('before', 'after')])
+          for project, rows in projects.items():
+              print(project, len(rows), 'files, ms before and after:', *[statistics.median(row) for row in zip(*rows)])
+          json.dump(took, open(out + '/took.json', 'w'))
+          END
+          python3 "$RUNNER_TEMP/turns.py"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gaps-${{ matrix.name }}
+          name: gaps-turns
           path: ${{ runner.temp }}/out
           retention-days: 14

@@ -99,15 +99,15 @@ impl From<Error> for Trouble {
 pub type Attempt<T> = std::result::Result<T, Trouble>;
 
 /// Takes what a run prints.
-pub type Show = dyn Fn(Output) + Sync;
+pub type Show<'a> = dyn Fn(Output) + Sync + 'a;
 
-fn tell(show: &Show, text: String) {
+fn tell(show: &Show<'_>, text: String) {
     show(Output::Err(text + "\n"));
 }
 
 /// Runs tests on the machine that `address` means, and hands what they print to `show`. `on` is what the user calls it, for the
 /// commands that a report proposes.
-pub async fn check(on: &str, address: &str, directory: &Path, options: Options, show: &Show) -> Result<Ending> {
+pub async fn check(on: &str, address: &str, directory: &Path, options: Options, show: &Show<'_>) -> Result<Ending> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
@@ -138,7 +138,7 @@ pub async fn check(on: &str, address: &str, directory: &Path, options: Options, 
 }
 
 /// Shows the last run of `directory` on another machine from its beginning, and goes on with it if it is not over.
-pub async fn attach(directory: &Path, show: &Show) -> Result<Ending> {
+pub async fn attach(directory: &Path, show: &Show<'_>) -> Result<Ending> {
     let none = || Error::Setup("no run on another machine was started in this folder".into());
     let begun = begun_file(directory).and_then(|file| fs::read(file).ok()).ok_or_else(none)?;
     let begun: Begun = serde_json::from_slice(&begun).map_err(|_| none())?;
@@ -158,7 +158,7 @@ pub async fn check_breaking(
     machine: Machine,
     directory: &Path,
     options: Options,
-    show: &Show,
+    show: &Show<'_>,
     breaks: &'static [usize],
 ) -> Result<Ending> {
     let mut run = Run::new(&machine.name, &machine.name, directory, new_name(), show)?;
@@ -216,13 +216,13 @@ struct Run<'s> {
     seen: usize,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
-    show: &'s Show,
+    show: &'s Show<'s>,
     /// After how many replies its connection breaks, to see what happens then.
     breaks: &'static [usize],
 }
 
 impl<'s> Run<'s> {
-    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s Show) -> Result<Self> {
+    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s Show<'s>) -> Result<Self> {
         let failed = |source| Error::Io { context: format!("cannot open {}", directory.display()), source };
         let directory = directory.canonicalize().map_err(failed)?;
         let root = files::root(&directory);

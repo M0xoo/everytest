@@ -57,7 +57,7 @@ impl Line {
         let began = Instant::now();
         self.plugins.call(self.worker, &self.outbox, call, None);
         let Ok((answer, phases)) = answer.await else { return Err(PluginError::closed("the run is over")) };
-        steps::note_answer(world, began, phases);
+        steps::note_answer(world, method, began, phases);
         answer
     }
 

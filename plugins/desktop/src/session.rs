@@ -169,7 +169,7 @@ impl Session {
         let logs = app.logs();
         let logs: Vec<_> = logs.lines().collect();
         let mut seen = match app.farewell() {
-            Some(farewell) => View { title: "The app".into(), lines: vec![farewell] },
+            Some(farewell) => View { title: "The app".into(), lines: vec![farewell], ..View::default() },
             None => view(app, "The app").await?,
         };
         if !logs.is_empty() {

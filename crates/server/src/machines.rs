@@ -19,7 +19,7 @@ use everytest_protocol::{
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 
 use crate::{
     accounts::{Accounts, now},
@@ -226,7 +226,7 @@ impl Accounts {
 
     /// Starts machines that are written down already. One that does not start costs its run no minutes.
     async fn start_all(&self, machines: &Machines, month: Month, all: Vec<(String, Going)>) -> Result<(), PluginError> {
-        let started = join_all(all.into_iter().map(|(name, mut going)| async {
+        let started = join_all(all.into_iter().map(|(name, mut going)| async move {
             let wants = self.known(&going.run).await?.map(|known| known.run.value.wants).unwrap_or_default();
             let mut why = None;
             match machines.start(name.clone(), &going, wants).await {
@@ -547,17 +547,15 @@ impl Accounts {
         let text = format!("{}: {percent} % of the ${budget} for {} are used. {then}.", self.address, month.name());
         eprintln!("  ! {text}");
         let Some(url) = self.limits.tell.clone() else { return };
-        tokio::spawn(async move {
-            let sent = async {
-                let http = reqwest::Client::builder().timeout(PATIENCE).build()?;
-                let body = serde_json::json!({ "text": text }).to_string();
-                http.post(url).header("content-type", "application/json").body(body).send().await?.error_for_status()
-            };
-            if let Err(error) = sent.await {
-                // The address is as good as a password at some services.
-                eprintln!("  ! nobody could be told: {}", error.without_url());
-            }
-        });
+        let sent = async {
+            let http = reqwest::Client::builder().timeout(PATIENCE).build()?;
+            let body = serde_json::json!({ "text": text }).to_string();
+            http.post(url).header("content-type", "application/json").body(body).send().await?.error_for_status()
+        };
+        if let Err(error) = sent.await {
+            // The address is as good as a password at some services.
+            eprintln!("  ! nobody could be told: {}", error.without_url());
+        }
     }
 
     /// The minutes that an account used in this month, and how many it has.

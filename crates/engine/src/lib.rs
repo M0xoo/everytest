@@ -5,6 +5,7 @@ mod event;
 pub mod for_node;
 mod ground;
 mod native;
+mod node;
 mod output;
 mod plugins;
 mod report;

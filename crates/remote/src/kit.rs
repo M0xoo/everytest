@@ -108,7 +108,7 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
 }
 
 async fn act(way: &Way, act: Act) -> std::result::Result<Agent, String> {
-    launch(way, "the machine", false, act, &|text| println!("    {text}")).await.map_err(|error| error.to_string())
+    launch(way, "the machine", false, act, &|text| println!("    {text}")).await.map_err(|trouble| trouble.to_string())
 }
 
 async fn unknown_action(way: &Way) -> Checked {

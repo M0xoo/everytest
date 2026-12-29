@@ -248,7 +248,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(remote::check(&on, &directory, options, &|output| output.print()).await);
+        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
     }
     if use_session {
         // A run there can also leave a failed test there to carry on with.

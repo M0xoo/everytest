@@ -34,7 +34,7 @@ use crate::zip::{self, Archive};
 type Headers = Vec<(String, String)>;
 
 /// How long an answer may take to end once the context closes. A page can have it all before the browser says so.
-const PATIENCE: Duration = Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Where the bodies go.
 #[derive(Clone, Copy, PartialEq, Eq)]

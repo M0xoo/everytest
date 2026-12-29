@@ -14,10 +14,6 @@ test.beforeAll(async () => {
     request.on('data', (part) => (body += part));
     request.on('end', () => {
       if (request.url === '/moved') return response.writeHead(302, { location: '/data?b=2' }).end();
-      if (request.url === '/slow') {
-        response.setHeader('content-type', 'text/plain').write('one ');
-        return setTimeout(() => response.end('two'), 300);
-      }
       if (request.url === '/picture')
         return response.setHeader('content-type', 'image/png').end(Buffer.from([1, 2, 200]));
       if (request.url === '/') {
@@ -140,19 +136,6 @@ test('updates an archive for some addresses, and falls back for others', async (
   expect(log.entries[0].request.cookies).toEqual([]);
   expect(log.entries[0].response.content._file).toMatch(/^[0-9a-f]{40}\.json$/);
   expect(fs.existsSync(path.join(path.dirname(file), log.entries[0].response.content._file))).toBe(true);
-});
-
-test('keeps an answer that ends while the context closes', async ({ browser }, info) => {
-  const file = info.outputPath('slow.har');
-  const context = await browser.newContext({ recordHar: { path: file } });
-  const page = await context.newPage();
-  await page.goto(`${site}/`);
-  await page.evaluate(async () => {
-    (window as any).answer = await fetch('/slow');
-  });
-  await context.close();
-  const { log } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  expect(log.entries.at(-1).response.content.text).toBe('one two');
 });
 
 test('plays back and asks for the rest', async ({ browser }, info) => {

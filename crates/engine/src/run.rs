@@ -20,7 +20,9 @@ use crate::{
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
     runtime,
     schedule::{Group, Schedule},
-    selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
+    selection::{
+        Listed, changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, shuffle,
+    },
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
@@ -57,11 +59,23 @@ pub struct Options {
     pub filters: Vec<Filter>,
     pub grep: Option<String>,
     pub grep_invert: Option<String>,
+    /// Only the tests that a list names.
+    #[serde(default)]
+    pub only_listed: Option<Vec<Listed>>,
+    /// Those of a list are left out.
+    #[serde(default)]
+    pub not_listed: Vec<Listed>,
     pub projects: Vec<String>,
     /// Whether projects run without those they depend on.
     pub no_deps: bool,
     /// Only what failed last time.
     pub last_failed: bool,
+    /// Where the last failures are, as Playwright writes them, instead of in our own file.
+    #[serde(default)]
+    pub last_run: Option<PathBuf>,
+    /// The seed of a random order.
+    #[serde(default)]
+    pub shuffle: Option<String>,
     /// Only what changed since this commit.
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
@@ -84,6 +98,14 @@ pub struct Options {
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
+}
+
+impl Options {
+    /// The file for the last failures that somebody named, seen from the folder the command runs in.
+    fn last_run(&self, directory: &Path) -> Option<PathBuf> {
+        let from_env = || self.env.get("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE").filter(|file| !file.is_empty()).map(PathBuf::from);
+        self.last_run.clone().or_else(from_env).map(|file| directory.join(file))
+    }
 }
 
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.
@@ -313,6 +335,8 @@ struct Wanted {
     filters: Vec<Filter>,
     grep: Option<String>,
     grep_invert: Option<String>,
+    only_listed: Option<Vec<Listed>>,
+    not_listed: Vec<Listed>,
 }
 
 /// Reads the config and finds the tests. Node does what our own runtime cannot.
@@ -367,6 +391,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         filters: options.filters.clone(),
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
+        only_listed: options.only_listed.clone(),
+        not_listed: options.not_listed.clone(),
     };
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
@@ -434,7 +460,11 @@ impl Finder<'_> {
     /// The tests this run can and should execute.
     async fn select(&mut self, wanted: Wanted, config: &Config, options: &Options, console: &Console) -> Result<Vec<Test>> {
         let projects = &config.projects;
-        let is_all = wanted.filters.is_empty() && wanted.grep.is_none() && wanted.grep_invert.is_none();
+        let is_all = wanted.filters.is_empty()
+            && wanted.grep.is_none()
+            && wanted.grep_invert.is_none()
+            && wanted.only_listed.is_none()
+            && wanted.not_listed.is_empty();
         let asked_for = wanted.projects.clone();
         let collected = self.find(wanted).await?;
         if collected.has_only && config.forbid_only {
@@ -451,10 +481,6 @@ impl Finder<'_> {
             tests.iter_mut().for_each(|test| test.retries = 0);
         }
         let found = tests.len();
-        if options.last_failed {
-            let failed = failed_last(&config.root).ok_or_else(|| Error::Setup("there is no last run to go by".into()))?;
-            keep_failed(&mut tests, &failed, projects, &config.root);
-        }
         if let Some(reference) = &options.only_changed {
             let changed = options.changed.clone().map_or_else(|| changed_since(reference, &config.root), Ok)?;
             keep_changed(&mut tests, &changed);
@@ -470,6 +496,15 @@ impl Finder<'_> {
             tests.retain(|test| !everywhere.contains(&test.project));
             keep_shard(&mut tests, shard)?;
         }
+        if options.last_failed {
+            let file = options.last_run(&self.crew.launcher.directory).unwrap_or_else(|| config.root.join(LAST_RUN));
+            match failed_last(&file) {
+                Some(failed) => keep_failed(&mut tests, &failed, projects, &config.root),
+                None => {
+                    console.error_line(format_args!("  ! There is no last run in {}, so nothing is left out", file.display()))
+                }
+            }
+        }
         is_all &= tests.len() == found;
 
         // What others depend on runs in full.
@@ -478,14 +513,25 @@ impl Finder<'_> {
         let is_wanted = |test: &Test| test.round == 0 || !needed.contains(&test.project);
         if !needed.is_empty() && !(is_all && needed.is_subset(&asked_for)) {
             tests.retain(|test| !needed.contains(&test.project));
-            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None };
+            let all = Wanted {
+                projects: needed.clone(),
+                filters: Vec::new(),
+                grep: None,
+                grep_invert: None,
+                only_listed: None,
+                not_listed: Vec::new(),
+            };
             let mut others = usable(self.find(all).await?, config, console)?;
             divide(&mut others, workers);
             tests.extend(others);
             tests.sort_by(|a, b| (a.project, a.file.as_os_str()).cmp(&(b.project, b.file.as_os_str())));
         }
         tests.retain(is_wanted);
-        let is_fine = options.pass_with_no_tests || options.only_changed.is_some() || config.shard.is_some();
+        let is_fine = options.pass_with_no_tests
+            || options.only_changed.is_some()
+            || options.only_listed.is_some()
+            || !options.not_listed.is_empty()
+            || config.shard.is_some();
         if tests.is_empty() && !is_fine {
             return Err(Error::Setup("no tests found".into()));
         }
@@ -700,7 +746,16 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
-    let mut schedule = Schedule::new(tests, &config.projects)?;
+    report.last_run = options.last_run(&crew.launcher.directory);
+    let mut schedule = match &options.shuffle {
+        None => Schedule::new(tests, &config.projects)?,
+        Some(seed) => {
+            console.error_line(format_args!("  In a random order; for the same one again: --shuffle={seed}"));
+            let mut tests = tests.to_vec();
+            shuffle(&mut tests, seed);
+            Schedule::new(&tests, &config.projects)?
+        }
+    };
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
     let count = worker_count(config.workers.as_deref())?.min(schedule.width());
@@ -1136,8 +1191,8 @@ impl Crew {
     }
 
     async fn collect(&mut self, worker: WorkerId, wanted: Wanted) -> Result<Collected> {
-        let Wanted { projects, filters, grep, grep_invert } = wanted;
-        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert });
+        let Wanted { projects, filters, grep, grep_invert, only_listed, not_listed } = wanted;
+        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert, only_listed, not_listed });
         self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
     }
 

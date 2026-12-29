@@ -63,7 +63,10 @@ pub fn write(report: &Report, elapsed: Duration, file: &Path, options: &Value) -
         remove_files(&folder.join(FILES))?;
     }
     fs::create_dir_all(folder)?;
-    let mut files = Files { folder, count: 0 };
+    let address =
+        from_env(report.env, &["PLAYWRIGHT_HTML_ATTACHMENTS_BASE_URL"]).or_else(|| options["attachmentsBaseURL"].as_str());
+    let address = address.filter(|address| !address.is_empty()).map_or_else(|| format!("{FILES}/"), str::to_owned);
+    let mut files = Files { folder, address, count: 0 };
     let tests = report.entries.iter().map(|entry| test(report, entry, &mut files)).collect::<io::Result<Vec<_>>>()?;
     let title = from_env(report.env, &["PLAYWRIGHT_HTML_TITLE"]).or_else(|| options["title"].as_str());
     let began = report.began.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -162,6 +165,8 @@ fn tried(run: &Run, files: &mut Files) -> io::Result<Value> {
 
 struct Files<'a> {
     folder: &'a Path,
+    /// What the page puts before the name of a file, for when they are kept elsewhere.
+    address: String,
     count: usize,
 }
 
@@ -188,7 +193,7 @@ impl Files<'_> {
             (Some(from), _) => fs::copy(from, to).map(drop)?,
             (None, body) => fs::write(to, body.unwrap_or_default())?,
         }
-        Ok(Some((format!("{FILES}/{kept}"), name)))
+        Ok(Some((format!("{}{kept}", self.address), name)))
     }
 }
 

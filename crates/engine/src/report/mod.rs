@@ -59,6 +59,8 @@ pub struct Report<'a> {
     done: usize,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
+    /// Another file for what failed, as Playwright writes it.
+    pub last_run: Option<PathBuf>,
 }
 
 struct Entry<'a> {
@@ -179,7 +181,19 @@ impl<'a> Report<'a> {
         interactive: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, interactive, began: SystemTime::now(), entries, done: 0, stopped: None }
+        Self {
+            config,
+            reporters,
+            env,
+            console,
+            color,
+            interactive,
+            began: SystemTime::now(),
+            entries,
+            done: 0,
+            stopped: None,
+            last_run: None,
+        }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -287,6 +301,7 @@ impl<'a> Report<'a> {
         }
         self.write_file(&totals, elapsed)?;
         let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0);
+        self.write_last_run(passed)?;
         self.write_documents(&totals, elapsed, passed)?;
         Ok(self.report_elsewhere(elapsed, passed)? && passed)
     }
@@ -474,6 +489,18 @@ impl<'a> Report<'a> {
         if self.color { format!("\x1b[{style}m{text}\x1b[0m") } else { text.to_owned() }
     }
 
+    /// Writes what failed or never ran as Playwright does, if a file for it was named.
+    fn write_last_run(&self, passed: bool) -> Result<()> {
+        let Some(file) = &self.last_run else { return Ok(()) };
+        let is_open = |entry: &&Entry| matches!(entry.verdict(), Verdict::Failed | Verdict::DidNotRun | Verdict::Interrupted);
+        let failed: Vec<_> = self.entries.iter().filter(is_open).map(|entry| &entry.test.id).collect();
+        let content = serde_json::json!({ "status": if passed { "passed" } else { "failed" }, "failedTests": failed });
+        file.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(file, format!("{content:#}")))
+            .map_err(Error::io(format!("cannot write {}", file.display())))
+    }
+
     fn write_file(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
         #[derive(Serialize)]
         struct File<'a> {
@@ -531,7 +558,7 @@ fn for_github(text: &str) -> String {
 }
 
 /// The way to a file from a folder.
-fn relative(file: &Path, from: &Path) -> String {
+pub fn relative(file: &Path, from: &Path) -> String {
     let (file, from): (Vec<Component>, Vec<Component>) = (file.components().collect(), from.components().collect());
     let shared = file.iter().zip(&from).take_while(|(a, b)| a == b).count();
     let up = from[shared..].iter().map(|_| Component::ParentDir);

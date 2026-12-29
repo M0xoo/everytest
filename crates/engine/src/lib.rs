@@ -24,7 +24,7 @@ pub use event::Event;
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
 pub use runtime::cache;
-pub use selection::changed_since;
+pub use selection::{Listed, changed_since};
 pub use worker::Shard;
 
 #[derive(Debug, thiserror::Error)]

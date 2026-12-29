@@ -106,6 +106,7 @@ async function collectAll({ projects, filters, ...given }) {
   const { config } = current;
   const grep = optionPattern('--grep', given.grep);
   const grepInvert = optionPattern('--grep-invert', given.grepInvert);
+  const { onlyListed, notListed } = given;
   const tests = [];
   const errors = [];
   const declared = {};
@@ -115,6 +116,8 @@ async function collectAll({ projects, filters, ...given }) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
       if (filters.length && !filters.some((filter) => selects(filter, path))) continue;
+      const fromTests = relative(config.testDir, path).replaceAll('\\', '/');
+      if (onlyListed && !onlyListed.some(({ file }) => file === fromTests)) continue;
       let suite;
       try {
         suite = await loadFile(path);
@@ -133,6 +136,10 @@ async function collectAll({ projects, filters, ...given }) {
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
         if (grep && !grep.test(full)) continue;
         if (grepInvert?.test(full)) continue;
+        const isIn = (listed) =>
+          (listed.project ?? project.name) === project.name && listed.file === fromTests && listed.titles.every((title, at) => title === titles[at]);
+        if (onlyListed && !onlyListed.some(isIn)) continue;
+        if (notListed.some(isIn)) continue;
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({

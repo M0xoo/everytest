@@ -42,6 +42,7 @@ As in Playwright, the page opens by itself when a test fails and you are at the 
 | `outputFolder` | `PLAYWRIGHT_HTML_OUTPUT_DIR` | Another folder |
 | `open` | `PLAYWRIGHT_HTML_OPEN` | `always`, `never` or `on-failure` |
 | `title` | `PLAYWRIGHT_HTML_TITLE` | A title for the page |
+| `attachmentsBaseURL` | `PLAYWRIGHT_HTML_ATTACHMENTS_BASE_URL` | Where the page looks for pictures, videos and other files, if you upload `data` elsewhere. Ends with `/` |
 
 ## In a config
 

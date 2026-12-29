@@ -94,6 +94,9 @@ pub struct Options {
     /// Keeps a picture after every step as well, which steps wait for.
     #[serde(default)]
     pub pictures: bool,
+    /// Whether to tell which folder that is.
+    #[serde(default)]
+    pub tells_where: bool,
 }
 
 impl Options {
@@ -1115,6 +1118,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         duration: 0.0,
         errors: Vec::new(),
         steps: Vec::new(),
+        phases: Vec::new(),
         page_errors: Vec::new(),
         page: None,
         views: Vec::new(),

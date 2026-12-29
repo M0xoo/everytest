@@ -24,6 +24,8 @@ import server
 # Pixels that a finger moves a page by are never quite the same twice.
 ABOUT = 0.1
 BLANK = "/blank.html"
+# Flows that type something else every time.
+RANDOM = {"random"}
 TELLS = """<script>{
   const page = `${performance.timeOrigin} ${Math.random()}`;
   const send = navigator.sendBeacon.bind(navigator);
@@ -168,7 +170,7 @@ def main():
             verdicts = [[why is None for why in cases.values()] for cases in said.values()]
             why = "the tools do not agree on it" if verdicts[0] != verdicts[1] or not verdicts[0] else difference(*ends.values())
             is_moved = any(first != last for first, last in ends["EveryTest"]) or len(ends["EveryTest"]) > 1
-            state = "differs" if why else "same" if is_moved else "nothing to see"
+            state = "random" if why and flow.stem in RANDOM and verdicts[0] == verdicts[1] else "differs" if why else "same" if is_moved else "nothing to see"
             results.append({"group": group, "flow": flow.stem, "end": state, "why": why, "ends": ends, "said": said})
             print(f"| {flow.stem} | {state}{': ' + why.replace('|', '/') if why else ''} |".replace("\n", " "), flush=True)
             versions = {tool: {path: subprocess.run([path, "--version"], capture_output=True, text=True).stdout.strip() for path in paths} for tool, paths in looks.items()}

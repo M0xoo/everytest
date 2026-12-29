@@ -206,6 +206,11 @@ impl Page {
         self.tab.state.borrow().main().url.clone()
     }
 
+    /// Whether it stands for a service worker.
+    pub fn is_service(&self) -> bool {
+        self.tab.state.borrow().is_service
+    }
+
     pub fn is_closed(&self) -> bool {
         self.tab.state.borrow().closed
     }

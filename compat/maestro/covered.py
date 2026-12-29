@@ -148,7 +148,7 @@ def main():
     for result in options.results:
         result = json.loads(result.read_text())
         if "effects" in result:
-            both_ways.update(name for way in result.get("both ways", []) if not way["wrong"] for name in way["proves"])
+            both_ways.update(name for way in result.get("both ways", []) if not way["wrong"] and way.get("is alike", True) for name in way["proves"])
             for effect in result["effects"]:
                 if not effect["wrong"] and "on purpose" not in named_effects[result["platform"], effect["name"]]:
                     seen.update(of_effect(effect, named_effects[result["platform"], effect["name"]]["commands"]))

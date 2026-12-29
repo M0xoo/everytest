@@ -409,10 +409,10 @@ impl Session {
         Arc::into_inner(pages.open.remove(&0)?)
     }
 
-    /// The page that was opened last, of those that are still there.
+    /// The page that was opened last, of those that are still there and have a window.
     pub fn newest_page(&self) -> Option<(PageId, Arc<Page>)> {
         let pages = self.pages.lock().unwrap();
-        let there = pages.open.iter().filter(|(_, page)| !page.is_closed());
+        let there = pages.open.iter().filter(|(_, page)| !page.is_closed() && !page.is_service());
         there.max_by_key(|(id, _)| **id).map(|(id, page)| (*id, Arc::clone(page)))
     }
 

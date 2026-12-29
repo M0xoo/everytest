@@ -11,8 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: main, commit: 94218b644fcef918a6d912e33df76b13edb7c31c }
           - { name: ours, commit: 82770d06e10acaba65a8983c3db6f2f695917929 }
+          - { name: both, commit: 788d741ea9c3550309bb1b539f237722eecc0f6e }
+          - { name: first, commit: d2f70047ceb63a614012824d90c1ea57981e56f0 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,4 +60,4 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
-      - run: node trial/${{ matrix.what }} trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright main=built/main/everytest ours=built/ours/everytest
+      - run: node trial/${{ matrix.what }} trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright ours=built/ours/everytest both=built/both/everytest first=built/first/everytest

@@ -357,7 +357,7 @@ mod tests {
         let adb = &own.adb;
         let is_at = async |place: &str| {
             let said = adb.shell("dumpsys location").await.unwrap();
-            said.contains(&format!("last location=Location[gps {place}"))
+            ["gps", "network"].iter().all(|name| said.contains(&format!("last location=Location[{name} {place}")))
         };
         let device = session(&adb.serial).await;
         for (latitude, longitude, place) in
@@ -366,11 +366,16 @@ mod tests {
             adb.shell(&crate::settings::place(latitude, longitude)).await.unwrap();
             assert!(is_at(place).await, "not at {place}");
         }
-        let set = "cmd location providers set-test-provider-location gps --location 1,1";
-        assert_eq!(adb.run(set).await.unwrap().code, 0);
+        let set =
+            ["gps", "network"].map(|name| format!("cmd location providers set-test-provider-location {name} --location 1,1"));
+        for set in &set {
+            assert_eq!(adb.run(set).await.unwrap().code, 0);
+        }
         own.restore().await;
         device.restore().await;
-        assert_ne!(adb.run(set).await.unwrap().code, 0, "the place of a test is still there");
+        for set in &set {
+            assert_ne!(adb.run(set).await.unwrap().code, 0, "the place of a test is still there");
+        }
         pool.stop().await;
     }
 

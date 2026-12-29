@@ -59,14 +59,54 @@
   reads: [permissions]
   proves: [setPermissions]
   commands: [setPermissions: {permissions: {camera: allow, location: deny}}]
+# From a flow of another app, which is what they mean without the name.
+- name: launched-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [starts]
+  proves: [launchApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}]
+- name: stopped-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [is running]
+  proves: [stopApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, assertVisible: Tap me, stopApp: {appId: dev.everytest.effects}]
+- name: killed-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [is running]
+  proves: [killApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, pressKey: Home, killApp: {appId: dev.everytest.effects}]
+- name: cleared-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [starts]
+  proves: [clearState.appId]
+  commands:
+    - launchApp: {appId: dev.everytest.effects}
+    - clearState: {appId: dev.everytest.effects}
+    - launchApp: {appId: dev.everytest.effects}
+- name: allowed-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [permissions]
+  proves: [setPermissions.appId]
+  commands: [setPermissions: {appId: dev.everytest.effects, permissions: {camera: allow, location: deny}}]
 - {name: tap, platforms: [android, ios, web], reads: [taps], proves: [tapOn], commands: [launchApp, tapOn: Tap me]}
 - name: tap-often
   platforms: [android, ios, web]
   reads: [taps]
   proves: [tapOn.repeat]
   commands: [launchApp, tapOn: {text: Tap me, repeat: 3, delay: 400}]
+# The other end of the pair is empty on a phone with Android.
 - name: tap-a-point
-  platforms: [android, ios, web]
+  platforms: [android]
+  reads: [side]
+  proves: [tapOn.point]
+  commands: [launchApp, tapOn: {id: ".*pair", point: "10%,50%"}]
+- name: tap-a-point
+  platforms: [ios, web]
   reads: [side]
   proves: [tapOn.point]
   commands: [launchApp, tapOn: {id: ".*pair", point: "90%,50%"}]
@@ -163,6 +203,15 @@
   reads: [scrolled]
   proves: [scrollUntilVisible]
   commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
+- name: scroll-back-until
+  platforms: [android, ios, web]
+  reads: [taps]
+  proves: [scrollUntilVisible.direction]
+  commands:
+    - launchApp
+    - scrollUntilVisible: {element: Row 20, timeout: 60000}
+    - scrollUntilVisible: {element: Tap me, direction: UP, timeout: 30000}
+    - tapOn: Tap me
 # The same without waiting for the app, and in an app that is not ours.
 # Right after a start Maestro's finger moves nothing.
 - name: scroll-at-once
@@ -224,7 +273,7 @@
 # Until the app says so: a tool that lets go of the place at its end may do so before the app hears of it.
 - name: place
   platforms: [android, ios]
-  reads: [place]
+  reads: [place, heard from]
   proves: [setLocation]
   commands:
     - launchApp
@@ -232,7 +281,7 @@
     - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
 - name: journey
   platforms: [android, ios]
-  reads: [place]
+  reads: [place, heard from]
   proves: [travel]
   commands:
     - launchApp

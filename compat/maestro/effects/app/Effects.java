@@ -141,7 +141,8 @@ public class Effects extends Activity {
     near.setLayoutParams(new LinearLayout.LayoutParams((int) (200 * dp), LinearLayout.LayoutParams.WRAP_CONTENT));
     near.setOnClickListener(view -> tell("side", "near"));
     Button far = button(pair, "Far");
-    far.setLayoutParams(new LinearLayout.LayoutParams((int) (100 * dp), LinearLayout.LayoutParams.WRAP_CONTENT));
+    // In pixels, which is how flows name a size.
+    far.setLayoutParams(new LinearLayout.LayoutParams(140, 100));
     far.setOnClickListener(view -> tell("side", "far"));
     EditText field = new EditText(this);
     field.setHint("Write here");

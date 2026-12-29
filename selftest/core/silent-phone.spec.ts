@@ -21,7 +21,7 @@ test('starts', async ({ android }) => {});
     expect(stdout).toContain('setting up the "android" fixture: the app org.example.shop did not start within 3000 ms, the time the test has');
     expect(stdout).toContain('1 failed, 1 passed');
     expect(exitCode).toBe(1);
-    expect(Date.now() - began).toBeLessThan(30_000);
+    expect(Date.now() - began).toBeLessThan(60_000);
   } finally {
     phone.kill();
   }

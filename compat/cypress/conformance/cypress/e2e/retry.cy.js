@@ -280,3 +280,69 @@ describe('trying again', () => {
     cy.get('.none', { timeout: 250 });
   });
 });
+
+describe('an assertion behind commands in a callback', () => {
+  const body = `<p id="a">x</p><p id="b">b</p>${after(200, 'a.textContent = "y"')}`;
+  const seen = [];
+  const look = (value) => seen.push(value?.jquery ? `${value.attr('id')} ${value.text()}` : String(value));
+  const looked = () => cy.then(() => note('seen', [seen[0], seen.at(-1), seen.length > 2]));
+  Cypress.Commands.add('never', () => cy.get('.never', { timeout: 300 }));
+  Cypress.Commands.add('neverSaid', () => { cy.get('.never', { timeout: 300 }); });
+  Cypress.Commands.add('neverDeep', () => cy.never());
+  Cypress.Commands.add('stays', () => cy.get('#a', { timeout: 300 }));
+  Cypress.Commands.add('seenFirst', () => cy.get('#a').should('be.visible'));
+  Cypress.Commands.add('pressed', () => cy.get('#a').click());
+  Cypress.Commands.add('told', () => { cy.get('#a'); cy.log('told'); });
+  Cypress.Commands.add('givesFirst', () => { const first = cy.get('#a'); cy.get('#b'); return first; });
+  Cypress.Commands.add('inside', { prevSubject: 'element' }, ($a) => cy.wrap($a).find('.never', { timeout: 300 }));
+  beforeEach(() => {
+    seen.length = 0;
+    show(body);
+  });
+
+  it('is about what an own command asks for', () => { cy.never().should('not.exist'); });
+  it('is about what an own command asks for without giving it', () => { cy.neverSaid().should('not.exist'); });
+  it('is about what an own command in another asks for', () => { cy.neverDeep().should('not.exist'); });
+  it('is about what an own child command asks for', () => { cy.get('#a').inside().should('not.exist'); });
+  it('counts what an own command asks for', () => { cy.never().should('have.length', 0).and('not.exist'); });
+  it('is about what a then asks for', () => { cy.then(() => cy.get('.never', { timeout: 300 })).should('not.exist'); });
+  it('is about what a then in a then asks for', () => { cy.then(() => cy.then(() => cy.get('.never', { timeout: 300 }))).should('not.exist'); });
+  it('is about what a spread asks for', () => { cy.wrap([1]).spread(() => cy.get('.never', { timeout: 300 })).should('not.exist'); });
+  it('is about what an each asks for', () => { cy.wrap([1]).each(() => { cy.get('.never', { timeout: 300 }); }).should('not.exist'); });
+  it('is about what a within asks for', () => { cy.get('#a').within(() => { cy.get('.never', { timeout: 300 }); }).should('not.exist'); });
+  it('does not hold for an element that is there', () => {
+    failsWith('not to exist');
+    cy.stays().should('not.exist');
+  });
+  it('is not about a chain that ended before', () => {
+    failsWith('.never');
+    cy.never().then(() => {}).should('not.exist');
+  });
+  it('comes after an assertion inside', () => { cy.seenFirst().should('have.text', 'y'); });
+  it('comes after an action inside', () => { cy.pressed().should('have.text', 'y'); });
+  it('gives on what it made', () => { cy.byId('a').should('have.attr', 'id').and('equal', 'a').then((id) => note('given', id)); });
+  it('sees what an own command asks for', () => {
+    cy.byId('a').should(($a) => { look($a); expect($a).to.have.text('y'); });
+    looked();
+  });
+  it('sees what is behind a log', () => {
+    cy.told().should(look).then((value) => note('given', value));
+    looked();
+  });
+  it('sees what a command gives that is not its last', () => {
+    cy.givesFirst().should(look).then((value) => note('given', value));
+    looked();
+  });
+  it('sees what a within gives', () => {
+    cy.get('#a').within(() => { cy.document(); }).should(look);
+    looked();
+  });
+  it('sees what an each gives', () => {
+    cy.wrap([1, 2]).each((one) => { cy.wrap(one * 10); }).should(look).then((value) => note('given', value));
+    looked();
+  });
+  it('counts how often a then is looked at', () => {
+    cy.then(() => { cy.wrap(5); }).should(look);
+    cy.then(() => note('times', seen.length));
+  });
+});

@@ -78,6 +78,9 @@ pub struct Options {
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
+    /// Whether somebody is at the terminal, to open a report for.
+    #[serde(default)]
+    pub interactive: bool,
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
@@ -125,6 +128,7 @@ impl Engine {
         let launcher = Launcher {
             directory,
             plugins: Arc::new(Plugins::new()),
+            translated: Arc::default(),
             inbox,
             console: Console::default(),
             node: node::program(None),
@@ -194,6 +198,8 @@ impl Engine {
                 self.crew.launcher.console.mask().begin(false, &options.env);
             }
         }
+        // Files may have come or gone, and with them where imports lead.
+        self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run {
             config: options.config.clone(),
             overrides: options.overrides.clone(),
@@ -266,7 +272,8 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
                 &crew.launcher.directory,
                 kept.config.shard,
             );
-            let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
+            let mut report =
+                Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -659,7 +666,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     Ok(tests)
 }
 
-fn worker_count(asked: Option<&str>) -> Result<usize> {
+pub fn worker_count(asked: Option<&str>) -> Result<usize> {
     let processors = available_parallelism().map_or(1, usize::from);
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {
@@ -692,7 +699,7 @@ struct Work<'r> {
 async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
-    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
+    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
@@ -717,7 +724,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     loop {
         for worker in std::mem::take(&mut idle) {
             let runtime = crew.runtime(worker);
-            let Some(group) = schedule.next(|group| runtime == Some(runtime_for(&for_node, &group.file))) else {
+            let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(&for_node, file))) else {
                 idle.push(worker);
                 continue;
             };
@@ -745,7 +752,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
         let at_work = busy.len() + idle.len() + starting.len();
         let mut leaving = crew.testing().saturating_sub(at_work);
         for runtime in [Runtime::Node, Runtime::Native] {
-            let waiting = schedule.waiting(|group| runtime_for(&for_node, &group.file) == runtime);
+            let waiting = schedule.waiting(|file| runtime_for(&for_node, file) == runtime);
             let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
             let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
             for _ in on_the_way..waiting.min(share) {
@@ -1002,6 +1009,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         views: Vec::new(),
         annotations: Vec::new(),
         attachments: Vec::new(),
+        video_starts: Vec::new(),
         said,
         timeout: None,
         expected: "passed".to_owned(),

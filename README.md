@@ -91,7 +91,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
-| `desktop` | [A Mac or Windows app](site/docs/desktop.md) | A Mac, or Windows |
+| `desktop` | [A Mac, Windows or Linux app](site/docs/desktop.md) | A Mac, Windows, or Linux with Xvfb |
 | `database` | An [SQLite](site/docs/database.md), [Postgres](site/docs/postgres.md) or [MySQL](site/docs/mysql.md) database: fill it, ask it, wait for what an app writes | |
 | `redis` | [Redis and Valkey](site/docs/redis.md): put keys in, read them, wait for what an app writes | |
 | `mongodb` | [MongoDB](site/docs/mongodb.md): add documents, ask for them, wait for what an app writes | |
@@ -165,7 +165,7 @@ terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- Desktop apps on Linux. On Windows, web pages, terminals and iPhones: there are only desktop apps and tests without an app yet.
+- On Windows, web pages, terminals and iPhones: there are only desktop apps and tests without an app yet.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

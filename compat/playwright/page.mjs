@@ -311,12 +311,12 @@ export class Page extends Emitter(Finders(Object)) {
       const decide = (id, decision) => this.#ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
-    if (['crash', 'dialog_closed', 'page_gone'].includes(event)) return;
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
-    if (event !== 'dialog') return this.#traffic.hear(event, data);
+    if (['request', 'response', 'headers', 'request_ended'].includes(event)) return this.#traffic.hear(event, data);
+    if (event !== 'dialog') return;
     const dialog = new Dialog(this._api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
     return this._tell('dialog', dialog) || dialog.dismiss();
   }
@@ -558,6 +558,9 @@ export class Page extends Emitter(Finders(Object)) {
     refuse('page.close()', { runBeforeUnload });
     if (this.#closed) return;
     await this._call('close_page', {});
+    this._end();
+  }
+  _end() {
     this.#closed = true;
     this._tell('close', this._api);
   }
@@ -632,7 +635,7 @@ const writeStorage = (stored) => {
 /** Options the plugin takes as they are. */
 const SETTINGS = [
   'viewport', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent', 'locale', 'timezoneId', 'geolocation', 'permissions', 'bypassCSP',
-  'ignoreHTTPSErrors', 'offline',
+  'ignoreHTTPSErrors', 'offline', 'serviceWorkers',
 ];
 const MEDIA_FEATURES = {
   colorScheme: 'prefers-color-scheme', reducedMotion: 'prefers-reduced-motion', forcedColors: 'forced-colors', contrast: 'prefers-contrast',
@@ -664,6 +667,9 @@ export class BrowserContext extends Emitter(Object) {
   #session;
   #first = true;
   #pages = [];
+  /** Stand for its service workers, whose requests are routed too. */
+  #services = [];
+  #closed = false;
   #request;
   #initScripts = [];
   /** Settings changed since it was opened. */
@@ -705,7 +711,8 @@ export class BrowserContext extends Emitter(Object) {
         this._urls.set(data.page, data.url);
         if (/^https?:/.test(data.url)) BrowserContext.#origins.get(session)?.add(new URL(data.url).origin);
         current.journal?.loaded();
-      } else this.#pages.find((page) => page._id === data.page)?._hear(event, data.data);
+      } else if (event === 'service_worker') this.#services.push(new Page(this, data.page));
+      else [...this.#pages, ...this.#services].find((page) => page._id === data.page)?._hear(event, data.data);
     });
     this._api = strictApi(this, 'context');
     return this._api;
@@ -776,7 +783,8 @@ export class BrowserContext extends Emitter(Object) {
     return apiCall('context.unrouteAll()', () => this.#holdRequests());
   }
   #holdRequests() {
-    return Promise.all(this.pages().map((page) => page._holdRequests()));
+    const workers = this._ask('hold_worker_requests', { patterns: this._routes.patterns });
+    return Promise.all([workers, ...this.pages().map((page) => page._holdRequests())]);
   }
   get request() {
     this.#request ??= new APIRequestContext(this.options, {
@@ -889,8 +897,12 @@ export class BrowserContext extends Emitter(Object) {
     current.connection.unlisten(PLUGIN, this.#session);
     BrowserContext.#urls.delete(this.#session);
     BrowserContext.#origins.delete(this.#session);
+    if (this.#closed) return;
+    this.#closed = true;
+    const pages = this.pages();
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
+    for (const page of pages) page._end();
   }
 }
 

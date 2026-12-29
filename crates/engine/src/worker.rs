@@ -373,6 +373,9 @@ pub struct TestResult {
     pub annotations: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", serialize_with = "without_bodies")]
     pub attachments: Vec<serde_json::Value>,
+    /// When the videos among them begin, in milliseconds since the test did.
+    #[serde(skip)]
+    pub video_starts: Vec<(PathBuf, f64)>,
     /// What it printed.
     #[serde(skip)]
     pub said: Vec<Output>,
@@ -503,6 +506,7 @@ pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
 pub struct Launcher {
     pub directory: PathBuf,
     pub plugins: Arc<Plugins>,
+    pub translated: Arc<native::Translated>,
     pub inbox: Inbox,
     pub console: Console,
     /// The Node to start.
@@ -539,9 +543,15 @@ impl Launcher {
         if runtime == Runtime::Node {
             return self.launch_node(id, script);
         }
-        let (outbox, done) =
-            native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.of(id))
-                .map_err(Error::io("cannot start a worker"))?;
+        let (outbox, done) = native::launch(
+            id,
+            self.directory.clone(),
+            Arc::clone(&self.plugins),
+            Arc::clone(&self.translated),
+            self.inbox.clone(),
+            self.console.of(id),
+        )
+        .map_err(Error::io("cannot start a worker"))?;
         Ok(Worker { outbox, body: Body::Thread(done) })
     }
 

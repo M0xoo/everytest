@@ -403,12 +403,11 @@ class TestRun {
     this.#begin(test);
     this.#annotate(test);
     let timer;
-    let ahead = false;
     const journal = new Journal({
       kept,
       loadedAt: before.loadedAt,
       saved,
-      stored: resume.stored,
+      stored: before.stored,
       goLive: async () => {
         this.#chance.forgetRest();
         for (const [page, url] of addresses) page.restore(url);
@@ -416,17 +415,18 @@ class TestRun {
         await resume.page?.reload(resume.stored);
       },
     });
+    journal.target = target;
     journal.onSuccess = (position) => {
       if (position < target) return;
-      ahead = true;
+      journal.ahead = true;
       clearTimeout(timer);
     };
     this.#chance.rewind();
     await this.runBody(journal);
     clearTimeout(timer);
-    if (ahead) await this.examine();
+    if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !ahead) return 'it stops at the same step';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step fails now';
     return undefined;
   }
 
@@ -595,13 +595,15 @@ async function carryOn() {
   if (problem) return { problem };
   const saved = run.saving(testChanged);
   if (saved < current.keepAfter) return { problem: 'that is as quick as carrying on' };
+  const { stoppedAt } = run.journal;
+  const repeated = testChanged ? null : Math.max(0, stoppedAt - (run.journal.resumeAt(false)?.keep ?? stoppedAt));
   const failure = await run.carryOn(test, testChanged, saved);
-  if (failure) return { problem: failure };
+  if (failure) return { problem: failure, repeated, stuck: failure === 'it stopped at the same step again' && run.journal.isStuck };
   const { result } = run;
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;
   run.pause();
-  return { result: { index, kept, ...result }, saved };
+  return { result: { index, kept, ...result }, saved, repeated };
 }
 
 // --- the engine's side ---
@@ -632,7 +634,7 @@ const HANDLERS = {
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, ...(await carryOn()) } });
+    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, stuck: false, repeated: null, ...(await carryOn()) } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {

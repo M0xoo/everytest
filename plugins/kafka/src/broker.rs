@@ -3,27 +3,20 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
-    time::{Duration, UNIX_EPOCH},
+    time::Duration,
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
 use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Message, PAUSE, STARTS, Server};
-use rskafka::{
-    BackoffConfig,
-    chrono::DateTime,
-    client::{
-        Client, ClientBuilder,
-        error::{Error, ProtocolError},
-        partition::{Compression, OffsetAt, PartitionClient, UnknownTopicHandling},
-    },
-    record::Record,
-};
+use kafka_protocol::{ResponseError, records::Record};
 use serde_json::Value;
 use tokio::{
     sync::{Mutex as AsyncMutex, OwnedMutexGuard},
     task::JoinSet,
     time::{Instant, sleep, timeout},
 };
+
+use crate::client::{Client, Failure};
 
 /// The broker is killed at the end, as nobody needs its data any more.
 const IN_CONTAINER: &[&str] = &["/bin/sh", "-c", r#"/etc/kafka/docker/run >&2 & trap "kill -KILL $!; exit" INT TERM; wait $!"#];
@@ -47,7 +40,6 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 
 /// How long one question for new messages stays open.
 const LISTENS: Duration = Duration::from_millis(500);
-const MOST_BYTES: i32 = 10_000_000;
 
 #[derive(Default)]
 pub struct Brokers {
@@ -87,9 +79,8 @@ struct Topic {
 }
 
 struct Partition {
-    reads: PartitionClient,
-    /// With a connection of its own, as a broker answers those of one connection in turn.
-    waits: Arc<PartitionClient>,
+    number: i32,
+    leader: String,
     next: i64,
 }
 
@@ -99,49 +90,28 @@ pub struct Seen {
     pub message: Message,
 }
 
-fn told(error: &Error) -> PluginError {
-    PluginError::invalid(match error {
-        Error::ServerError { error_message: Some(said), .. } => said.clone(),
-        Error::ServerError { protocol_error, .. } => protocol_error.to_string(),
-        error => error.to_string(),
-    })
-}
-
-async fn within<T>(limit: Duration, work: impl Future<Output = rskafka::client::error::Result<T>>) -> Result<T> {
-    timeout(limit, work).await.map_err(|_| PluginError::timeout("The broker gave no answer."))?.map_err(|error| told(&error))
-}
-
-async fn connect(address: &str) -> std::result::Result<Client, Error> {
-    let backoff =
-        BackoffConfig { init_backoff: STARTS, max_backoff: Duration::from_millis(200), base: 2., deadline: Some(ANSWERS_WITHIN) };
-    let brokers = address.split(',').map(|broker| broker.trim().to_owned()).collect();
-    ClientBuilder::new(brokers).client_id("everytest").backoff_config(backoff).build().await
-}
-
 impl Broker {
     async fn start(image: &str) -> Result<Self> {
         let server = Arc::new(Server::in_container(image, &[9092], "/everytest", ENVIRONMENT, IN_CONTAINER)?);
         let address = address_of(&server);
-        loop {
+        let client = Client::new(&address);
+        while !matches!(timeout(ANSWERS_WITHIN, client.topics()).await, Ok(Ok(_))) {
             server.check()?;
-            if let Ok(Ok(client)) = timeout(ANSWERS_WITHIN, connect(&address)).await
-                && let Ok(Ok(_)) = timeout(ANSWERS_WITHIN, client.list_topics()).await
-            {
-                return Ok(Self { server, client: Arc::new(client) });
-            }
             sleep(STARTS).await;
         }
+        Ok(Self { server, client: Arc::new(client) })
     }
 
     /// Deletes all topics. With them go the places up to which groups have read them.
     async fn clear(&self) -> Result<()> {
-        let controller = self.client.controller_client().map_err(|error| told(&error))?;
-        for topic in topics(&self.client).await? {
-            within(CONNECTS_WITHIN, controller.delete_topic(topic, 5000)).await?;
+        let topics = self.client.topics().await?;
+        if topics.is_empty() {
+            return Ok(());
         }
+        self.client.delete(topics.keys()).await?;
         // The broker hears from its controller a little later that they are gone.
         let end = Instant::now() + CONNECTS_WITHIN;
-        while !topics(&self.client).await?.is_empty() {
+        while !self.client.topics().await?.is_empty() {
             if Instant::now() > end {
                 return Err(PluginError::timeout("The topics of the test are still there."));
             }
@@ -180,17 +150,17 @@ impl Brokers {
     pub async fn named(&self, address: &str) -> Result<Space> {
         let lock = Arc::clone(self.named.lock().unwrap().entry(address.to_owned()).or_default());
         let held = lock.lock_owned().await;
-        let failed = |reason: String| PluginError::invalid(format!("no connection to {address}: {reason}"));
-        let client = timeout(CONNECTS_WITHIN, connect(address)).await.map_err(|_| failed("no answer".into()))?;
-        let client = Arc::new(client.map_err(|error| failed(told(&error).message))?);
+        let client = Arc::new(Client::new(address));
+        let topics = client.topics().await.map_err(|failure| {
+            PluginError::invalid(format!("no connection to {address}: {}", PluginError::from(failure).message))
+        })?;
         let mut began = HashMap::new();
-        for topic in within(CONNECTS_WITHIN, client.list_topics()).await? {
+        for (topic, partitions) in topics {
             let mut ends = BTreeMap::new();
-            for partition in topic.partitions {
-                let reader = partition_of(&client, &topic.name, partition).await?;
-                ends.insert(partition, within(CONNECTS_WITHIN, reader.get_offset(OffsetAt::Latest)).await?);
+            for partition in partitions.into_keys() {
+                ends.insert(partition, client.end(&topic, partition).await?);
             }
-            began.insert(topic.name, ends);
+            began.insert(topic, ends);
         }
         let from = Mutex::new(Some(From::Named { _held: held }));
         Ok(Space { address: address.to_owned(), client, topics: AsyncMutex::default(), began, from })
@@ -221,63 +191,47 @@ impl Brokers {
 
 impl Space {
     pub async fn create(&self, topic: &str, partitions: i32) -> Result<()> {
-        let controller = self.client.controller_client().map_err(|error| told(&error))?;
-        within(CONNECTS_WITHIN, controller.create_topic(topic, partitions, 1, 5000)).await
+        Ok(self.client.create(topic, partitions).await?)
     }
 
     /// Sends a message, to a new topic if there is none by this name.
     pub async fn send(&self, topic: &str, partition: i32, key: Option<&str>, value: &Value) -> Result<()> {
-        let known = within(CONNECTS_WITHIN, self.client.list_topics()).await?;
-        match known.iter().find(|known| known.name == topic) {
-            Some(known) if !known.partitions.contains(&partition) => {
+        match self.client.topics().await?.get(topic) {
+            Some(partitions) if !partitions.contains_key(&partition) => {
                 return Err(PluginError::invalid(format!("topic {topic:?} has no partition {partition}")));
             }
             Some(_) => {}
-            None => {
-                let controller = self.client.controller_client().map_err(|error| told(&error))?;
-                match controller.create_topic(topic, 1, 1, 5000).await {
-                    // The app was faster.
-                    Ok(()) | Err(Error::ServerError { protocol_error: ProtocolError::TopicAlreadyExists, .. }) => {}
-                    Err(error) => return Err(told(&error)),
-                }
-            }
+            None => match self.client.create(topic, 1).await {
+                // The app was faster.
+                Ok(()) | Err(Failure { code: Some(ResponseError::TopicAlreadyExists), .. }) => {}
+                Err(failure) => return Err(failure.into()),
+            },
         }
-        let writer = partition_of(&self.client, topic, partition).await?;
         let text = value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned);
-        let key = key.map(|key| key.as_bytes().to_vec());
-        let record = Record {
-            key,
-            value: Some(text.into_bytes()),
-            headers: BTreeMap::new(),
-            timestamp: DateTime::UNIX_EPOCH + UNIX_EPOCH.elapsed().unwrap_or_default(),
-        };
-        within(CONNECTS_WITHIN, writer.produce(vec![record], Compression::NoCompression)).await.map(|_| ())
+        Ok(self.client.send(topic, partition, key, text).await?)
     }
 
     /// All messages of a topic that there are now.
     pub async fn read(&self, name: &str) -> Result<Vec<Seen>> {
         let mut topics = self.topics.lock().await;
         if !topics.contains_key(name) {
-            let known = within(CONNECTS_WITHIN, self.client.list_topics()).await?;
-            let Some(known) = known.into_iter().find(|known| known.name == name) else { return Ok(Vec::new()) };
+            let Some(known) = self.client.topics().await?.remove(name) else { return Ok(Vec::new()) };
             let mut partitions = Vec::new();
-            for number in known.partitions {
-                let reads = partition_of(&self.client, name, number).await?;
-                let waits = partition_of(&self.client, name, number).await?;
+            for number in known.into_keys() {
+                let leader = self.client.leader(name, number).await?;
                 let next = self.began.get(name).and_then(|ends| ends.get(&number)).copied().unwrap_or_default();
-                partitions.push(Partition { reads, waits: Arc::new(waits), next });
+                partitions.push(Partition { number, leader, next });
             }
             topics.insert(name.to_owned(), Topic { partitions, seen: Vec::new() });
         }
         let Some(Topic { partitions, seen }) = topics.get_mut(name) else { return Ok(Vec::new()) };
-        for partition in partitions {
-            let end = within(CONNECTS_WITHIN, partition.reads.get_offset(OffsetAt::Latest)).await?;
-            while partition.next < end {
-                let (records, _) =
-                    within(CONNECTS_WITHIN, partition.reads.fetch_records(partition.next, 1..MOST_BYTES, 0)).await?;
+        for Partition { number, leader, next } in partitions {
+            let end = self.client.end(name, *number).await?;
+            while *next < end {
+                let records = self.client.fetch(leader, name, *number, *next, Duration::ZERO).await?;
+                *next = records.last().map_or(*next, |last| last.offset) + 1;
                 // The end of a transaction has a place too, but is no message.
-                partition.next = records.last().map_or(partition.next, |last| last.offset) + 1;
-                seen.extend(records.into_iter().map(|found| read(name, found.record)));
+                seen.extend(records.into_iter().filter(|record| !record.control).map(|record| read(name, &record)));
             }
         }
         Ok(seen.clone())
@@ -288,10 +242,10 @@ impl Space {
         let left = end.saturating_duration_since(Instant::now());
         let mut asks = JoinSet::new();
         if let Some(topic) = self.topics.lock().await.get(name) {
-            for partition in &topic.partitions {
-                let (client, next) = (Arc::clone(&partition.waits), partition.next);
-                let limit = left.min(LISTENS).as_millis() as i32;
-                asks.spawn(async move { client.fetch_records(next, 1..MOST_BYTES, limit).await.is_ok() });
+            for Partition { number, leader, next } in &topic.partitions {
+                let (client, leader, name) = (Arc::clone(&self.client), leader.clone(), name.to_owned());
+                let (number, next, limit) = (*number, *next, left.min(LISTENS));
+                asks.spawn(async move { client.fetch(&leader, &name, number, next, limit).await.is_ok() });
             }
         }
         // There is no such topic yet, or it is gone.
@@ -301,24 +255,12 @@ impl Space {
     }
 
     pub async fn topics(&self) -> Result<Vec<String>> {
-        topics(&self.client).await
+        Ok(self.client.topics().await?.into_keys().collect())
     }
 }
 
-async fn partition_of(client: &Client, topic: &str, number: i32) -> Result<PartitionClient> {
-    within(CONNECTS_WITHIN, client.partition_client(topic, number, UnknownTopicHandling::Retry)).await
-}
-
-/// The names of all topics but those of the broker itself.
-async fn topics(client: &Client) -> Result<Vec<String>> {
-    let topics = within(CONNECTS_WITHIN, client.list_topics()).await?;
-    let mut names: Vec<_> = topics.into_iter().map(|topic| topic.name).filter(|name| !name.starts_with("__")).collect();
-    names.sort();
-    Ok(names)
-}
-
-fn read(topic: &str, record: Record) -> Seen {
-    let key = record.key.map(|key| String::from_utf8_lossy(&key).into_owned());
+fn read(topic: &str, record: &Record) -> Seen {
+    let key = record.key.as_ref().map(|key| String::from_utf8_lossy(key).into_owned());
     let to = key.as_ref().map_or_else(|| topic.to_owned(), |key| format!("{topic} {key}"));
-    Seen { key, message: Message::new(to, &record.value.unwrap_or_default()) }
+    Seen { key, message: Message::new(to, record.value.as_deref().unwrap_or_default()) }
 }

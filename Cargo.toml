@@ -29,6 +29,7 @@ httpdate = "1"
 hyper = "1"
 indexmap = "2"
 jiff = "1"
+kafka-protocol = { version = "0.19", default-features = false, features = ["broker", "client", "gzip", "lz4", "snappy", "zstd"] }
 libc = "0.2"
 memmap2 = "0.9"
 mongodb = "3.11"
@@ -37,7 +38,6 @@ num-bigint = "0.5"
 percent-encoding = "2"
 png = "0.18"
 regress = "0.12"
-rskafka = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-lz4", "compression-snappy", "compression-zstd"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 rusqlite = { version = "0.41", features = ["bundled"] }

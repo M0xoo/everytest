@@ -426,10 +426,8 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 until: LoadState,
             }
             let Goto { url, referrer, until } = from_json(params)?;
-            if referrer.is_some() {
-                return Err(PluginError::unsupported("referer"));
-            }
-            to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
+            let frame = page.frame(within()?, deadline).await?;
+            to_json(&page.goto(&frame, &url, referrer.as_deref(), until, deadline).await?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]

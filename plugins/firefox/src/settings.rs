@@ -141,7 +141,7 @@ impl Page {
             granted.push(known.ok_or_else(|| PluginError::invalid(format!("Unknown permission: {name}")))?.1);
         }
         let all: Vec<_> = PERMISSIONS.iter().map(|(_, preference)| *preference).collect();
-        self.chrome(GRANT, &json!([all, granted])).await
+        self.chrome(GRANT, &json!([all, granted])).await.map(drop)
     }
 
     pub async fn set_viewport(&self, viewport: Viewport) -> Result<()> {
@@ -151,7 +151,7 @@ impl Page {
     }
 
     pub async fn make_room(&self) -> Result<()> {
-        self.chrome(MAKE_ROOM, &Value::Null).await
+        self.chrome(MAKE_ROOM, &Value::Null).await.map(drop)
     }
 }
 

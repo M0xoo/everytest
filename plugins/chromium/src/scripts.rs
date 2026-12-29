@@ -10,6 +10,7 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::{
     cdp::SESSION_GONE,
+    electron::NODE,
     page::Page,
     tab::{ExceptionDetails, State, World},
 };
@@ -558,10 +559,17 @@ impl Page {
         deadline: Instant,
     ) -> Result<Option<Json>> {
         let arguments = arguments.into();
+        // Node interrupts an Electron app in the middle of its own code, where a window that it opens is not one yet.
+        let function = if self.tab.session == NODE {
+            let function = &call.function;
+            &format!("async function (...given) {{ await new Promise(setImmediate); return ({function}).apply(this, given); }}")
+        } else {
+            &call.function
+        };
         if !call.keep {
-            return self.run(World::Page, frame, &call.function, arguments, deadline).await;
+            return self.run(World::Page, frame, function, arguments, deadline).await;
         }
-        let Some(kept) = self.start(World::Page, frame, &call.function, &arguments, false, deadline).await? else {
+        let Some(kept) = self.start(World::Page, frame, function, &arguments, false, deadline).await? else {
             return Ok(None);
         };
         if kept.subtype.as_deref() == Some("null") {

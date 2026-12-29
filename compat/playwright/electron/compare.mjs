@@ -136,13 +136,14 @@ for (let round = 0; round < Number(rounds); round++) {
   times['the app alone'].push(alone());
   const order = round % 2 ? ['everytest', 'playwright'] : ['playwright', 'everytest'];
   for (const tool of order) {
-    const { verdicts, seconds, effects } = tools[tool](['tasks.spec.ts']);
+    const { verdicts, errors, seconds, effects, stdout } = tools[tool](['tasks.spec.ts']);
     reference ??= effects;
     const { is, said } = same(reference, effects);
     const failed = [...verdicts].filter(([, verdict]) => verdict !== 'passed').map(([name]) => name);
     if (failed.length || !verdicts.size) {
       passed = false;
       console.log(`round ${round + 1}, ${tool} failed: ${failed.join(', ') || 'it ran nothing'}`);
+      console.log(stdout ?? failed.map((name) => `${name}: ${errors.get(name)}`).join('\n'));
     }
     if (!is) {
       passed = false;

@@ -7,6 +7,7 @@ mod native;
 mod node;
 mod output;
 mod plugins;
+mod record;
 mod report;
 mod run;
 mod runtime;

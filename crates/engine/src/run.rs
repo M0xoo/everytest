@@ -88,6 +88,12 @@ pub struct Options {
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
+    /// Whether to keep the same on disk, but of pages and apps only a picture of a failure.
+    #[serde(default)]
+    pub record: bool,
+    /// Keeps a picture after every step as well, which steps wait for.
+    #[serde(default)]
+    pub pictures: bool,
 }
 
 impl Options {
@@ -104,6 +110,7 @@ impl Options {
             env: self.env.clone(),
             color: self.color,
             interactive: self.interactive,
+            record: true,
             ..Self::default()
         };
         self.anywhere() == plain
@@ -222,15 +229,27 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
-        console.set_watched(options.watch);
         console.mask().begin(self.kept.is_some(), &options.env);
-        if options.watch {
-            let directory = &self.crew.launcher.directory;
-            let config = options.config.as_ref().map(|config| directory.join(config));
-            let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
-            console.begin(event::run(root, &options.env).await);
+        let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
+        if !goes_on && let Some(kept) = self.kept.take() {
+            console.leave(&options);
+            if kept.options.live.is_none() && options.keep_after.is_some() {
+                console.error_line(format_args!(
+                    "  This run is from the start, and {}:{} no longer waits: only what was run then, in the same way and with the \
+                     same options, carries on from there.",
+                    kept.file().display(),
+                    kept.test.line
+                ));
+            }
+            self.crew.let_go(kept).await;
+            console.mask().begin(false, &options.env);
         }
+        let directory = &self.crew.launcher.directory;
+        let config = options.config.as_ref().map(|config| directory.join(config));
+        let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
+        console.begin(root, &options, goes_on).await;
         let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        console.finish(&outcome, self.kept.is_some()).await;
         console.connect(None);
         outcome
     }
@@ -240,28 +259,15 @@ impl Engine {
         let mut has_passed_from_there = false;
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         if let Some(kept) = self.kept.take() {
-            let goes_on = kept.is_for(&options);
-            if goes_on {
-                match carry_on(&mut self.crew, &kept, &options).await? {
-                    Went::Further => {
-                        self.kept = Some(kept);
-                        return Ok(false);
-                    }
-                    Went::ToTheEnd => has_passed_from_there = true,
-                    Went::Nowhere => {}
+            match carry_on(&mut self.crew, &kept, &options).await? {
+                Went::Further => {
+                    self.kept = Some(kept);
+                    return Ok(false);
                 }
-            } else if kept.options.live.is_none() && options.keep_after.is_some() {
-                self.crew.launcher.console.error_line(format_args!(
-                    "  This run is from the start, and {}:{} no longer waits: only what was run then, in the same way and with the \
-                     same options, carries on from there.",
-                    kept.file().display(),
-                    kept.test.line
-                ));
+                Went::ToTheEnd => has_passed_from_there = true,
+                Went::Nowhere => {}
             }
             self.crew.let_go(kept).await;
-            if !goes_on {
-                self.crew.launcher.console.mask().begin(false, &options.env);
-            }
         }
         // Files may have come or gone, and with them where imports lead.
         self.crew.launcher.translated = Arc::default();
@@ -1385,8 +1391,14 @@ mod tests {
 
     #[test]
     fn a_terminal_is_no_option() {
-        let options =
-            Options { overrides: json!({}), keep_after: Some(KEEP_AFTER), interactive: true, color: true, ..Options::default() };
+        let options = Options {
+            overrides: json!({}),
+            keep_after: Some(KEEP_AFTER),
+            interactive: true,
+            color: true,
+            record: true,
+            ..Options::default()
+        };
         assert!(options.is_plain());
         assert!(!Options { no_deps: true, ..options }.is_plain());
     }

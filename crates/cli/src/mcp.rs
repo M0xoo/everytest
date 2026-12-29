@@ -203,6 +203,7 @@ impl Server {
             overrides,
             keep_after: (!asked.from_start).then_some(KEEP_AFTER),
             env: text_environment(),
+            record: env::var_os("CI").is_none(),
             ..Options::default()
         };
         answer(context, async |show| {

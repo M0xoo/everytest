@@ -2342,7 +2342,13 @@ pub struct Mismatch {
 }
 
 /// Waits until a check holds for a page or a locator.
-pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Option<f64>) -> Flow<Result<(), Mismatch>> {
+pub async fn check(
+    world: &World,
+    subject: &Value,
+    mut check: Check,
+    timeout: Option<f64>,
+    pauses: Option<Vec<u64>>,
+) -> Flow<Result<(), Mismatch>> {
     #[derive(Deserialize)]
     struct Received {
         received: serde_json::Value,
@@ -2363,6 +2369,7 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     asked.extend(target.map(|target| ("target".to_owned(), target.into())));
     asked.extend(check.expected.as_ref().and_then(Value::to_json).map(|expected| ("expected".to_owned(), expected)));
     asked.extend(check.name.as_ref().and_then(Value::to_json).map(|name| ("name".to_owned(), name)));
+    asked.extend(pauses.map(|pauses| ("pauses".to_owned(), pauses.into())));
     let error = match page.ask(world, "expect", asked, timeout).await {
         Ok(_) => return Ok(Ok(())),
         Err(error) if error.code == ErrorCode::Timeout => error,

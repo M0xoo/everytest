@@ -71,6 +71,18 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 - **Commands:** `codegen` and `show-report` are Playwright's own. EveryTest does not have them.
 - **Options:** these are an error: `--add-reporter`, `--browser`, `--debug`, `--last-failed-file`, `--run-agents`, `--shuffle`, `--test-list`, `--test-list-invert`, `--trace`, `--tsconfig`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`.
 
+### Tests that depend on a pause
+
+In tests that import `@playwright/test`, `expect` looks at a page again after the same pauses as the Playwright version you have installed. The `expect` of `everytest` looks again as soon as the page changes.
+
+Some tests pass only because of such a pause: a field is there before its value has arrived, and the test types too early once the machine is faster. Wait for the value first, and the test no longer depends on the pause:
+
+```ts
+const days = page.getByLabel('Days to keep');
+await expect(days).toHaveValue('365');
+await days.fill('30');
+```
+
 ### When Node is still used
 
 Some things cannot be translated yet. They still work, if Node 22.15 or newer is installed:

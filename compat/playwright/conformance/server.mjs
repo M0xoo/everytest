@@ -66,6 +66,7 @@ const api = async (request, response, url) => {
     case '/api/referer': return answer(200, { 'content-type': 'text/html' }, request.headers.referer ?? 'none');
     case '/api/broken': return answer(500, {}, 'the database is on fire');
     case '/api/slow': return undefined;
+    case '/api/service.js': return answer(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }, '/* nothing */');
     default: return answer(404, {});
   }
 };

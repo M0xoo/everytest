@@ -399,6 +399,9 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         "setGeolocation" => (&["latitude", "longitude"], &[]),
         "setConnectivity" => (&["wifi", "data", "airplaneMode"], &[]),
         "getConnectivity" => (&["services"], &[]),
+        "fingerprint" => (&["fingerprintId"], &[]),
+        "replaceElementValue" => (&["elementId", ELEMENT, "text"], &[]),
+        "listApps" => (&["user"], &[]),
         "scroll" => (&["strategy", "selector", "maxSwipes"], &[]),
         "pullFile" => (&["remotePath", "path"], &[]),
         "pushFile" => (&["remotePath", "path"], &["payload", "data"]),
@@ -439,7 +442,7 @@ fn only_text(arguments: &Value) -> Result<()> {
 }
 
 /// Makes one word of it for the shell on the device.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -458,14 +461,14 @@ fn needed(arguments: &Value, name: &str) -> Result<f64> {
 }
 
 impl Session {
-    async fn run(&self, command: &str) -> Result<(String, String, i64)> {
+    pub async fn run(&self, command: &str) -> Result<(String, String, i64)> {
         let said = self.act("shell", command.into()).await?;
         let text = |name: &str| said[name].as_str().unwrap_or_default().to_owned();
         Ok((text("stdout"), text("stderr"), said["exitCode"].as_i64().unwrap_or_default()))
     }
 
     /// The output of a command that has to work.
-    async fn shell(&self, command: &str) -> Result<String> {
+    pub async fn shell(&self, command: &str) -> Result<String> {
         let (stdout, stderr, code) = self.run(command).await?;
         if code == 0 { Ok(stdout) } else { Err(Failure::unknown(format!("{}{}", stdout.trim(), stderr.trim()))) }
     }
@@ -941,6 +944,10 @@ impl Session {
                 self.act("setLocation", place).await?;
             }
             "setConnectivity" => self.connect(arguments).await?,
+            "fingerprint" => {
+                self.act("fingerprint", (needed(arguments, "fingerprintId")? as u64).into()).await?;
+                self.did();
+            }
             "getConnectivity" => {
                 let mut state = self.connectivity().await?;
                 let wanted: Vec<_> = match &arguments["services"] {
@@ -978,6 +985,25 @@ impl Session {
                     return Err(Failure::new(Kind::NoSuchElement, format!("nothing like {using} `{value}` came up")));
                 }
             }
+            "replaceElementValue" => {
+                let id = arguments["elementId"].as_str().or(arguments[ELEMENT].as_str());
+                let id = id.ok_or_else(|| Failure::argument("`elementId` is missing"))?;
+                self.write(id, text(arguments, "text")?).await?;
+            }
+            // Every look at the screen reads it anew, so what is left is the wait.
+            "resetAccessibilityCache" => drop(self.settled().await?),
+            "listApps" => {
+                let user = match &arguments["user"] {
+                    Value::Null => String::new(),
+                    user => format!(" --user {}", quoted(&user.as_str().map_or_else(|| user.to_string(), ToOwned::to_owned))),
+                };
+                let said = self.shell(&format!("pm list packages --show-versioncode{user}")).await?;
+                let app = |line: &str| {
+                    let (name, version) = line.trim().strip_prefix("package:")?.split_once(" versionCode:")?;
+                    Some((name.to_owned(), json!({ "versionCode": version.parse::<u64>().ok()? })))
+                };
+                return Ok(said.lines().filter_map(app).collect::<Map<_, _>>().into());
+            }
             "deviceInfo" => {
                 let names = [
                     "ro.product.manufacturer",
@@ -985,15 +1011,24 @@ impl Session {
                     "ro.product.brand",
                     "ro.build.version.release",
                     "ro.build.version.sdk",
+                    "gsm.operator.alpha",
+                    "persist.sys.locale",
+                    "ro.product.locale",
+                    "persist.sys.timezone",
                 ];
                 let ask = names.map(|name| format!("getprop {name}")).join("; ");
-                let said = self.shell(&format!("{ask}; settings get secure android_id")).await?;
+                let said =
+                    self.shell(&format!("{ask}; settings get secure android_id; settings get global bluetooth_on")).await?;
                 let lines: Vec<_> = said.lines().map(str::trim).collect();
                 let line = |index: usize| lines.get(index).copied().unwrap_or_default();
                 let display = self.look().await?.window();
                 return Ok(json!({
                     "manufacturer": line(0), "model": line(1), "brand": line(2), "platformVersion": line(3), "apiVersion": line(4),
-                    "androidId": line(5), "realDisplaySize": format!("{}x{}", display.right, display.bottom),
+                    "carrierName": line(5), "locale": if line(6).is_empty() { line(7) } else { line(6) }.replace('-', "_"),
+                    "timeZone": line(8), "androidId": line(9),
+                    // As Android counts them: on and off.
+                    "bluetooth": { "state": if line(10) == "1" { 12 } else { 10 } },
+                    "realDisplaySize": format!("{}x{}", display.right, display.bottom),
                     "displayDensity": self.density().await?,
                 }));
             }
@@ -1160,6 +1195,7 @@ impl Session {
                 "lock" => "lock",
                 "unlock" => "unlock",
                 "is_locked" => "isLocked",
+                "finger_print" => "fingerprint",
                 other => return Err(unknown(&format!("POST /appium/device/{other}"))),
             },
             ("GET", ["appium", "device", device]) => match *device {
@@ -1173,6 +1209,10 @@ impl Session {
             ("POST", ["location"]) => {
                 return self.execute("setGeolocation", &body["location"]).await;
             }
+            ("POST", ["appium", "start_recording_screen"]) => return self.start_recording(&body["options"]).await,
+            ("POST", ["appium", "stop_recording_screen"]) => return self.stop_recording().await,
+            ("GET", ["log" | "se", ..]) if path.ends_with(&["types"]) => return Ok(json!(["logcat"])),
+            ("POST", ["log"] | ["se", "log"]) => return self.logs(text(body, "type")?).await,
             ("GET", ["network_connection"]) => return self.connection().await,
             ("POST", ["network_connection"]) => {
                 let kind = &body["parameters"]["type"];

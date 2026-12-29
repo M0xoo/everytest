@@ -477,6 +477,59 @@ def test_reads_the_network(driver, tell):
         tell(**{name: [driver.network_connection, driver.execute_script("mobile: getConnectivity", {}), driver.execute_script("mobile: getConnectivity", {"services": ["wifi"]})]})
 
 
+def test_reads_about_the_device(driver, tell):
+    tell(**driver.execute_script("mobile: deviceInfo", {}))
+
+
+def test_lists_the_apps(driver, tell):
+    apps = driver.execute_script("mobile: listApps", {})
+    tell(count=len(apps), shop=apps[SHOP])
+
+
+def test_resets_the_cache(driver, tell):
+    before = [row.text for row in driver.find_elements(AppiumBy.CLASS_NAME, TEXT)]
+    tell(answer=driver.execute_script("mobile: resetAccessibilityCache", {}))
+    tell(same=[row.text for row in driver.find_elements(AppiumBy.CLASS_NAME, TEXT)] == before)
+
+
+def test_reads_the_log(driver, tell):
+    tell(has_it="logcat" in driver.log_types)
+    driver.get_log("logcat")
+    for time_ in ["first", "second"]:
+        mark = f"mark {time.time_ns()}"
+        adb("shell", f"log -t shop {mark}")
+        time.sleep(1)
+        told = [entry for entry in driver.get_log("logcat") if mark in entry["message"]]
+        again = [entry for entry in driver.get_log("logcat") if mark in entry["message"]]
+        tell(**{time_: [len(told), len(again), told[0]["level"], abs(told[0]["timestamp"] / 1000 - time.time()) < 60]})
+
+
+def seconds_of(film):
+    """What the head of an MP4 says about its length."""
+    film = base64.b64decode(film)
+    head = film.index(b"mvhd") + 4
+    assert film[4:8] == b"ftyp" and film[head] == 0
+    return int.from_bytes(film[head + 16 : head + 20], "big") / int.from_bytes(film[head + 12 : head + 16], "big")
+
+
+def test_films_the_screen(driver, tell):
+    films = lambda: bool(adb("shell", "pidof screenrecord").strip())
+    tell(without_one=driver.stop_recording_screen(), before=films())
+    for options in [{}, {"timeLimit": "600", "bitRate": "4000000"}]:
+        started = driver.start_recording_screen(**options)
+        during = films()
+        by_id(driver, "add").click()
+        time.sleep(3)
+        film = driver.stop_recording_screen()
+        tell(**{f"with {options}": [started, during, films(), 1 < seconds_of(film) < 30]})
+    driver.start_recording_screen()
+    by_id(driver, "add").click()
+    time.sleep(2)
+    tell(started_again=len(driver.start_recording_screen()) > 1000, forced=driver.start_recording_screen(forceRestart=True))
+    driver.stop_recording_screen()
+    tell(after=films())
+
+
 # --- these have to fail ---
 
 

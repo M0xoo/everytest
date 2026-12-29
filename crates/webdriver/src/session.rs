@@ -16,6 +16,7 @@ use crate::{
     failure::{Failure, Kind, Result},
     plugin::Plugin,
     pointers::{self, Gesture},
+    recording::{LogRead, Recording},
     tree::Node,
     web::{self, Web},
 };
@@ -69,6 +70,8 @@ pub struct Session {
     /// The web view that commands are for, instead of the app.
     web: Option<Web>,
     browser: Option<Arc<Plugin>>,
+    pub recording: Option<Recording>,
+    pub log_read: Option<LogRead>,
 }
 
 pub fn text<'v>(value: &'v Value, name: &str) -> Result<&'v str> {
@@ -99,6 +102,8 @@ impl Session {
             did: None,
             web: None,
             browser: None,
+            recording: None,
+            log_read: None,
         }
     }
 
@@ -172,6 +177,7 @@ impl Session {
     pub async fn close(&mut self) -> Result<()> {
         // A device that is gone has nothing left to give back.
         let _ = self.switch(NATIVE).await;
+        let _ = self.stop_recording().await;
         if let Some(browser) = self.browser.take() {
             browser.stop().await;
         }
@@ -405,7 +411,7 @@ impl Session {
     /// Answers a command, whose path is what comes after the id of the session.
     pub async fn answer(&mut self, method: &str, path: &[&str], body: &Value) -> Result<Value> {
         let is_about_the_app = match path {
-            [] | ["appium" | "context" | "contexts" | "orientation" | "location" | "timeouts", ..] => true,
+            [] | ["appium" | "context" | "contexts" | "orientation" | "location" | "timeouts" | "log" | "se", ..] => true,
             ["execute", ..] => body["script"].as_str().is_some_and(|script| script.starts_with("mobile:")),
             _ => false,
         };

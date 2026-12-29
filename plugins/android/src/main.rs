@@ -314,6 +314,11 @@ impl Phone {
                 let socket = first.as_str().ok_or_else(|| PluginError::invalid("expected the name of a socket"))?;
                 self.device.adb.forward(socket).await?.into()
             }
+            "fingerprint" => {
+                let finger = first.as_u64().ok_or_else(|| PluginError::invalid("expected the number of a finger"))?;
+                self.device.adb.emulator(&["finger", "touch", &finger.to_string()]).await?;
+                Value::Null
+            }
             "endForward" => {
                 let port = first.as_u64().ok_or_else(|| PluginError::invalid("expected a port"))?;
                 self.device.adb.end_forward(port).await?;

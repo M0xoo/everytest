@@ -4,6 +4,7 @@ mod android;
 mod failure;
 mod plugin;
 mod pointers;
+mod recording;
 mod server;
 mod session;
 mod tree;

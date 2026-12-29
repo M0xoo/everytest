@@ -128,6 +128,8 @@ COMMANDS = {
     "send keys": (nothing, lambda driver: by_id(driver, "item").send_keys("Milk")),
     "send keys without a key for them": (nothing, lambda driver: by_id(driver, "item").send_keys("Käse 🧀")),
     "send keys and enter": (nothing, lambda driver: by_id(driver, "item").send_keys("Milk\n")),
+    "replaceElementValue": (typed, mobile("replaceElementValue", "item", text="Käse")),
+    "replaceElementValue and enter": (typed, mobile("replaceElementValue", "item", text="Fig\\n")),
     "clear": (typed, lambda driver: by_id(driver, "item").clear()),
     "actions: keys": (focused, lambda driver: ActionChains(driver).send_keys("Rye").perform()),
     "actions: tap": (nothing, pointers([(0, 0)])),

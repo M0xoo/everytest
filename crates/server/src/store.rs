@@ -34,6 +34,8 @@ impl Opened {
         if !plugin.manifest.kinds.iter().any(|known| known == kind) {
             return Err(Error::Setup(format!("the plugin {name} cannot be used here: its `kinds` do not have \"{kind}\"")));
         }
+        let accepted = plugin.manifest.accepts(chosen.options.keys());
+        accepted.map_err(|error| Error::Setup(format!("the plugin {name}: {}", error.message)))?;
         let target = Target { directory: directory.to_owned(), options: chosen.options };
         let opened = plugin.open(&target).await;
         let (session, _) = opened.map_err(|error| Error::Setup(format!("the plugin {name} does not start: {error}")))?;

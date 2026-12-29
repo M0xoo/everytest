@@ -8,7 +8,7 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
     from_json, serve,
     store::{Change, DROP, Drop, Entry, FETCH, Fetch, KEEP, KIND, Keep, LIST, List, READ, Read, WRITE, Write},
@@ -130,7 +130,19 @@ impl Plugin for Store {
     }
 
     fn actions(&self) -> Vec<Action> {
-        Vec::new()
+        let action = |name: &str, kind, description: &str| Action { name: name.into(), description: description.into(), kind };
+        vec![
+            action(READ, ActionKind::Read, "An entry"),
+            action(LIST, ActionKind::Read, "The entries whose keys begin alike"),
+            action(WRITE, ActionKind::Act, "Changes entries, all or none"),
+            action(KEEP, ActionKind::Act, "Keeps a file"),
+            action(FETCH, ActionKind::Read, "What is in a file"),
+            action(DROP, ActionKind::Act, "Removes the files whose names begin alike"),
+        ]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting { name: "file".into(), description: "The database, from the folder of server.yml".into() }])
     }
 
     fn kinds(&self) -> Vec<String> {

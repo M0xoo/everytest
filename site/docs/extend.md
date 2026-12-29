@@ -14,6 +14,8 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | Another format of test files | `formats: ['./tools/cases.mjs']` | [Write a format](/docs/write-a-format/) |
 | Where passwords and keys come from | `secrets: './tools/vault.mjs'` | [Secrets](/docs/secrets/) |
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
+| Where a server keeps what it knows | `store: { plugin: ./tools/our-store.mjs }` in `server.yml` | [Write a store](/docs/write-a-store/) |
+| How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
 
 Each one has an example to start from, and checks that tell you what is missing:
 
@@ -22,13 +24,13 @@ everytest plugin new fixture tools/mail.mjs
 everytest plugin check ./tools/mail.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets` or `connection` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `store` or `sign-in` for the others.
 
 ## What is the same for all of them
 
 - **Where it is.** A path such as `./tools/mail.mjs`, or a name such as `mail`: that is a program called `everytest-mail`, next to `everytest` or on your `PATH`.
 - **Its options.** `hello` lists them. EveryTest refuses any other and names the one that was meant.
-- **Trust.** EveryTest asks once before it runs a program that a file of your project names, and again when the program changed. CI only runs what is in `everytest.lock`.
+- **Trust.** EveryTest asks once before it runs a program that a file of your project names, and again when the program changed. CI only runs what is in `everytest.lock`. `server.yml` is different: whoever starts the server chose its plugins, so it does not ask.
 - **Versions.** A plugin you write today works with later versions of EveryTest. [How that works](/docs/protocol/)
 
 ## Replace one of ours
@@ -56,6 +58,6 @@ Some plugins are your witness, though. A [format that runs its own tests](/docs/
 | What | Why |
 |---|---|
 | Choosing, ordering and repeating tests, carrying on, the record of a run | They decide the result, so they stay |
-| The reports `list`, `line`, `dot`, `github`, `json` and `junit` | They came first. Yours can be used beside them or instead of them |
+| The reports `list`, `line`, `dot`, `github`, `json`, `junit`, `html` and `blob` | They came first. Yours can be used beside them or instead of them |
 | Playwright's test files and Maestro's flows | They came first. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
 | What `page` can do | It is made for `chromium`. Another program can take that place, but what it has to answer is not written down yet |

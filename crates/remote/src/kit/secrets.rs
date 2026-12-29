@@ -9,10 +9,9 @@ use everytest_protocol::{
     connection::Target,
     secrets::{GET, Wanted},
 };
-use serde_json::json;
 use tokio::time::timeout;
 
-use super::{Checked, Checks, SOON, close, later, open, options_of};
+use super::{Checked, Checks, SOON, close, later, open, options_of, stranger};
 use crate::plugin::Plugin;
 
 /// Sees whether EveryTest can ask a plugin for secrets, and answers whether it can.
@@ -38,17 +37,5 @@ async fn missing(plugin: &Plugin, target: &Target) -> Checked {
         Err(error) if error.code == ErrorCode::Invalid => close(plugin, session).await,
         Err(error) => Err(format!("the code has to be `invalid`, and was {:?}: {error}", error.code)),
         Ok(_) => Err("`get` answered a name that nobody has, which would be used as a password".into()),
-    }
-}
-
-async fn stranger(plugin: &Plugin, target: &Target) -> Checked {
-    let session = open(plugin, target).await?;
-    let answer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some("fly"), &json!({}))).await;
-    plugin.tell(Method::Close, session);
-    match answer {
-        Ok(Err(error)) if error.code == ErrorCode::Unsupported => Ok(String::new()),
-        Ok(Err(error)) => Err(format!("\"fly\" was answered with the code {:?} and not `unsupported`: {error}", error.code)),
-        Ok(Ok(_)) => Err("\"fly\" was answered as if there were such an action".into()),
-        Err(_) => Err("\"fly\" was not answered".into()),
     }
 }

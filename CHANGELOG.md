@@ -28,7 +28,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   jobs of GitHub Actions and GitLab need none.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `plugins` in the config: which program stands for a name, also in place of a plugin that comes with EveryTest.
-- `everytest plugin new` and `everytest plugin check` for something to test: an example to start from, and what it has to do.
+- `everytest plugin new` and `everytest plugin check` for each kind of plugin: an example to start from, and what it has to do.
 - Test files in formats of your own: a plugin writes them as tests, with failures at the lines of the original, or runs them
   itself.
 - Secret options of plugins: `{ secret: 'NAME' }` takes the value from the environment, or from a plugin for your password store.

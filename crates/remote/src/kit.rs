@@ -4,6 +4,8 @@ mod fixture;
 mod format;
 mod report;
 mod secrets;
+mod sign_in;
+mod store;
 
 use std::{
     cell::RefCell,
@@ -41,6 +43,9 @@ const SOON: Duration = Duration::from_secs(10);
 const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
+/// All that somebody can write a plugin for.
+const KINDS: [&str; 7] = [fixture::KIND, format::KIND, report::KIND, secrets::KIND, KIND, store::KIND, sign_in::KIND];
+
 /// Writes a plugin that works, for someone to change.
 pub fn create(kind: &str, file: &Path) -> Result<()> {
     let example = match kind {
@@ -49,14 +54,10 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         fixture::KIND => include_str!("fixture.mjs"),
         secrets::KIND => include_str!("secrets.mjs"),
         format::KIND => include_str!("format.mjs"),
+        store::KIND => include_str!("store.mjs"),
+        sign_in::KIND => include_str!("sign_in.mjs"),
         _ => {
-            return Err(Error::Setup(format!(
-                "there is no example of \"{kind}\" yet, only of \"{}\", \"{}\", \"{}\", \"{}\" and \"{KIND}\"",
-                fixture::KIND,
-                format::KIND,
-                report::KIND,
-                secrets::KIND
-            )));
+            return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
         }
     };
     let file = if file.extension().is_some() { file.to_owned() } else { file.with_extension("mjs") };
@@ -96,6 +97,23 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         println!("    everytest plugin check {shown} file=secrets.json\n\n  Then name it in the config:\n");
         println!("    secrets: {{ plugin: '{shown}', file: 'secrets.json' }},\n");
         println!("  The options of other plugins can say {{ secret: 'NAME' }} then.");
+        return Ok(());
+    }
+    if kind == store::KIND {
+        println!(
+            "  {shown} keeps what a server knows in a JSON file. Change `read` and `keep` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} file=check.json\n\n  Then name it in server.yml:\n");
+        println!("    store: {{ plugin: {shown}, file: everytest.json }}");
+        return Ok(());
+    }
+    if kind == sign_in::KIND {
+        println!(
+            "  {shown} signs people in with a page of your own. Change `begin` and `finish` in it, and see whether it still works:\n"
+        );
+        println!("    SIGN_IN_KEY=anything everytest plugin check {shown} page=https://acme.com/sign-in key-env=SIGN_IN_KEY\n");
+        println!("  Then name it in server.yml:\n\n    sign-in:");
+        println!("      acme: {{ plugin: {shown}, page: https://acme.com/sign-in, key-env: SIGN_IN_KEY }}");
         return Ok(());
     }
     if kind == report::KIND {
@@ -146,6 +164,18 @@ async fn close(plugin: &Plugin, session: SessionId) -> Checked {
     Ok(String::new())
 }
 
+async fn stranger(plugin: &Plugin, target: &Target) -> Checked {
+    let session = open(plugin, target).await?;
+    let answer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some("fly"), &json!({}))).await;
+    plugin.tell(Method::Close, session);
+    match answer {
+        Ok(Err(error)) if error.code == ErrorCode::Unsupported => Ok(String::new()),
+        Ok(Err(error)) => Err(format!("\"fly\" was answered with the code {:?} and not `unsupported`: {error}", error.code)),
+        Ok(Ok(_)) => Err("\"fly\" was answered as if there were such an action".into()),
+        Err(_) => Err("\"fly\" was not answered".into()),
+    }
+}
+
 /// Neither a higher number nor a method that came later ends it.
 async fn later(plugin: &Plugin) -> Checked {
     let unanswered = |what: &str| format!("{what} was not answered");
@@ -191,15 +221,17 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return format::examine(&program, name, &Target { directory, options }, files).await;
     } else if is(secrets::KIND) {
         return secrets::examine(&program, name, &Target { directory, options }).await;
+    } else if is(store::KIND) {
+        return store::examine(&program, name, &Target { directory, options }).await;
+    } else if is(sign_in::KIND) {
+        return sign_in::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {
         return Err(Error::Setup(format!(
-            "its `kinds` are {}, and there are checks only for \"{}\", \"{}\", \"{}\", \"{KIND}\" and plugins without `kinds`, which are to be tested",
+            "its `kinds` are {}, and there are checks only for {}. One that is to be tested has no `kinds`",
             manifest.kinds.join(", "),
-            report::KIND,
-            secrets::KIND,
-            format::KIND
+            KINDS[1..].join(", ")
         )));
     }
     let names = options_of(manifest);

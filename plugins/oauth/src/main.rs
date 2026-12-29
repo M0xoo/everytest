@@ -4,7 +4,7 @@ use std::{env, time::Duration};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
     from_json, serve,
     sign_in::{BEGIN, Begin, FINISH, Finish, KIND, Page, Person},
@@ -21,6 +21,19 @@ const PATIENCE: Duration = Duration::from_secs(15);
 struct OAuth {
     http: reqwest::Client,
 }
+
+const OPTIONS: &[(&str, &str)] = &[
+    ("service", "github, gitlab, google or microsoft; without it, the addresses are needed"),
+    ("client-id", "What the service calls this server"),
+    ("client-secret-env", "The variable with the secret that the service gave out"),
+    ("authorize-url", "Where people agree"),
+    ("token-url", "Where a code is changed for a token"),
+    ("person-url", "What tells who has the token"),
+    ("scope", "What the service is asked for"),
+    ("id", "The field with what never changes about a person, `sub` if not given"),
+    ("name", "The field with their name, `name` if not given"),
+    ("since", "The field with the day on which they came to the service, if there is one"),
+];
 
 /// What `server.yml` says, on top of what is known about the `service`.
 #[derive(Deserialize)]
@@ -213,7 +226,15 @@ impl Plugin for OAuth {
     }
 
     fn actions(&self) -> Vec<Action> {
-        Vec::new()
+        let action =
+            |name: &str, description: &str| Action { name: name.into(), description: description.into(), kind: ActionKind::Read };
+        vec![action(BEGIN, "Where the browser has to go"), action(FINISH, "Who came back")]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        let settings =
+            OPTIONS.iter().map(|(name, description)| Setting { name: (*name).into(), description: (*description).into() });
+        Some(settings.collect())
     }
 
     fn kinds(&self) -> Vec<String> {

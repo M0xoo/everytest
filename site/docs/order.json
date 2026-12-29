@@ -33,6 +33,8 @@
     "extend",
     "write-a-plugin",
     "write-a-connection",
+    "write-a-store",
+    "write-a-sign-in",
     "write-a-report",
     "secrets",
     "write-a-format",

@@ -25,9 +25,5 @@ jobs:
       # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
       - run: ../../target/release/everytest check --timeout 120000
         working-directory: examples/ios
-      # last: a new simulator that boots on a busy Mac can hang for minutes
-      - run: |
-          trap 'kill $(jobs -p)' EXIT
-          for _ in 1 2 3 4 5 6 7 8; do yes > /dev/null & done
-          ../../../../target/release/everytest check
+      - run: ../../../../target/release/everytest check
         working-directory: plugins/ios/tests/busy

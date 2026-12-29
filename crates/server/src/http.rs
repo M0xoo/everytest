@@ -8,7 +8,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
-    header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, REFERRER_POLICY},
+    header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE},
     server::conn::http1,
     service::service_fn,
 };
@@ -18,8 +18,8 @@ use tokio::net::TcpListener;
 use url::{Url, form_urlencoded};
 
 use crate::{
-    accounts::Accounts,
-    api::{ABOUT, About, Leaving, ME, Refusal, SIGN_IN, SIGNED_IN, TOKENS},
+    accounts::{Accounts, Going, LEFT, SESSION},
+    api::{ABOUT, About, Leaving, ME, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
     config,
     store::{Opened, Store},
 };
@@ -42,6 +42,10 @@ impl Refused {
 
     pub fn unauthorized(message: impl Into<String>) -> Self {
         Self { status: StatusCode::UNAUTHORIZED, message: message.into() }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::FORBIDDEN, message: message.into() }
     }
 
     pub fn not_found(message: impl Into<String>) -> Self {
@@ -85,7 +89,8 @@ pub async fn serve(config: &Path) -> Result<()> {
     let store = Store::open(config.store, &config.directory).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
-        ways.insert(name, Opened::open(chosen, sign_in::KIND, &config.directory).await?);
+        let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
+        ways.insert(name, (way, Opened::open(chosen, sign_in::KIND, &config.directory).await?));
     }
     let accounts = Arc::new(Accounts { store, ways, address });
     println!("  listening on {here}");
@@ -145,22 +150,32 @@ async fn route(accounts: &Accounts, request: Request<Incoming>) -> std::result::
     let path = request.uri().path().to_owned();
     if request.method() == Method::GET {
         if let Some(way) = path.strip_prefix(SIGN_IN) {
-            return sent_to(&accounts.leave(way, leaving(&request)?).await?);
+            let query = query(&request);
+            let is_for_command = query.contains_key("port") || query.contains_key("challenge");
+            return sent_to(&if is_for_command {
+                accounts.leave_for_command(way, leaving(query)?).await?
+            } else {
+                accounts.leave_for_page(way, query.get("page").map_or("/", String::as_str)).await?
+            });
         }
         if let Some(way) = path.strip_prefix(SIGNED_IN) {
-            return sent_to(&accounts.come_back(way, query(&request)).await?);
+            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
         }
     }
     match (request.method().as_str(), path.as_str()) {
         ("GET", ABOUT) => {
-            let sign_in = accounts.ways.keys().cloned().collect();
+            let sign_in = accounts.ways.values().map(|(way, _)| way.clone()).collect();
             Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), sign_in }))
         }
-        ("GET", ME) => Ok(json(StatusCode::OK, &accounts.who(token(&request)?).await?)),
+        ("GET", ME) => Ok(json(StatusCode::OK, &accounts.who(token(accounts, &request)?).await?)),
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("DELETE", TOKENS) => {
-            accounts.end(token(&request)?).await?;
-            Ok(json(StatusCode::OK, &()))
+            accounts.end(token(accounts, &request)?).await?;
+            let mut answer = json(StatusCode::OK, &());
+            if cookie(&request, SESSION).is_some() {
+                take(&mut answer, &accounts.cookie(SESSION, "", "/", 0))?;
+            }
+            Ok(answer)
         }
         (method, path) => Err(Refused::not_found(format!("there is no {method} {path}"))),
     }
@@ -173,19 +188,27 @@ fn json(status: StatusCode, value: &impl Serialize) -> Answer {
     answer
 }
 
-fn sent_to(url: &str) -> std::result::Result<Answer, Refused> {
+fn sent_to(going: &Going) -> std::result::Result<Answer, Refused> {
     let mut answer = Response::new(Full::default());
     *answer.status_mut() = StatusCode::FOUND;
-    answer.headers_mut().insert(LOCATION, url.parse().map_err(|error| Refused::broken(&error))?);
+    answer.headers_mut().insert(LOCATION, going.url.parse().map_err(|error| Refused::broken(&error))?);
+    if let Some(cookie) = &going.cookie {
+        take(&mut answer, cookie)?;
+    }
     Ok(answer)
+}
+
+/// Has the browser keep a cookie.
+fn take(answer: &mut Answer, cookie: &str) -> std::result::Result<(), Refused> {
+    answer.headers_mut().insert(SET_COOKIE, cookie.parse().map_err(|error| Refused::broken(&error))?);
+    Ok(())
 }
 
 fn query(request: &Request<Incoming>) -> BTreeMap<String, String> {
     form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes()).into_owned().collect()
 }
 
-fn leaving(request: &Request<Incoming>) -> std::result::Result<Leaving, Refused> {
-    let mut query = query(request);
+fn leaving(mut query: BTreeMap<String, String>) -> std::result::Result<Leaving, Refused> {
     let port = query.get("port").and_then(|port| port.parse().ok()).filter(|port| *port != 0);
     let challenge = query.remove("challenge").filter(|challenge| challenge.len() == 43);
     match (port, challenge) {
@@ -194,10 +217,25 @@ fn leaving(request: &Request<Incoming>) -> std::result::Result<Leaving, Refused>
     }
 }
 
-fn token(request: &Request<Incoming>) -> std::result::Result<&str, Refused> {
-    let header = request.headers().get(AUTHORIZATION).and_then(|header| header.to_str().ok());
-    let token = header.and_then(|header| header.strip_prefix("Bearer "));
-    token.ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))
+fn cookie<'a>(request: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
+    let headers = request.headers().get_all(COOKIE).iter().filter_map(|header| header.to_str().ok());
+    let mut cookies = headers.flat_map(|header| header.split(';')).filter_map(|cookie| cookie.trim().split_once('='));
+    cookies.find(|(known, _)| *known == name).map(|(_, value)| value)
+}
+
+/// What somebody proves with who they are. A browser adds its cookie to whatever a page of somebody else has it ask for, so from
+/// there it counts only for reading.
+fn token<'a>(accounts: &Accounts, request: &'a Request<Incoming>) -> std::result::Result<&'a str, Refused> {
+    let header = |name| request.headers().get(name).and_then(|header| header.to_str().ok());
+    if let Some(token) = header(AUTHORIZATION).and_then(|header| header.strip_prefix("Bearer ")) {
+        return Ok(token);
+    }
+    let session =
+        cookie(request, SESSION).ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
+    if request.method() != Method::GET && header(ORIGIN) != Some(&*accounts.address.origin().ascii_serialization()) {
+        return Err(Refused::forbidden("this came from a page of somebody else"));
+    }
+    Ok(session)
 }
 
 async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> std::result::Result<T, Refused> {

@@ -45,6 +45,8 @@ When an app that you test crashes, macOS shows a dialog that would come to the f
 
 An Electron app is only started with `shown: true`, because it shows its windows by itself and may take the focus.
 
+Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#electron-apps): they reach the page and the main process, and on a Mac the windows stay invisible.
+
 ## On Windows
 
 Name the program, and nothing else changes:

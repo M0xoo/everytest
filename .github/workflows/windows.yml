@@ -1,15 +1,17 @@
 name: Windows
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/**, examples/desktop/windows/**, Cargo.lock, .github/workflows/windows.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

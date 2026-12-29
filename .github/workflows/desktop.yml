@@ -2,15 +2,17 @@ name: Desktop
 # Macs are expensive: only for what can break it
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/**, selftest/desktop/**, .github/workflows/desktop.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   mac:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -31,6 +33,9 @@ jobs:
         run: |
           git worktree add --detach "$RUNNER_TEMP/main" origin/main
           cargo build --release --locked --manifest-path "$RUNNER_TEMP/main/Cargo.toml" --target-dir target/main
+      # the window that has to stay in front, with the keyboard
+      - run: echo mine > "$RUNNER_TEMP/mine.txt" && open -a TextEdit "$RUNNER_TEMP/mine.txt" && sleep 3
+        if: ${{ !cancelled() }}
       - name: Self-tests, none of them skipped
         if: ${{ !cancelled() }}
         working-directory: selftest/desktop

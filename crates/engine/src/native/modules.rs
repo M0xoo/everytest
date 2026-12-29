@@ -1,7 +1,7 @@
 //! Loads test files and what they import.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, LazyCell, OnceCell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
@@ -34,6 +34,8 @@ use super::{
 #[derive(Default)]
 pub struct Exports {
     values: RefCell<Fields>,
+    /// Values that are only made for those who use them.
+    late: HashMap<Name, Rc<LazyCell<Value>>>,
     variables: RefCell<HashMap<Name, (Rc<Scope>, Name)>>,
     passed_on: RefCell<HashMap<Name, (Rc<Exports>, Imported)>>,
     /// The files all of whose names are passed on.
@@ -58,6 +60,9 @@ impl Exports {
         if let Some(value) = self.values.borrow().get(name) {
             return Some(value.clone());
         }
+        if let Some(value) = self.late.get(name) {
+            return Some(Value::clone(value));
+        }
         if let Some((scope, local)) = self.variables.borrow().get(name) {
             return scope.get(local);
         }
@@ -73,7 +78,7 @@ impl Exports {
     }
 
     fn names(&self) -> BTreeSet<Name> {
-        let mut names: BTreeSet<Name> = self.values.borrow().keys().cloned().collect();
+        let mut names: BTreeSet<Name> = self.values.borrow().keys().chain(self.late.keys()).cloned().collect();
         names.extend(self.variables.borrow().keys().cloned());
         names.extend(self.passed_on.borrow().keys().cloned());
         if !self.is_searched.replace(true) {
@@ -147,6 +152,8 @@ enum State {
 /// The files read so far. They stay the same for a whole run.
 #[derive(Default)]
 pub struct Modules {
+    /// What `@playwright/test` exports, the same for every file.
+    playwright: OnceCell<Rc<Exports>>,
     files: RefCell<HashMap<PathBuf, Rc<File>>>,
     evaluated: RefCell<HashMap<PathBuf, State>>,
     suites: RefCell<HashMap<PathBuf, Rc<Suite>>>,
@@ -475,7 +482,7 @@ impl Modules {
             Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, file, from).await,
             Some(Found::Remote) => remote(world, path, file, from).await,
             Some(Found::File(path) | Found::Script(path)) => self.exports(world, path).await,
-            _ => Ok(Exports::of(playwright(world))),
+            _ => Ok(Rc::clone(self.playwright.get_or_init(|| Rc::new(playwright(world))))),
         }
     }
 
@@ -612,7 +619,7 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
 }
 
 /// What `@playwright/test` exports.
-fn playwright(world: &World) -> Fields {
+fn playwright(world: &World) -> Exports {
     let config = Value::pure("defineConfig", |arguments| match arguments {
         [config] => Ok(config.clone()),
         _ => Err(Stop::gap("defineConfig() with several configs")),
@@ -620,11 +627,10 @@ fn playwright(world: &World) -> Fields {
     let merge = Value::pure("mergeTests", declare::merge);
     let timeout =
         Value::pure("TimeoutError", |arguments| Ok(builtins::error("TimeoutError", &builtins::argument(arguments, 0).to_text())));
-    [
+    let values = [
         ("default", world.test_function.clone()),
         ("test", world.test_function.clone()),
         ("expect", Expect::base()),
-        ("devices", super::config::devices()),
         ("errors", Value::object([(Name::from("TimeoutError"), timeout)].into_iter().collect())),
         ("selectors", Value::Host(Rc::clone(&world.selectors) as _)),
         ("defineConfig", config),
@@ -635,5 +641,7 @@ fn playwright(world: &World) -> Fields {
     ]
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))
-    .collect()
+    .collect();
+    let late = HashMap::from([("devices".into(), Rc::clone(&world.devices))]);
+    Exports { values: RefCell::new(values), late, ..Exports::default() }
 }

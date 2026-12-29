@@ -47,4 +47,4 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   what happens in a run.
 - A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
   use, the error says by which run.
-- An installer for macOS and Linux, and a package for npm with types for editors.
+- An installer for macOS, Linux and Windows, and a package for npm with types for editors.

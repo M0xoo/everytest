@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use everytest_protocol::{PluginError, event::Event, store::Change};
+use everytest_protocol::{PluginError, event::Event, machines::Wants, store::Change};
 use futures_util::{Stream, stream::unfold};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
@@ -18,6 +18,7 @@ use crate::{
     accounts::Accounts,
     api::{Again, Begun, By, Fix, Fixes, Heard, KeyFor, Kind, NewRun, Role, Run, Runs, State, Tested},
     http::Refused,
+    limits::Going,
     projects::{no_project, touched_project},
     secret::hash,
     store::{Found, changed, new, removed},
@@ -54,10 +55,14 @@ pub struct Kept {
     pub heard: u64,
     pub state: State,
     pub why: Option<String>,
-    /// Whether it wanted a machine of the server.
-    wants: bool,
-    /// Whether it has one.
-    pub is_on: bool,
+    /// How many machines of the server it wanted.
+    #[serde(default)]
+    pub wanted: usize,
+    #[serde(default)]
+    pub wants: Wants,
+    /// The names of those it has.
+    #[serde(default)]
+    pub machines: Vec<String>,
     duration: Option<f64>,
     tests: usize,
     done: usize,
@@ -74,6 +79,26 @@ impl Kept {
 
     pub fn expires(&self, days: u32) -> u64 {
         self.started / 1000 + u64::from(days) * DAY
+    }
+
+    /// One of its machines is gone, and `why` it never came. It may go on with the others.
+    pub fn lost(&mut self, going: &Going, why: Option<&str>, longest: u32) {
+        if let Some(why) = why {
+            self.why = Some(format!("it has {} of the {} machines it wanted: {why}", self.machines.len(), self.wanted));
+        }
+        if !self.machines.is_empty() {
+            return;
+        }
+        let is_silent = self.state() == State::Stopped;
+        self.state = if why.is_some() { State::Refused } else { State::Stopped };
+        self.why = Some(match why {
+            Some(why) => why.into(),
+            None if is_silent => "nothing was heard of it for a minute".into(),
+            None => {
+                let its = if going.minutes == longest { "one run may take" } else { "were left this month" };
+                format!("it was not done after the {} min that {its}", going.minutes)
+            }
+        });
     }
 
     /// Takes in what can be told without all that was before it.
@@ -242,8 +267,8 @@ impl Accounts {
 
     /// Begins a run, or says how far it is.
     pub async fn begin_run(&self, key: &KeyFor, run: NewRun) -> Result<Begun, Refused> {
-        let NewRun { id, branch, commit, person, agent, ci, machine } = run;
-        if machine && self.machines.is_none() {
+        let NewRun { id, branch, commit, person, agent, ci, machines, wants } = run;
+        if machines > 0 && self.machines.is_none() {
             return Err(Refused::invalid("this server has no `machines` in its server.yml, so it only keeps runs"));
         }
         let id = format!("r_{}", &hash(&format!("{}/{}/{id}", key.account, key.project))[..22]);
@@ -275,10 +300,11 @@ impl Accounts {
                 key: key.id.clone(),
                 started,
                 heard: started,
-                state: if machine { State::Waiting } else { State::Running },
+                state: if machines > 0 { State::Waiting } else { State::Running },
                 why: None,
-                wants: machine,
-                is_on: false,
+                wanted: machines as usize,
+                wants: wants.clone(),
+                machines: Vec::new(),
                 duration: None,
                 tests: 0,
                 done: 0,
@@ -297,11 +323,13 @@ impl Accounts {
                 ),
                 project,
             ];
-            if machine {
+            if machines > 0 {
                 changes.push(self.waits(&run).await?);
             }
             if self.store.write(changes).await? {
-                self.wake();
+                if machines > 0 {
+                    self.step().await;
+                }
                 return Ok(Begun { id, lines: 0, page });
             }
         }
@@ -324,7 +352,11 @@ impl Accounts {
             if from != run.lines {
                 return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
             }
-            if run.wants && !(run.state == State::Running && run.is_on || run.state == State::Waiting && text.is_empty()) {
+            let is_there = match run.state {
+                State::Waiting => text.is_empty(),
+                state => state == State::Running && !run.machines.is_empty(),
+            };
+            if run.wanted > 0 && !is_there {
                 if text.is_empty() {
                     return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
                 }
@@ -365,18 +397,13 @@ impl Accounts {
             }
             changes.push(Change { expires, ..changed(key, version, &run) });
             if self.store.write(changes).await? {
-                if is_finished {
-                    self.wake();
+                if run.wanted > 0 && (is_finished || text.is_empty()) {
+                    self.step().await;
+                    // It may have begun, or ended.
+                    run = self.known(id).await?.ok_or_else(no_run)?.run.value;
                 }
-                return Ok(Heard { lines: run.lines, state: run.state, why: run.why });
+                return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
             }
-        }
-    }
-
-    /// Has the loop look at once that gives out machines.
-    fn wake(&self) {
-        if let Some(machines) = &self.machines {
-            machines.news.notify_one();
         }
     }
 

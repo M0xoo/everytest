@@ -18,7 +18,7 @@ struct Plugin {
 
 impl Plugin {
     fn start() -> Self {
-        Self::start_with(&std::env::var("EXTRA").unwrap_or_default())
+        Self::start_with("")
     }
 
     fn start_with(flags: &str) -> Self {
@@ -204,7 +204,6 @@ fn notices_the_end_of_one_browser_among_others() {
     const BROWSERS: u64 = 6;
     let mut plugin = Plugin::start();
     let own = format!("everytest-chromium-{}-", plugin.process.id());
-    let began = std::time::Instant::now();
     // All at once, so that a browser could get hold of what belongs to the next one.
     for number in 1..=BROWSERS {
         let params = json!({ "launch": { "number": number } });
@@ -219,7 +218,6 @@ fn notices_the_end_of_one_browser_among_others() {
             sessions.push(message["result"].as_u64().unwrap_or_else(|| panic!("{message}")));
         }
     }
-    println!("SIX {} ms", began.elapsed().as_millis());
     plugin.next = BROWSERS;
     let mut browsers = processes_with(&own);
     browsers.retain(|line| !line.contains("--type="));
@@ -601,19 +599,4 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     let chord = if cfg!(target_os = "macos") { "Meta+v" } else { "Control+v" };
     plugin.call(a, "press", json!({ "key": chord })).unwrap();
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
-}
-
-#[test]
-fn probe_resets() {
-    let (address, _) = serve("<!doctype html><script>localStorage.a = 1</script>");
-    let mut plugin = Plugin::start();
-    let mut times = Vec::new();
-    for _ in 0..14 {
-        let started = std::time::Instant::now();
-        let session = plugin.open_shared();
-        times.push(started.elapsed().as_millis());
-        plugin.call(session, "goto", json!({ "url": address })).unwrap();
-        plugin.close(session);
-    }
-    println!("RESETS {times:?}");
 }

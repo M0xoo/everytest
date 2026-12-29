@@ -292,11 +292,6 @@ impl Cdp {
     }
 
     fn route(&self, incoming: Incoming) {
-        if let Some(id) = incoming.id {
-            probe(&format!("< {id}{}", if incoming.error.is_some() { " error" } else { "" }));
-        } else if let Some(method) = &incoming.method {
-            probe(&format!("  {method} {}", incoming.session_id.as_deref().unwrap_or("").get(..4).unwrap_or("")));
-        }
         let mut routes = self.routes.lock().unwrap();
         if let Some(id) = incoming.id {
             if let Some(Waiting { session, reply: waiting }) = routes.replies.remove(&id) {
@@ -425,7 +420,6 @@ impl Cdp {
     /// and awaited together.
     pub fn send(&self, session: Option<&str>, method: &str, params: impl Serialize) -> Pending {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        probe(&format!("> {id} {method} {}", session.unwrap_or("").get(..4).unwrap_or("")));
         let bytes = match serde_json::to_vec(&Outgoing { id, method, params, session_id: session }) {
             Ok(bytes) => bytes,
             Err(error) => return Pending::Failed(PluginError::internal(error)),
@@ -442,11 +436,6 @@ impl Cdp {
     pub async fn request<T: DeserializeOwned>(&self, session: Option<&str>, method: &str, params: impl Serialize) -> Result<T> {
         from_json(Some(&*self.send(session, method, params).await?))
     }
-}
-
-fn probe(text: &str) {
-    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
-    eprintln!("{:6} {text}", START.elapsed().as_millis());
 }
 
 fn disconnected() -> PluginError {

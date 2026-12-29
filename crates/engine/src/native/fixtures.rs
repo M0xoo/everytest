@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
-    time::Duration,
 };
 
 use everytest_language::Name;
@@ -96,8 +95,6 @@ pub struct Definition {
     scope: Scope,
     is_auto: bool,
     is_option: bool,
-    /// How long it may take to set up, if that is not the test's time. Zero is no limit.
-    timeout: Option<Duration>,
     needs: Vec<Name>,
 }
 
@@ -118,10 +115,7 @@ fn built_in() -> Table {
         let scope = if is_shared { Scope::Worker } else { Scope::Test };
         let needs = needs.iter().map(|name| Name::from(*name)).collect();
         let name = Name::from(name);
-        (
-            Arc::clone(&name),
-            Rc::new(Definition { name, source, previous: None, scope, is_auto: false, is_option, timeout: None, needs }),
-        )
+        (Arc::clone(&name), Rc::new(Definition { name, source, previous: None, scope, is_auto: false, is_option, needs }))
     };
     let options = OPTIONS.iter().chain(LAUNCH_OPTIONS).chain(ARTIFACT_OPTIONS).chain([&CONTEXT_OPTIONS]).map(|name| {
         let value = match *name {
@@ -167,13 +161,8 @@ fn define(name: &Name, value: &Value, previous: Option<&Rc<Definition>>) -> Flow
         Value::Undefined => previous.map_or(Scope::Test, |previous| previous.scope),
         _ => Scope::Test,
     };
-    let timeout = match &settings {
-        Value::Undefined => previous.and_then(|previous| previous.timeout),
-        given => given.field("timeout").as_number().map(|limit| Duration::from_secs_f64(limit.max(0.0) / 1000.0)),
-    };
     Ok(Definition {
         name: Arc::clone(name),
-        timeout,
         needs: wanted_fixtures(&value)?,
         source: Source::Value(value),
         previous: previous.cloned(),
@@ -381,15 +370,7 @@ impl Pool {
                     ];
                     (Value::object(factory.into_iter().collect()), Ending::None)
                 }
-                Source::Value(function) => {
-                    let work = run(world, &item.name, function, Value::object(needs), info);
-                    let of_worker = || world.project.borrow().as_ref().map(|project| project.timeout);
-                    let own = item.timeout.or_else(|| of_worker().filter(|_| item.scope == Scope::Worker));
-                    match (&test, own) {
-                        (Some(test), Some(limit)) => test.apart(Name::clone(&item.name), limit, work).await?,
-                        _ => work.await?,
-                    }
-                }
+                Source::Value(function) => run(world, &item.name, function, Value::object(needs), info).await?,
             };
             is_setting_up(None);
             self.live.borrow_mut().push(Live { definition: Rc::clone(item), sources, value: value.clone(), ending });
@@ -496,7 +477,6 @@ fn from_plugin(name: &str) -> Option<Rc<Definition>> {
                 previous: None,
                 scope,
                 is_auto: false,
-                timeout: None,
                 is_option: false,
                 needs: Vec::new(),
             };

@@ -186,9 +186,6 @@ class RunningTest {
   expected = 'passed';
   #timer;
   #expire;
-  #slot = null;
-  #apart = 0;
-  #isFinished = false;
 
   constructor(test, project, file, attempt, round) {
     this.test = test;
@@ -231,44 +228,14 @@ class RunningTest {
     if (type === 'slow') this.setTimeout(this.limit * 3);
   }
 
-  /** Counts a new limit from the beginning of the test, or of the fixture that has time of its own. */
+  /** Restarts the clock from the beginning of the test with a new limit. */
   setTimeout(limit) {
-    if (this.#slot) this.#slot.limit = limit;
-    else this.limit = limit;
-    this.#wind();
-  }
-
-  /** Gives the fixture `name` `limit` of its own, which is not the test's time. Zero is no limit. */
-  async apart(name, limit, work) {
-    const before = this.#slot;
-    const began = now();
-    this.#slot = { name, began, limit };
-    this.#wind();
-    try {
-      return await work();
-    } finally {
-      if (before) before.began += now() - began;
-      else this.#apart += now() - began;
-      this.#slot = before;
-      this.#wind();
-    }
-  }
-
-  /** Gives what cleans up its own time. */
-  allowCleanUp(time) {
-    this.#slot = null;
-    this.setTimeout(now() - this.startedAt - this.#apart + time);
-    this.expired = new Promise(() => {});
-  }
-
-  #wind() {
-    const { name, began, limit } = this.#slot ?? { began: this.startedAt + this.#apart, limit: this.limit };
-    this.deadline = limit ? began + limit : Infinity;
+    this.limit = limit;
+    this.deadline = limit ? this.startedAt + limit : Infinity;
     clearTimeout(this.#timer);
-    if (!limit || this.#isFinished) return;
-    const reason = name ? `Fixture "${name}" timeout of ${limit}ms exceeded during setup.` : `Test timeout of ${limit}ms exceeded.`;
+    if (!limit) return;
     // Calls into the engine give up at the deadline and say why, so let them speak first.
-    this.#timer = setTimeout(() => this.#expire(new Error(reason)), Math.max(0, this.deadline - now()) + 100);
+    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded.`)), Math.max(0, this.deadline - now()) + 100);
   }
 
   /** Stops waiting for the test. */
@@ -277,7 +244,6 @@ class RunningTest {
   }
 
   finish() {
-    this.#isFinished = true;
     clearTimeout(this.#timer);
   }
 }
@@ -444,8 +410,10 @@ class TestRun {
     running.info.status = this.skipped ? 'skipped' : errors.length || running.softErrors.length ? 'failed' : 'passed';
     running.info.error = errors[0];
     // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
+    const spent = now() - running.startedAt;
     if (!this.skipped || this.ready) {
-      running.allowCleanUp(this.project.timeout);
+      running.setTimeout(spent + this.project.timeout);
+      running.expired = new Promise(() => {});
       for (const suite of this.suites.toReversed()) for (const hook of suite.hooks.afterEach) await this.#attempt(() => this.#call(hook.body, hook.layers));
     }
     const pageErrors = running.errorSources.flatMap((read) => read());

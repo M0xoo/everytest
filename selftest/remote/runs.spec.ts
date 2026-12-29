@@ -182,7 +182,8 @@ test('takes steps', async ({ terminal }) => {
 `;
   office.write({ 'tests/sums.spec.ts': steps('2') });
   expect((await office.run(AFAR)).exitCode).toBe(1);
-  office.write({ 'tests/sums.spec.ts': steps('1') });
+  // A file that Git ignores, as tests leave them, changes nothing.
+  office.write({ 'tests/sums.spec.ts': steps('1'), 'test-results/left.ts': '' });
   const { stdout, exitCode } = await office.run(AFAR);
   expect(stdout).toContain('Carried on from where the test stopped');
   expect(exitCode).toBe(0);

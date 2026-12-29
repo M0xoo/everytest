@@ -34,7 +34,7 @@ test('waits', async ({ kafka, terminal }) => {
   const env = { BROKER: await kafka.address() };
   let waited = 0;
   for (let i = 0; i < 9; i++) {
-    const write = terminal.exec(['sh', '-c', \`sleep 0.1; echo '{"n":\${i}}' | kcat -P -b "$BROKER" -t waits -p \${i % 3}; date +%s%3N\`], { env });
+    const write = terminal.exec(['sh', '-c', \`sleep 0.1; echo '{"n":\${i}}' | kcat -P -b "$BROKER" -t waits -p \${i % 3}; perl -MTime::HiRes=time -e 'print int(time * 1000)'\`], { env });
     await expect(kafka.topic('waits')).toContainMessage({ n: i });
     const seen = Date.now();
     waited += seen - Number((await write).stdout.trim());

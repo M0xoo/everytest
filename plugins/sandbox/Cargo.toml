@@ -7,11 +7,16 @@ license.workspace = true
 [dependencies]
 everytest-plugin-sdk.workspace = true
 flate2.workspace = true
+reqwest.workspace = true
 ruzstd = "0.8"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tar.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

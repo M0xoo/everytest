@@ -11,11 +11,7 @@ use std::{
 };
 
 use super::{Host, check};
-
-/// Where the computer listens for what the machine wants to reach.
-const OUTSIDE: u32 = 6000;
-/// The most a piece has, see `network.rs` of the plugin.
-const MOST: usize = u16::MAX as usize;
+use crate::talk::{MOST, OUTSIDE};
 
 pub fn start() -> io::Result<()> {
     own_all_addresses()?;
@@ -94,7 +90,7 @@ fn reset(visitor: &TcpStream) -> io::Result<()> {
     check(set).map(drop)
 }
 
-fn next_piece(host: &mut Host) -> io::Result<Vec<u8>> {
+pub fn next_piece(host: &mut Host) -> io::Result<Vec<u8>> {
     let mut size = [0; 2];
     host.read_exact(&mut size)?;
     let mut piece = vec![0; u16::from_be_bytes(size) as usize];
@@ -102,7 +98,7 @@ fn next_piece(host: &mut Host) -> io::Result<Vec<u8>> {
     Ok(piece)
 }
 
-fn send_piece(host: &mut Host, piece: &[u8]) -> io::Result<()> {
+pub fn send_piece(host: &mut Host, piece: &[u8]) -> io::Result<()> {
     host.write_all(&[&(piece.len() as u16).to_be_bytes(), piece].concat())
 }
 

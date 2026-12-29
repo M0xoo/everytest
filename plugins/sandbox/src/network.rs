@@ -19,12 +19,12 @@ use tokio::{
     time::timeout,
 };
 
+use crate::talk::{MOST, next_piece, send_piece};
+
 /// How long another computer may take to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How long the machine may keep an address that a name had.
 const LIFE: u32 = 60;
-/// The most a piece has.
-const MOST: usize = u16::MAX as usize;
 /// The first line of a question for the address of a name.
 const NAMES: &str = "names";
 
@@ -181,21 +181,6 @@ impl Network {
         self.known.lock().unwrap().extend(addresses.iter().map(|address| (*address, name.clone())));
         Some(reply(question, end, 0, &addresses))
     }
-}
-
-// A connection of the machine cannot be closed in one direction only. So data goes in pieces, each after its length in two
-// bytes, and a piece of nothing is the end of that direction.
-
-async fn next_piece(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
-    let mut piece = vec![0; from.read_u16().await? as usize];
-    from.read_exact(&mut piece).await?;
-    Ok(piece)
-}
-
-async fn send_piece(to: &mut (impl AsyncWrite + Unpin), piece: &[u8]) -> io::Result<()> {
-    to.write_u16(piece.len() as u16).await?;
-    to.write_all(piece).await?;
-    to.flush().await
 }
 
 /// The name and kind a question of DNS asks for, and where the question ends.

@@ -1,6 +1,7 @@
 //! What a Playwright config says, settled for each project.
 
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -55,6 +56,8 @@ pub struct Config {
     pub global_teardown: Vec<PathBuf>,
     /// As it was written.
     pub value: Value,
+    /// As tests see it, all of them the same.
+    described: OnceCell<Value>,
 }
 
 pub struct Project {
@@ -301,6 +304,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
         global_setup: paths(&config.field("globalSetup")),
         global_teardown: paths(&config.field("globalTeardown")),
         value: config.clone(),
+        described: OnceCell::new(),
     })
 }
 
@@ -371,6 +375,10 @@ impl Config {
 
     /// The config as tests see it.
     pub fn describe(&self) -> Value {
+        self.described.get_or_init(|| self.to_value()).clone()
+    }
+
+    fn to_value(&self) -> Value {
         let workers = std::thread::available_parallelism().map_or(1, usize::from).div_ceil(2);
         let fields: [(&str, Value); 8] = [
             ("rootDir", self.test_root().display().to_string().into()),

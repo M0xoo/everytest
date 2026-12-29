@@ -283,7 +283,7 @@ async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>
 
 /// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
 fn find(name: &str) -> PathBuf {
-    let file = format!("everytest-{name}");
+    let file = format!("everytest-{name}{}", env::consts::EXE_SUFFIX);
     let beside = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&file)));
     let on_path = env::var_os("PATH").unwrap_or_default();
     let mut candidates = beside.into_iter().chain(env::split_paths(&on_path).map(|folder| folder.join(&file)));

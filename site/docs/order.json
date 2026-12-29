@@ -19,7 +19,8 @@
     "failures",
     "carry-on",
     "reports",
-    "speed"
+    "speed",
+    "remote"
   ] },
   { "title": "For agents", "pages": [
     "skill",
@@ -27,6 +28,7 @@
   ] },
   { "title": "Extend", "pages": [
     "write-a-plugin",
+    "write-a-connection",
     "protocol"
   ] }
 ]

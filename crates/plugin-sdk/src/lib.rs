@@ -18,7 +18,7 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Usage, VIEW, View, from_json, to_json,
+    Shot, Usage, VIEW, View, connection, from_json, to_json,
 };
 use everytest_protocol::{Hello, Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 pub use pattern::Pattern;
@@ -33,6 +33,11 @@ pub trait Plugin: Send + Sync + 'static {
     fn name(&self) -> &str;
     fn version(&self) -> &str;
     fn actions(&self) -> Vec<Action>;
+
+    /// What it is besides something to test, such as [`connection::KIND`].
+    fn kinds(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Gets slow work for coming sessions out of the way. Each forecast replaces the one before.
     fn prepare(&self, _forecast: Forecast) -> impl Future<Output = Result<()>> + Send {
@@ -141,6 +146,7 @@ impl<P: Plugin> Server<P> {
                     name: self.plugin.name().to_owned(),
                     version: self.plugin.version().to_owned(),
                     protocol: PROTOCOL_VERSION,
+                    kinds: self.plugin.kinds(),
                     actions: self.plugin.actions(),
                 })
             }

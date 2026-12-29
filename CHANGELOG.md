@@ -15,6 +15,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of Mac apps, in the background.
 - Tests of SQLite databases.
 - Maestro's flows run as they are, on Android.
+- `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
+  the connection breaks. `everytest attach` picks a run up again.
 - Plugins, in any language, for everything else.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - `.everytest/last-run.json` says what the time of every step went on, and plugins can say it about their actions.

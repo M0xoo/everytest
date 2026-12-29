@@ -12,7 +12,7 @@ use std::{
 
 use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
-use everytest_playwright::{Obstacle, Translation, translate};
+use everytest_playwright::{GLOBAL, Obstacle, Translation, translate};
 
 use super::{
     World,
@@ -531,7 +531,7 @@ impl Modules {
             );
         }
         for name in &file.borrowed {
-            scope.declare(name, world.bridge.global(world, name).await?);
+            scope.declare(name, world.bridge.global(world, name.strip_prefix(GLOBAL).unwrap_or(name)).await?);
         }
         // A file that this one imports may import this one, and gets to its functions right away.
         hoist(&file.module.body, &scope);
@@ -617,10 +617,16 @@ fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
         if is_common && matches!(&**name, "module" | "exports") {
             continue;
         }
-        if bridge::GLOBALS.contains(&&**name) {
+        let member = name.strip_prefix(GLOBAL);
+        if member.is_some_and(|member| known.contains(member) && !member.starts_with("__")) {
+            continue;
+        }
+        if bridge::GLOBALS.contains(&member.unwrap_or(&**name)) {
             borrowed.insert(Arc::clone(name));
         } else if OF_NODE.contains(&&**name) {
             gap(*at, format!("`{name}`"));
+        } else if member.is_some() {
+            gap(*at, "`globalThis`".to_owned());
         }
     }
     let top = Position { line: 1, column: 1 };

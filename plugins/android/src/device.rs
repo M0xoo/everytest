@@ -102,6 +102,25 @@ fn trace(message: &Value, began: std::time::SystemTime, answer: Option<&Value>) 
     if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("/tmp/asked.txt") {
         let _ = writeln!(file, "{at} {took} {what} {length} {changes} {more}");
     }
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("/tmp/places.txt") {
+        let mut seen = serde_json::Map::new();
+        for window in answer.and_then(|answer| answer["ok"]["windows"].as_array()).into_iter().flatten() {
+            places(&window["root"], &mut seen);
+        }
+        if what == "look" || what == "touch" {
+            let _ = writeln!(file, "{}", if what == "touch" { what.to_owned() } else { Value::Object(seen).to_string() });
+        }
+    }
+}
+
+/// Trial only: where each text is on the screen.
+fn places(node: &Value, seen: &mut serde_json::Map<String, Value>) {
+    if let (Some(text), Some(top)) = (node["text"].as_str(), node["box"].get(1)) {
+        seen.insert(text.to_owned(), top.clone());
+    }
+    for child in node["children"].as_array().into_iter().flatten() {
+        places(child, seen);
+    }
 }
 
 impl Helper {

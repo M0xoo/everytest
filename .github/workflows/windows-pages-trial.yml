@@ -16,10 +16,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, browser: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe', name: edge }
-          - { os: windows-2025, browser: 'C:\Program Files\Google\Chrome\Application\chrome.exe', name: chrome }
-    name: rare ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+          - name: "reset, with the change"
+            browser: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+            what: reset
+            change: "true"
+          - name: "reset, without it"
+            browser: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+            what: reset
+            change: "git apply -R .github/trial/cache.patch"
+          - name: "caret, gives up at once in Edge"
+            browser: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+            what: caret
+            change: "sed -i 's/setTimeout(once, 100)/setTimeout(once, 0)/' plugins/chromium/src/injected.js"
+          - name: "caret, gives up at once in Chrome"
+            browser: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+            what: caret
+            change: "sed -i 's/setTimeout(once, 100)/setTimeout(once, 0)/' plugins/chromium/src/injected.js"
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,7 +43,15 @@ jobs:
         with:
           shared-key: windows-pages-debug
           save-if: false
-      - run: git apply .github/trial/reset.patch && cargo test --locked -p everytest-chromium --no-run
-      - run: node .github/trial/rare.mjs
+      - run: |
+          ${{ matrix.change }}
+          git diff --stat
+          cargo test --locked -p everytest-chromium --no-run
+      - if: matrix.what == 'reset'
+        run: for load in 0 1; do node .github/trial/rare.mjs a_page_cannot_refuse_to_be_reset $load 100; done
+        env:
+          EVERYTEST_CHROMIUM: ${{ matrix.browser }}
+      - if: matrix.what == 'caret'
+        run: node .github/trial/rare.mjs a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn 0 60
         env:
           EVERYTEST_CHROMIUM: ${{ matrix.browser }}

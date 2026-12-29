@@ -454,7 +454,7 @@ test('several machines share the last minutes and the rest of the budget', async
   const rosa = await enter(minutes, person, request, 'rosa');
   const run = await Run.begin(minutes, await keyFor(rosa, 'rosa'), 'a', 2);
   await run.is('running');
-  expect(starts(minutes).map(line => line.split(' ')[2])).toEqual(['2', '2']);
+  expect(starts(minutes).map(line => line.split(' ')[2])).toEqual(['2.5', '2.5']);
   const few = await limited('minutes: 2, longest: 10');
   const ben = await enter(few, person, request, 'ben');
   await (await Run.begin(few, await keyFor(ben, 'ben'), 'a', 4)).is('running', 'it has 2 of the 4 machines it wanted: only 2 min were left');

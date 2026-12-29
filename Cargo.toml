@@ -18,15 +18,19 @@ everytest-playwright = { path = "crates/playwright" }
 everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 everytest-remote = { path = "crates/remote" }
+everytest-server = { path = "crates/server" }
 everytest-web = { path = "crates/web" }
 base64 = "0.23"
 brotli = "9"
 core-foundation = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
+getrandom = "0.4"
 gif = "0.14"
+http-body-util = "0.1"
 httpdate = "1"
 hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 indexmap = "2"
 jiff = "1"
 libc = "0.2"

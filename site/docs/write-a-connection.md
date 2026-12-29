@@ -57,8 +57,11 @@ The first request. Say what you are:
 
 ```json
 { "id": 1, "method": "hello", "params": { "protocol": 1 } }
-{ "id": 1, "result": { "name": "tunnel", "version": "1.0.0", "protocol": 1, "kinds": ["connection"] } }
+{ "id": 1, "result": { "name": "tunnel", "version": "1.0.0", "protocol": 1, "kinds": ["connection"],
+  "options": [{ "name": "host", "description": "The machine" }] } }
 ```
+
+`options` lists what can be set in `machines.yml`. EveryTest refuses anything else, and names the option that was meant.
 
 ### open
 
@@ -146,6 +149,7 @@ everytest plugin check ./tools/our-tunnel.mjs host=build-box
 
 What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach, copies EveryTest to it, and sees whether your plugin:
 
+- says which options it has
 - refuses an action it does not know
 - starts a program, and passes on every byte as it is
 - passes on a single byte at once

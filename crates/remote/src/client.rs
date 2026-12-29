@@ -630,10 +630,15 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
                 return Err(Error::Setup(format!("the plugin {name} is no connection: its `kinds` do not have \"{KIND}\"")));
             }
+            let target = target(machine, &folder);
+            plugin
+                .manifest
+                .accepts(target.options.keys())
+                .map_err(|error| Error::Setup(format!("the plugin {name}: {error}")))?;
             if let Some(named) = &named {
                 trust::lock(named, Some(&plugin.manifest.version))?;
             }
-            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target(machine, &folder)) })
+            Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
         }
     }
 }

@@ -91,8 +91,17 @@ pub enum Event {
     },
     Ended {
         test: String,
+        /// 0 for the first try.
+        #[serde(default)]
+        attempt: u32,
         /// As Playwright says it: `passed`, `failed`, `timedOut` or `skipped`.
         status: String,
+        /// Whether that is a failure of the run. One that a test says should happen is none.
+        #[serde(default)]
+        is_failure: bool,
+        /// Whether the test is tried again after this, unless the run stops before that.
+        #[serde(default)]
+        tries_again: bool,
         duration: f64,
         /// Whether it waits where it stopped.
         kept: bool,
@@ -111,6 +120,25 @@ pub enum Event {
         /// What kept the tests from running.
         problem: Option<String>,
     },
+}
+
+impl Event {
+    /// What it is called where it is written.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Run(_) => "run",
+            Self::Found { .. } => "found",
+            Self::Began { .. } => "began",
+            Self::StepBegan { .. } => "step_began",
+            Self::StepEnded { .. } => "step_ended",
+            Self::Screen { .. } => "screen",
+            Self::Request { .. } => "request",
+            Self::Seen { .. } => "seen",
+            Self::Ended { .. } => "ended",
+            Self::Printed { .. } => "printed",
+            Self::Finished { .. } => "finished",
+        }
+    }
 }
 
 /// What is not known is left out.

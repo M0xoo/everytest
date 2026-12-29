@@ -14,7 +14,13 @@ const programs = new Map();
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 
 const methods = {
-  hello: () => ({ name: 'NAME', version: '1.0.0', protocol: 1, kinds: ['connection'] }),
+  hello: () => ({
+    name: 'NAME',
+    version: '1.0.0',
+    protocol: 1,
+    kinds: ['connection'],
+    options: [{ name: 'host', description: 'The machine' }],
+  }),
 
   // A session is one program on the machine. The number of the request will do as its name.
   open({ id, params }) {

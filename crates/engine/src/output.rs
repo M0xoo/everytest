@@ -2,9 +2,10 @@
 
 use std::{
     collections::HashMap,
+    mem::take,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc::channel,
     },
@@ -15,7 +16,11 @@ use everytest_protocol::{event::RUNS, mask::Mask};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, time::timeout};
 
-use crate::{Event, Options, Result, event, record::Record};
+use crate::{
+    Event, Options, Result, event,
+    record::Record,
+    report::{Known, Told},
+};
 
 /// How long a run that is over waits until all of it is kept.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -74,7 +79,9 @@ struct Shared {
     /// Where it does.
     folder: Mutex<Option<PathBuf>>,
     /// What there is to say about the run, once that is known.
-    known: Mutex<Arc<OnceLock<event::Run>>>,
+    known: Mutex<Known>,
+    /// The reports that plugins write.
+    reports: Mutex<Vec<Told>>,
     /// When the run began, and the root of its project.
     run: Mutex<Option<(Instant, PathBuf)>>,
     /// What the tests of each worker printed since it was asked last.
@@ -181,11 +188,7 @@ impl Console {
             self.tell(Output::Event(Box::new(Event::Run(run))));
         } else {
             // Nobody waits for it, and asking git takes as long as a short test.
-            tokio::spawn(async move {
-                let run = run.await;
-                let _ = known.set(run.clone());
-                told.send(run)
-            });
+            tokio::spawn(async move { told.send(known.get_or_init(|| run).await.clone()) });
         }
     }
 
@@ -196,14 +199,47 @@ impl Console {
         }
     }
 
-    /// Ends a run, and waits until all of it is kept. If a test waits to be carried on with, the record waits too.
-    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) {
+    /// Tells these reports everything from now on.
+    pub fn report_to(&self, reports: Vec<Told>) {
+        if !reports.is_empty() {
+            self.shared.is_followed.store(true, Ordering::Relaxed);
+        }
+        *self.shared.reports.lock().unwrap() = reports;
+    }
+
+    /// What there is to say about the run, for whoever needs it first.
+    pub fn known(&self) -> Known {
+        self.shared.known.lock().unwrap().clone()
+    }
+
+    /// Ends a run, and waits until all of it is kept. If a test waits to be carried on with, the record waits too. Answers whether
+    /// all reports of plugins were written.
+    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) -> bool {
         let began = self.shared.run.lock().unwrap().as_ref().map(|(began, _)| *began);
-        self.happened(|| Event::Finished {
+        let mut finished = Event::Finished {
             passed: matches!(outcome, Ok(true)),
             duration: began.map_or(0.0, |began| (began.elapsed().as_secs_f64() * 1000.0).round()),
             problem: outcome.as_ref().err().map(ToString::to_string),
-        });
+        };
+        event::clean(&mut finished, &self.mask());
+        let mut is_told = true;
+        let reports = take(&mut *self.shared.reports.lock().unwrap());
+        let last = Arc::new(finished.clone());
+        for report in &reports {
+            report.hear(&last);
+        }
+        for report in reports {
+            match report.finish().await {
+                // Our own output may be one for a program.
+                Ok(lines) => lines.iter().for_each(|line| self.error_line(format_args!("  {line}"))),
+                Err(problem) => {
+                    is_told = false;
+                    self.error_line(format_args!("  ✗ the report {problem}"));
+                }
+            }
+        }
+        // Nothing comes after it.
+        self.happened(|| finished);
         let settled = self.shared.record.lock().unwrap().as_ref().map(Record::settle);
         if let Some(settled) = settled
             && timeout(PATIENCE, settled).await.is_err()
@@ -213,6 +249,7 @@ impl Console {
         if !has_kept {
             *self.shared.record.lock().unwrap() = None;
         }
+        is_told
     }
 
     pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {
@@ -253,6 +290,13 @@ impl Console {
         if self.is_watched() {
             self.tell(Output::Event(Box::new(event.clone())));
         }
+        let reports = self.shared.reports.lock().unwrap();
+        // Pictures are large, and nobody can blank what they show.
+        if !reports.is_empty() && !matches!(event, Event::Screen { .. }) {
+            let event = Arc::new(event.clone());
+            reports.iter().for_each(|report| report.hear(&event));
+        }
+        drop(reports);
         if let Some(record) = &*self.shared.record.lock().unwrap() {
             record.add(event);
         }

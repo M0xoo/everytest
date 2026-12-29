@@ -15,10 +15,10 @@ use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, event, node,
+    Error, Event, Result, event, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
+    report::{LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors},
     runtime,
     schedule::{Group, Schedule},
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
@@ -260,9 +260,9 @@ impl Engine {
         let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
         console.begin(root, &options, goes_on).await;
         let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
-        console.finish(&outcome, self.kept.is_some()).await;
+        let is_told = console.finish(&outcome, self.kept.is_some()).await;
         console.connect(None);
-        outcome
+        outcome.map(|passed| passed && is_told)
     }
 
     async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
@@ -423,7 +423,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
                 Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
             report.is_plain = options.is_plain();
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
-            console.happened(|| tried.event(&kept.test));
+            console.happened(|| tried.event(&kept.test, 0, true));
             report.record(kept.test.project, &kept.test.file, tried, true);
             if passed {
                 console.line("  It passes from there on. Now the whole test from the start, which is the run that counts:");
@@ -528,6 +528,16 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory, config.shard);
     if let Some(run) = &mut crew.run {
         run.leaves = leaves(&config, &reporters);
+    }
+    if !options.list && options.live.is_none() {
+        // A report that the command line names needs nobody's word.
+        let by = if options.overrides.get("reporter").is_some() {
+            None
+        } else {
+            native::config_file(options.config.as_deref(), &directory)
+        };
+        let begin = |chosen| Told::begin(chosen, by.as_deref(), &config.root, &options.env, console.known());
+        console.report_to(reporters.plugins.iter().map(begin).collect::<Result<_>>()?);
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.
@@ -989,11 +999,12 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 idle.retain(|idle| *idle != worker);
                 if let Some(mut assignment) = busy.remove(&worker) {
                     let (result, remaining) = assignment.crashed(console.of(worker).take());
+                    let attempt = assignment.turn(result.index).map_or(0, |turn| turn.attempt);
                     assignment.left_out(&remaining, true, &known).for_each(|test| report.leave_out(test));
                     let (again, is_retried) = assignment.again(remaining, true, &known);
                     let tried = Tried { result, place, began: assignment.began };
                     if let Some(test) = assignment.test(tried.result.index, &known) {
-                        console.happened(|| tried.event(test));
+                        console.happened(|| tried.event(test, attempt, !is_retried));
                     }
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
                     failures += 1;
@@ -1049,7 +1060,8 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     if let Some(view) = seen {
                         console.happened(|| Event::Seen { test: test.id.clone(), view });
                     }
-                    console.happened(|| tried.event(test));
+                    let attempt = assignment.turn(tried.result.index).map_or(0, |turn| turn.attempt);
+                    console.happened(|| tried.event(test, attempt, is_over));
                 }
                 report.record(assignment.group.project, &assignment.group.file, tried, is_over);
             }

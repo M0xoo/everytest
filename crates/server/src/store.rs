@@ -3,14 +3,16 @@
 use std::path::Path;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_engine::{Error, Result};
+use everytest_engine::{
+    Error, Result,
+    plugin::{Plugin, locate},
+};
 use everytest_protocol::{
     Method, PluginError, SessionId,
     connection::Target,
     from_json,
     store::{Change, DROP, Drop, Entry, FETCH, Fetch, KEEP, KIND, Keep, LIST, List, READ, Read, WRITE, Write},
 };
-use everytest_remote::plugin::{Plugin, locate};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::config::Chosen;

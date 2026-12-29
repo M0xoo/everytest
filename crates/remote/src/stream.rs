@@ -21,7 +21,7 @@ use tokio::{
 use crate::{
     client::{Attempt, Trouble},
     machines::{Connection, Machine},
-    plugin::{Event, Plugin},
+    plugin::{Event, Plugin, apart},
 };
 
 /// How much is on its way inside of this process.
@@ -136,14 +136,6 @@ fn through_command(way: &str, command: &str) -> Result<Stream> {
         }
     });
     Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { _process: process } })
-}
-
-/// Keeps Ctrl-C from a program that connects: the terminal would tell it as well, and the machine has yet to hear of it.
-pub fn apart(command: &mut Command) {
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
 }
 
 #[cfg(unix)]

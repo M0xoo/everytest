@@ -7,9 +7,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use everytest_engine::{Error, Filter, KEEP_AFTER, Options, Output, session};
+use everytest_engine::{Error, Filter, KEEP_AFTER, Options, Output, plugin, session};
 use everytest_protocol::{Action, Manifest, is_internal};
-use everytest_remote as remote;
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
@@ -69,6 +68,7 @@ const PAGES: &[(&str, &str)] = pages![
     "mcp",
     "write-a-plugin",
     "write-a-connection",
+    "write-a-report",
     "protocol",
 ];
 
@@ -158,6 +158,7 @@ struct ReadDocs {
     /// - mcp
     /// - write-a-plugin
     /// - write-a-connection
+    /// - write-a-report
     /// - protocol
     ///
     /// Or the name of an installed plugin: what it can do. `list_plugins` has them all.
@@ -276,7 +277,7 @@ impl Server {
     )]
     async fn read_docs(&self, Parameters(asked): Parameters<ReadDocs>) -> CallToolResult {
         let page = PAGES.iter().find(|(name, _)| *name == asked.page).map(|(_, text)| *text);
-        let plugins = remote::installed();
+        let plugins = plugin::installed();
         let manifest = match plugins.get(&asked.page) {
             Some(program) => Some(about(&asked.page, program).await),
             None => None,
@@ -307,7 +308,7 @@ impl Server {
         annotations(title = "List plugins", read_only_hint = true, open_world_hint = false)
     )]
     async fn list_plugins(&self) -> CallToolResult {
-        let asked: Vec<_> = remote::installed()
+        let asked: Vec<_> = plugin::installed()
             .into_iter()
             .map(|(name, program)| {
                 tokio::spawn(async move {
@@ -364,7 +365,7 @@ impl Server {
 
 /// What a plugin says about itself, or why it says nothing.
 async fn about(name: &str, program: &Path) -> std::result::Result<Manifest, String> {
-    remote::describe(program, name).await.map_err(|error| error.to_string())
+    plugin::describe(program, name).await.map_err(|error| error.to_string())
 }
 
 /// What a test can use it for, in a few words.

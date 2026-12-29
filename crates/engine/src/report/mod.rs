@@ -5,6 +5,7 @@ mod html;
 mod json;
 mod junit;
 mod reporters;
+mod told;
 
 use std::{
     collections::HashMap,
@@ -18,6 +19,7 @@ use std::{
 pub use reporters::Reporters;
 use reporters::{Format, Screen};
 use serde::Serialize;
+pub use told::{Known, Told};
 
 use crate::{
     Error, Result,
@@ -98,7 +100,7 @@ impl Run {
         }
     }
 
-    pub fn event(&self, test: &Test) -> Event {
+    pub fn event(&self, test: &Test, attempt: u32, is_over: bool) -> Event {
         let problem = |error: &Failure| Problem {
             message: error.message.clone(),
             file: error.location.as_ref().map(|at| at.file.clone()),
@@ -106,7 +108,10 @@ impl Run {
         };
         Event::Ended {
             test: test.id.clone(),
+            attempt,
             status: self.status().to_owned(),
+            is_failure: self.result.status == Status::Failed,
+            tries_again: self.result.status == Status::Failed && !is_over,
             duration: self.result.duration,
             kept: self.result.kept,
             errors: self.errors().iter().map(problem).collect(),

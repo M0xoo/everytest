@@ -28,7 +28,7 @@ test('a new plugin passes its checks, and is asked about again when it changes',
   expect(made.stdout).toContain('everytest plugin check ./tools/tunnel.mjs');
   const checked = await office.run(['plugin', 'check', './tools/tunnel.mjs']);
   expect(checked.stdout).not.toContain('✗');
-  expect(checked.stdout.match(/✓/g)).toHaveLength(10);
+  expect(checked.stdout.match(/✓/g)).toHaveLength(11);
   expect(checked.exitCode).toBe(0);
 
   office.write({ 'machines.yml': 'office:\n  connection: { plugin: ./tools/tunnel.mjs }\n' });
@@ -87,7 +87,7 @@ test('a plugin that answers `invalid` when it connects again ends the run at onc
 test('our own SSH plugin passes the same checks', async ({ office, host }) => {
   const { stdout, exitCode } = await office.run(['plugin', 'check', 'ssh', `host=${host}`]);
   expect(stdout).not.toContain('✗');
-  expect(stdout.match(/✓/g)).toHaveLength(10);
+  expect(stdout.match(/✓/g)).toHaveLength(11);
   expect(exitCode).toBe(0);
 });
 

@@ -113,16 +113,16 @@ enum CloudCommand {
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be, such as `connection`
+        /// What it is to be: `connection` or `report`
         kind: String,
-        /// Where to put it, such as `tools/our-tunnel.mjs`
+        /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
     },
     /// Run what the plugins of EveryTest itself have to pass
     Check {
         /// Its name, or where its file is
         plugin: String,
-        /// Its options, as they would be in `machines.yml`, such as `host=build-box`
+        /// Its options, as they would be in the file that names it, such as `host=build-box`
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
     },
@@ -220,7 +220,8 @@ struct CheckArgs {
     /// Start everything from scratch and leave nothing running; the default when `CI` is set
     #[arg(long)]
     no_session: bool,
-    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
+    /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`, or the
+    /// name of a plugin
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
@@ -324,7 +325,8 @@ async fn check(args: CheckArgs) -> Result<bool> {
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
+        let run = || async { shown_afar(remote::check(&on, &on, &directory, options.clone(), &|output| output.print()).await) };
+        return until_agreed(run).await;
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
@@ -333,11 +335,21 @@ async fn check(args: CheckArgs) -> Result<bool> {
         (Output::Kept(folder), Some(take)) => take(folder),
         (output, _) => output.print(),
     };
-    let passed = check_here(directory, options, use_session, show).await;
+    let passed = until_agreed(|| check_here(directory.clone(), options.clone(), use_session, show.clone())).await;
     if let Some(sender) = sender {
         sender.finish().await;
     }
     passed
+}
+
+/// Runs, and does it again after somebody agreed to a plugin.
+async fn until_agreed<F: Future<Output = Result<bool>>>(run: impl Fn() -> F) -> Result<bool> {
+    loop {
+        match run().await {
+            Err(Error::Asks(question)) => question.ask()?,
+            outcome => return outcome,
+        }
+    }
 }
 
 async fn check_here(

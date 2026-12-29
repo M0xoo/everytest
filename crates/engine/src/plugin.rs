@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use everytest_engine::{Error, Result};
 use everytest_protocol::{
     ErrorCode, Hello, Json, Manifest, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame,
     to_json, write_frame,
@@ -26,12 +25,12 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{hash, stream::apart};
+use crate::{Error, Result, hash};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
 
-type Answer = std::result::Result<Option<Json>, PluginError>;
+pub type Answer = std::result::Result<Option<Json>, PluginError>;
 pub type Event = (String, Option<Json>);
 
 #[derive(Default)]
@@ -48,6 +47,23 @@ pub struct Plugin {
     next: AtomicU64,
     /// Ends with this.
     process: Mutex<Child>,
+}
+
+fn gone() -> PluginError {
+    PluginError::closed("the plugin stopped")
+}
+
+/// What came of [`Plugin::send`].
+pub fn received(answer: std::result::Result<Answer, oneshot::error::RecvError>) -> Answer {
+    answer.map_err(|_| gone())?
+}
+
+/// Keeps Ctrl-C from a program that has something to finish: the terminal would tell it as well.
+pub fn apart(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
 }
 
 /// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`. A folder has a program
@@ -158,6 +174,7 @@ impl Plugin {
                 version: String::new(),
                 protocol: PROTOCOL_VERSION,
                 kinds: Vec::new(),
+                options: None,
                 actions: Vec::new(),
             },
             requests,
@@ -179,10 +196,20 @@ impl Plugin {
 
     /// Asks for something and waits for the answer.
     pub async fn ask(&self, method: Method, session: Option<SessionId>, action: Option<&str>, params: &impl Serialize) -> Answer {
+        received(self.send(method, session, action, params)?.await)
+    }
+
+    /// Asks for something, after all that was asked before. The answer can be waited for later.
+    pub fn send(
+        &self,
+        method: Method,
+        session: Option<SessionId>,
+        action: Option<&str>,
+        params: &impl Serialize,
+    ) -> std::result::Result<oneshot::Receiver<Answer>, PluginError> {
         let params = Some(to_json(params)?);
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, answer) = oneshot::channel();
-        let gone = || PluginError::closed("the plugin stopped");
         {
             let mut waiting = self.waiting.lock().unwrap();
             if waiting.has_ended {
@@ -191,7 +218,7 @@ impl Plugin {
             waiting.calls.insert(id, sender);
         }
         let _ = self.requests.send(Request { id, method, session, action: action.map(ToOwned::to_owned), params });
-        answer.await.map_err(|_| gone())?
+        Ok(answer)
     }
 
     /// Opens a session and answers with what happens in it.
@@ -203,6 +230,14 @@ impl Plugin {
         let (sender, events) = mpsc::unbounded_channel();
         self.waiting.lock().unwrap().sessions.insert(session, sender);
         Ok((session, events))
+    }
+
+    /// Closes its stdin, and answers whether it ends by itself.
+    pub async fn hang_up(self, patience: Duration) -> bool {
+        let Self { requests, process, .. } = self;
+        drop(requests);
+        let mut process = process.into_inner().unwrap();
+        timeout(patience, process.wait()).await.is_ok()
     }
 
     /// Asks for something nobody waits for.

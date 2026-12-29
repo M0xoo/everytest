@@ -5,7 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use super::told::Chosen;
+use crate::plugin;
 
 use super::html;
 use crate::worker::Shard;
@@ -63,22 +66,33 @@ pub struct Reporters {
     pub documents: Vec<Document>,
     /// Those that Playwright has to do once the run is over, with their options.
     pub elsewhere: Vec<(String, Value)>,
+    pub plugins: Vec<Chosen>,
 }
 
 impl Reporters {
     pub fn read(option: &Value, env: &HashMap<String, String>, root: &Path, directory: &Path, shard: Option<Shard>) -> Self {
+        let mut plugins = Vec::new();
         let given = match option {
+            Value::Object(one) => {
+                plugins.extend(chosen(one));
+                Vec::new()
+            }
             Value::String(name) => vec![(name.clone(), Value::Null)],
             Value::Array(all) => all
                 .iter()
                 .filter_map(|one| match one {
                     Value::String(name) => Some((name.clone(), Value::Null)),
+                    Value::Object(one) => {
+                        plugins.extend(chosen(one));
+                        None
+                    }
                     one => Some((one[0].as_str()?.to_owned(), one[1].clone())),
                 })
                 .collect(),
             _ => Vec::new(),
         };
-        let mut reporters = Self { screen: Screen::Nothing, github: false, documents: Vec::new(), elsewhere: Vec::new() };
+        let mut reporters =
+            Self { screen: Screen::Nothing, github: false, documents: Vec::new(), elsewhere: Vec::new(), plugins };
         let mut is_silent = false;
         for (name, options) in given {
             let format = match name.as_str() {
@@ -106,6 +120,12 @@ impl Reporters {
                 "junit" => Format::Junit,
                 "html" => Format::Html,
                 "blob" => Format::Blob,
+                // Playwright's own can be files too, which are no programs.
+                _ if !name.contains(['/', '\\']) && plugin::locate(&name, root).is_some() => {
+                    let options = options.as_object().cloned().unwrap_or_default();
+                    reporters.plugins.push(Chosen { name, options });
+                    continue;
+                }
                 _ => {
                     reporters.elsewhere.push((name, options));
                     continue;
@@ -124,6 +144,13 @@ impl Reporters {
     pub fn is_for_a_program(&self) -> bool {
         self.documents.iter().any(|document| document.file.is_none())
     }
+}
+
+/// A plugin as every file names it: `{ plugin: './tools/slack.mjs', channel: '#tests' }`.
+fn chosen(given: &Map<String, Value>) -> Option<Chosen> {
+    let name = given.get("plugin")?.as_str()?.to_owned();
+    let options = given.iter().filter(|(name, _)| *name != "plugin").map(|(name, value)| (name.clone(), value.clone()));
+    Some(Chosen { name, options: options.collect() })
 }
 
 /// Paths in the environment start where the command runs, and those in the config next to it.
@@ -179,6 +206,16 @@ mod tests {
         assert_eq!(read(&json!("null"), &[]).screen, Screen::Nothing);
         assert_eq!(read(&json!([["junit", { "outputFile": "a.xml" }]]), &[]).screen, Screen::List);
         assert_eq!(read(&json!("json"), &[]).screen, Screen::Nothing);
+    }
+
+    #[test]
+    fn knows_a_plugin_from_a_reporter_of_playwright() {
+        let ours = json!(["dot", { "plugin": "./tools/slack.mjs", "channel": "#tests" }, ["./reporter.ts", { "a": 1 }]]);
+        let given = read(&ours, &[]);
+        let options = Map::from_iter([("channel".to_owned(), "#tests".into())]);
+        assert_eq!(given.plugins, [Chosen { name: "./tools/slack.mjs".into(), options }]);
+        assert_eq!((given.screen, given.elsewhere), (Screen::Dot, vec![("./reporter.ts".to_owned(), json!({ "a": 1 }))]));
+        assert_eq!(read(&json!({ "plugin": "slack" }), &[]).plugins[0].name, "slack");
     }
 
     #[test]

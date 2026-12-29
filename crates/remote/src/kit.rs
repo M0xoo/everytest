@@ -1,5 +1,7 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
+mod report;
+
 use std::{
     cell::RefCell,
     env, fs,
@@ -10,7 +12,7 @@ use std::{
 
 use everytest_engine::{Error, Options, Output, Result, cache};
 use everytest_protocol::{
-    ErrorCode, Method,
+    ErrorCode, Manifest, Method,
     connection::{KIND, Target},
 };
 use serde_json::{Map, Value, json};
@@ -27,7 +29,6 @@ use crate::{
     plugin::{Plugin, locate},
     stream::Way,
 };
-const EXAMPLE: &str = include_str!("connection.mjs");
 
 /// How long anything small may take.
 const SOON: Duration = Duration::from_secs(10);
@@ -37,19 +38,34 @@ const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// Writes a plugin that works, for someone to change.
 pub fn create(kind: &str, file: &Path) -> Result<()> {
-    if kind != KIND {
-        return Err(Error::Setup(format!("there is no example of \"{kind}\" yet, only of \"{KIND}\"")));
-    }
+    let example = match kind {
+        KIND => include_str!("connection.mjs"),
+        report::KIND => include_str!("report.mjs"),
+        _ => {
+            return Err(Error::Setup(format!(
+                "there is no example of \"{kind}\" yet, only of \"{KIND}\" and \"{}\"",
+                report::KIND
+            )));
+        }
+    };
     let file = if file.extension().is_some() { file.to_owned() } else { file.with_extension("mjs") };
     if file.exists() {
         return Err(Error::Setup(format!("{} is there already", file.display())));
     }
     let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let written =
-        file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, EXAMPLE.replace("NAME", &name)));
+        file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, example.replace("NAME", &name)));
     written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
     let shown = if file.is_absolute() || file.starts_with(".") { file.clone() } else { Path::new(".").join(&file) };
     let shown = shown.display();
+    if kind == report::KIND {
+        println!(
+            "  {shown} is a report that writes a list in Markdown. Change `written` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown}\n\n  Then name it in the config:\n");
+        println!("    reporter: ['list', {{ plugin: '{shown}', file: 'results.md' }}],");
+        return Ok(());
+    }
     println!(
         "  {shown} is a connection to this very computer. Change `connect` in it, and see whether it still does all it has to:\n"
     );
@@ -60,7 +76,17 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
 
 type Checked = std::result::Result<String, String>;
 
-/// Sees whether a connection does all that EveryTest needs, and answers whether it does.
+/// With these, EveryTest can say what a wrong option should have been.
+fn options_of(manifest: &Manifest) -> Checked {
+    let Some(options) = &manifest.options else {
+        return Err(
+            "`hello` has no `options`. List them, each with `name` and `description`; an empty list if there are none".into()
+        );
+    };
+    Ok(options.iter().map(|option| option.name.as_str()).collect::<Vec<_>>().join(", "))
+}
+
+/// Sees whether a plugin does all that EveryTest needs of its kind, and answers whether it does.
 pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let program = locate(name, &directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\"")))?;
@@ -68,9 +94,20 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
     let plugin = Plugin::start(&program, name).await?;
     let manifest = &plugin.manifest;
     println!("  {} {}, version {} of the messages", manifest.name, manifest.version, manifest.protocol);
-    if !manifest.kinds.iter().any(|kind| kind == KIND) {
-        return Err(Error::Setup(format!("its `kinds` do not have \"{KIND}\", and there are no checks for other kinds yet")));
+    manifest.accepts(options.keys()).map_err(|error| Error::Setup(format!("the plugin {name}: {}", error.message)))?;
+    let is = |wanted: &str| manifest.kinds.iter().any(|kind| kind == wanted);
+    if is(report::KIND) {
+        let passed = report::examine(&program, name, Target { directory: directory.clone(), options: options.clone() }).await?;
+        if !passed || !is(KIND) {
+            return Ok(passed);
+        }
+    } else if !is(KIND) {
+        return Err(Error::Setup(format!(
+            "its `kinds` have neither \"{KIND}\" nor \"{}\", and there are no checks for other kinds yet",
+            report::KIND
+        )));
     }
+    let names = options_of(manifest);
     let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
     let opened = plugin.open(&*target).await;
     let (session, _events) =
@@ -92,6 +129,7 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
         passed &= checked.is_ok();
         checked.is_ok()
     };
+    tell("says which options it has", names);
     tell("refuses an action it does not know", unknown_action(&way).await);
     if !tell("starts EveryTest on the machine", starts(&way).await) {
         return Ok(false);

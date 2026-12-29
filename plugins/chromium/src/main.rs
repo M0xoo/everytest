@@ -479,14 +479,18 @@ impl Desk {
             let spare = spares.ready.pop_front();
             // Later sessions that share a tab need no new ones.
             spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
-            spares.stock(&cdp);
+            if spare.is_none() {
+                spares.stock(&cdp);
+            }
             spare
         };
         let prepared = match spare {
             Some(task) => task.await.map_err(PluginError::internal)??,
             None => prepare(Arc::clone(&cdp), None).await?,
         };
-        Session::begin(self, cdp, prepared, config, events).await
+        let session = Session::begin(self, Arc::clone(&cdp), prepared, config, events).await;
+        self.spares.lock().unwrap().stock(&cdp);
+        session
     }
 
     /// The running browser, started when there is none or the last one died.

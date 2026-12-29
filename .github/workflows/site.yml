@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: site-${{ github.event.pull_request.number }}
+  group: site-${{ github.event.pull_request.number }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:

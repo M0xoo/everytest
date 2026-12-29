@@ -93,6 +93,9 @@ enum Command {
         #[arg(default_value = "serve")]
         act: String,
     },
+    /// Tells a server about a run for another computer; what it needs comes over stdin
+    #[command(hide = true)]
+    Tell,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
@@ -156,7 +159,8 @@ struct ProfileArgs {
 struct CheckArgs {
     /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
-    /// Where to run them: a name in `machines.yml`, or an address such as `ssh://build-box`; on this computer if nothing is said
+    /// Where to run them: a name in `machines.yml`, an address such as `ssh://build-box`, or `everytest` for a machine of the
+    /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
@@ -296,6 +300,7 @@ async fn main() -> ExitCode {
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
+        Command::Tell => server::tell().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
         Command::ForCypress { output, files } => {
             let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
@@ -417,7 +422,16 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let mut options = options(args, &directory);
     let sandbox = prepare(&directory, &mut options)?;
     if let Some(on) = on {
-        if proof.is_some() {
+        let is_cloud = on == server::CLOUD && !remote::names(&on, &directory)?;
+        if let Some(Sandbox { machine: Some(machine), .. }) = sandbox.as_ref().filter(|_| is_cloud) {
+            return Err(Error::Setup(format!(
+                "{} asks for the sandbox `{}`, which cannot start on {on}: each run has a machine of its own there. Without `machine`, \
+                 the tests run in that one",
+                sandbox::FILE,
+                machine.plugin
+            )));
+        }
+        if proof.is_some() && !is_cloud {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
         let sandbox = match sandbox {
@@ -430,7 +444,11 @@ async fn check(args: CheckArgs) -> Result<bool> {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
-        return shown_afar(remote::check(&on, &on, &directory, options, given, &|output| output.print()).await);
+        // A group of that name in `machines.yml` means what it says there.
+        if is_cloud {
+            return shown_afar(server::check(proof, &directory, options, given, &|output| output.print()).await);
+        }
+        return shown_afar(remote::check(&on, &on, &directory, options, given, None, &|output| output.print()).await);
     }
     if let Some(sandbox) = sandbox {
         if proof.is_some() {

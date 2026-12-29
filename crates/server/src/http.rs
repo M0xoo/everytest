@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use everytest_engine::{Error, Result};
-use everytest_protocol::{PluginError, ci, sign_in};
-use futures_util::StreamExt;
+use everytest_protocol::{PluginError, ci, connection::Start, sign_in};
+use futures_util::{Stream, StreamExt};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -23,11 +23,15 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{self, ABOUT, About, CLOCK, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
+    api::{
+        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS,
+        Way,
+    },
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
     projects::KEY,
+    runs::TELLER,
     store::{Opened, Store},
 };
 
@@ -62,6 +66,11 @@ impl Refused {
 
     pub fn not_found(message: impl Into<String>) -> Self {
         Self { status: StatusCode::NOT_FOUND, message: message.into() }
+    }
+
+    /// It may be there again when it is asked for later.
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::SERVICE_UNAVAILABLE, message: message.into() }
     }
 
     /// Only who runs the server gets to know more.
@@ -212,6 +221,18 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
     }
 }
 
+async fn events(
+    accounts: &Arc<Accounts>,
+    key: &KeyFor,
+    id: &str,
+    request: Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    let from = number(&query(&request), "from")?.unwrap_or_default();
+    let text = part(request).await?;
+    let text = str::from_utf8(&text).map_err(|_| Refused::invalid("events are lines of JSON"))?;
+    Ok(ok(&accounts.hear(key, id, from, text).await?))
+}
+
 /// What only somebody gets who is signed in.
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
@@ -220,19 +241,33 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
     let token = token(accounts, &request)?;
+    if token.starts_with(TELLER) {
+        let (key, its) = accounts.teller(token).await?;
+        return match (method.as_str(), parts.as_slice()) {
+            ("POST", ["runs", id, "events"]) if *id == its => events(accounts, &key, id, request).await,
+            ("PUT", ["runs", id, "pictures", name]) if *id == its => {
+                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
+            }
+            _ => Err(Refused::forbidden("this key can only tell what happens in one run")),
+        };
+    }
     if token.starts_with(KEY) || token.starts_with(JOB) {
         let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
         return match (method.as_str(), parts.as_slice()) {
             ("GET", ["key"]) => Ok(ok(&key)),
             ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
-            ("POST", ["runs", id, "events"]) => {
-                let from = number(&query(&request), "from")?.unwrap_or_default();
-                let text = part(request).await?;
-                let text = str::from_utf8(&text).map_err(|_| Refused::invalid("events are lines of JSON"))?;
-                Ok(ok(&accounts.hear(&key, id, from, text).await?))
-            }
+            ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
+            ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
             ("PUT", ["runs", id, "pictures", name]) => {
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
+            }
+            ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+            ("POST", ["runs", id, "shells"]) => {
+                let Start { command } = body(request).await?;
+                Ok(lines(accounts.shell(&key, id, command).await?))
+            }
+            ("POST", ["runs", id, "shells", name]) => {
+                Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
@@ -256,12 +291,11 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             Ok(ok(&accounts.runs(&me, account, number(&query, "before")?, limit, project).await?))
         }
         ("GET", ["runs", id]) => Ok(ok(&accounts.run(&me, id).await?)),
+        ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),
         ("DELETE", ["runs", id]) => Ok(ok(&accounts.end_run(&me, id).await?)),
         ("GET", ["runs", id, "events"]) => {
             let from = number(&query(&request), "from")?.unwrap_or_default();
-            let lines = Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?;
-            let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
-            Ok(typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync()))
+            Ok(lines(Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?))
         }
         ("GET", ["runs", id, "pictures", name]) => {
             let bytes = accounts.picture(&me, id, name).await?;
@@ -307,6 +341,12 @@ fn typed(kind: &'static str, body: UnsyncBoxBody<Bytes, Infallible>) -> Answer {
     // What it is was said by whoever sent it, and no browser is to guess.
     answer.headers_mut().insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     answer
+}
+
+/// Lines that go out as they come.
+fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
+    let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
+    typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync())
 }
 
 /// A body that is there already.

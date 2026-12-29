@@ -67,6 +67,7 @@ jobs:
                 const { tests } = JSON.parse(require("fs").readFileSync(".everytest/last-run.json", "utf8"));
                 for (const test of tests) if (test.verdict !== "passed") console.log(test.verdict, JSON.stringify(test).slice(0, 2500));
               '
+              timeout 200 "$EVERYTEST" check tests/input.spec.ts --grep 'fills an input whose value comes' --repeat-each 40 | grep -v '✓' | head -60 || true
               test -z "$failed"
     env:
       EVERYTEST: ${{ github.workspace }}/target/release/everytest

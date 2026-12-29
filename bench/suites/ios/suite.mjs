@@ -61,7 +61,7 @@ export default {
       name: 'EveryTest',
       folder: 'everytest',
       repeat: { files: /\.spec\.ts$/ },
-      edit: { file: 'shopping.spec.ts', right: "getByText('Milk')", wrong: "getByText('Cheese')" },
+      edit: { file: 'shopping.spec.ts', right: "getByText('Milk', ", wrong: "getByText('Cheese', " },
       run: ({ everytest, report, warm, only }) => ({
         command: [everytest, 'check', ...(warm ? [] : ['--no-session']), '--reporter', 'list,junit', ...(only ? ['-g', REPAIRED] : [])],
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: join(report, 'report.xml') },

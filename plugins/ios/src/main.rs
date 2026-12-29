@@ -3,6 +3,7 @@
 mod ahead;
 mod device;
 mod keys;
+mod permissions;
 mod pool;
 mod screen;
 mod simctl;

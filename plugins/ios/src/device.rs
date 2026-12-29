@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout, timeout_at},
 };
 
-use crate::{ahead, keys, screen, simctl};
+use crate::{ahead, keys, permissions, screen, simctl};
 
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
@@ -326,7 +326,7 @@ impl Device {
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
-            simctl::run(&["privacy", &self.udid, "grant", "all", &bundle]).await?;
+            permissions::grant_all(&self.udid, &bundle).await?;
         }
         installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, is_untouched: true });
         Ok(bundle)

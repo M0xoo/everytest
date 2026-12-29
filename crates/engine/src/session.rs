@@ -211,6 +211,16 @@ fn spawn(command: &mut Command) -> io::Result<Child> {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const ERROR_ACCESS_DENIED: i32 = 5;
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    // Windows would hand it our own output too, and whoever reads that would wait for the session to end.
+    for which in [-10_i32, -11, -12] {
+        // SAFETY: only says that new processes do not get these. Rust makes copies for those that should.
+        unsafe { SetHandleInformation(GetStdHandle(which as u32), HANDLE_FLAG_INHERIT, 0) };
+    }
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
         // Some jobs let nobody leave, such as those around the steps of a GitHub runner. It ends with the job then.

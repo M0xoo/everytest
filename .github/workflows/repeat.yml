@@ -5,51 +5,26 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
+  tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      matrix:
-        include:
-          - { name: main, commit: 09aca8480d8ecf7d6dba8f5f656a0609fe1b2ae1 }
-          - { name: idle, commit: caaad6f39b1150d132a903937dbb17f18a84ebf0 }
-          - { name: pauses, commit: 9630c57cfbf9b3fcb36b5959a44bc01788c06e15 }
-    name: build ${{ matrix.name }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.commit }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: |
-          cargo build --release --locked
-          mkdir -p built/$NAME
-          find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} built/$NAME/ \;
-          tar -cf built-$NAME.tar built
-        env:
-          NAME: ${{ matrix.name }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: built-${{ matrix.name }}
-          path: built-${{ matrix.name }}.tar
-          retention-days: 3
-  dev:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: trial
-          path: ours
-      - run: mv ours/trial . && rm -rf ours
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
+          ref: bb85d8e8f849d62f8e8443790ba877120637e0ba
+          fetch-depth: 3
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
-      - run: node trial/dev.mjs trial/projects/epic-stack.json 5 playwright=playwright main=built/main/everytest idle=built/idle/everytest pauses=built/pauses/everytest
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          echo "##### with it, 20 times"
+          for i in $(seq 20); do cargo test -q --locked -p everytest-chromium --test drives_a_page a_click_ 2>&1 | grep -E 'panicked|test result' || true; done
+          echo "##### with it, all"
+          cargo test --locked -p everytest-chromium --test drives_a_page 2>&1 | grep -E 'FAILED|panicked|test result' || true
+          git checkout -q HEAD~2 -- plugins/chromium/src/injected.js
+          echo "##### without it, 5 times"
+          for i in $(seq 5); do cargo test -q --locked -p everytest-chromium --test drives_a_page a_click_ 2>&1 | grep -E 'panicked|test result' || true; done

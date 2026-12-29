@@ -70,7 +70,7 @@ pub fn write(report: &Report, totals: &Totals, seconds: f64, options: &Value, fi
             ("name", given("NAME")),
             ("tests", report.entries.len().to_string()),
             ("failures", failures.to_string()),
-            ("skipped", (totals.skipped + totals.did_not_run + totals.interrupted).to_string()),
+            ("skipped", (totals.skipped + totals.set_aside + totals.did_not_run + totals.interrupted).to_string()),
             ("errors", errors.to_string()),
             ("time", seconds.to_string()),
         ],

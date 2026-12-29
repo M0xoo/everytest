@@ -12,8 +12,9 @@ jobs:
       matrix:
         include:
           - { name: fixed, commit: 0421c72939a34a60a4e90b945a6c28718a8657d0 }
-          - { name: before, commit: 764a18f3429684b941027999b8ca8d6131febf11 }
-          - { name: listeners, commit: c4c49b88db9d344d83768921a9bf3ddc4c77a8c9 }
+          - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
+          - { name: before, commit: 8a8e03ae60f1634a880e041a3348aa0719afa4c5 }
+          - { name: newctx, commit: 467d7b723931ab72e60ec8310299516815d2973e }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,7 +42,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { what: "--config probe/playwright.config.ts --repeat-each=6", build: fixed }
+          - { what: "--config probe/playwright.config.ts --repeat-each=8", build: fixed, alone: 0 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=8", build: moved, alone: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +61,7 @@ jobs:
       - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json built/${{ matrix.build }}/everytest "$WHAT"
         env:
           WHAT: ${{ matrix.what }}
-          EVERYTEST_TRIAL_PAUSE: 1
+          EVERYTEST_TRIAL_PAUSE: ${{ matrix.alone }}
   spec:
     needs: build
     runs-on: ubuntu-24.04
@@ -68,7 +70,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: c4c49b88db9d344d83768921a9bf3ddc4c77a8c9
+          ref: 467d7b723931ab72e60ec8310299516815d2973e
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -85,10 +87,12 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: |
-          ARGS="--retries=0 --workers=1 --reporter=list"
-          echo "##### Playwright"; ../node_modules/.bin/playwright test listener-adds $ARGS || true
-          for build in before listeners; do for runtime in native node; do
+          SPECS="tests/settings.spec.ts tests/launch.spec.ts tests/request.spec.ts tests/session.spec.ts"
+          ARGS="--retries=0 --workers=2 --reporter=list"
+          echo "##### Playwright"; npx playwright test $SPECS $ARGS || true
+          for build in before newctx; do for runtime in native node; do
             echo "##### $build $runtime"
-            EVERYTEST_RUNTIME=$runtime ../../../../built/$build/everytest check --no-session listener-adds $ARGS || true
+            EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check $SPECS $ARGS || true
           done; done
-        working-directory: compat/playwright/conformance/features
+          for runtime in native node; do echo "##### whole comparison $runtime"; EVERYTEST_RUNTIME=$runtime node compare.mjs ../../../built/newctx/everytest || true; done
+        working-directory: compat/playwright/conformance

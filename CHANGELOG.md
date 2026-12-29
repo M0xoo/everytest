@@ -26,6 +26,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
     `pasteText`, `pressKey`, `setClipboard`, `startRecording`, `takeScreenshot` with `cropOn` and `tapOn`
 
   The others are not proven yet, and neither is any on an iPhone.
+- Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
+  own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.

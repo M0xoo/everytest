@@ -33,7 +33,10 @@ const FILES: &[(&str, &str)] = files![
     "network.mjs",
     "page.mjs",
     "registry.mjs",
+    "reports.mjs",
     "request.mjs",
+    "silence.mjs",
+    "start.cjs",
     "values.mjs",
     "worker.mjs",
 ];

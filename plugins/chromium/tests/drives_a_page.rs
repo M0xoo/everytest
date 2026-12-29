@@ -486,3 +486,51 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     plugin.call(a, "press", json!({ "key": chord })).unwrap();
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
 }
+
+#[test]
+fn acts_after_what_the_page_does_when_it_is_drawn() {
+    let file = std::env::temp_dir().join(format!("everytest-late-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let input = "<input id=target><input id=other>";
+    let choice = "<select id=target><option>a</option><option>b</option><option>c</option></select>";
+    let button = "<button id=target>Go</button>";
+    let clicked = "target.onclick = () => (target.title += 'clicked')";
+    let cases = [
+        ("fill", input, "target.value = '365'", json!({ "text": "30" }), "target.value", json!("30")),
+        ("fill", input, "target.value = '365'", json!({ "text": "" }), "target.value", json!("")),
+        ("press", input, "other.focus()", json!({ "key": "a" }), "target.value + other.value.length", json!("a0")),
+        ("focus", input, "other.focus()", json!({}), "document.activeElement.id", json!("target")),
+        ("select_text", input, "target.value = '365'", json!({}), "target.selectionEnd - target.selectionStart", json!(3)),
+        ("select", choice, "target.value = 'c'", json!({ "options": ["b"] }), "target.value", json!("b")),
+        ("dispatch_event", button, clicked, json!({ "type": "click" }), "target.title", json!("clicked")),
+        ("click", button, clicked, json!({}), "target.title", json!("clicked")),
+        (
+            "set_files",
+            "<input id=target type=file>",
+            "target.onchange = () => (target.title = target.files.length)",
+            json!({ "paths": [file] }),
+            "target.title",
+            json!("1"),
+        ),
+    ];
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let target = json!([{ "kind": "css", "value": "#target" }]);
+    for (action, html, late, params, left, expected) in cases {
+        // whether the test looked at the element first or the action waits for it
+        for is_seen in [true, false] {
+            plugin.call(session, "goto", page("")).unwrap();
+            let show = format!("document.body.innerHTML = {html:?}; requestAnimationFrame(() => {{ {late} }})");
+            plugin.evaluate(session, &format!("() => {{ setTimeout(() => {{ {show} }}, 100) }}"));
+            if is_seen {
+                plugin.call(session, "wait_for", json!({ "target": target, "state": "visible" })).unwrap();
+            }
+            let mut params = params.clone();
+            params["target"] = target.clone();
+            plugin.call(session, action, params).unwrap();
+            let state = plugin.evaluate(session, &format!("() => new Promise((done) => setTimeout(() => done({left}), 100))"));
+            assert_eq!(state, expected, "{action}, seen before: {is_seen}");
+        }
+    }
+    std::fs::remove_file(file).unwrap();
+}

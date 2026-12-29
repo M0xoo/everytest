@@ -4,7 +4,7 @@ use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
 
 use serde::Deserialize;
 use tokio::{
-    net::TcpStream,
+    net::{TcpStream, lookup_host},
     process::{Child, Command},
     task::JoinSet,
     time::{Instant, sleep, timeout},
@@ -159,7 +159,21 @@ impl WebServer {
 }
 
 async fn accepts(address: &str) -> bool {
-    matches!(timeout(Duration::from_secs(1), TcpStream::connect(address)).await, Ok(Ok(_)))
+    // A name can stand for several places, of which the server may use only one.
+    let Ok(places) = lookup_host(address).await else { return false };
+    let mut tries = JoinSet::new();
+    for place in places {
+        // Windows takes two seconds to find that a port of this computer is closed, and no time if it is open.
+        let is_told_at_once = cfg!(windows) && place.ip().is_loopback();
+        let patience = Duration::from_millis(if is_told_at_once { 100 } else { 1000 });
+        tries.spawn(async move { matches!(timeout(patience, TcpStream::connect(place)).await, Ok(Ok(_))) });
+    }
+    while let Some(tried) = tries.join_next().await {
+        if matches!(tried, Ok(true)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `host:port` of a URL.
@@ -230,6 +244,19 @@ while True: listener.accept()";
         assert!(accepts("127.0.0.1:47319").await);
         running.stop().await;
         assert!(!accepts("127.0.0.1:47319").await);
+    }
+
+    #[tokio::test]
+    async fn finds_a_server_in_one_of_the_places_of_its_name() {
+        use super::accepts;
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("localhost:{}", server.local_addr().unwrap().port());
+        assert!(accepts(&address).await);
+        drop(server);
+        let asked = std::time::Instant::now();
+        assert!(!accepts(&address).await);
+        assert!(asked.elapsed().as_millis() < 500, "{:?}", asked.elapsed());
     }
 
     #[test]

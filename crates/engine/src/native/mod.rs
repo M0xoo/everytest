@@ -178,7 +178,7 @@ impl World {
 
     /// The browser that the running test shares with others.
     fn browser(&self) -> Rc<Browser> {
-        let kind = self.table.borrow().as_ref().map_or_else(|| BROWSER.into(), |table| browser_of(table));
+        let kind = self.table.borrow().as_ref().map_or_else(|| BROWSER.into(), browser_of);
         let mut browsers = self.line.browsers.borrow_mut();
         Rc::clone(browsers.entry(Name::clone(&kind)).or_insert_with(|| Browser::shared(kind)))
     }

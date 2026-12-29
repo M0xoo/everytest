@@ -379,11 +379,11 @@ impl Page {
         let [outcome, found @ ..] = &answer[..] else { return Ok(None) };
         let outcome = outcome["value"].as_str().unwrap_or("null").to_owned();
         self.outcome::<u32>(&RawValue::from_string(outcome).map_err(PluginError::internal)?)?;
-        let node = |pair: &[Value]| {
+        let node = |pair: &[Value; 2]| {
             let frame = pair[1]["value"]["context"].as_str().map(str::to_owned);
             Some(Node { id: pair[0]["sharedId"].as_str()?.to_owned(), frame })
         };
-        Ok(Some(found.chunks_exact(2).filter_map(node).collect()))
+        Ok(Some(found.as_chunks().0.iter().filter_map(node).collect()))
     }
 
     /// Runs a function that answers in JSON. `None` when the document went away before it did.

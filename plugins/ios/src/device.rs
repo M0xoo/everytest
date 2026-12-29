@@ -5,14 +5,11 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{
-        PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::PoisonError,
     time::{Duration, SystemTime},
 };
 
-use everytest_app_sdk::{Driver, Finger, Lock, Point, Screen};
+use everytest_app_sdk::{Area, Driver, Finger, Lock, Point, Screen};
 use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
@@ -44,8 +41,8 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
-/// An app that has just started misses a finger that is quicker.
-const FIRST_TAP: Duration = Duration::from_millis(150);
+/// In the first second of an app a switch feels a quicker finger, and does not turn.
+const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
 const SHOWS_WITHIN: Duration = Duration::from_millis(300);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
@@ -65,8 +62,8 @@ pub struct Device {
     film: Mutex<Option<Film>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
-    /// Whether nothing was touched since an app started.
-    is_fresh: AtomicBool,
+    /// Where the switches were when it was last looked at.
+    switches: std::sync::Mutex<Vec<Area>>,
     _lock: Option<Lock>,
 }
 
@@ -211,7 +208,7 @@ impl Device {
             asked_since: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
-            is_fresh: AtomicBool::default(),
+            switches: std::sync::Mutex::default(),
             _lock: lock,
         };
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
@@ -340,7 +337,6 @@ impl Device {
         let said = String::from_utf8_lossy(&said).into_owned();
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
         let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
-        self.is_fresh.store(true, Ordering::Relaxed);
         let end = Instant::now() + STARTS_WITHIN;
         while Instant::now() < end {
             let seen = self.see().await?;
@@ -397,7 +393,10 @@ async fn bundle_of(app: &Path) -> Result<String> {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        Ok(screen::screen(&self.see().await?))
+        let screen = screen::screen(&self.see().await?);
+        let switches = screen.elements.iter().filter(|element| element.role == "switch").map(|element| element.area);
+        *self.switches.lock().unwrap_or_else(PoisonError::into_inner) = switches.collect();
+        Ok(screen)
     }
 
     async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
@@ -410,8 +409,9 @@ impl Driver for Device {
         if let Some(since) = asked {
             sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
         }
-        let is_first = self.is_fresh.swap(false, Ordering::Relaxed);
-        let held = if is_first && finger.path.len() == 1 { finger.held.max(FIRST_TAP) } else { finger.held };
+        let is_on_switch = matches!(finger.path[..], [(point, _)]
+            if self.switches.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|switch| switch.has(point)));
+        let held = if is_on_switch { finger.held.max(TURNS_A_SWITCH) } else { finger.held };
         let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
         self.ask(json!({ "do": "touch", "path": path, "held": held.as_millis() })).await.map(|_| true)
     }

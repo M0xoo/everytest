@@ -120,6 +120,9 @@ const selects = ({ file }, path) => {
   }
 };
 
+/** Stands for the tests of a file that could not be read. */
+const UNREAD = 1e9;
+
 const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = grepInvert }) => {
   const files = specFiles().filter((path) => !filters.length || filters.some((filter) => selects(filter, path)));
   const { support } = project;
@@ -128,7 +131,14 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
   const declared = {};
   if (!files.length) return { tests, errors, has_only: false };
   await bundle([...(support ? [support] : []), ...files]);
-  await openTab(() => {});
+  try {
+    await openTab(() => {});
+  } catch (error) {
+    // Each file says so, as nobody knows its tests.
+    const title = `EveryTest could not open a page to read this file: ${error.message.split('\n').map((line) => line.trim()).filter(Boolean).join(' ')}`;
+    const unread = files.map((file) => ({ project: 0, file, index: UNREAD, titles: [title], suites: [], all_tags: [], line: 1, column: 1, only: false, timeout: 0, group: `0:${file}`, is_divisible: false, serial: null, retries: 0 }));
+    return { tests: unread, errors, has_only: false, declared: Object.fromEntries(files.map((file) => [file, 1])) };
+  }
   try {
     await tab.show(originOf(), scriptsFor([]), givenFor(null));
     for (const path of files) {
@@ -174,6 +184,7 @@ const sinceBegin = (steps, began) =>
     steps: sinceBegin(step.steps, began),
   }));
 
+/** Answers which tests still have to run, in a page of their own. */
 const runFile = async ({ file, tests }) => {
   const { support, config } = project;
   const spec = specOf(file);
@@ -269,7 +280,13 @@ const runFile = async ({ file, tests }) => {
 
   const startedAt = new Date();
   await told('before:spec', spec);
-  await openTab(heard);
+  try {
+    await openTab(heard);
+  } catch (error) {
+    const [first, ...others] = tests;
+    end(first.index, 'failed', [{ message: `EveryTest could not open a page to run the test in: ${error.message}` }]);
+    return others;
+  }
   tab.lost = (why) => says.broken({ errors: [{ message: `EveryTest lost the page that runs the tests: ${why}.` }] });
   try {
     await load(originOf(), null);
@@ -289,6 +306,7 @@ const runFile = async ({ file, tests }) => {
   totals.totalFailed += stats.failures;
   totals.totalPending += stats.pending;
   totals.totalSkipped += stats.skipped;
+  return [];
 };
 
 /** The folder that all test files are in, as pictures are kept below it. */
@@ -320,13 +338,15 @@ const HANDLERS = {
     connection.send({ collected: await collectAll(asked) });
   },
   async run(group) {
+    const [first] = group.tests;
+    let remaining = [];
     try {
-      await runFile(group);
+      if (first.index === UNREAD) throw new Error('EveryTest could not open a page to read this file.');
+      remaining = await runFile(group);
     } catch (error) {
-      const [first] = group.tests;
       connection.send({ end: { index: first.index, status: 'failed', duration: 0, errors: [ownError(error, group.file)], steps: [], page_errors: [], page: null } });
     }
-    connection.send({ done: { remaining: [], failed: false, kept: false } });
+    connection.send({ done: { remaining, failed: remaining.length > 0, kept: false } });
   },
   async global({ stage }) {
     const { config } = project;

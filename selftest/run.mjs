@@ -13,8 +13,9 @@ const options = given.slice(end + 1);
 
 const all = readdirSync(import.meta.dirname).filter((name) => existsSync(join(import.meta.dirname, name, 'everytest.config.ts')));
 // Studio only runs on a Mac, and needs its own app and a newer runner: .github/workflows/studio.yml has both.
-const parts = end ? given.slice(0, end) : all.filter((part) => part !== 'studio');
-if (!end) console.log('without studio, which runs only when it is named');
+// The services need their servers and clients: .github/workflows/services.yml has them.
+const parts = end ? given.slice(0, end) : all.filter((part) => part !== 'studio' && part !== 'services');
+if (!end) console.log('without studio and services, which run only when they are named');
 const unknown = parts.filter((part) => !all.includes(part));
 if (unknown.length) fail(`there is no part ${unknown.join(', ')}; there is ${all.join(', ')}`);
 

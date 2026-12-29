@@ -87,9 +87,9 @@ Postgres tells a waiting check when something was written, so it goes on at once
 
 ## What we measured
 
-The same tests with Testcontainers 12.2 in Vitest 5.1. Each test begins with the same rows, adds one and reads them. Each number is the median of 11 runs of the whole command:
+The same tests with Testcontainers 12.2 in Vitest 5.1. Each test begins with the same rows, adds one and reads them. It gave each test a copy of a template, or went back to a snapshot. Each number is the median of 11 runs of the whole command:
 
-| | EveryTest | Testcontainers, copies of a template | Testcontainers, a snapshot |
+| | EveryTest | Template | Snapshot |
 |---|---|---|---|
 | 1 test, nothing is running | 1.70 s | 3.07 s | 3.42 s |
 | 50 tests, nothing is running | 1.51 s | 2.44 s | 6.17 s |

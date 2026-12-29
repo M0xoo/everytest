@@ -11,7 +11,7 @@ use everytest_plugin_sdk::{PluginError, Result};
 use everytest_service_sdk::{CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random};
 use redis::{
     AsyncConnectionConfig, Client, ErrorKind, IntoConnectionInfo, ProtocolVersion, PushInfo, PushKind, RedisError,
-    aio::MultiplexedConnection, cmd,
+    aio::MultiplexedConnection, cmd, pipe,
 };
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc, watch},
@@ -260,20 +260,21 @@ impl Host {
         address.set_path(&number.to_string());
         let (tell, told_of) = watch::channel(());
         let (sender, mut pushed) = mpsc::unbounded_channel::<PushInfo>();
-        let connected = connect(&address, self.tells.then_some(sender)).await;
+        let mut outside = address.clone();
+        outside.set_path(if self.server.is_some() { address.path() } else { "0" });
+        let connected = connect(&outside, self.tells.then_some(sender)).await;
         let mut connection = connected.map_err(|error| unreachable(&address, &error))?;
         if self.server.is_none() {
-            let failed = |error: RedisError| told(&error);
-            let mine: u64 = cmd("CLIENT").arg("ID").query_async(&mut connection).await.map_err(failed)?;
-            let clients: String = cmd("CLIENT").arg("LIST").query_async(&mut connection).await.map_err(failed)?;
-            let others =
-                clients.lines().map(Other::read).filter(|other| other.database == Some(number) && other.id != Some(mine));
-            // Of two that come at once, both see each other, and the first one stays.
-            let others: Vec<_> = others.filter(|other| !other.is_ours || other.id < Some(mine)).collect();
+            // Goes in and looks around in one step, so that of two that come at once the second one sees the first.
+            let mut enter = pipe();
+            enter.atomic().cmd("SELECT").arg(number).ignore().cmd("CLIENT").arg("ID").cmd("CLIENT").arg("LIST").cmd("DBSIZE");
+            let entered = enter.query_async(&mut connection).await;
+            let (mine, clients, count): (u64, String, u64) = entered.map_err(|error| told(&error))?;
+            let others = clients.lines().map(Other::read);
+            let others: Vec<_> = others.filter(|other| other.database == Some(number) && other.id != Some(mine)).collect();
             if !others.is_empty() {
                 return Ok(Err(others.iter().all(|other| other.is_ours)));
             }
-            let count: u64 = cmd("DBSIZE").query_async(&mut connection).await.map_err(failed)?;
             if count > 0 {
                 return Ok(Err(false));
             }

@@ -1,0 +1,256 @@
+//! Keeps passwords and other secrets out of everything that is written.
+
+use serde_json::Value;
+
+/// Stands for what is not shown.
+pub const HIDDEN: &str = "•••";
+
+/// The secrets of a run. The title of every step and every text that is written goes through [`Mask::clean`].
+#[derive(Debug, Clone, Default)]
+pub struct Mask {
+    /// The longest first, as one may be a part of another.
+    entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    text: String,
+    instead: String,
+    /// Whether it is known to be a secret, and not only something typed that may be one.
+    is_sure: bool,
+}
+
+impl Mask {
+    /// Begins another run in `env`. What a kept test has typed stays hidden as long as it is there.
+    pub fn begin<'a>(&mut self, has_kept: bool, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
+        self.entries.retain(|entry| has_kept && entry.is_sure);
+        self.read_env(env);
+    }
+
+    /// Takes the secrets that an environment has by name.
+    pub fn read_env<'a>(&mut self, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
+        /// A shorter one is more likely a number or a switch.
+        const SHORTEST: usize = 8;
+        for (_, value) in env.into_iter().filter(|(name, value)| names_a_secret(name) && value.chars().count() >= SHORTEST) {
+            self.add(value);
+        }
+    }
+
+    /// Hides a title that has something typed in it, until [`Mask::know`] says that it is no secret.
+    pub fn hide(&mut self, title: &str, instead: &str) {
+        self.insert(title, instead, false);
+    }
+
+    /// Whether something was typed that may turn out to be a secret.
+    pub fn is_waiting(&self) -> bool {
+        self.entries.iter().any(|entry| !entry.is_sure)
+    }
+
+    /// Settles what [`Mask::hide`] began.
+    pub fn know(&mut self, title: &str, is_secret: bool) {
+        let Some(at) = self.entries.iter().position(|entry| !entry.is_sure && entry.text == title) else { return };
+        let entry = self.entries.remove(at);
+        if is_secret && !self.knows(title) {
+            self.insert(title, &entry.instead, true);
+        }
+    }
+
+    /// Hides a secret, such as a text that was typed into a password field, wherever it turns up.
+    pub fn add(&mut self, secret: &str) {
+        /// Less than that is part of other words.
+        const SHORTEST: usize = 4;
+        let secret = secret.trim_matches(['\t', '\r', '\n']);
+        // The most common password of tests is also what its field is called.
+        if secret.chars().count() < SHORTEST || secret.eq_ignore_ascii_case("password") {
+            return;
+        }
+        let quoted = Value::from(secret).to_string();
+        let in_page = secret.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        for text in [secret, &quoted[1..quoted.len() - 1], &in_page] {
+            if !self.knows(text) {
+                self.insert(text, HIDDEN, true);
+            }
+        }
+    }
+
+    fn knows(&self, text: &str) -> bool {
+        self.entries.iter().any(|entry| entry.is_sure && entry.text == text)
+    }
+
+    fn insert(&mut self, text: &str, instead: &str, is_sure: bool) {
+        let at = self.entries.partition_point(|entry| entry.text.len() >= text.len());
+        self.entries.insert(at, Entry { text: text.to_owned(), instead: instead.to_owned(), is_sure });
+    }
+
+    /// Hides every secret in `said`, also as an address, JSON or a page spells it.
+    pub fn clean(&self, said: &mut String) {
+        for Entry { text, instead, .. } in &self.entries {
+            replace(said, text, instead);
+        }
+    }
+
+    /// The same for every text in `said`.
+    pub fn clean_json(&self, said: &mut Value) {
+        match said {
+            Value::String(text) => self.clean(text),
+            Value::Array(items) => items.iter_mut().for_each(|item| self.clean_json(item)),
+            Value::Object(fields) => fields.values_mut().for_each(|value| self.clean_json(value)),
+            _ => {}
+        }
+    }
+}
+
+fn names_a_secret(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let last = name.rsplit('_').next().unwrap_or_default();
+    ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].contains(&last)
+        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY"].iter().any(|end| name.ends_with(end))
+}
+
+fn replace(said: &mut String, text: &str, instead: &str) {
+    /// A shorter one may be a part of another word or number by chance.
+    const LONG: usize = 8;
+    let is_long = text.len() >= LONG;
+    let Some(first) = text.bytes().next() else { return };
+    let may_begin = |byte: &u8| *byte == first || *byte == b'%' || *byte == b'+' && first == b' ';
+    let mut clean = String::new();
+    let (mut at, mut from) = (0, 0);
+    while let Some(next) = said.as_bytes()[at..].iter().position(may_begin) {
+        at += next;
+        let found = encoded(&said.as_bytes()[at..], text);
+        if let Some(length) = found.filter(|length| is_long || stands_alone(said.as_bytes(), at, at + length)) {
+            clean += &said[from..at];
+            clean += instead;
+            at += length;
+            from = at;
+        } else {
+            at += 1;
+        }
+    }
+    if from > 0 {
+        clean += &said[from..];
+        *said = clean;
+    }
+}
+
+/// How long `text` is at the start of `said`, where any part of it may be percent-encoded. Browsers, forms and scripts each
+/// choose others.
+fn encoded(said: &[u8], text: &str) -> Option<usize> {
+    if said.starts_with(text.as_bytes()) {
+        return Some(text.len());
+    }
+    let mut at = 0;
+    for byte in text.bytes() {
+        at += match said.get(at)? {
+            b'%' if said.get(at + 1..at + 3).and_then(hex) == Some(byte) => 3,
+            b'+' if byte == b' ' => 1,
+            found if *found == byte => 1,
+            _ => return None,
+        };
+    }
+    (at > 0).then_some(at)
+}
+
+fn hex(digits: &[u8]) -> Option<u8> {
+    u8::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()
+}
+
+/// Whether no word, number or path goes on around that part of `said`, and it is no function that is called.
+fn stands_alone(said: &[u8], start: usize, end: usize) -> bool {
+    let is_joined = |byte: Option<&u8>| byte.is_some_and(|byte| b"/-_".contains(byte));
+    let has_ending = said.get(end) == Some(&b'.') && said.get(end + 1).is_some_and(u8::is_ascii_alphanumeric);
+    let is_called = said.get(end) == Some(&b'(');
+    if is_joined(start.checked_sub(1).and_then(|at| said.get(at))) || is_joined(said.get(end)) || has_ending || is_called {
+        return false;
+    }
+    let goes_on =
+        |inside: u8, outside: Option<&u8>| inside.is_ascii_alphanumeric() && outside.is_some_and(u8::is_ascii_alphanumeric);
+    let is_after_code = start >= 3 && said[start - 3] == b'%' && hex(&said[start - 2..start]).is_some();
+    let before = start.checked_sub(1).and_then(|before| said.get(before)).filter(|_| !is_after_code);
+    !goes_on(said[start], before) && !goes_on(said[end - 1], said.get(end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cleaned(secrets: &[&str], said: &str) -> String {
+        let mut mask = Mask::default();
+        secrets.iter().for_each(|secret| mask.add(secret));
+        let mut said = said.to_owned();
+        mask.clean(&mut said);
+        said
+    }
+
+    #[test]
+    fn hides_a_secret_however_it_is_spelled() {
+        for spelled in ["p@ß 1!", "p%40%C3%9F%201!", "p%40%c3%9f+1%21", "p@%C3%9F%201!"] {
+            let said = format!("/é?a=1+1&password={spelled}&b=%20ü");
+            assert_eq!(cleaned(&["p@ß 1!"], &said), "/é?a=1+1&password=•••&b=%20ü", "{spelled}");
+        }
+        assert_eq!(cleaned(&["abc%25defg"], "abc%25defg, abc%2525defg"), "•••, •••");
+        assert_eq!(cleaned(&["p@ß 1!"], "100%, p%40 and +"), "100%, p%40 and +");
+        assert_eq!(cleaned(&["a\"b\\c"], r#"{"password":"a\"b\\c"}"#), r#"{"password":"•••"}"#);
+        assert_eq!(cleaned(&["a&b<c"], "<p>a&amp;b&lt;c</p>"), "<p>•••</p>");
+    }
+
+    #[test]
+    fn hides_all_of_a_secret_that_has_another_in_it() {
+        assert_eq!(cleaned(&["hunter", "hunter2!"], "hunter2! and hunter"), "••• and •••");
+    }
+
+    #[test]
+    fn leaves_what_only_looks_like_a_secret() {
+        assert_eq!(cleaned(&["123", "password", "\n"], "123 input[type=password]"), "123 input[type=password]");
+        assert_eq!(cleaned(&["1234"], "1234, 12345, a1234, ?pin=%201234"), "•••, 12345, a1234, ?pin=%20•••");
+        assert_eq!(cleaned(&["hunter 2"], "ahunter 22"), "a•••2");
+        let code = "tests/admin/admin.spec.ts: admin('a'), no-admin";
+        assert_eq!(cleaned(&["admin"], &format!("{code} is not admin.")), format!("{code} is not •••."));
+    }
+
+    #[test]
+    fn hides_a_title_until_it_is_known_to_be_none() {
+        let mut mask = Mask::default();
+        let clean = |mask: &Mask| {
+            let mut said = "fill('Ada') failed".to_owned();
+            mask.clean(&mut said);
+            said
+        };
+        mask.hide("fill('Ada')", "fill('•••')");
+        assert_eq!(clean(&mask), "fill('•••') failed");
+        mask.know("fill('Ada')", false);
+        assert_eq!(clean(&mask), "fill('Ada') failed");
+        mask.hide("fill('Ada')", "fill('•••')");
+        mask.know("fill('Ada')", true);
+        mask.begin(true, []);
+        assert_eq!(clean(&mask), "fill('•••') failed");
+        mask.begin(false, []);
+        assert_eq!(clean(&mask), "fill('Ada') failed");
+    }
+
+    #[test]
+    fn takes_secrets_of_the_environment_by_name() {
+        let env = [
+            ("SHOP_PASSWORD", "correct horse"),
+            ("STRIPE_API_KEY", "sk_live_1234"),
+            ("token", "abcdefgh"),
+            ("TOKEN_LIMIT", "100000000"),
+            ("USE_TOKEN", "true"),
+        ];
+        let env = env.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let mut mask = Mask::default();
+        mask.read_env(env.iter().map(|(name, value)| (name, value)));
+        let mut said = "correct horse, sk_live_1234, abcdefgh, 100000000, true".to_owned();
+        mask.clean(&mut said);
+        assert_eq!(said, "•••, •••, •••, 100000000, true");
+    }
+
+    #[test]
+    fn hides_secrets_in_json() {
+        let mut mask = Mask::default();
+        mask.add("hunter2");
+        let mut said = serde_json::json!({ "a": ["hunter2", 1], "b": { "c": "is hunter2" } });
+        mask.clean_json(&mut said);
+        assert_eq!(said, serde_json::json!({ "a": [HIDDEN, 1], "b": { "c": "is •••" } }));
+    }
+}

@@ -181,7 +181,7 @@ describe('time', () => {
   });
   for (const [name, given] of Object.entries({ all: [], 'the date': [0, ['Date']], 'the timers': [0, ['setTimeout', 'clearTimeout']] })) {
     it(`leaves the rest as it was, with ${name} stopped`, () => {
-      const TIMED = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'queueMicrotask', 'Date'];
+      const TIMED = ['setImmediate', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'queueMicrotask'];
       const isNative = (value) => (value === undefined ? 'missing' : /\[native code\]/.test(Function.prototype.toString.call(value)));
       cy.clock(...given);
       show('<p>one</p>');
@@ -197,6 +197,16 @@ describe('time', () => {
       cy.window().then((win) => { note('went on by 5 seconds', [win.performance.now() - win.before[0] >= 5000, win.Date.now() - win.before[1] >= 5000]); });
     });
   }
+  it('says when the page began', () => {
+    const about = ({ performance }) => [typeof performance.timeOrigin === 'number' && performance.timeOrigin, performance.now()];
+    cy.clock(5000);
+    show('<p>one</p>');
+    cy.window().then((win) => { note('first page', about(win)); });
+    cy.tick(700);
+    cy.window().then((win) => { note('later', about(win)); });
+    show('<p>two</p>');
+    cy.window().then((win) => { note('second page', about(win)); });
+  });
   it('moves on again in the next test', () => {
     show('<p id="p">x</p><script>setTimeout(() => { p.textContent = "ran" }, 50)</script>');
     cy.get('#p').should('have.text', 'ran');

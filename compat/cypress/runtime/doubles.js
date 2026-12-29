@@ -53,8 +53,13 @@ const time = {
     const now = this.clock ? this.clock.now : this.options.now;
     const { functions } = this.options;
     this.leave();
+    const { cancelIdleCallback } = win;
     this.clock = sinon.useFakeTimers({ now, global: win, ...(functions && { toFake: functions }) });
     this.clock.uninstall ??= this.clock.restore;
+    if (!functions && isVersion(15)) {
+      this.clock.performance.timeOrigin = now;
+      if (!isVersion(16)) win.cancelIdleCallback = cancelIdleCallback;
+    }
     this.document = win.document;
     this.window = win;
   },

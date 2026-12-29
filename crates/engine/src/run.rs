@@ -20,6 +20,7 @@ use crate::{
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
+    runtime,
     schedule::{Group, Schedule},
     secrets::Secrets,
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
@@ -68,6 +69,9 @@ pub struct Options {
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
     pub changed: Option<Vec<PathBuf>>,
+    /// Scripts that were not sent to where the tests run, as Git ignores them.
+    #[serde(default)]
+    pub kept_back: Vec<PathBuf>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -111,7 +115,7 @@ impl Kept {
     /// Whether `options` ask for the same run again.
     fn is_for(&self, options: &Options) -> bool {
         let essence = |options: &Options| {
-            let mut options = Options { color: false, ..options.clone() };
+            let mut options = Options { color: false, kept_back: Vec::new(), ..options.clone() };
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
@@ -130,6 +134,7 @@ impl Engine {
         let launcher = Launcher {
             directory,
             plugins: Arc::new(Plugins::new()),
+            translated: Arc::default(),
             inbox,
             console: Console::default(),
             node: node::program(None),
@@ -169,13 +174,14 @@ impl Engine {
     }
 
     /// Runs what `options` selects and answers whether everything passed. Output goes to `reader`.
-    pub async fn run(&mut self, mut options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
+    pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         let values = options.ground.secrets.iter().filter_map(|name| Some((name.as_str(), options.env.get(name)?.as_str())));
         let (secrets, short) = Secrets::new(values);
         console.keep(secrets);
         console.set_watched(options.watch);
+        console.mask().begin(self.kept.is_some(), &options.env);
         if options.watch {
             let directory = &self.crew.launcher.directory;
             let config = options.config.as_ref().map(|config| directory.join(config));
@@ -185,22 +191,30 @@ impl Engine {
         for name in short {
             console.error_line(format_args!("  ! {name} is too short to be hidden in what this run prints and leaves"));
         }
+        let outcome = self.run_or_carry_on(options).await.map_err(|error| console.cleaned(error));
+        console.clean(self.leaves());
+        console.connect(None);
+        outcome
+    }
+
+    async fn run_or_carry_on(&mut self, mut options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         if let Some(kept) = self.kept.take() {
-            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
+            let goes_on = kept.is_for(&options);
+            if goes_on && carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
-                console.clean(self.leaves());
-                console.connect(None);
                 return Ok(false);
             }
             self.crew.let_go(kept).await;
+            if !goes_on {
+                self.crew.launcher.console.mask().begin(false, &options.env);
+            }
         }
         let asked = options.clone();
-        if let Err(error) = options.ground.settle(&mut options.env) {
-            console.connect(None);
-            return Err(error);
-        }
+        options.ground.settle(&mut options.env)?;
+        // Files may have come or gone, and with them where imports lead.
+        self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run {
             config: options.config.clone(),
             overrides: options.overrides.clone(),
@@ -214,11 +228,11 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        let outcome = match options.ground.set_up(&options.env, &console).await {
+        let outcome = match options.ground.set_up(&options.env, &self.crew.launcher.console).await {
             Ok(()) => run(&mut self.crew, options).await,
             Err(error) => Err(error),
         };
-        let passed = match outcome {
+        match outcome {
             Ok(Outcome::Kept(kept)) => {
                 // The next run asks with the same words, not with the ports of this one.
                 self.kept = Some(Kept { options: asked, ..*kept });
@@ -232,10 +246,7 @@ impl Engine {
                 self.crew.stop().await;
                 Err(error)
             }
-        };
-        console.clean(self.leaves());
-        console.connect(None);
-        passed
+        }
     }
 
     /// The files and folders the last run left for whoever asked for it.
@@ -321,6 +332,7 @@ struct Wanted {
     filters: Vec<Filter>,
     grep: Option<String>,
     grep_invert: Option<String>,
+    kept_back: Vec<PathBuf>,
 }
 
 /// Reads the config and finds the tests. Node does what our own runtime cannot.
@@ -328,7 +340,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
-    let mut first = crew.hire(if asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
+    let is_cypress = runtime::is_cypress(&directory, options.config.as_deref());
+    let mut first = crew.hire(if is_cypress || asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
     let mut config = crew.ready(first).await?;
     if let Err(reasons) = config {
@@ -379,6 +392,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         filters: options.filters.clone(),
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
+        kept_back: options.kept_back.clone(),
     };
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
@@ -490,7 +504,8 @@ impl Finder<'_> {
         let is_wanted = |test: &Test| test.round == 0 || !needed.contains(&test.project);
         if !needed.is_empty() && !(is_all && needed.is_subset(&asked_for)) {
             tests.retain(|test| !needed.contains(&test.project));
-            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None };
+            let kept_back = options.kept_back.clone();
+            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None, kept_back };
             let mut others = usable(self.find(all).await?, config, console)?;
             divide(&mut others, workers);
             tests.extend(others);
@@ -679,7 +694,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     Ok(tests)
 }
 
-fn worker_count(asked: Option<&str>) -> Result<usize> {
+pub fn worker_count(asked: Option<&str>) -> Result<usize> {
     let processors = available_parallelism().map_or(1, usize::from);
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {
@@ -737,7 +752,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     loop {
         for worker in std::mem::take(&mut idle) {
             let runtime = crew.runtime(worker);
-            let Some(group) = schedule.next(|group| runtime == Some(runtime_for(&for_node, &group.file))) else {
+            let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(&for_node, file))) else {
                 idle.push(worker);
                 continue;
             };
@@ -765,7 +780,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
         let at_work = busy.len() + idle.len() + starting.len();
         let mut leaving = crew.testing().saturating_sub(at_work);
         for runtime in [Runtime::Node, Runtime::Native] {
-            let waiting = schedule.waiting(|group| runtime_for(&for_node, &group.file) == runtime);
+            let waiting = schedule.waiting(|file| runtime_for(&for_node, file) == runtime);
             let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
             let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
             for _ in on_the_way..waiting.min(share) {
@@ -1078,7 +1093,9 @@ impl Crew {
     fn launch(&mut self, runtime: Runtime) -> Result<(WorkerId, Worker)> {
         let id = self.next;
         self.next += 1;
-        Ok((id, self.launcher.launch(id, runtime)?))
+        let config = self.run.as_ref().and_then(|run| run.config.as_deref());
+        let is_cypress = runtime::is_cypress(&self.launcher.directory, config);
+        Ok((id, self.launcher.launch(id, runtime, if is_cypress { "cypress/worker.mjs" } else { "worker.mjs" })?))
     }
 
     fn launch_node(&mut self) -> Result<()> {
@@ -1151,8 +1168,8 @@ impl Crew {
     }
 
     async fn collect(&mut self, worker: WorkerId, wanted: Wanted) -> Result<Collected> {
-        let Wanted { projects, filters, grep, grep_invert } = wanted;
-        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert });
+        let Wanted { projects, filters, grep, grep_invert, kept_back } = wanted;
+        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert, kept_back });
         self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
     }
 
@@ -1248,6 +1265,7 @@ impl Crew {
             Err(reasons) => return Ok(Err(reasons)),
         };
         if let Some(run) = &mut self.run {
+            self.launcher.console.mask().read_env(&env);
             run.env = env;
         }
         Ok(Ok(()))

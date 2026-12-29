@@ -2,10 +2,12 @@
 
 mod browser;
 mod cdp;
+mod electron;
 mod film;
 mod input;
 mod keys;
 mod network;
+mod order;
 mod page;
 mod picture;
 mod scripts;
@@ -436,7 +438,7 @@ impl Session {
         let mut news = news.ok_or_else(|| PluginError::invalid("only a session with a whole browser can meet it, once"))?;
         let watch = self.watch();
         let mut found = watch.catch_up(&mut news).await;
-        if found.is_empty() && !self.config.launch.is_running() {
+        if found.is_empty() && !self.config.launch.has_own_pages() {
             found.push(Page::open(&self.cdp, &self.context).await?);
         }
         let mut known = Vec::new();
@@ -448,6 +450,19 @@ impl Session {
         }
         tokio::spawn(watch.run(news));
         Ok(known)
+    }
+
+    /// Lets an app made with Electron begin, and answers the page that stands for its main process.
+    async fn begin_main(&self) -> Result<serde_json::Value> {
+        let browser = self.desk.browser.lock().await;
+        let (browser, main) = browser
+            .as_ref()
+            .and_then(|browser| Some((browser, browser.main.as_ref()?)))
+            .ok_or_else(|| PluginError::invalid("only an app made with Electron has a main process"))?;
+        let page = main.page().await?;
+        let id = self.pages.lock().unwrap().add(page, &self.events);
+        main.begin().await?;
+        Ok(json!({ "page": id, "pid": browser.number().await }))
     }
 
     async fn set_up(&self, page: &Page) -> Result<()> {
@@ -499,15 +514,16 @@ impl Scope {
 const ACTIONS: &[(&str, &str)] = &[
     ("endpoint", "Where others can join the browser of a session that has a whole public one"),
     ("meet", "Begin with a session that has a whole browser; answers the pages it shows already"),
+    ("begin_main", "Let an app made with Electron begin; answers the page id of its main process, which runs scripts"),
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
     ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
     ("cancel_download", "Stop the download `id`"),
     ("cookies", "The cookies of every page of the session"),
     ("add_cookie", "Add or replace `cookie`"),
-    ("goto", "Load `url`, until `until`"),
+    ("goto", "Load `url` as if opened from `referrer`, until `until`"),
     ("reload", "Reload the page"),
-    ("traverse", "Move `delta` entries through history"),
+    ("traverse", "Move `delta` entries through history, until `until`"),
     ("wait_for_load", "Wait for the load state `until`"),
     ("url", "The current address"),
     ("click", "Click `target` once it is visible, enabled, still and uncovered"),
@@ -520,6 +536,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("scroll_into_view", "Scroll until `target` is in view"),
     ("fill", "Replace the value of `target` with `text`"),
     ("insert_text", "Type `text` into the focused element"),
+    ("types_secret", "Whether the focused element hides what is typed"),
     ("press", "Press the chord `key`, on `target` when given"),
     ("key_down", "Hold `key` down"),
     ("key_up", "Release `key`"),
@@ -636,6 +653,9 @@ impl Plugin for Chromium {
         }
         if action == "meet" {
             return to_json(&session.meet().await?);
+        }
+        if action == "begin_main" {
+            return to_json(&session.begin_main().await?);
         }
         if action == "new_page" {
             let page = Page::open(&session.cdp, &session.context).await?;
@@ -812,11 +832,13 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             #[derive(Deserialize)]
             struct Goto {
                 url: String,
+                referrer: Option<String>,
                 #[serde(default)]
                 until: LoadState,
             }
-            let Goto { url, until } = from_json(params)?;
-            to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
+            let Goto { url, referrer, until } = from_json(params)?;
+            let frame = page.frame(within()?, deadline).await?;
+            to_json(&page.goto(&frame, &url, referrer.as_deref(), until, deadline).await?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]
@@ -836,8 +858,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             #[derive(Deserialize)]
             struct Traverse {
                 delta: i64,
+                #[serde(default)]
+                until: LoadState,
             }
-            to_json(&page.traverse(from_json::<Traverse>(params)?.delta, deadline).await?)
+            let Traverse { delta, until } = from_json(params)?;
+            to_json(&page.traverse(delta, until, deadline).await?)
         }
         "url" => to_json(&page.url()),
         "click" => {
@@ -891,7 +916,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 key: String,
             }
             let Named { key } = from_json(params)?;
-            page.catch_up().await;
+            if action == "key_down" {
+                page.catch_up_for(&key, 0).await;
+            } else {
+                page.catch_up().await;
+            }
             let sent = if action == "key_down" { page.key_down(&key) } else { page.key_up(&key) };
             sent?.await?;
             to_json(&page.settle(&page.root(), deadline).await?)
@@ -903,12 +932,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Text { text } = from_json(params)?;
             if action == "fill" {
-                page.fill(target()?, &text, deadline).await?
-            } else {
-                page.insert_text(&text).await?
+                return to_json(&page.fill(target()?, &text, deadline).await?);
             }
-            to_json(&())
+            to_json(&page.insert_text(&text).await?)
         }
+        "types_secret" => to_json(&page.types_secret(deadline).await?),
         "snapshot" => {
             let Wanted { call, phase, target } = from_borrowed(params)?;
             to_json(&page.snapshot(&call, phase, target).await)
@@ -921,11 +949,16 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 target: Option<&'a RawValue>,
             }
             let Press { key, target } = from_borrowed(params)?;
+            let mut typed = None;
             if let Some(target) = target {
                 page.focus(target, deadline).await?;
                 page.before_input(None, Some(target)).await;
+                if key.chars().count() == 1 || key.contains('+') {
+                    typed = Some(page.types_secret(deadline).await?);
+                }
             }
-            to_json(&page.press(&key, deadline).await?)
+            page.press(&key, deadline).await?;
+            to_json(&typed)
         }
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),

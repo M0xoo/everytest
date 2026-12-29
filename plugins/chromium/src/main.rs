@@ -324,9 +324,14 @@ impl Desk {
             let spare = spares.ready.pop_front();
             // Later sessions that share a tab need no new ones.
             spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
-            spares.stock(&cdp);
             spare
         };
+        let desk = Arc::clone(self);
+        let next = Arc::clone(&cdp);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), page::LOADED.notified()).await;
+            desk.spares.lock().unwrap().stock(&next);
+        });
         let prepared = match spare {
             Some(task) => task.await.map_err(PluginError::internal)??,
             None => prepare(Arc::clone(&cdp), None).await?,
@@ -860,7 +865,9 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Goto { url, referrer, until } = from_json(params)?;
             let frame = page.frame(within()?, deadline).await?;
-            to_json(&page.goto(&frame, &url, referrer.as_deref(), until, deadline).await?)
+            let loaded = page.goto(&frame, &url, referrer.as_deref(), until, deadline).await;
+            page::LOADED.notify_waiters();
+            to_json(&loaded?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]

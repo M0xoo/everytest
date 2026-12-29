@@ -18,14 +18,22 @@ use url::{Host, Url};
 struct File {
     listen: SocketAddr,
     address: Option<Url>,
+    #[serde(default = "on")]
+    on: String,
     store: Chosen,
     sign_in: BTreeMap<String, Chosen>,
+}
+
+fn on() -> String {
+    "everytest".into()
 }
 
 /// A plugin, and what it gets told.
 #[derive(Deserialize)]
 pub struct Chosen {
     pub plugin: String,
+    /// What people read, if not the name it has in the file.
+    pub title: Option<String>,
     #[serde(flatten)]
     pub options: Map<String, Value>,
 }
@@ -36,6 +44,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// How others reach this server, if not at `listen`.
     pub address: Option<Url>,
+    /// What `--on` calls it.
+    pub on: String,
     pub store: Chosen,
     pub sign_in: BTreeMap<String, Chosen>,
 }
@@ -51,7 +61,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, store, sign_in } =
+    let File { listen, address, on, store, sign_in } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if sign_in.is_empty() {
         return Err(": `sign-in` has to name at least one way to sign in".into());
@@ -65,7 +75,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `address` has to begin with https://, as people send their tokens there".into());
     }
-    Ok(Config { directory, listen, address, store, sign_in })
+    Ok(Config { directory, listen, address, on, store, sign_in })
 }
 
 /// Whether nobody on the way can read what is sent there.
@@ -88,13 +98,14 @@ listen: 127.0.0.1:4300
 address: https://tests.acme.com
 store: { plugin: store, file: everytest.db }
 sign-in:
-  github: { plugin: oauth, service: github, client-id: abc, client-secret-env: GITHUB_SECRET }
+  github: { plugin: oauth, title: GitHub, service: github, client-id: abc, client-secret-env: GITHUB_SECRET }
 ";
 
     #[test]
     fn reads_the_plugins_and_what_they_get() {
         let config = parse(TEXT, PathBuf::new()).unwrap();
         assert_eq!((config.store.plugin.as_str(), &config.store.options["file"]), ("store", &"everytest.db".into()));
+        assert_eq!(config.sign_in["github"].title.as_deref(), Some("GitHub"));
         assert_eq!(config.sign_in["github"].options.len(), 3);
     }
 

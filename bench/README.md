@@ -25,7 +25,8 @@ for pull requests.
 - In every round one test is broken on purpose. Both tools have to notice.
 - The time is that of the whole run, from starting the tool to its end. A row that leaves something out says so in `scope`.
 
-The bar is met when EveryTest is faster and its own time, without that of the app, is at most half.
+The bar is met when EveryTest is faster and its own time is at most half. The time of the app is not part of it, nor are the waits that the
+tests themselves ask for, such as `waitForTimeout`: a row has them as `app` and `own`.
 
 ## The kinds of run
 

@@ -27,7 +27,7 @@ export function range(seconds) {
  * both tools. A difference is one when the median of neither tool is among the rounds of the other. The bar: faster, and
  * our own time at most half. Being about as fast fails it. It takes five rounds, or three of a whole project.
  */
-export function judge({ platform, browser, same, effect, app, isProject, total: { tool, everytest } }) {
+export function judge({ platform, browser, same, effect, app, own, isProject, total: { tool, everytest } }) {
   if (same[0] !== same[1]) return { word: 'results differ, does not count', isSpeed: false, bar: 'none' };
   if (effect === false) return { word: 'effects differ, does not count', isSpeed: false, bar: 'none' };
   // The browser is part of the time, so on the web both have to start the same one.
@@ -38,7 +38,9 @@ export function judge({ platform, browser, same, effect, app, isProject, total: 
   const isFaster = !isEven && everytest.median < tool.median;
   const word = isEven ? 'ABOUT THE SAME' : !isFaster ? 'LOSS' : effect && isBrowserKnown ? 'faster' : 'no win yet';
   const open = [...(effect ? [] : ['effect not checked']), ...(isBrowserKnown ? [] : ['browser not checked']), ...(Math.min(tool.rounds, everytest.rounds) < (isProject ? 3 : 5) ? ['too few rounds'] : [])];
-  const isHalf = everytest.median - (app ?? 0) <= (tool.median - (app ?? 0)) / 2;
+  // The time of the app, and of the waits that the tests themselves have, is that of neither tool.
+  const others = (app ?? 0) + (own ?? 0);
+  const isHalf = everytest.median - others <= (tool.median - others) / 2;
   // Without the app's time our own may be half of theirs even if the total is not.
   const bar = !isFaster || (!isHalf && app !== null) ? 'FAILED' : open.length ? 'open' : isHalf ? 'met' : 'open, app time not measured';
   return { word: [word, ...open].join(', '), isSpeed: true, bar };
@@ -59,14 +61,14 @@ export function table(rows, machines) {
   const lines = [];
   const known = rows.toSorted((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform) || isLong(b) - isLong(a));
   for (const [platform, all] of Map.groupBy(known, (row) => row.platform)) {
-    lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | App | Browser | Same results | Effect | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(14)}`);
+    lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | App | Waits in the tests | Browser | Same results | Effect | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(15)}`);
     for (const row of all) {
       const { word, isSpeed, bar } = judge(row);
       const times = row.total.tool.median / row.total.everytest.median;
       const where = `${machines[row.machine] ?? row.machine}, ${row.commit}${row.run ? `, [${row.date}](https://github.com/M0xoo/everytest/actions/runs/${row.run})` : ''}`;
       lines.push(`| ${[
         `${row.suite}, ${row.count}${row.scope ? `, ${row.scope}` : ''}`, MODES[row.mode], row.atOnce ?? 'not known', `${row.tool} ${row.versions.tool}${row.how ? `, ${row.how}` : ''}`,
-        ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), row.app === null ? 'not measured' : seconds(row.app), browserIn(row), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
+        ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), row.app === null ? 'not measured' : seconds(row.app), row.own === undefined ? 'not measured' : seconds(row.own), browserIn(row), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
         row.planted ? row.planted.join(' of ') : 'not tried', isSpeed ? `${word}, ${times.toFixed(times < 10 ? 2 : 0)}x` : word, bar, where,
       ].join(' | ')} |`);
     }

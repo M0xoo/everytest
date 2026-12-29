@@ -2,6 +2,7 @@ name: Appium
 # The same tests against Appium's server and against ours
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [crates/webdriver/**, crates/cli/src/appium.rs, plugins/android/**, compat/appium/**, .github/workflows/appium.yml]
   workflow_dispatch:
     inputs:
@@ -11,10 +12,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: appium-${{ github.ref }}
+  group: appium-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   android:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -35,6 +37,9 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # main fills it, in the job of the same name in check.yml
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build what runs on the device
         run: plugins/android/device/build.sh && compat/appium/app/build.sh
       - run: cargo test --locked -p everytest-webdriver

@@ -1,4 +1,4 @@
-// Requests that go from a plain address to one with a certificate still look at the certificate.
+// Certificates are only read when a request needs them, so each first request that does has to find them read.
 import { expect, freePort, Project, test } from '../project';
 
 const SERVER = `
@@ -21,30 +21,36 @@ async function prepare(project: Project, body: string, use = '{}') {
     'server.mjs': SERVER,
     'openssl.cnf': '[req]\nprompt=no\ndistinguished_name=name\nx509_extensions=more\n[name]\nCN=self-test\n[more]\nbasicConstraints=CA:FALSE\nsubjectAltName=IP:127.0.0.1\n',
     'everytest.config.ts': `export default { use: ${use}, webServer: { command: 'node server.mjs ${plain} ${safe}', url: 'http://127.0.0.1:${plain}/' } };`,
-    'a.spec.ts': `import { expect, test } from 'everytest';\ntest('asks', async ({ request }) => {\n  const url = 'http://127.0.0.1:${plain}';\n  expect(await (await request.get(url)).text()).toBe('plain');\n  ${body}\n});`,
+    'a.spec.ts': `import { expect, test } from 'everytest';\ntest('asks', async ({ request }) => {\n  const url = 'http://127.0.0.1:${plain}', safe = 'https://127.0.0.1:${safe}';\n  ${body}\n});`,
   });
   const made = await project.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-keyout', 'key.pem', '-out', 'cert.pem', '-config', 'openssl.cnf']);
   expect(made.exitCode, made.said).toBe(0);
 }
 
-const FOLLOWS = "expect(await (await request.get(url + '/safe')).text()).toBe('safe');";
+const WAYS = {
+  'a first request': "expect(await (await request.get(safe)).text()).toBe('safe');",
+  'a request after a plain one': "expect(await (await request.get(url)).text()).toBe('plain');\n  expect(await (await request.get(safe)).text()).toBe('safe');",
+  'a redirect from a plain address': "expect(await (await request.get(url + '/safe')).text()).toBe('safe');",
+};
 
-test('a redirect to a certificate nobody vouches for is refused', async ({ project }) => {
-  await prepare(project, FOLLOWS);
-  const { exitCode, said } = await project.check();
-  expect(said).toMatch(/certificate/i);
-  expect(exitCode).toBe(1);
-});
+for (const [way, body] of Object.entries(WAYS)) {
+  test(`${way} is refused when nobody vouches for the certificate`, async ({ project }) => {
+    await prepare(project, body);
+    const { exitCode, said } = await project.check();
+    expect(said).toMatch(/certificate/i);
+    expect(exitCode).toBe(1);
+  });
 
-test('unless the test does not mind', async ({ project }) => {
-  await prepare(project, FOLLOWS, '{ ignoreHTTPSErrors: true }');
-  const { exitCode, said } = await project.check();
-  expect(exitCode, said).toBe(0);
-});
+  test(`${way} is answered when the test does not mind`, async ({ project }) => {
+    await prepare(project, body, '{ ignoreHTTPSErrors: true }');
+    const { exitCode, said } = await project.check();
+    expect(exitCode, said).toBe(0);
+  });
 
-test('or the system vouches for it', async ({ project }) => {
-  test.skip(process.platform !== 'linux', 'elsewhere the system keeps certificates where a test should not write');
-  await prepare(project, FOLLOWS);
-  const { exitCode, said } = await project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', '--no-session'], { SSL_CERT_FILE: project.at('cert.pem') });
-  expect(exitCode, said).toBe(0);
-});
+  test(`${way} is answered when the system vouches for the certificate`, async ({ project }) => {
+    test.skip(process.platform !== 'linux', 'elsewhere the system keeps certificates where a test should not write');
+    await prepare(project, body);
+    const { exitCode, said } = await project.run([process.env.EVERYTEST_UNDER_TEST!, 'check', '--no-session'], { SSL_CERT_FILE: project.at('cert.pem') });
+    expect(exitCode, said).toBe(0);
+  });
+}

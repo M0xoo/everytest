@@ -15,7 +15,7 @@ env.PATH = [...programs, env.PATH].join(':');
 const run = (command, cwd, more = {}) => spawnSync('bash', ['-c', command], { cwd, env: { ...env, ...more }, stdio: ['ignore', 'inherit', 'inherit'], timeout: 15 * 60_000 }).status;
 for (const command of [`git init -q . && git fetch -q --depth=1 https://github.com/${recipe.repo} ${recipe.commit} && git checkout -q FETCH_HEAD`]) if (run(command, checkout)) process.exit(1);
 for (const command of [...recipe.install, 'npx playwright install chromium']) if (run(command, folder)) process.exit(1);
-cpSync('trial/probe', join(folder, 'probe'), { recursive: true });
+cpSync(...(recipe.probe ? [recipe.probe[0], join(folder, recipe.probe[1])] : ['trial/probe', join(folder, 'probe')]), { recursive: true });
 const args = '--retries=0 --workers=1 --reporter=list';
 for (const what of wanted) {
   console.log(`\n##### Playwright: ${what}`);

@@ -191,12 +191,30 @@ async fn boot(adb: &Adb, avd: &str, process: &mut Child) -> Result<()> {
         {
             // It is busy for a while after it says so. Older ones do not know the command.
             let _ = timeout(SETTLES_WITHIN, adb.run("am wait-for-broadcast-idle")).await;
+            let _ = timeout(SETTLES_WITHIN, async {
+                while !adb.shell("dumpsys input").await.is_ok_and(|said| takes_touches(&said)) {
+                    sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
             return Ok(());
         }
         if Instant::now() > end {
             return Err(PluginError::timeout(format!("\"{avd}\" did not start within {} s", BOOT_TIMEOUT.as_secs())));
         }
         sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Whether the home screen is where Android sends touches, by what `dumpsys input` says. It is the current app a while before
+/// that, and Android refuses touches until then. Those before Android 10 do not say.
+fn takes_touches(input: &str) -> bool {
+    let mut lines = input.lines().map(str::trim).skip_while(|line| !line.starts_with("FocusedWindows:"));
+    match lines.next() {
+        None => true,
+        // An empty one of the settings app stands in for the home screen at first.
+        Some("FocusedWindows:") => lines.next().is_some_and(|line| line.contains("name='") && !line.contains("FallbackHome")),
+        Some(_) => false,
     }
 }
 
@@ -278,6 +296,21 @@ mod tests {
         }
         pool.stop().await;
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn knows_when_there_is_something_to_touch() {
+        let input = |focused: &str| {
+            format!(
+                "Input Dispatcher State:\n  FocusedApplications:\n    displayId=0, name='ActivityRecord{{e99c180 u0 com.android.launcher3/.Launcher t7}}'\n  FocusedWindows:{focused}\n  FocusRequests:\n    displayId=0, name='edee13c com.android.launcher3/.Launcher' result='NO_WINDOW'\n"
+            )
+        };
+        assert!(!takes_touches(&input(" <none>")));
+        assert!(!takes_touches(&input(
+            "\n    displayId=0, name='812b7a1 com.android.settings/com.android.settings.FallbackHome'"
+        )));
+        assert!(takes_touches(&input("\n    displayId=0, name='edee13c com.android.launcher3/.Launcher'")));
+        assert!(takes_touches("Input Dispatcher State:\n  FocusedWindow: name='edee13c'\n"), "one that does not say");
     }
 
     #[tokio::test]

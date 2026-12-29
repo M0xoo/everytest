@@ -84,3 +84,19 @@ Everything in the guide for [databases](/docs/database/) works here too. What di
 ## How a check waits
 
 Postgres tells a waiting check when something was written, so it goes on at once. For that, the copies have a schema named `everytest` with triggers in it. Where the user of the server may not create those, and in a database you named with `url`, a check looks every 15 ms.
+
+## What we measured
+
+The same tests with Testcontainers 12.2 in Vitest 5.1. Each test begins with the same rows, adds one and reads them. Each number is the median of 11 runs of the whole command:
+
+| | EveryTest | Testcontainers, copies of a template | Testcontainers, a snapshot |
+|---|---|---|---|
+| 1 test, nothing is running | 1.70 s | 3.07 s | 3.42 s |
+| 50 tests, nothing is running | 1.51 s | 2.44 s | 6.17 s |
+| 1 test, run again | 0.02 s | 0.62 s | |
+| 50 tests, run again | 0.55 s | 1.41 s | |
+| Lines to write | 13 | 56 | 30 |
+
+Each row was measured on a machine of its own, so compare within a row. For "run again", EveryTest kept its session, and Testcontainers its container. Before that, `psql` read what every test had written, in two runs of each.
+
+The machines were `ubuntu-24.04` runners of GitHub Actions with the image `postgres:18-alpine` there already. Measured on 29 December 2026 with Node 24 and EveryTest at commit `bed0d48`. The tests and the script are in `bench/services`.

@@ -20,7 +20,7 @@ jobs:
           try() {
             ../../../target/release/everytest check --no-session --reporter=list --repeat-each=100 --workers=$1 --grep 'double clicks and opens' notes.spec.ts > "$RUNNER_TEMP/said" 2>&1 || true
             echo "=== $2, $1 at once: $(tail -5 "$RUNNER_TEMP/said" | grep -E 'passed|failed' | tail -1)"
-            grep -E 'Expected:|Received:' "$RUNNER_TEMP/said" | sort | uniq -c
+            grep -E 'Expected:|Received:' "$RUNNER_TEMP/said" | sort | uniq -c || true
           }
           export COVERED=1
           try 1 'as it is'

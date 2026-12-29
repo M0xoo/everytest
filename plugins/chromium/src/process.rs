@@ -2,7 +2,7 @@
 
 use tokio::sync::mpsc;
 
-pub use platform::{Process, start};
+pub use platform::{Process, refusal, start};
 
 /// The command and whatever queued up behind it, to go out in the same write.
 fn gather(mut bytes: Vec<u8>, outgoing: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<u8> {
@@ -19,6 +19,7 @@ mod platform {
     use std::{
         io,
         os::fd::{AsRawFd, OwnedFd, RawFd},
+        path::Path,
         sync::Arc,
     };
 
@@ -46,6 +47,11 @@ mod platform {
             // It fails only when the browser is already gone.
             let _ = self.0.kill().await;
         }
+    }
+
+    /// Why this browser would not talk to us, as far as that can be known before it starts.
+    pub fn refusal(_: &Path) -> Option<String> {
+        None
     }
 
     pub fn start(mut command: Command) -> io::Result<(Arc<Cdp>, Process)> {
@@ -103,7 +109,12 @@ mod platform {
 mod platform {
     use std::{
         io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write},
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        os::windows::{
+            ffi::OsStrExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+        path::Path,
+        ptr,
         sync::{Arc, Mutex},
         thread,
     };
@@ -112,12 +123,20 @@ mod platform {
         process::{Child, Command},
         sync::mpsc,
     };
-    use windows::Win32::{
-        Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation},
-        System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+    use windows::{
+        Win32::{
+            Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation},
+            Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW},
+            System::{
+                JobObjects::{
+                    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                    TerminateJobObject,
+                },
+                Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+            },
         },
+        core::{HSTRING, PCWSTR, w},
     };
 
     use super::gather;
@@ -142,6 +161,91 @@ mod platform {
             // SAFETY: the job is open as long as we are. It fails only when all of it is already gone.
             let _ = unsafe { TerminateJobObject(handle(&self.job), 1) };
             self.ended().await;
+        }
+    }
+
+    /// The first version that takes the pipes of whoever starts it.
+    const OLDEST: u32 = 117;
+
+    /// Why this browser would not talk to us, as far as that can be known before it starts. One that a policy keeps
+    /// from it says nothing at all and goes on running.
+    pub fn refusal(executable: &Path) -> Option<String> {
+        let about = About::of(executable)?;
+        if let Some(version) = about.version().filter(|version| *version < OLDEST) {
+            return Some(format!(
+                "it is version {version}, and only {OLDEST} and newer can be tested on Windows; `npx playwright install chromium` downloads one"
+            ));
+        }
+        let place = match about.product()?.as_str() {
+            "Google Chrome" => r"SOFTWARE\Policies\Google\Chrome",
+            "Google Chrome for Testing" => r"SOFTWARE\Policies\Google\Chrome for Testing",
+            "Microsoft Edge" => r"SOFTWARE\Policies\Microsoft\Edge",
+            "Chromium" => r"SOFTWARE\Policies\Chromium",
+            _ => return None,
+        };
+        is_forbidden(place).then(|| {
+            format!(
+                "a policy of this computer forbids remote debugging, which tests need: RemoteDebuggingAllowed is 0 in \
+                 {place}; ask whoever manages the computer to allow it, or test with another browser, such as the one \
+                 that `npx playwright install chromium` downloads"
+            )
+        })
+    }
+
+    /// The rules for the computer count more than those for the user.
+    fn is_forbidden(place: &str) -> bool {
+        let rule = [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().find_map(|root| {
+            let (mut value, mut size) = (0_u32, 4);
+            let value_at = (&raw mut value).cast();
+            let name = w!("RemoteDebuggingAllowed");
+            // SAFETY: `value` has room for the number that is asked for, and `size` says so.
+            let found = unsafe {
+                RegGetValueW(root, &HSTRING::from(place), name, RRF_RT_REG_DWORD, None, Some(value_at), Some(&raw mut size))
+            };
+            found.is_ok().then_some(value)
+        });
+        rule == Some(0)
+    }
+
+    /// What a program says about itself.
+    struct About(Vec<u8>);
+
+    impl About {
+        fn of(program: &Path) -> Option<Self> {
+            let path: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+            let path = PCWSTR(path.as_ptr());
+            // SAFETY: the path ends with a zero and outlives both calls, and `about` is as long as is said.
+            unsafe {
+                let size = GetFileVersionInfoSizeW(path, None);
+                let mut about = vec![0_u8; size as usize];
+                GetFileVersionInfoW(path, None, size, about.as_mut_ptr().cast()).ok()?;
+                Some(Self(about))
+            }
+        }
+
+        fn version(&self) -> Option<u32> {
+            let (at, size) = self.find(r"\")?;
+            if size < size_of::<VS_FIXEDFILEINFO>() {
+                return None;
+            }
+            // SAFETY: under this name there is always this structure, and it is all there.
+            let fixed = unsafe { ptr::read_unaligned(at.cast::<VS_FIXEDFILEINFO>()) };
+            Some(fixed.dwFileVersionMS >> 16)
+        }
+
+        /// The product, as browsers write it down in American English.
+        fn product(&self) -> Option<String> {
+            let (at, length) = self.find(r"\StringFileInfo\040904b0\ProductName")?;
+            // SAFETY: a text has as many letters as was said, and lies in what we hold.
+            let letters = (0..length).map(|index| unsafe { ptr::read_unaligned(at.cast::<u16>().add(index)) });
+            Some(String::from_utf16_lossy(&letters.collect::<Vec<_>>()).trim_end_matches('\0').to_owned())
+        }
+
+        fn find(&self, name: &str) -> Option<(*const u8, usize)> {
+            let (mut at, mut length) = (ptr::null_mut(), 0);
+            // SAFETY: what is found lies in what we hold.
+            let found = unsafe { VerQueryValueW(self.0.as_ptr().cast(), &HSTRING::from(name), &raw mut at, &raw mut length) };
+            (found.as_bool() && !at.is_null()).then_some((at.cast_const().cast(), length as usize))
         }
     }
 

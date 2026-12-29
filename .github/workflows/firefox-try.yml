@@ -34,6 +34,31 @@ jobs:
               (cd examples/pages && timeout 120 "$EVERYTEST" check) || failed=1
               EVERYTEST_UNDER_TEST="$EVERYTEST" timeout 900 node selftest/run.mjs firefox || failed=1
               test -z "$failed"
+          - name: focus
+            run: |
+              mkdir focus && cd focus
+              cat > everytest.config.ts <<'END'
+              import { defineConfig, devices } from 'everytest';
+              export default defineConfig({ workers: 1, repeatEach: 2, projects: [{ name: 'firefox', use: devices['Desktop Firefox'] }] });
+              END
+              cat > a.spec.ts <<'END'
+              import { test } from 'everytest';
+              const HTML = '<input autofocus><input id="b">';
+              const look = () => [document.hasFocus(), document.activeElement?.tagName, document.querySelector(':focus') !== null, document.querySelector(':focus-visible') !== null, getComputedStyle(document.querySelector('input')!).outlineStyle, document.visibilityState].join();
+              test('focus', async ({ page }) => {
+                await page.setContent(HTML);
+                console.log('LOOK written', await page.evaluate(look));
+                await page.waitForTimeout(300);
+                console.log('LOOK written, later', await page.evaluate(look));
+                await page.goto('data:text/html,' + encodeURIComponent(HTML));
+                console.log('LOOK loaded', await page.evaluate(look));
+                await page.waitForTimeout(300);
+                console.log('LOOK loaded, later', await page.evaluate(look));
+                await page.locator('#b').focus();
+                console.log('LOOK focus()', await page.evaluate(look));
+              });
+              END
+              timeout 120 "$EVERYTEST" check
           - name: verdicts
             run: |
               cd compat/playwright/conformance

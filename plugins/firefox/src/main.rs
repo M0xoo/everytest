@@ -136,6 +136,10 @@ impl Pages {
         while let Some(Newcomer { tab, opener }) = news.recv().await {
             let known = self.open.lock().unwrap().iter().find(|(_, page)| page.tab.root == opener).map(|(id, _)| *id);
             let id = self.add(Page::of(tab), &events);
+            if !is_told {
+                let page = self.open.lock().unwrap().get(&id).cloned();
+                tokio::spawn(async move { page?.let_load().await.ok() });
+            }
             if is_told && let Ok(data) = to_json(&json!({ "page": id, "opener": known })) {
                 events.emit("window", data);
             }
@@ -318,9 +322,15 @@ impl Plugin for Firefox {
                     #[serde(borrow)]
                     calls: Vec<(&'a str, &'a RawValue)>,
                 }
-                for (action, params) in from_borrowed::<Begin>(params)?.calls {
-                    act(&page, action, Some(params), deadline).await?;
+                let prepared = async {
+                    for (action, params) in from_borrowed::<Begin>(params)?.calls {
+                        act(&page, action, Some(params), deadline).await?;
+                    }
+                    Ok(())
                 }
+                .await;
+                page.let_load().await?;
+                prepared?;
                 to_json(&page.begin(deadline).await?)
             }
             "close_page" => {

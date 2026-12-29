@@ -33,12 +33,17 @@ const GRANT: &str = "(_, [all, granted]) => {
     }
 }";
 
+/// Makes the browser's window as large as the page in it, which else hears nothing of the mouse beyond the window's edge.
+const MAKE_ROOM: &str = "({ embedderElement: page }) => {
+    const { right, bottom } = page.getBoundingClientRect();
+    const window = page.ownerGlobal;
+    const [wider, higher] = [Math.ceil(right) - window.innerWidth, Math.ceil(bottom) - window.innerHeight];
+    if (wider > 0 || higher > 0) window.resizeBy(Math.max(wider, 0), Math.max(higher, 0));
+}";
+
 impl Page {
     /// Applies `settings` to this page, or to all pages of the user context `user`, also those to come.
     pub async fn apply(&self, settings: &Settings, user: Option<&str>) -> Result<()> {
-        if settings.is_mobile {
-            return Err(PluginError::invalid("options.isMobile is not supported in Firefox"));
-        }
         let of = |mut asked: Value| {
             match user {
                 Some(user) => asked["userContexts"] = json!([user]),
@@ -85,6 +90,9 @@ impl Page {
         for reply in sent {
             reply.await?;
         }
+        if settings.viewport.is_some() {
+            self.make_room().await?;
+        }
         if let Some(media) = &settings.media {
             let is_known = |name: &str| name == COLOR_SCHEME || FEATURES.iter().any(|(known, _)| *known == name);
             if let Some(unknown) = media.features.keys().find(|name| !is_known(name)) {
@@ -101,6 +109,8 @@ impl Page {
         if settings.java_script_disabled {
             self.chrome("(page) => { page.allowJavascript = false; }", &Value::Null).await?;
             self.java_script_disabled.store(true, Ordering::Relaxed);
+            // The document that is there still hides what is for pages without scripts.
+            self.send("browsingContext.navigate", json!({ "url": "about:blank", "wait": "complete" })).await?;
         }
         if settings.bypass_csp {
             return Err(PluginError::unsupported("bypassCSP"));
@@ -127,7 +137,12 @@ impl Page {
 
     pub async fn set_viewport(&self, viewport: Viewport) -> Result<()> {
         *self.viewport.lock().unwrap() = Some(viewport);
-        self.send("browsingContext.setViewport", json!({ "viewport": size_of(viewport) })).await.map(drop)
+        self.send("browsingContext.setViewport", json!({ "viewport": size_of(viewport) })).await?;
+        self.make_room().await
+    }
+
+    pub async fn make_room(&self) -> Result<()> {
+        self.chrome(MAKE_ROOM, &Value::Null).await
     }
 }
 

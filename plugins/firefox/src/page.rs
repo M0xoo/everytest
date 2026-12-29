@@ -47,14 +47,14 @@ pub struct Page {
 }
 
 #[derive(Deserialize)]
-struct Tree {
-    contexts: Vec<Context>,
+pub struct Tree {
+    pub contexts: Vec<Context>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Context {
-    context: String,
+pub struct Context {
+    pub context: String,
     client_window: String,
 }
 
@@ -107,6 +107,16 @@ impl Page {
         let begun = state.wait_for(|state| state.is_closed || state.main().has(World::Page));
         let begun = timeout_at(deadline, begun).await.map_err(|_| PluginError::timeout("the new page did not load"))?;
         Ok(begun.is_ok_and(|state| !state.is_closed))
+    }
+
+    /// Lets a window that a page opened ask for its document, for which [`crate::browser::HOLD`] has it wait.
+    pub async fn let_load(&self) -> Result<()> {
+        let ready = "(page) => Services.obs.notifyObservers(null, 'everytest-ready', String(page.browserId))";
+        match self.make_room().await.and(self.chrome(ready, &Value::Null).await) {
+            // Some are only there until a download starts.
+            Err(_) if self.tab.state.borrow().is_closed => Ok(()),
+            done => done,
+        }
     }
 
     pub async fn close(&self) -> Result<()> {

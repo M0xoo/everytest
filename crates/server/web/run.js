@@ -1,132 +1,192 @@
-// A run, while it goes on and afterwards: what went when, and any test of it again.
-import { $, $$, ask, command, copy, day, h, header, hour, icon, long, marked, sentence, show, who } from './page.js';
-import { count } from './fixes.js';
-import { follow, forAgent, name, place, reason, Recording } from './recording.js';
+// A run, while it goes on and afterwards. It opens on the first test that failed.
+import { $, $$, ask, command, count, date, h, hour, icon, long, middle, runsOf, sentence, show, when } from './page.js';
+import { cause, follow, name, place, reason, Recording } from './recording.js';
 import { replay, ticks } from './replay.js';
+import { called } from './runs.js';
 import { failure } from './words.js';
 
 const isBad = test => test.status === 'failed' || test.status === 'timedOut';
-const SAID = { passed: 'passed', failed: 'failed', timedOut: 'took too long', skipped: 'skipped', running: 'goes on', waiting: 'waits' };
-
-/** Two tests with the same reason are one thing to fix. */
-function cause(test) {
-  const { title, error, similar } = reason(test.tries.at(-1));
-  return JSON.stringify([title, (title === undefined ? error : error.split('\n')[0]).replace(/\d+(\.\d+)?\s?m?s\b/g, ''), similar[0]]);
-}
+const SAID = { passed: 'passed', failed: 'failed', timedOut: 'took too long', skipped: 'skipped', running: 'running', waiting: 'waiting' };
+const TIMES = 'times';
+/** From so many tests on they can be searched, and those with one cause are folded. */
+const MANY = 10;
 
 export async function run(server, me, id) {
   const path = `/runs/${encodeURIComponent(id)}`;
   let about = await ask(path);
-  const account = me.accounts.find(account => account.id === about.account);
+  const account = me.accounts.find(account => account.id === about.account) ?? { id: about.account };
   const recording = new Recording();
-  const asked = new URLSearchParams(location.search).get('test');
+  const address = new URLSearchParams(location.search);
+  /** The test that somebody chose. Without one it is the first that failed, or the one that runs now. */
+  let chosen = address.get('test') ?? undefined;
+  let isTimes = address.has(TIMES);
   let picked;
   let player;
+  /** Whether what happened in it is here. */
+  let isRead = false;
   /** Makes the tests that still run longer, up to now. */
   let grow;
 
-  const parts = Object.fromEntries(['top', 'timeline', 'one', 'rest'].map(part => [part, h('div', { class: 'part' })]));
   const drawn = {};
   /** Draws a part again if what it is made of is not the same any more, so nothing moves under a hand without a reason. */
-  function part(name, made, make) {
-    const key = JSON.stringify(made);
-    if (drawn[name] === key) return;
-    drawn[name] = key;
-    parts[name].replaceChildren(...[make()].flat(3).filter(Boolean));
+  function part(into, key, made, make) {
+    const is = JSON.stringify(made);
+    if (drawn[key] === is) return;
+    drawn[key] = is;
+    const focused = into.contains(document.activeElement) && document.activeElement;
+    into.replaceChildren(...[make()].flat(3).filter(Boolean));
+    // Whoever presses the same button again finds it where it was.
+    const same = focused && ['aria-label', 'data-test'].filter(name => focused.hasAttribute(name)).map(name => `[${name}="${CSS.escape(focused.getAttribute(name))}"]`)[0];
+    if (same) $(same, into)?.focus();
   }
 
   const isOn = () => about.state === 'running' || about.state === 'waiting';
-  const one = () => picked?.tries.at(-1);
+  const now = () => picked?.tries.at(-1);
+  const all = () => [...recording.tests.values()];
 
-  function pick(test) {
-    const isHere = parts.timeline.contains(document.activeElement);
-    picked = test;
-    history.replaceState(null, '', `${location.pathname}?${new URLSearchParams({ test: test.id })}`);
+  function turn(to) {
+    history.replaceState(null, '', `${location.pathname}?${new URLSearchParams(to)}`);
     draw();
-    if (isHere) $('[aria-pressed=true]', parts.timeline)?.focus();
   }
+  const pick = test => {
+    chosen = test.id;
+    isTimes = false;
+    turn({ test: test.id });
+  };
 
-  function headline() {
-    const tests = recording.tests.size || about.tests;
-    const failed = recording.failed.length;
-    if (about.state === 'refused') return `Run ${about.number} did not start`;
-    if (picked && isBad(picked)) return marked(failure(reason(one())));
-    if (picked) return [h('mark', {}, `“${name(picked)}”`), ` ${SAID[picked.status]}`];
-    if (about.state === 'waiting') return `Run ${about.number} waits for a machine`;
-    if (about.state === 'running' && !tests) return `Run ${about.number} starts`;
-    if (about.state === 'running') return [`${recording.done.length - failed} of ${tests} pass.`, h('br'), h('span', { class: 'soft' }, failed ? `${failed} failed so far.` : 'None failed so far.')];
-    if (about.state === 'passed' && !tests) return `No test ran in run ${about.number}`;
-    if (about.state === 'stopped') return `Run ${about.number} was stopped`;
-    if (about.state === 'passed') return tests === 1 ? 'The one test passes' : `All ${tests} tests pass`;
-    return `Run ${about.number} failed`;
+  /** A link that changes this page instead of loading it again. */
+  const link = (href, given, does, ...parts) => h('a', { href: `?${new URLSearchParams(href)}`, ...given, onclick: event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    does();
+  } }, parts);
+  const item = test => link({ test: test.id }, { 'data-test': test.id, class: isBad(test) && 'bad', title: `${name(test)}, ${place(test)}` }, () => pick(test),
+    test.status === 'running' && isOn() ? h('i', { class: 'dot' }) : icon(isBad(test) ? 'cross' : test.status === 'passed' ? 'tick' : 'dash'), h('span', {}, test.titles.at(-1)));
+
+  const summary = h('div', { class: 'sum' });
+  const tests = h('nav', { class: 'tests', 'aria-label': 'Tests' });
+  const find = h('input', { type: 'search', placeholder: 'Find a test', 'aria-label': 'Find a test', oninput: () => sift() });
+  const finder = h('label', { class: 'find', hidden: true }, icon('find'), find);
+  /** Shows the tests with these words, and opens what they are in. */
+  function sift() {
+    const words = find.value.trim().toLowerCase();
+    tests.classList.toggle('found', words !== '');
+    for (const link of $$('a', tests)) link.hidden = !link.title.toLowerCase().includes(words);
+    for (const fold of $$('details', tests)) {
+      fold.hidden = !$('a:not([hidden])', fold);
+      fold.open = words ? true : folds.get(fold.dataset.of) ?? fold.dataset.is === 'open';
+    }
   }
+  /** What somebody opened or closed. */
+  const folds = new Map();
+  const last = h('nav', { class: 'rest', 'aria-label': 'About this run' });
+  const main = h('main', { id: 'main', class: 'panel' });
+  const bar = h('div', { class: 'bar' });
+  const body = h('div', { class: 'whole' });
+  main.append(bar, body);
 
-  function top() {
-    const held = about.held?.find(held => held.test === picked?.id && held.until > Date.now());
-    const again = picked && `everytest check ${place(picked)}`;
-    const at = held && reason(one()).step;
-    const from = at ? `step ${at}` : 'where it stopped';
-    const dialog = held && h('dialog', { 'aria-labelledby': 'carry-on' }, h('h2', { id: 'carry-on' }, `Carry on from ${from}`),
-      h('p', {}, 'Fix the test or the app on your computer, then run this. The steps before it are not done again. Once the test passes, it runs once more from the start.'),
-      command(again), h('p', {}, `After ${hour(held.until)} it starts from the first step.`),
-      h('form', { method: 'dialog' }, h('button', { class: 'button quiet' }, 'Close')));
+  function facts() {
+    const { done, failed } = recording;
+    const passed = done.filter(test => test.status === 'passed').length;
+    const skipped = done.filter(test => test.status === 'skipped').length;
+    const total = recording.tests.size;
+    const age = when(about.started);
+    const { project = '', pull } = recording.about;
+    const [host, owner, repository] = project.split('/');
+    const commit = about.commit?.slice(0, 7);
+    const home = ['github.com', 'gitlab.com'].includes(host) && `https://${host}/${owner}/${repository}/${host === 'gitlab.com' ? '-/' : ''}commit/${encodeURIComponent(about.commit)}`;
+    const away = (href, said) => h('a', { href, rel: 'noreferrer' }, said);
     return [
-      h('p', { class: 'crumb' }, account && (about.state === 'failed' ? h('a', { href: `/${account.id}` }, 'To fix') : h('a', { href: `/${account.id}/runs` }, 'Runs')), h('a', { href: location.pathname }, `Run ${about.number}`)),
-      h('h1', {}, headline()),
-      h('p', { class: 'facts' }, h('span', {}, about.project), about.branch && h('span', {}, about.branch), picked && isBad(picked) && h('span', {}, name(picked)),
-        picked && h('code', {}, place(picked)), h('span', {}, who(about.by), `, ${day(about.started)}, ${hour(about.started)}`)),
-      about.why && h('p', { class: 'reason' }, sentence(about.why)),
-      about.state === 'waiting' && h('p', { class: 'reason' }, 'It starts by itself.'),
-      about.state === 'stopped' && !about.why && h('p', { class: 'reason' }, 'It ended before all of its tests did, as when somebody ends the command.'),
-      about.state === 'passed' && !recording.tests.size && !about.tests && h('p', { class: 'reason' }, 'Nothing was tested, so this says nothing about your app. Look at which files and names the command was given.'),
-      recording.problem && h('p', { class: 'reason' }, recording.problem),
-      (about.state === 'refused' || about.state === 'stopped') && [h('h2', {}, 'Go on with your own computer'), command('everytest check')],
-      h('div', { class: 'row' },
-        picked && isBad(picked) && h('button', { class: 'button', onclick: () => copy(forAgent(picked, one()), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'),
-        held && h('button', { class: 'button quiet', onclick: () => dialog.showModal() }, `Carry on from ${from}`),
-        held && h('span', { class: 'soft' }, icon('clock'), ` The machine waits at ${at ? `step ${at}` : 'the failure'} until ${hour(held.until)}.`)),
-      dialog,
+      h('p', {}, failed.length > 0 && h('b', { class: 'red' }, `${failed.length} failed`), about.state === 'running' ? h('span', {}, total ? `${done.length} of ${total} done` : 'Starts') : [passed > 0 && h('span', {}, `${passed} passed`), skipped > 0 && h('span', {}, `${skipped} skipped`)]),
+      called(about) !== `Run ${about.number}` && h('p', { class: 'message', title: called(about) }, called(about)),
+      h('ul', { class: 'about' }, about.branch && h('li', { title: about.branch }, about.branch), commit && h('li', {}, home ? away(home, commit) : commit), h('li', {}, about.by.name),
+        about.duration !== undefined && h('li', {}, long(about.duration)), h('li', { title: `${date(about.started)}, ${hour(about.started)}` }, age.endsWith('min') ? `${age} ago` : age),
+        /^https:\/\//.test(pull) && h('li', {}, away(pull, `Pull request ${pull.split('/').at(-1)}`))),
     ];
   }
 
-  function timeline() {
+  function listed() {
+    const fold = (of, isOpen, said, some, given) => h('details', { 'data-of': of, 'data-is': isOpen && 'open', open: folds.get(of) ?? isOpen, ...given }, h('summary', { onclick: event => { if (!find.value) folds.set(of, !event.currentTarget.parentElement.open); } }, said), some.map(item));
+    const of = (state, isOpen) => {
+      const some = recording.done.filter(test => test.status === state);
+      return some.length > 0 && fold(state, isOpen, `${some.length} ${state}`, some);
+    };
+    const isGreen = !isOn() && !recording.failed.length;
+    const causes = [...Map.groupBy(recording.failed, cause)].map(([of, some]) => {
+      if (some.length === 1) return item(some[0]);
+      const said = failure(reason(some[0].tries.at(-1)));
+      return fold(of, some.length <= MANY, [h('span', {}, said), h('small', {}, count(some.length, 'test'))], some, { class: 'cause', title: said });
+    });
+    finder.hidden = recording.tests.size <= MANY;
+    return [causes, all().filter(test => test.status === 'running').map(item), of('passed', isGreen), of('skipped')];
+  }
+
+  /** Those that failed, in the order that they stand in. */
+  const listedFailed = () => [...Map.groupBy(recording.failed, cause).values()].flat();
+
+  function top() {
+    if (isTimes) return h('h1', {}, 'Tests over time');
+    if (!picked) return h('h1', {}, `Run ${about.number}`);
+    const held = about.held?.find(held => held.test === picked.id && held.until > Date.now());
+    const at = held && reason(now()).step;
+    const from = at ? `step ${at}` : 'where it stopped';
+    const dialog = held && h('dialog', { 'aria-labelledby': 'carry-on' }, h('h2', { id: 'carry-on' }, `Carry on from ${from}`),
+      h('p', {}, 'Fix the test or the app on your computer, then run this. The steps before it are not done again. Once the test passes, it runs once more from the start.'),
+      command(`everytest check ${place(picked)}`), h('p', {}, `After ${hour(held.until)} it starts from the first step.`),
+      h('form', { method: 'dialog' }, h('button', { class: 'button' }, 'Close')));
+    const some = isBad(picked) ? listedFailed() : recording.done;
+    const index = some.indexOf(picked);
+    const go = (by, said, drawn) => h('button', { class: 'turn', 'aria-label': said, disabled: !some[index + by], onclick: () => pick(some[index + by]) }, icon(drawn));
+    return [h('span', { class: 'file' }, place(picked)), h('span', { class: 'slash', 'aria-hidden': 'true' }, '/'), h('h1', { title: name(picked) }, picked.titles.at(-1)),
+      index >= 0 && h('div', { class: 'turns' }, h('span', {}, `${index + 1} of ${some.length}${isBad(picked) ? ' failed' : ''}`), go(-1, 'The test before', 'left'), go(1, 'The next test', 'right')), !isBad(picked) && h('span', {}, SAID[picked.status]),
+      held && h('div', { class: 'tools' }, h('span', {}, `The machine waits until ${hour(held.until)}`), h('button', { class: 'button', onclick: () => dialog.showModal() }, `Carry on from ${from}`)), dialog];
+  }
+
+  /** What there is to say about a run that has no test to show. */
+  function nothing() {
+    const why = about.why && h('p', {}, sentence(about.why));
+    const total = recording.tests.size || about.tests;
+    if (!isRead && about.tests > 0 && !isOn() && about.state !== 'refused') return null;
+    if (about.state === 'waiting') return middle('clock', 'Waits for a machine', why);
+    if (about.state === 'refused') return middle('warn', 'Not started', why, h('p', {}, 'Run it on your own computer:'), command('everytest check'));
+    if (about.state === 'running') return middle('dot', total ? 'Running' : 'Starts');
+    if (about.state === 'stopped') return middle('warn', 'Stopped', why ?? h('p', {}, 'It ended before all of its tests did.'), total > 0 && h('p', {}, `${recording.done.length} of ${count(total, 'test')} ran.`));
+    if (recording.problem) return middle('cross', about.state === 'failed' ? 'Failed' : 'No test ran', h('p', {}, recording.problem));
+    if (!total) return middle('warn', 'No test ran', h('p', {}, 'Look at which files and names the command was given.'));
+    if (about.state === 'passed') return middle('tick', total === 1 ? 'The one test passed' : `All ${total} tests passed`, h('p', {}, `In ${long(about.duration ?? recording.length)}.`));
+    return middle('cross', 'Failed');
+  }
+
+  function one() {
+    player?.stop();
+    player = undefined;
     grow = undefined;
+    if (isTimes) return times();
+    if (!picked) return nothing();
+    const said = (about.state === 'stopped' && about.why && `Stopped: ${about.why}`) || recording.problem || (isOn() && about.why);
+    const notice = said && h('p', { class: 'notice' }, sentence(said));
+    if (!picked.tries.length || picked.status === 'skipped') return [notice, middle(picked.status === 'skipped' ? 'dash' : 'clock', picked.status === 'skipped' ? 'Skipped' : 'Not started yet')];
+    player = replay(id, picked, now(), picked.status === 'running');
+    return [notice, player.parts];
+  }
+
+  /** When each test ran, a line for each worker. */
+  function times() {
+    const tries = all().flatMap(test => test.tries.map((one, at) => ({ test, one, isLast: at === test.tries.length - 1 }))).sort((a, b) => a.one.at - b.one.at);
+    if (!tries.length) return middle('dash', 'No test ran');
     const { length } = recording;
-    const tries = [...recording.tests.values()].flatMap(test => test.tries.map((one, at) => ({ test, one, isLast: at === test.tries.length - 1 }))).sort((a, b) => a.one.at - b.one.at);
-    if (!tries.length) return null;
     const workers = [...new Set(tries.map(({ one }) => one.worker))].sort((a, b) => a - b);
     const bars = [];
     const block = ({ test, one, isLast }) => {
       const goesOn = isLast && test.status === 'running';
-      const said = isLast ? SAID[test.status] : 'failed, and ran again';
-      const words = `${name(test)}, ${said}${goesOn ? '' : `, ${long(one.duration)}`}`;
-      const bar = h('button', {
-        class: [isLast && !isBad(test) ? goesOn && 'on' : 'bad'].filter(Boolean).join(' '), title: words, 'aria-label': words, 'aria-pressed': String(test === picked && isLast), 'data-test': test.id,
-        tabindex: test === (picked ?? tries[0].test) && isLast ? 0 : -1, onclick: () => pick(test),
-      });
+      const words = `${name(test)}, ${isLast ? SAID[test.status] : 'failed, and ran again'}${goesOn ? '' : `, ${long(one.duration)}`}`;
+      const bar = link({ test: test.id }, { class: isLast && !isBad(test) ? goesOn && 'on' : 'bad', title: words, 'aria-label': words }, () => pick(test));
       bars.push({ bar, one, goesOn });
       return bar;
     };
-    const lanes = h('div', { class: 'lanes', onkeydown: event => {
-      const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-      if (!move) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const at = tries.findIndex(({ test }) => test.id === event.target.dataset.test) + move;
-      if (tries[at]) pick(tries[at].test);
-    } }, workers.map((worker, at) => h('div', { class: 'lane', role: 'group', 'aria-label': `Worker ${at + 1}` }, tries.filter(({ one }) => one.worker === worker).map(block))));
-    const now = one();
-    const fan = now && now.duration > 0 && document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    const drawnFan = fan && document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    if (fan) {
-      fan.setAttribute('viewBox', '0 0 100 10');
-      fan.setAttribute('preserveAspectRatio', 'none');
-      fan.setAttribute('class', 'fan');
-      fan.setAttribute('aria-hidden', 'true');
-      fan.append(drawnFan);
-    }
+    const lanes = workers.map((worker, at) => h('div', { class: 'lane', role: 'group', 'aria-label': `Worker ${at + 1}` }, tries.filter(({ one }) => one.worker === worker).map(block)));
     let scale;
-    const place = length => {
+    const set = length => {
       const next = ticks(length);
       scale?.replaceWith(next);
       scale = next;
@@ -134,88 +194,44 @@ export async function run(server, me, id) {
         bar.style.left = `${(one.at / length) * 100}%`;
         bar.style.width = `${((goesOn ? length - one.at : one.duration) / length) * 100}%`;
       }
-      if (fan) drawnFan.setAttribute('d', `M${(now.at / length) * 100} 0H${((now.at + now.duration) / length) * 100}L100 10H0Z`);
     };
     const upTo = () => (isOn() ? Math.max(length, recording.now) : length);
-    place(upTo());
-    if (isOn()) grow = () => place(upTo());
-    return h('section', { 'aria-label': 'Timeline' },
-      h('div', { class: 'heading' }, h('h2', {}, isOn() ? `Run ${about.number} goes on` : `Run ${about.number} took ${long(length)}`),
-        h('p', {}, picked ? [h('b', {}, name(picked)), ` ${SAID[picked.status]}${picked.tries.length > 1 ? `, try ${picked.tries.length}` : ''}`] : 'Press a test to see its steps.')),
-      scale, lanes, fan);
-  }
-
-  function test() {
-    player?.stop();
-    player = undefined;
-    const now = one();
-    if (!now) return null;
-    if (picked.status === 'running') return h('p', { class: 'soft note' }, 'You can replay this test when it ends.');
-    player = replay(id, picked, now);
-    return [
-      h('div', { class: 'heading' }, h('h2', {}, `“${picked.titles.at(-1)}” took ${long(now.duration)}`), player.isFilm && h('p', {}, 'Drag the line to replay it.')),
-      player.timeline, player.stage,
-    ];
-  }
-
-  const link = test => h('a', { href: `?${new URLSearchParams({ test: test.id })}`, onclick: event => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-    event.preventDefault();
-    pick(test);
-    scrollTo({ top: 0 });
-    $('h1').tabIndex = -1;
-    $('h1').focus();
-  } }, test.titles.at(-1));
-  const others = (title, tests) => tests.length > 0 && [h('h3', {}, title),
-    h('ul', { class: 'plain' }, tests.map(test => h('li', {}, icon('cross'), link(test), h('code', {}, place(test)))))];
-
-  function rest() {
-    const mine = picked && isBad(picked) ? cause(picked) : undefined;
-    const failed = recording.failed.filter(test => test !== picked);
-    const same = failed.filter(test => cause(test) === mine);
-    const other = failed.filter(test => !same.includes(test));
-    const passed = recording.done.filter(test => test.status === 'passed');
-    const files = Map.groupBy(passed, test => test.file);
-    const skipped = recording.done.filter(test => test.status === 'skipped').length;
-    return h('section', { class: 'more' },
-      h('div', {},
-        others(`${same.length} more ${same.length === 1 ? 'test stops' : 'tests stop'} for the same reason`, same),
-        others(mine ? `${count(other.length, 'test')} ${other.length === 1 ? 'fails' : 'fail'} for another reason` : `${count(other.length, 'test')} failed`, other),
-        passed.length > 0 && h('h3', {}, `${count(passed.length, 'test')} ${passed.length === 1 ? 'passes' : 'pass'}`),
-        [...files].map(([file, tests]) => h('details', { class: 'file' }, h('summary', {}, h('code', {}, file), h('span', {}, tests.length)),
-          h('ul', {}, tests.map(test => h('li', {}, icon('tick'), link(test), h('em', {}, long(test.tries.at(-1).duration))))))),
-        skipped > 0 && h('p', { class: 'soft note' }, `${count(skipped, 'test')} skipped.`)),
-      mine && h('div', {}, h('h3', {}, 'What your agent gets'), h('pre', { class: 'agent', tabindex: 0 }, forAgent(picked, one()))));
+    set(upTo());
+    if (isOn()) grow = () => set(upTo());
+    return h('div', { class: 'times' }, scale, lanes);
   }
 
   function draw() {
-    if (!picked && asked) picked = recording.tests.get(asked);
-    if (!picked && !isOn()) picked = recording.failed[0];
-    const progress = [about, recording.done.length, recording.failed.length, recording.problem, picked?.id, picked?.status];
-    part('top', progress, top);
-    part('timeline', [progress, recording.length, recording.tries], timeline);
-    part('one', [picked?.id, picked?.status, picked?.tries.length], test);
-    // Which files somebody opened stays as it is while tests go on.
-    if (drawn.rest) for (const file of $$('details[open] summary code', parts.rest)) opened.add(file.textContent);
-    part('rest', [progress, recording.done.length], rest);
-    for (const file of $$('details', parts.rest)) file.open ||= opened.has($('code', file).textContent);
-    hints.hidden = !player;
-    document.title = `${picked ? picked.titles.at(-1) : `Run ${about.number}`} · EveryTest`;
+    const running = isOn() && all().find(test => test.status === 'running');
+    // One that runs is followed until another does, and left for the first that fails.
+    const follows = isOn() ? (picked?.status === 'running' ? picked : running ?? picked) : undefined;
+    picked = isTimes ? undefined : recording.tests.get(chosen) ?? listedFailed()[0] ?? follows;
+    const { done, failed, problem } = recording;
+    const state = [about, done.length, failed.length, all().filter(test => test.status === 'running').map(test => test.id), problem];
+    part(summary, 'summary', state, facts);
+    part(tests, 'tests', state, listed);
+    if (find.value) sift();
+    for (const link of $$('a', tests)) {
+      if (link.dataset.test === picked?.id) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    }
+    part(last, 'last', isTimes, () => [link({ [TIMES]: '' }, { 'aria-current': isTimes && 'page' }, () => { isTimes = true; turn({ [TIMES]: '' }); }, 'Tests over time'), h('a', { href: runsOf(account, about.project) }, about.project)]);
+    part(bar, 'bar', [isTimes, state, picked?.id, picked?.status], top);
+    const live = picked?.status === 'running' && [now().steps.map(step => step.duration), now().frames.length];
+    part(body, 'body', isTimes ? [TIMES, recording.length, recording.tries, state] : picked ? [picked.id, picked.status, picked.tries.length, live, about.why, problem] : [state, recording.length, isRead], one);
+    document.title = `${isTimes ? 'Tests over time' : picked ? picked.titles.at(-1) : `Run ${about.number}`} · EveryTest`;
   }
-  const opened = new Set();
-  const hints = h('p', { class: 'keys' },
-    h('kbd', {}, 'Space'), ' replay ', h('kbd', {}, '←'), h('kbd', {}, '→'), ' steps, or tests while one in the bars is chosen ', h('kbd', {}, 'C'), ' copy for your agent');
 
   async function refresh() {
     about = await ask(path);
     draw();
   }
 
-  show(`Run ${about.number}`, header(me, account), h('main', { id: 'main', class: 'wide run' }, Object.values(parts), hints));
+  show(`Run ${about.number}`, h('header', { class: 'side of-run' }, h('div', { class: 'brand' }, h('a', { class: 'back', href: runsOf(account), 'aria-label': `Run ${about.number}, back to all runs` }, icon('left'), `Run ${about.number}`)), summary, finder, tests, last), main);
   addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || $('dialog[open]')) return;
-    if (event.target.closest('input, select, textarea') || (event.key === ' ' && event.target.closest('button, a, summary'))) return;
-    if (event.key === 'c' && picked && isBad(picked)) copy(forAgent(picked, one()), 'Copied. Paste it to your agent.');
+    if (event.target.closest('input:not([type=range]), select, textarea') || (event.key === ' ' && event.target.closest('button, a, summary'))) return;
+    if (event.key === 'c') $('.why .button')?.click();
     if (!player || ![' ', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
     event.preventDefault();
     player.key(event.key);
@@ -226,7 +242,7 @@ export async function run(server, me, id) {
 
   // A run that waits has nothing to tell yet, and one that was stopped ends without a word.
   let later;
-  const heard = () => { later ??= requestAnimationFrame(() => { later = undefined; draw(); }); };
+  const heard = () => { later ??= requestAnimationFrame(() => { later = undefined; isRead = true; draw(); }); };
   while (about.state === 'waiting') {
     await new Promise(done => setTimeout(done, 3000));
     await refresh().catch(() => {});
@@ -236,4 +252,6 @@ export async function run(server, me, id) {
     await refresh();
     return !isOn();
   });
+  isRead = true;
+  draw();
 }

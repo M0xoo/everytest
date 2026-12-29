@@ -18,7 +18,9 @@ const SCREENS = {
   cart: `<text x="64" y="200" font-size="64">Your cart</text><text x="64" y="290">1 enamel mug, green</text>${box(64, 520, 220, 'Check out', '#cfe3d6')}`,
   checkout: `<text x="64" y="200" font-size="64">Check out</text>${box(64, 300, 700, 'sample@tinmug.example')}${box(64, 560, 190, 'Pay now', '#cfe3d6')}`,
 };
-const screen = name =>
+// One of a phone, too.
+const PHONE = `<svg xmlns="http://www.w3.org/2000/svg" width="780" height="1688" viewBox="0 0 390 844" font-family="sans-serif" font-size="18" fill="#23483a"><rect width="390" height="844" fill="#faf8f3"/><text x="24" y="72" font-weight="bold">Tinmug</text><text x="24" y="130" font-size="30">Your orders</text><text x="24" y="180">1 enamel mug, green</text></svg>`;
+const screen = name => name === 'phone' ? PHONE :
   `<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1024" viewBox="0 0 1440 1024" font-family="sans-serif" font-size="28" fill="#23483a"><rect width="1440" height="1024" fill="#faf8f3"/><text x="64" y="80" font-weight="bold">Tinmug</text>${SCREENS[name]}</svg>`;
 
 const find = "getByRole('button', { name: 'Place order' })";
@@ -38,6 +40,8 @@ const TESTS = [
   ['says when nothing matches', 'search.spec.ts', 21],
   ['switches to French', 'language.spec.ts', 6, 'skipped'],
   ['lists the mugs', 'cli.spec.ts', 3, 'terminal'],
+  ['shows the orders on a phone', 'phone.spec.ts', 5, 'phone'],
+  ['rounds a price', 'price.spec.ts', 3, 'plain'],
 ].map(([title, file, line, ends = 'passed'], at) => ({ id: `${file}#${at}`, title, file, line, ends }));
 
 /** The lines that one test writes. */
@@ -56,7 +60,14 @@ function played({ id, line, file, ends }, worker, at) {
   const errors = [];
   if (ends === 'terminal') {
     does("terminal.run('tinmug list')", 180, { text: '$ tinmug list\nEnamel mug, green   $14\nEnamel mug, blue    $14\n<b>not bold</b>' });
+  } else if (ends === 'phone') {
+    does("app.getByText('Orders').tap()", 640, { file: 'phone.svg' });
+  } else if (ends === 'plain') {
+    start = 2;
   } else {
+    const asks = (at, url, status = 200) => lines.push({ event: 'request', test: id, start: at, duration: 42, method: 'GET', url: `http://localhost:4173${url}`, kind: 'fetch', status, error: null });
+    asks(3, '/');
+    asks(60, '/words.txt?of=the-checkout', ends === 'total' ? 404 : 200);
     does("page.goto('/')", 1100, { file: 'home.svg' });
     does("page.getByRole('link', { name: 'Enamel mug, green' }).click()", 420, { file: 'cart.svg' });
   }
@@ -82,7 +93,7 @@ function played({ id, line, file, ends }, worker, at) {
 /** The recording of a run, a line for each event. Without `isWhole` the last tests are still to come. */
 function recorded(id, tests, isWhole = true) {
   const lines = [
-    { event: 'run', version: 1, id, started: now, root: '/project' },
+    { event: 'run', version: 1, id, started: now, root: '/project', project: 'github.com/tinmug/shop', ...(id === 'r_214' && { pull: 'https://github.com/tinmug/shop/pull/12' }) },
     { event: 'found', tests: tests.map(({ id, title, file, line }) => ({ id, project: '', file, line, titles: ['shop', title], plugins: [] })) },
   ];
   const free = [900, 900];
@@ -90,7 +101,8 @@ function recorded(id, tests, isWhole = true) {
     const worker = free.indexOf(Math.min(...free));
     const told = played(test, worker, free[worker]);
     if (!isWhole && at >= tests.length - 4) {
-      lines.push(told[0]);
+      // In the middle of its first step.
+      lines.push(...told.slice(0, 5));
       break;
     }
     lines.push(...told);
@@ -101,27 +113,20 @@ function recorded(id, tests, isWhole = true) {
 }
 
 const good = TESTS.map(test => ({ ...test, ends: test.ends === 'terminal' ? 'terminal' : 'passed' }));
-const run = (number, given) => ({ id: `r_${number}`, number, project: 'shop-web', branch: 'checkout-words', commit: 'a41c9e2', by: mara, account: 'acme', tests: TESTS.length, done: TESTS.length, failed: 0, state: 'passed', ...given });
+const run = (number, given) => ({ id: `r_${number}`, number, project: 'shop-web', branch: 'checkout-words', commit: 'a41c9e2', message: 'Say what the button does', by: mara, account: 'acme', tests: TESTS.length, done: TESTS.length, failed: 0, skipped: 0, state: 'passed', ...given });
 const RUNS = new Map([
   run(216, { started: now - 1 * MINUTE, state: 'refused', done: 0, by: ci, why: 'acme has used 200 of 200 minutes this month. They start again on 1 January. Until then, run it on your own computer, or on a machine of yours with --on' }),
-  run(215, { started: now - 2 * MINUTE, state: 'running', done: 8, by: agent }),
-  run(214, { started: now - 9 * MINUTE, duration: 22_000, state: 'failed', failed: 4, held: [{ test: TESTS[0].id, until: now + 15 * MINUTE }] }),
-  run(213, { started: now - 40 * MINUTE, duration: 11_000, branch: 'main', by: ci }),
+  run(215, { started: now - 2 * MINUTE, state: 'running', done: 10, by: agent }),
+  run(214, { started: now - 9 * MINUTE, duration: 22_000, state: 'failed', failed: 4, skipped: 1, held: [{ test: TESTS[0].id, until: now + 15 * MINUTE }] }),
+  run(213, { started: now - 40 * MINUTE, duration: 11_000, branch: 'main', message: undefined, by: ci }),
+  run(212, { started: now - 41 * MINUTE, duration: 300, branch: 'main', tests: 0, done: 0, by: mara }),
   run(150, { started: now - 26 * 60 * MINUTE, duration: 11_000, branch: 'main', by: ci }),
   run(149, { started: now - 27 * 60 * MINUTE, state: 'stopped', done: 3, by: mara }),
 ].map(run => [run.id, run]));
-const EVENTS = { r_214: recorded('r_214', TESTS), r_213: recorded('r_213', good), r_150: recorded('r_150', good), r_149: recorded('r_149', good, false) };
+const EVENTS = { r_214: recorded('r_214', TESTS), r_213: recorded('r_213', good), r_212: recorded('r_212', []), r_150: recorded('r_150', good), r_149: recorded('r_149', good, false) };
 
-const reason = (test, more) => ({ project: 'shop-web', branch: 'checkout-words', run: 'r_214', test: test.id, titles: ['shop', test.title], file: test.file, line: test.line, since: now - 9 * MINUTE, tests: 1, ...more });
-const FIXES = {
-  tests: 24, failing: 5,
-  fixes: [
-    reason(TESTS[0], { step: 5, title: `page.${find}.click()`, error: LOST, similar: ['button "Pay now"'], tests: 3, picture: 'checkout.svg', again: { run: 'r_215', by: agent, since: now - 2 * MINUTE } }),
-    reason(TESTS[3], { step: 4, title: "expect(page.getByRole('status')).toHaveText('Delivery free')", error: TOTAL, similar: [] }),
-    reason(TESTS[11], { project: 'tinmug-cli', titles: ['lists the mugs'], error: 'Error: the program ended with 101', similar: [], text: '$ tinmug list\nthread main panicked' }),
-  ],
-  projects: [{ id: 'shop-web', tests: 12, failing: 4 }, { id: 'tinmug-cli', tests: 12, failing: 1 }],
-};
+const PROJECTS = [{ id: 'shop-web', tests: 14, failing: 4 }, { id: 'tinmug-cli', tests: 12, failing: 0 }];
+const USAGE = { used: 138, of: 200, renews: Date.UTC(2027, 0, 1), by: [{ ...agent, projects: { 'shop-web': 98 } }, { ...mara, projects: { 'shop-web': 32, 'tinmug-cli': 8 } }], limits: { runs: 2, minutes: 10, processors: 2, memory: 4, days: 7 }, stored: 48_200_000 };
 const ME = {
   id: 'mara', name: 'Mara', canMakeTeam: true,
   accounts: [
@@ -163,13 +168,15 @@ createServer(async (request, response) => {
   const [, kind, id, part, file] = /^\/(?:v1|stand-in)\/(\w+)\/([^/]+)(?:\/(\w+))?(?:\/([^/]+))?$/.exec(pathname) ?? [];
   if (kind === 'accounts') {
     const isAcme = id === 'acme';
-    if (part === 'projects' || part === 'keys') return answer([]);
-    if (part === 'fixes') return answer(isAcme ? FIXES : { tests: 0, failing: 0, fixes: [], projects: [] });
+    if (part === 'projects') return answer(isAcme ? PROJECTS.map(({ id }) => ({ id })) : []);
+    if (part === 'keys') return answer([]);
+    if (part === 'usage') return answer(USAGE);
+    if (part === 'fixes') return answer({ tests: 0, failing: 0, fixes: [], projects: isAcme ? PROJECTS : [] });
     if (part === 'runs') {
       const before = Number(searchParams.get('before') ?? Infinity);
       // Not more than four at once, so that there is something earlier.
       const limit = Math.min(4, Number(searchParams.get('limit')));
-      const all = isAcme ? [...mine.runs.values()].filter(run => run.started < before) : [];
+      const all = isAcme ? [...mine.runs.values()].filter(run => run.started < before && [null, run.project].includes(searchParams.get('project'))) : [];
       return answer({ runs: all.slice(0, limit), more: all.length > limit });
     }
   }

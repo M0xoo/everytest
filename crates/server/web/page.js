@@ -15,16 +15,18 @@ export function h(name, given = {}, ...children) {
 }
 
 const ICONS = {
-  tick: '<path d="m3.5 8.5 3 3 6-7"/>',
-  cross: '<path d="m4 4 8 8m0-8-8 8"/>',
+  tick: '<path d="M4 8.4 6.7 11.1 12 5.4"/>',
+  cross: '<path d="m4.8 4.8 6.4 6.4m0-6.4-6.4 6.4"/>',
+  dash: '<path d="M4.5 8h7"/>',
+  warn: '<path d="M8 2.6 14 13.2H2zM8 6.6v3M8 11.4v.1"/>',
+  link: '<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.8-.8"/>',
+  left: '<path d="m9.5 5-3 3 3 3"/>',
+  right: '<path d="m6.5 5 3 3-3 3"/>',
+  find: '<circle cx="7" cy="7" r="4"/><path d="m10 10 3.2 3.2"/>',
   play: '<path d="M5 3.2v9.6L12.8 8z" fill="currentColor"/>',
   pause: '<path d="M5.5 3.5v9M10.5 3.5v9" stroke-width="2.4"/>',
-  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3H4.2C3.5 3 3 3.5 3 4.2v6.3"/>',
-  person: '<circle cx="8" cy="5.4" r="2.6"/><path d="M3 13.4c.6-2.6 2.5-3.9 5-3.9s4.4 1.3 5 3.9"/>',
-  agent: '<path d="m3.5 4.5 3.5 3.5-3.5 3.5M8.5 11.8h4.2"/>',
-  ci: '<path d="M12.9 6A5.2 5.2 0 0 0 3.3 5.7M3.1 10a5.2 5.2 0 0 0 9.6.3M3 2.9v2.9h2.9M13 13.1v-2.9h-2.9"/>',
-  stop: '<rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/>',
-  clock: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/>',
+  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3.3a.8.8 0 0 0-.8-.8H3.3a.8.8 0 0 0-.8.8v6.4a.8.8 0 0 0 .8.8"/>',
+  clock: '<circle cx="8" cy="8" r="5.7"/><path d="M8 4.8V8l2.2 1.4"/>',
   github: '<path fill="currentColor" stroke="none" d="M8 .8a7.3 7.3 0 0 0-2.3 14.2c.4.1.5-.2.5-.4v-1.3c-2 .4-2.5-.9-2.5-.9-.3-.8-.8-1.1-.8-1.1-.7-.4 0-.4 0-.4.7 0 1.1.8 1.1.8.7 1.1 1.7.8 2.1.6.1-.5.3-.8.5-1-1.6-.2-3.3-.8-3.3-3.6 0-.8.3-1.5.8-2-.1-.2-.4-1 .1-2 0 0 .6-.2 2 .7a7 7 0 0 1 3.7 0c1.4-.9 2-.7 2-.7.4 1 .2 1.8.1 2 .5.5.8 1.2.8 2 0 2.8-1.7 3.4-3.3 3.6.2.2.5.7.5 1.3v2c0 .2.1.5.5.4A7.3 7.3 0 0 0 8 .8z"/>',
 };
 
@@ -99,8 +101,8 @@ export const doing = work => async event => {
 export function sure(title, text, yes, work, stops = []) {
   const dialog = h('dialog', { 'aria-labelledby': 'sure', onclose: () => dialog.remove() }, h('h2', { id: 'sure' }, title), h('p', {}, text),
     stops.length > 0 && [h('p', {}, stops.length === 1 ? 'This key stops working:' : 'These keys stop working:'), h('ul', { class: 'stops' }, stops.map(key => h('li', {}, `${key.name}, for ${key.project}`)))],
-    h('div', { class: 'row' }, h('button', { class: 'button quiet', onclick: () => dialog.close() }, 'No'),
-      h('button', { class: 'button', onclick: doing(async () => {
+    h('div', { class: 'row' }, h('button', { class: 'button', onclick: () => dialog.close() }, 'No'),
+      h('button', { class: 'button main', onclick: doing(async () => {
         try {
           await work();
         } finally {
@@ -119,22 +121,46 @@ export function show(title, ...parts) {
   document.body.replaceChildren(h('a', { class: 'skip', href: '#main' }, 'Skip to the content'), ...parts.flat());
 }
 
-export const logo = href => {
-  const drawn = document.createElement('template');
-  drawn.innerHTML =
-    '<svg viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="17" width="24" height="8" rx="2.5" fill="currentColor"/><rect x="3" y="4" width="8" height="11" rx="2" fill="currentColor"/><rect x="14.5" y="1" width="8" height="11" rx="2" fill="#ffc400"/></svg>';
-  return h('a', { class: 'logo', href }, drawn.content.firstChild, 'EveryTest');
-};
+const drawn = document.createElement('template');
+drawn.innerHTML =
+  '<svg viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="17" width="24" height="8" rx="2.5" fill="currentColor"/><rect x="3" y="4" width="8" height="11" rx="2" fill="currentColor"/><rect x="14.5" y="1" width="8" height="11" rx="2" fill="#ffc400"/></svg>';
+/** Without `name` only the drawing is seen. */
+export const logo = (href, name) => h('a', { class: 'logo', href, 'aria-label': name ? undefined : 'EveryTest' }, drawn.content.firstChild.cloneNode(true), name);
 
-/** The top of every page of an account. `here` is the part that is open. */
-export function header(me, account, here, fixes) {
-  const part = (id, name, href, ...more) => h('a', { href, 'aria-current': id === here && 'page' }, name, ...more);
+/** A page with one thing on it, for whoever is not in an account yet or has nothing to see here. */
+export const alone = (title, ...parts) => show(title, h('main', { id: 'main', class: 'alone' }, logo('/', 'EveryTest'), h('h1', { tabindex: -1 }, title), parts));
+
+/** The projects of an account, and how many tests fail in each. */
+export async function projectsOf(account) {
+  const [projects, { projects: tested }] = await Promise.all([ask(`/accounts/${account.id}/projects`), ask(`/accounts/${account.id}/fixes`)]);
+  return projects.map(({ id }) => ({ id, failing: tested.find(project => project.id === id)?.failing ?? 0 }));
+}
+
+/** The runs of an account, or of one of its projects. */
+export const runsOf = (account, project) => `/${account.id}${project === undefined ? '' : `?${new URLSearchParams({ project })}`}`;
+
+/** From so many projects on they can be searched. */
+const MANY = 8;
+
+/** Links to the runs of each project. `here` is the one that is open, or `''` for all of them. */
+export function projectLinks(account, projects, here) {
+  const link = (name, project, failing) => h('a', { href: runsOf(account, project), 'aria-current': here === (project ?? '') && 'page' },
+    h('span', {}, name), failing > 0 && h('b', { title: `${count(failing, 'test')} ${failing === 1 ? 'fails' : 'fail'} in the newest runs of its branches` }, icon('cross'), failing));
+  const all = projects.map(({ id, failing }) => link(id, id, failing));
+  const find = projects.length >= MANY && h('label', { class: 'find' }, icon('find'), h('input', { type: 'search', placeholder: 'Find a project', 'aria-label': 'Find a project', oninput: event => {
+    for (const [at, { id }] of projects.entries()) all[at].hidden = !id.includes(event.target.value.trim().toLowerCase());
+  } }));
+  return h('nav', { class: 'projects', 'aria-label': 'Projects' }, projects.length !== 1 && link(projects.length ? 'All runs' : 'Runs'), find, all);
+}
+
+/** The left of every page of an account. `here` is the part that is open. */
+export function side(me, account, projects, here, project) {
   const other = ({ id, name, own, people, used, of }) =>
-    h('a', { href: `/${id}`, 'aria-current': id === account?.id && 'true' },
+    h('a', { href: `/${id}`, 'aria-current': id === account.id && 'true' },
       h('b', {}, name),
-      h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${used} of ${of} minutes`].filter(Boolean).join(', ')), id === account?.id && icon('tick'));
+      h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${used} of ${of} minutes`].filter(Boolean).join(', ')), id === account.id && icon('tick'));
   const menu = h('details', { class: 'switch' },
-    h('summary', { 'aria-label': `Your account and teams. Now: ${account?.name ?? me.name}` }, account?.name ?? me.name),
+    h('summary', { 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', keys: 'Projects and keys', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
     h('div', {}, me.accounts.map(other),
       me.canMakeTeam && h('a', { href: '/new-team' }, 'Make a team'),
       h('button', { onclick: doing(async () => { await ask('/tokens', { method: 'DELETE' }); location.href = '/sign-in'; }) }, 'Sign out')));
@@ -144,16 +170,19 @@ export function header(me, account, here, fixes) {
     menu.open = false;
     $('summary', menu).focus();
   });
-  return h('header', {}, h('div', { class: 'wide' }, logo('/'),
-    account && h('nav', { 'aria-label': 'Main' },
-      part('fixes', 'To fix', `/${account.id}`, fixes ? h('b', {}, fixes) : null),
-      part('runs', 'Runs', `/${account.id}/runs`),
-      part('keys', 'Projects and keys', `/${account.id}/keys`),
-      !account.own && part('people', 'Team', `/${account.id}/people`)),
-    menu));
+  const part = (id, name) => h('a', { href: `/${account.id}/${id}`, 'aria-current': id === here && 'page' }, name);
+  return h('header', { class: 'side' }, h('div', { class: 'brand' }, logo('/'), menu), projectLinks(account, projects, project),
+    h('nav', { class: 'rest', 'aria-label': 'Main' }, part('keys', 'Projects and keys'), part('machines', 'Machines'), !account.own && part('people', 'Team')));
 }
 
-export const who = ({ name, kind }) => h('span', { class: 'who' }, icon(kind), name, kind !== 'person' && h('small', {}, kind === 'ci' ? 'CI' : 'agent'));
+/** The right of it: a line on top, and what the page is about. */
+export const panel = (bar, ...parts) => h('main', { id: 'main', class: 'panel' }, h('div', { class: 'bar' }, bar), parts);
+
+/** What stands in the middle where there is nothing to show. */
+export const middle = (name, title, ...parts) => h('div', { class: 'middle' }, name === 'dot' ? h('i', { class: 'dot' }) : icon(name), h('h2', {}, title), parts);
+
+/** What a field for the name of a project or a team is like. */
+export const NAME = { required: true, pattern: '[a-z0-9]([a-z0-9\\-]{0,37}[a-z0-9])?', title: 'At most 39 small letters, digits and -, with no - at the start or the end', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' };
 
 const DAY = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 const HOUR = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -172,16 +201,25 @@ const YEAR = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', y
 export const date = time => (new Date(time).getFullYear() === new Date().getFullYear() ? DATE : YEAR).format(time);
 export const hour = time => HOUR.format(time);
 
+const SHORT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+/** When something was, as short as a table wants it. */
+export function when(time, now = Date.now()) {
+  const minutes = Math.floor((now - time) / 60e3);
+  if (minutes < 60) return minutes < 1 ? 'now' : `${minutes} min`;
+  const said = day(time, now);
+  return said === 'today' ? hour(time) : said === 'yesterday' ? 'Yesterday' : SHORT.format(time);
+}
+
 /** A length in milliseconds. */
 export function long(ms) {
-  if (ms < 999.5) return `${Math.round(ms)} ms`;
-  if (ms < 59_950) return `${(ms / 1000).toFixed(ms < 9_995 ? 2 : 1)} s`;
+  if (ms < 999.5) return `${Math.round(ms)}ms`;
+  if (ms < 59_950) return `${(ms / 1000).toFixed(ms < 9_995 ? 2 : 1)}s`;
   const seconds = Math.round(ms / 1000);
-  return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 /** What the server says of a run, as a sentence of its own. */
 export const sentence = said => `${said[0].toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? '' : '.'}`;
 
-/** A sentence with a marker over what stands in “…”. */
-export const marked = sentence => sentence.split(/(“[^”]*”)/).filter(Boolean).map(part => (part.startsWith('“') ? h('mark', {}, part) : part));
+export const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
+export const picture = (run, file) => `/v1/runs/${encodeURIComponent(run)}/pictures/${encodeURIComponent(file)}`;

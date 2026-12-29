@@ -103,7 +103,9 @@ test('ends without an error', async ({ terminal }) => {
       const page = await visit('Ada', '/tinmug', { viewport: { width, height }, colorScheme, deviceScaleFactor: 2 });
       for (const [name, path] of Object.entries(pages)) {
         await page.goto(server.address + path);
-        await expect(title(page)).toContainText({ fix: '2 things to fix', run: 'Place order', people: '3 people', keys: '3 projects, 3 keys' }[name]!);
+        await expect(title(page)).toContainText({ fix: 'All runs', run: 'places an order', people: '3 people', keys: '3 projects, 3 keys' }[name]!);
+        if (name === 'fix') await expect(page.locator('.runs li').first()).toContainText('Say what the button does');
+        if (name === 'run') await expect(page.locator('.shot img')).toBeVisible();
         await expect.poll(() => page.evaluate(() => [...document.images].every(image => image.complete && image.naturalWidth > 0))).toBe(true);
         await page.evaluate(() => document.fonts.ready);
         // Neither a key nor the start of one is in a picture.

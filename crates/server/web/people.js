@@ -1,6 +1,5 @@
 // Who is in a team, what they may do, and who is invited.
-import { $, ask, command, date, doing, h, header, say, show, sure } from './page.js';
-import { count } from './fixes.js';
+import { $, ask, command, count, date, doing, h, panel, say, show, side, sure } from './page.js';
 
 export const MAY = {
   viewer: 'see projects and runs, replay them, and copy a failure for an agent',
@@ -12,10 +11,11 @@ export const a = role => (role === 'owner' ? 'an' : 'a');
 
 const choice = (role, given) => h('select', given, ROLES.map(one => h('option', { value: one, selected: one === role }, one)));
 
-export async function people(server, me, account) {
+export async function people(server, me, account, projects) {
   const path = `/accounts/${account.id}`;
-  const top = h('section', { class: 'lead' });
-  const members = h('ul', { class: 'sentences' });
+  const title = h('h1', { tabindex: -1 });
+  const mine = h('p', { class: 'soft' });
+  const members = h('ul', { class: 'table' });
   const invited = h('section', { class: 'chapter' });
   const last = h('section', { class: 'chapter' });
 
@@ -48,14 +48,13 @@ export async function people(server, me, account) {
         say(`${name} is removed`);
       }, keys);
     return h('li', {},
-      h('p', {}, h('b', {}, name), ` is ${a(role)} `, isOwner && !isLast ? choice(role, { 'aria-label': `What ${name} is`, onchange: change }) : h('b', {}, role), ` since ${date(since)}.`),
-      h('small', {}, [isMe && (isLast ? 'you, the only owner' : 'you'), keys.length > 0 && `made the ${keys.length === 1 ? 'key' : 'keys'} ${keys.map(key => key.name).join(', ')}`].filter(Boolean).join(', ')),
+      h('p', {}, h('b', {}, name), ' ', h('small', {}, [isMe && (isLast ? 'you, the only owner' : 'you'), keys.length > 0 && `made the ${keys.length === 1 ? 'key' : 'keys'} ${keys.map(key => key.name).join(', ')}`].filter(Boolean).join(', '))),
+      isOwner && !isLast ? choice(role, { 'aria-label': `Role of ${name}`, onchange: change }) : h('span', {}, role), h('span', {}, `since ${date(since)}`),
       (isMe || isOwner) && !isLast && h('button', { class: 'link', 'aria-label': isMe ? undefined : `Remove ${name}`, onclick: remove }, isMe ? 'Leave' : 'Remove'));
   }
 
   const waits = ({ id, who, how, role, ends }) => h('li', {},
-    h('p', {}, h('b', {}, who), ` can join as ${a(role)} `, h('b', {}, role), ` until ${date(ends)}.`),
-    h('small', {}, how === 'mail' ? 'by whoever has the link' : `with ${server.signIn.find(way => way.id === how)?.name ?? how}`),
+    h('p', {}, h('b', {}, who), ' ', h('small', {}, how === 'mail' ? 'invited, whoever has the link' : `invited, with ${server.signIn.find(way => way.id === how)?.name ?? how}`)), h('span', {}, role), h('span', {}, `until ${date(ends)}`),
     h('button', { class: 'link', 'aria-label': `Take back the invitation of ${who}`, onclick: doing(async () => {
       await ask(`${path}/invitations/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await redraw();
@@ -81,13 +80,13 @@ export async function people(server, me, account) {
     }
     button.disabled = false;
   } },
-  h('p', {}, 'Invite ', h('input', { name: 'who', required: true, maxlength: 200, size: 16, autocomplete: 'off', 'aria-label': 'Who', oninput: event => {
+  h('label', {}, 'Who', h('input', { name: 'who', required: true, maxlength: 200, size: 16, autocomplete: 'off', oninput: event => {
     // An address belongs to no way to sign in: those know people by their names there.
     if (event.target.value.includes('@')) form.elements.how.value = 'mail';
     hint();
-  } }), ' from ',
-    h('select', { name: 'how', 'aria-label': 'How they sign in', onchange: () => hint() }, server.signIn.map(({ id, name }) => h('option', { value: id }, name)), h('option', { value: 'mail' }, 'anywhere')),
-    ' as ', choice('member', { name: 'role', 'aria-label': 'What they will be' }), '.'),
+  } })),
+  h('label', {}, 'Sign in with', h('select', { name: 'how', onchange: () => hint() }, server.signIn.map(({ id, name }) => h('option', { value: id }, name)), h('option', { value: 'mail' }, 'anything, by mail'))),
+  h('label', {}, 'Role', choice('member', { name: 'role' })),
   h('button', { class: 'button' }, 'Make the link'));
 
   const told = h('p', { class: 'soft hint' });
@@ -100,23 +99,23 @@ export async function people(server, me, account) {
 
   function draw({ members: all, invitations }) {
     const owners = all.filter(member => member.role === 'owner');
-    const mine = all.find(member => member.id === me.id)?.role;
-    const isOwner = mine === 'owner';
-    top.replaceChildren(h('h1', { tabindex: -1 }, count(all.length, 'person', 'people'), invitations.length ? `, ${invitations.length} invited` : ''),
-      h('p', {}, `You are ${a(mine)} ${mine} of ${account.name}.`));
+    const role = all.find(member => member.id === me.id)?.role;
+    const isOwner = role === 'owner';
+    title.textContent = `${count(all.length, 'person', 'people')}${invitations.length ? `, ${invitations.length} invited` : ''}`;
+    mine.textContent = `You are ${a(role)} ${role} of ${account.name}.`;
     members.replaceChildren(...all.map(member => person(member, isOwner, owners.length === 1 && owners[0] === member)));
     invited.hidden = last.hidden = !isOwner;
     if (!isOwner) return;
-    invited.replaceChildren(h('h2', {}, 'Invite somebody'), h('ul', { class: 'sentences' }, invitations.map(waits)), form, told, made);
+    invited.replaceChildren(h('h2', {}, 'Invite somebody'), form, told, made, invitations.length ? h('ul', { class: 'table' }, invitations.map(waits)) : '');
     last.replaceChildren(h('h2', {}, 'Delete the team'), h('p', { class: 'soft' }, `Everybody loses access to ${account.name}, and its name is free again.`),
-      h('button', { class: 'button quiet', onclick: () => sure(`Delete ${account.name}?`, 'This cannot be taken back.', 'Delete the team', async () => {
+      h('button', { class: 'button', onclick: () => sure(`Delete ${account.name}?`, 'This cannot be taken back.', 'Delete the team', async () => {
         await ask(path, { method: 'DELETE' });
         location.assign('/');
       }) }, 'Delete the team'));
   }
 
   draw(await ask(`${path}/members`));
-  show('Team', header(me, account, 'people'), h('main', { id: 'main', class: 'wide' }, top,
-    h('section', { class: 'chapter' }, h('h2', {}, 'Who is in it'), members), invited,
-    h('section', { class: 'chapter' }, h('h2', {}, 'What they can do'), h('dl', { class: 'roles' }, ROLES.map(role => [h('dt', {}, role), h('dd', {}, MAY[role])]))), last));
+  show('Team', side(me, account, projects, 'people'), panel(title, h('div', { class: 'body' },
+    h('section', { class: 'chapter' }, mine, members), invited,
+    h('details', { class: 'chapter' }, h('summary', {}, 'What each role can do'), h('dl', { class: 'facts' }, ROLES.map(role => [h('dt', {}, role), h('dd', {}, MAY[role])]))), last)));
 }

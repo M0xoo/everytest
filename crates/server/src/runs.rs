@@ -46,6 +46,8 @@ pub struct Kept {
     pub project: String,
     branch: Option<String>,
     commit: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
     pub by: By,
     /// The id of the key that it came with.
     pub key: Option<String>,
@@ -67,6 +69,8 @@ pub struct Kept {
     tests: usize,
     done: usize,
     failed: usize,
+    #[serde(default)]
+    skipped: usize,
     lines: usize,
     bytes: u64,
 }
@@ -115,6 +119,7 @@ impl Kept {
             Event::Ended { status, .. } => {
                 self.done += 1;
                 self.failed += usize::from(has_failed(status));
+                self.skipped += usize::from(status == "skipped");
             }
             Event::Finished { passed, duration, .. } => {
                 self.state = if *passed { State::Passed } else { State::Failed };
@@ -126,7 +131,9 @@ impl Kept {
 
     fn shown(self, account: &str) -> Run {
         let state = self.state();
-        let Self { id, number, project, branch, commit, by, started, duration, tests, done, failed, why, .. } = self;
+        let Self {
+            id, number, project, branch, commit, message, by, started, duration, tests, done, failed, skipped, why, ..
+        } = self;
         let duration = duration.filter(|_| state != State::Running);
         Run {
             id,
@@ -135,6 +142,7 @@ impl Kept {
             project,
             branch,
             commit,
+            message,
             by,
             started,
             duration,
@@ -142,6 +150,7 @@ impl Kept {
             tests,
             done,
             failed,
+            skipped,
             why,
         }
     }
@@ -267,7 +276,7 @@ impl Accounts {
 
     /// Begins a run, or says how far it is.
     pub async fn begin_run(&self, key: &KeyFor, run: NewRun) -> Result<Begun, Refused> {
-        let NewRun { id, branch, commit, person, agent, ci, machines, wants } = run;
+        let NewRun { id, branch, commit, message, person, agent, ci, machines, wants } = run;
         if machines > 0 && self.machines.is_none() {
             return Err(Refused::invalid("this server has no `machines` in its server.yml, so it only keeps runs"));
         }
@@ -279,7 +288,7 @@ impl Accounts {
             (.., Some(name)) => By { name: short(name), kind: Kind::Person },
             _ => By { name: key.name.clone(), kind: Kind::Person },
         };
-        let (branch, commit) = (branch.map(short), commit.map(short));
+        let (branch, commit, message) = (branch.map(short), commit.map(short), message.map(short));
         loop {
             if let Some(known) = self.known(&id).await? {
                 return Ok(Begun { id, lines: known.run.value.lines, page });
@@ -296,6 +305,7 @@ impl Accounts {
                 project: key.project.clone(),
                 branch: branch.clone(),
                 commit: commit.clone(),
+                message: message.clone(),
                 by: by.clone(),
                 key: key.id.clone(),
                 started,
@@ -309,6 +319,7 @@ impl Accounts {
                 tests: 0,
                 done: 0,
                 failed: 0,
+                skipped: 0,
                 lines: 0,
                 bytes: 0,
             };
@@ -387,7 +398,7 @@ impl Accounts {
             }
             if is_finished || is_again {
                 let story = self.story(id, text).await?;
-                (run.tests, run.done, run.failed) = (story.tests(), story.done(), story.failed());
+                (run.tests, run.done, run.failed, run.skipped) = (story.tests(), story.done(), story.failed(), story.skipped());
                 if is_finished {
                     changes.extend(self.newest(&account, &run, &story).await?);
                 }

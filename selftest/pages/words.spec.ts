@@ -19,15 +19,15 @@ test('says what a step does', () => {
 test('says why a step failed', () => {
   const title = "page.getByRole('button', { name: 'Place order' }).click()";
   const error = 'Timeout 5000ms exceeded.\n  no element matches';
-  expect(failure({ step: 5, title, error, similar: ['button "Pay now"'] })).toBe('Step 5 looks for the button “Place order”. The closest is “Pay now”.');
-  expect(failure({ step: 5, title, error, similar: ['link "Pay \\"now\\""'] })).toBe('Step 5 looks for the button “Place order”. The closest is the link “Pay "now"”.');
-  expect(failure({ step: 5, title, error })).toBe('Step 5 looks for the button “Place order”. It is not there.');
+  expect(failure({ title, error, similar: ['button "Pay now"'] })).toBe('No button is called “Place order”. The closest is the button “Pay now”.');
+  expect(failure({ title, error, similar: ['link "Pay \\"now\\""'] })).toBe('No button is called “Place order”. The closest is the link “Pay "now"”.');
+  expect(failure({ title, error })).toBe('No button is called “Place order”.');
   const checks = "expect(getByRole('status')).toHaveText()";
-  expect(failure({ step: 2, title: checks, error: "expect(page.getByRole('status')).toHaveText() failed\n\nExpected: '5'\nReceived: '4'\nTimeout:  500ms" })).toBe('Step 2 expects “5”. It got “4”.');
-  expect(failure({ step: 2, title: checks, error: "expect(page.getByRole('status')).toHaveText() failed\n\nExpected: not '5'\nReceived: '5'" })).toBe('Step 2 expects not “5”. It got “5”.');
-  const state = (check: string, received: string) => failure({ step: 3, title: `expect(getByText('Total')).${check}()`, error: `expect(getByText('Total')).${check}() failed\n\nReceived: ${received}` });
-  expect(state('toBeVisible', 'hidden')).toBe('Step 3 does not see “Total”.');
-  expect(state('not.toBeVisible', 'visible')).toBe('Step 3 still sees “Total”.');
-  expect(state('toBeFocused', "'inactive'")).toBe('Step 3 finds that “Total” is not focused.');
+  expect(failure({ title: checks, error: "expect(page.getByRole('status')).toHaveText() failed\n\nExpected: '5'\nReceived: '4'\nTimeout:  500ms" })).toBe('Expected “5”, got “4”.');
+  expect(failure({ title: checks, error: "expect(page.getByRole('status')).toHaveText() failed\n\nExpected: not '5'\nReceived: '5'" })).toBe('Expected not “5”, got “5”.');
+  const state = (check: string, received: string) => failure({ title: `expect(getByText('Total')).${check}()`, error: `expect(getByText('Total')).${check}() failed\n\nReceived: ${received}` });
+  expect(state('toBeVisible', 'hidden')).toBe('“Total” is not visible.');
+  expect(state('not.toBeVisible', 'visible')).toBe('“Total” is still there.');
+  expect(state('toBeFocused', "'inactive'")).toBe('“Total” is not focused.');
   expect(failure({ error: 'Error: no such file\n    at a.ts:1' })).toBe('No such file');
 });

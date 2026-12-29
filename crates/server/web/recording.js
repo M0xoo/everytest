@@ -6,9 +6,12 @@ export class Recording {
   tests = new Map();
   finished = false;
   problem = undefined;
+  /** What the command says of itself. */
+  about = {};
   #last = { at: 0, heard: performance.now() };
 
   hear(event) {
+    if (event.event === 'run') this.about = event;
     if (event.event === 'found') for (const listed of event.tests) this.tests.set(listed.id, { ...listed, status: 'waiting', tries: [] });
     if (event.event === 'finished') [this.finished, this.problem] = [true, event.problem];
     const test = this.tests.get(event.test);
@@ -16,7 +19,7 @@ export class Recording {
     if (event.event === 'began') {
       test.status = 'running';
       this.#reached(event.at);
-      test.tries.push({ at: event.at, worker: event.worker, duration: 0, steps: [], frames: [], errors: [], carriesOn: event.carries_on });
+      test.tries.push({ at: event.at, worker: event.worker, duration: 0, steps: [], frames: [], requests: [], errors: [], carriesOn: event.carries_on });
       return;
     }
     const now = test.tries.at(-1);
@@ -28,6 +31,7 @@ export class Recording {
       if (step) Object.assign(step, { duration: event.duration, error: event.error ?? undefined, title: event.title ?? step.title, kept: event.kept });
     }
     if (event.event === 'screen') now.frames.push({ at: event.at, ...event.shows });
+    if (event.event === 'request') now.requests.push(event);
     if (event.event === 'seen') now.seen = event.view;
     if (event.event === 'ended') {
       Object.assign(now, { duration: event.duration, errors: event.errors, pageErrors: event.page_errors });
@@ -84,6 +88,12 @@ export function reason(one) {
     error: whole?.message ?? step?.blamed.error ?? one.errors[0]?.message ?? 'The test failed, and nothing says why.',
     similar: one.seen?.similar ?? [],
   };
+}
+
+/** Tests with the same cause are one thing to fix. */
+export function cause(test) {
+  const { title, error, similar } = reason(test.tries.at(-1));
+  return JSON.stringify([title, (title === undefined ? error : error.split('\n')[0]).replace(/\d+(\.\d+)?\s?m?s\b/g, ''), similar[0]]);
 }
 
 export const name = test => test.titles.join(' › ');

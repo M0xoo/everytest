@@ -50,7 +50,7 @@ function spilled() {
     range.selectNodeContents(text);
     const right = Math.max(...[...range.getClientRects()].map(line => line.right));
     for (let around: Element | null = text.parentElement; around; around = around.parentElement) {
-      const { display, overflowX } = getComputedStyle(around);
+      const { display, overflowX, position } = getComputedStyle(around);
       if (display === 'inline' || display === 'contents') continue;
       if (overflowX !== 'visible') break;
       // The yellow of a marked word reaches a little further than its line.
@@ -58,10 +58,15 @@ function spilled() {
         found.push(`${text.textContent!.trim().slice(0, 40)} in ${around.tagName.toLowerCase()}.${around.className}`);
         break;
       }
+      // A menu that lies over the page may be wider than what opens it.
+      if (position === 'absolute') break;
     }
   }
   return found;
 }
+
+/** Parts that scroll sideways though they should not. */
+const sideways = () => [...document.querySelectorAll('.panel, .flat, .body, .middle, .times, .beside, .tests, .screen, .alone')].filter(part => part.scrollWidth > part.clientWidth + 1).map(part => part.className);
 
 /** Checks the page that is open, and keeps a picture of it. */
 export async function looksGood(page: any, name: string) {
@@ -71,6 +76,7 @@ export async function looksGood(page: any, name: string) {
   await page.screenshot({ path: join(__dirname, `.everytest/pictures/${name}-${width}-${scheme}.png`), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth), `${name} is not wider than the screen`).toBeLessThanOrEqual(width);
   expect(await page.evaluate(spilled), `the text of ${name} stays in its place`).toEqual([]);
+  expect(await page.evaluate(sideways), `${name} does not scroll sideways`).toEqual([]);
   expect(await page.evaluate(crowded), `the times of ${name} are apart`).toEqual([]);
   expect(await page.evaluate(faint), `${name} can be read`).toEqual([]);
 }

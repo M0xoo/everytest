@@ -1,6 +1,5 @@
 // The projects of an account, and the keys for what cannot sign in.
-import { $, ask, command, date, day, h, header, hour, say, show, sure } from './page.js';
-import { count } from './fixes.js';
+import { $, ask, command, count, date, day, h, hour, NAME, panel, projectLinks, projectsOf, say, show, side, sure } from './page.js';
 
 /** What a field for a day wants, in the time of whoever looks. */
 function field(days) {
@@ -9,34 +8,36 @@ function field(days) {
   return [day.getFullYear(), day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, '0')).join('-');
 }
 
-export async function keys(server, me, account) {
+export async function keys(server, me, account, places) {
   const path = `/accounts/${account.id}`;
   const isMember = account.role !== 'viewer';
   const isOwner = account.role === 'owner';
   const title = h('h1', { tabindex: -1 });
-  const list = h('ul', { class: 'sentences' });
-  const keyList = h('ul', { class: 'sentences' });
+  const list = h('ul', { class: 'table' });
+  const keyList = h('ul', { class: 'table' });
   const made = h('div', { class: 'made', hidden: true });
-  const choice = h('select', { name: 'project', 'aria-label': 'Its project' });
+  const choice = h('select', { name: 'project' });
 
   const load = () => Promise.all([ask(`${path}/projects`), isMember ? ask(`${path}/keys`) : []]);
-  const redraw = async () => draw(...await load());
+  const redraw = async () => {
+    draw(...await load());
+    $('nav.projects').replaceWith(projectLinks(account, await projectsOf(account)));
+  };
   async function gone(said) {
     made.hidden = true;
     await redraw();
     say(said);
   }
 
-  const project = ({ id, minutes }, keys) => h('li', {}, h('p', {}, h('b', {}, id)),
-    h('small', {}, h('code', {}, `${account.id}/${id}`), minutes !== undefined && ` may use ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} a month`),
+  const project = ({ id, minutes }, keys) => h('li', {}, h('p', {}, h('b', {}, id)), h('span', {}, minutes !== undefined && `${count(minutes, 'minute')} a month`), h('span', {}, count(keys.filter(key => key.project === id).length, 'key')),
     isOwner && h('button', { class: 'link', 'aria-label': `Delete ${id}`, onclick: () => sure(`Delete ${id}?`, 'This cannot be taken back.', 'Delete', async () => {
       await ask(`${path}/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await gone(`${id} is deleted`);
     }, keys.filter(key => key.project === id)) }, 'Delete'));
 
   const key = ({ id, name, project, by, made, ends, last, minutes, used }) => h('li', {},
-    h('p', {}, h('b', {}, name), ' may test ', h('b', {}, project), '. It stops working on ', h('b', {}, date(ends)), '.'),
-    h('small', {}, `${last === undefined ? 'Never used' : `Last used ${day(last)}, ${hour(last)}`}. Made by ${by}, ${date(made)}.${minutes === undefined ? '' : ` ${used} of ${minutes} minutes used this month.`}`),
+    h('p', { title: `Made by ${by}, ${date(made)}` }, h('b', {}, name), ' ', h('small', {}, `${project}, by ${by}${minutes === undefined ? '' : `, ${used} of ${minutes} minutes`}`)),
+    h('span', {}, last === undefined ? 'never used' : `used ${day(last)}, ${hour(last)}`), h('span', {}, `ends ${date(ends)}`),
     // Members end their own keys. If another person has the same name, the server still refuses it.
     (isOwner || by === me.name) && h('button', { class: 'link', 'aria-label': `Withdraw ${name}`, onclick: () => sure(`Withdraw ${name}?`, 'It stops working at once, wherever it is used.', 'Withdraw', async () => {
       await ask(`${path}/keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -67,7 +68,7 @@ export async function keys(server, me, account) {
     choice.value = id;
     $('input[name=id]').value = '';
     say(`${id} is made`);
-  }, h('p', {}, 'A new project called ', h('input', { name: 'id', required: true, size: 14, pattern: '[a-z0-9]([a-z0-9\\-]{0,37}[a-z0-9])?', title: 'At most 39 small letters, digits and -, with no - at the start or the end', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'The name of the project' }), '.'),
+  }, h('label', {}, 'New project', h('input', { name: 'id', size: 20, ...NAME })),
   h('button', { class: 'button' }, 'Make the project'));
 
   const newKey = h('div', {}, form(async given => {
@@ -80,8 +81,8 @@ export async function keys(server, me, account) {
     $('input[name=name]').value = '';
     await redraw();
     $('p', made).focus();
-  }, h('p', {}, 'A new key called ', h('input', { name: 'name', required: true, maxlength: 60, size: 12, autocomplete: 'off', 'aria-label': 'The name of the key' }), ' may test ', choice,
-    '. It stops working on ', h('input', { name: 'ends', type: 'date', required: true, min: field(1), value: field(90), 'aria-label': 'Its last day' }), '.'),
+  }, h('label', {}, 'New key', h('input', { name: 'name', required: true, maxlength: 60, size: 16, autocomplete: 'off' })), h('label', {}, 'Its project', choice),
+    h('label', {}, 'Last day', h('input', { name: 'ends', type: 'date', required: true, min: field(1), value: field(90) })),
   h('button', { class: 'button' }, 'Make the key')));
   const first = h('p', { class: 'soft' }, 'A key is for one project. Make a project first.');
 
@@ -97,8 +98,7 @@ export async function keys(server, me, account) {
   }
 
   draw(...await load());
-  show('Projects and keys', header(me, account, 'keys'), h('main', { id: 'main', class: 'wide' }, h('section', { class: 'lead' }, title),
+  show('Projects and keys', side(me, account, places, 'keys'), panel(title, h('div', { class: 'body' },
     h('section', { class: 'chapter' }, h('h2', {}, 'Projects'), list, isMember ? newProject : h('p', { class: 'soft' }, 'Members of the team make projects, and keys for them.'), isMember && !isOwner && h('p', { class: 'soft hint' }, 'Only an owner can delete a project, or withdraw the keys of others.')),
-    isMember && h('section', { class: 'chapter' }, h('h2', {}, 'Keys'), h('p', { class: 'soft intro' }, 'For what cannot sign in, such as a CI system or an agent on a server. A key opens nothing but the runs of its project. It also stops when whoever made it leaves the team.'),
-      keyList, first, newKey, made)));
+    isMember && h('section', { class: 'chapter' }, h('h2', {}, 'Keys'), keyList, first, newKey, made))));
 }

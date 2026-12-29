@@ -26,20 +26,20 @@ export const test = base.extend<{ visit: (name: string, path: string, options?: 
 export const title = page => page.getByRole('heading', { level: 1 });
 
 export async function makeTeam(page, id: string) {
-  await page.getByLabel('The name of the team').fill(id);
+  await page.getByLabel('Name of the team').fill(id);
   await page.getByRole('button', { name: 'Make the team' }).click();
   await expect(title(page)).toHaveText(`${id} is made`);
 }
 
 export async function makeProject(page, id: string) {
-  await page.getByLabel('The name of the project').fill(id);
+  await page.getByLabel('New project').fill(id);
   await page.getByRole('button', { name: 'Make the project' }).click();
   await expect(page.getByRole('button', { name: `Delete ${id}` })).toBeVisible();
 }
 
 /** Makes a key for the project that is chosen, and answers with it. */
 export async function makeKey(page, name: string): Promise<string> {
-  await page.getByLabel('The name of the key').fill(name);
+  await page.getByLabel('New key').fill(name);
   await page.getByRole('button', { name: 'Make the key' }).click();
   await expect(page.locator('.made')).toContainText(`This is the key ${name}. Copy it now, it is shown once.`);
   return (await page.locator('.made code').textContent())!;

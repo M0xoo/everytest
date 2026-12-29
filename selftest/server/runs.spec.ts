@@ -240,6 +240,19 @@ test('what is to fix comes from the newest run of a branch', async ({ server, pe
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/runs?project=office`)).body).toEqual({ runs: [], more: false });
 });
 
+test('a run has what its commit says, and how many tests were skipped', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-says');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await begin(server, key, 'a1', { commit: 'a41c9e2', message: 'Say what the button does' });
+  const about = async () => (await rosa.ask('GET', `/runs/${run}`)).body;
+  const skipped = { ...ended('b'), status: 'skipped' };
+  await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a', 'b'), began('a'), ended('a', 'broken'), began('b'), skipped));
+  const said = { message: 'Say what the button does', tests: 2, done: 2, failed: 1, skipped: 1 };
+  expect(await about()).toMatchObject({ ...said, state: 'running' });
+  await send(server, key, 'POST', `/runs/${run}/events?from=5`, lines(finished(false)));
+  expect(await about()).toMatchObject({ ...said, state: 'failed' });
+});
+
 test('only people of the account see its runs, and only owners remove them', async ({ server, person, request }) => {
   const [rosa, ben, vera, eve] = await Promise.all(['rosa-sees', 'ben-sees', 'vera-sees', 'eve-sees'].map(name => enter(server, person, request, name)));
   expect((await rosa.ask('POST', '/accounts', { id: 'seers', name: 'Seers' })).status).toBe(200);

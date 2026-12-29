@@ -73,7 +73,7 @@ With a key, `everytest check` runs your tests where it is, and sends the run to 
 EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
 ```
 
-At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It does not get your code or the name of your computer, and where your project is only if a message says it.
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It also gets the branch, the commit and the first line of its message. It does not get your code or the name of your computer, and where your project is only if a message says it.
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are not sent yet.
 

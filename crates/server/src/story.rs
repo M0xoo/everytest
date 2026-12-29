@@ -189,6 +189,10 @@ impl Story {
         self.tries.values().filter(|now| now.has_failed()).count()
     }
 
+    pub fn skipped(&self) -> usize {
+        self.tries.values().filter(|now| now.status == "skipped").count()
+    }
+
     /// Why tests failed, in the order of the tests.
     pub fn reasons(&self) -> Vec<Reason> {
         let mut reasons: Vec<Reason> = Vec::new();

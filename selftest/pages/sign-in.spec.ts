@@ -3,7 +3,7 @@ import { expect, test } from './shop';
 
 test('whoever is not signed in signs in first, and comes back', async ({ pages, page }) => {
   await page.goto(`${pages.address}/runs/r_214?test=x%23y`);
-  await expect(page.getByRole('heading', { name: 'Hello. Who are you?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await page.getByRole('link', { name: 'Go on with GitHub' }).click();
   await expect(page).toHaveURL(`${pages.address}/runs/r_214?test=x%23y`);
 });
@@ -11,7 +11,7 @@ test('whoever is not signed in signs in first, and comes back', async ({ pages, 
 test('the way that was used last comes first', async ({ pages, page }) => {
   await page.goto(`${pages.address}/sign-in`);
   await page.getByRole('link', { name: 'GitLab' }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('3 things to fix');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('All runs');
   await page.locator('.switch summary').click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('link', { name: 'Go on with GitLab' })).toBeVisible();

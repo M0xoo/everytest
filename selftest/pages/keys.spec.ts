@@ -15,12 +15,12 @@ test('a key is shown once, says when it was used, and stops when it is withdrawn
   const key = await makeKey(page, 'nightly');
   expect(key).toMatch(/^everytest_key_/);
   await expect(title(page)).toHaveText('1 project, 1 key');
-  await expect(page.getByText('nightly may test shop-web.')).toBeVisible();
-  await expect(page.getByText(/^Never used\. Made by keys-rosa, /)).toBeVisible();
+  await expect(page.locator('.table li').filter({ hasText: 'nightly' })).toBeVisible();
+  await expect(page.getByText('shop-web, by keys-rosa')).toBeVisible();
   expect(await status(request, server.address, key)).toBe(200);
 
   await page.reload();
-  await expect(page.getByText(/^Last used (today|yesterday), \d\d:\d\d\. Made by keys-rosa, /)).toBeVisible();
+  await expect(page.getByText(/^used (today|yesterday), \d\d:\d\d$/)).toBeVisible();
   expect(await page.content()).not.toContain('everytest_key_');
 
   await page.getByRole('button', { name: 'Withdraw nightly' }).click();
@@ -41,15 +41,15 @@ test('a key with a limit says how much of it is used', async ({ visit }) => {
     await fetch('/v1/accounts/keys-omar/keys', { method: 'POST', body: JSON.stringify(key) });
   });
   await page.reload();
-  await expect(page.getByText(/^Never used\. Made by keys-omar, .*\. 0 of 50 minutes used this month\.$/)).toBeVisible();
+  await expect(page.getByText('shop-web, by keys-omar, 0 of 50 minutes')).toBeVisible();
 });
 
 test('a key works until the end of the day that is chosen', async ({ visit }) => {
   const page = await visit('keys-lena', '/keys-lena/keys');
   await makeProject(page, 'shop-web');
-  await page.getByLabel('Its last day').fill('2099-03-17');
+  await page.getByLabel('Last day').fill('2099-03-17');
   await makeKey(page, 'long');
-  await expect(page.getByText('long may test shop-web. It stops working on 17 March 2099.')).toBeVisible();
+  await expect(page.getByText('ends 17 March 2099')).toBeVisible();
   const ends = await page.evaluate(async () => (await (await fetch('/v1/accounts/keys-lena/keys')).json())[0].ends);
   expect(ends).toBe(await page.evaluate(() => new Date('2099-03-17T23:59:59').getTime()));
 });
@@ -57,7 +57,7 @@ test('a key works until the end of the day that is chosen', async ({ visit }) =>
 test('a project that is deleted takes its keys with it, and says which', async ({ visit, server, request }) => {
   const page = await visit('keys-olga', '/keys-olga/keys');
   await makeProject(page, 'shop-web');
-  await page.getByLabel('The name of the project').fill('shop-web');
+  await page.getByLabel('New project').fill('shop-web');
   await page.getByRole('button', { name: 'Make the project' }).click();
   await expect(page.getByRole('alert').first()).toHaveText('keys-olga has a project shop-web already');
   const key = await makeKey(page, 'nightly');
@@ -94,12 +94,12 @@ test('members make keys, viewers see projects, and keys stop with whoever made t
   await owner.goto(`${server.address}/keys-mill/people`);
   await expect(owner.getByText('made the key of-vera')).toBeVisible();
   // With the keyboard: selectOption() says twice that something changed.
-  await owner.getByLabel('What keys-vera is').press('v');
+  await owner.getByLabel('Role of keys-vera').press('v');
   await expect(owner.getByRole('dialog')).toContainText('of-vera, for shop-web');
   await owner.getByRole('dialog').getByRole('button', { name: 'No' }).click();
-  await expect(owner.getByLabel('What keys-vera is')).toHaveValue('member');
+  await expect(owner.getByLabel('Role of keys-vera')).toHaveValue('member');
   expect(await status(request, server.address, key)).toBe(200);
-  await owner.getByLabel('What keys-vera is').press('v');
+  await owner.getByLabel('Role of keys-vera').press('v');
   await owner.getByRole('dialog').getByRole('button', { name: 'Make a viewer' }).click();
   await expect(owner.getByText('keys-vera is now a viewer')).toBeVisible();
   expect(await status(request, server.address, key)).toBe(401);
@@ -113,9 +113,9 @@ test('members make keys, viewers see projects, and keys stop with whoever made t
 test('a name of any length stays in its place, and one that is too long says so', async ({ visit }) => {
   const long = 'donaudampfschifffahrtsgesellschaftsmuet';
   const page = await visit('keys-dora', '/keys-dora/keys');
-  await page.getByLabel('The name of the project').fill(`${long}z`);
+  await page.getByLabel('New project').fill(`${long}z`);
   await page.getByRole('button', { name: 'Make the project' }).click();
-  expect(await page.getByLabel('The name of the project').evaluate((field: HTMLInputElement) => [field.value.length, field.validity.patternMismatch])).toEqual([40, true]);
+  expect(await page.getByLabel('New project').evaluate((field: HTMLInputElement) => [field.value.length, field.validity.patternMismatch])).toEqual([40, true]);
   await makeProject(page, long);
   await makeKey(page, long);
   await page.reload();

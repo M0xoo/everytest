@@ -1,27 +1,37 @@
 // The first page after signing in, on the real server, for somebody who has sent nothing yet.
 import { looksGood, SCHEMES, SIZES } from './looks';
-import { expect, makeKey, makeProject, makeTeam, test, title } from './people';
+import { expect, makeProject, makeTeam, test, title } from './people';
 
-test('says that nothing has been sent, and goes through the steps', async ({ visit, server }) => {
+const command = page => page.locator('.way code');
+const none = page => page.getByRole('heading', { name: 'No runs yet' });
+
+test('has the one command that sends a run, and makes the key for it', async ({ visit, server }) => {
   const page = await visit('first-ada', '/');
-  await expect(title(page)).toHaveText('Nothing has been sent yet');
-  const steps = page.locator('.todo li');
-  await expect(steps.getByRole('heading')).toHaveText(['Make a project', 'Make a key for it', 'Run your tests with the key']);
-  await page.getByRole('link', { name: 'Make a project' }).click();
-  await makeProject(page, 'shop-web');
+  await expect(none(page)).toBeVisible();
+  await expect(command(page)).toHaveText(`EVERYTEST_SERVER=${server.address} EVERYTEST_KEY=everytest_key_… everytest check`);
+  await page.getByRole('textbox').fill('shop-web');
+  await page.getByRole('button', { name: 'Make its key' }).click();
+  await expect(command(page)).toHaveText(/^EVERYTEST_SERVER=\S+ EVERYTEST_KEY=everytest_key_[\w-]+ everytest check$/);
+  await expect(page.getByText('The key is in the command, and is shown only now.')).toBeFocused();
 
-  await page.goto(`${server.address}/`);
-  await expect(steps.getByRole('heading')).toHaveText(['Make a project done', 'Make a key for it', 'Run your tests with the key']);
-  await page.getByRole('link', { name: 'Make a key' }).click();
-  await makeKey(page, 'nightly');
-
-  await page.goto(`${server.address}/`);
-  await expect(steps.getByRole('heading')).toHaveText(['Make a project done', 'Make a key for it done', 'Run your tests with the key']);
-  await page.getByRole('link', { name: 'Runs' }).click();
-  await expect(title(page)).toHaveText('Nothing has been sent yet');
+  // The key is gone, the project is not.
+  await page.reload();
+  await expect(command(page)).toContainText('everytest_key_…');
+  await expect(page.getByRole('combobox').locator('option')).toHaveText(['shop-web']);
+  await page.getByRole('link', { name: 'Projects and keys' }).click();
+  await expect(title(page)).toHaveText('1 project, 1 key');
 });
 
-test('a viewer gets no steps that they cannot do', async ({ visit, server }) => {
+test('a project that is made elsewhere can be chosen', async ({ visit, server }) => {
+  const page = await visit('first-zoe', '/first-zoe/keys');
+  await makeProject(page, 'shop-web');
+  await expect(page.getByRole('navigation', { name: 'Projects' }).getByRole('link', { name: 'shop-web' })).toBeVisible();
+  await makeProject(page, 'shop-api');
+  await page.goto(`${server.address}/`);
+  await expect(page.getByRole('combobox').locator('option')).toHaveCount(2);
+});
+
+test('a viewer gets nothing that they cannot do', async ({ visit, server }) => {
   const owner = await visit('first-ines', '/new-team');
   await makeTeam(owner, 'first-party');
   const link = await owner.evaluate(async () => {
@@ -32,15 +42,15 @@ test('a viewer gets no steps that they cannot do', async ({ visit, server }) => 
   await viewer.getByRole('button', { name: 'Join as first-ben' }).click();
   await expect(title(viewer)).toHaveText('2 people');
   await viewer.goto(`${server.address}/first-party`);
-  await expect(viewer.getByText('A member of first-party sends the first run.')).toBeVisible();
-  await expect(viewer.locator('.todo')).toHaveCount(0);
+  await expect(viewer.getByText('A member of first-party sends the first one.')).toBeVisible();
+  await expect(viewer.locator('form, .way')).toHaveCount(0);
 });
 
 for (const [width, height] of SIZES) {
   for (const colorScheme of SCHEMES) {
     test(`fits ${width} pixels, ${colorScheme}`, async ({ visit }) => {
       const page = await visit(`first-${colorScheme}-${width}`, '/', { viewport: { width, height }, colorScheme });
-      await expect(title(page)).toHaveText('Nothing has been sent yet');
+      await expect(none(page)).toBeVisible();
       await looksGood(page, 'first');
     });
   }

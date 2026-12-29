@@ -5,8 +5,8 @@ import { expect, makeKey, makeProject, makeTeam, test, title } from './people';
 /** Makes a link as an owner who is at the page of the team. */
 async function invite(page, who: string, role = 'member', how = 'The stand-in'): Promise<string> {
   await page.getByLabel('Who', { exact: true }).fill(who);
-  await page.getByLabel('How they sign in').selectOption({ label: how });
-  await page.getByLabel('What they will be').selectOption(role);
+  await page.locator('select[name=how]').selectOption({ label: how });
+  await page.locator('select[name=role]').selectOption(role);
   await page.getByRole('button', { name: 'Make the link' }).click();
   await expect(page.locator('.made')).toContainText(`Send this link to ${who}.`);
   return (await page.locator('.made code').textContent())!;
@@ -18,13 +18,13 @@ test('makes a team, and says so', async ({ visit }) => {
   const page = await visit('page-ada', '/new-team');
   await makeTeam(page, 'page-looms');
   await expect(title(page)).toBeFocused();
-  await expect(page.getByLabel('The name of the team')).toBeHidden();
+  await expect(page.getByLabel('Name of the team')).toBeHidden();
   await page.getByRole('link', { name: 'Invite people' }).click();
   await expect(title(page)).toHaveText('1 person');
   await expect(page.getByText('you, the only owner')).toBeVisible();
   // The only owner can neither leave nor become something else.
   await expect(page.getByRole('button', { name: 'Leave' })).toHaveCount(0);
-  await expect(page.getByLabel('What page-ada is')).toHaveCount(0);
+  await expect(page.getByLabel('Role of page-ada')).toHaveCount(0);
 
   await page.locator('.switch summary').click();
   await expect(page.getByRole('link', { name: 'Make a team' })).toHaveCount(0);
@@ -34,7 +34,7 @@ test('makes a team, and says so', async ({ visit }) => {
 
 test('says why a team cannot be called this', async ({ visit }) => {
   const page = await visit('page-lin', '/new-team');
-  await page.getByLabel('The name of the team').fill('runs');
+  await page.getByLabel('Name of the team').fill('runs');
   await page.getByRole('button', { name: 'Make the team' }).click();
   await expect(page.getByRole('alert')).toContainText('a team cannot be called "runs"');
   await expect(page.getByRole('button', { name: 'Make the team' })).toBeEnabled();
@@ -49,7 +49,7 @@ test('invites somebody, who joins with the link once', async ({ visit }) => {
 
   await expect(owner.getByText('Their user name at The stand-in')).toBeVisible();
   await owner.getByLabel('Who', { exact: true }).fill('ben@example.com');
-  await expect(owner.getByLabel('How they sign in')).toHaveValue('mail');
+  await expect(owner.locator('select[name=how]')).toHaveValue('mail');
   await expect(owner.getByText('Their e-mail address.')).toBeVisible();
 
   const wrong = await visit('page-eve', path(link));
@@ -70,7 +70,7 @@ test('invites somebody, who joins with the link once', async ({ visit }) => {
 
   // In a browser that knows nothing yet, the team comes before an account of one's own with nothing in it.
   const first = await visit('page-ben', '/');
-  await expect(first.locator('.switch summary')).toHaveText('page-party');
+  await expect(first.locator('.switch summary')).toContainText('page-party');
 
   await wrong.reload();
   await expect(title(wrong)).toHaveText('This invitation is over');
@@ -83,7 +83,7 @@ test('takes an invitation back', async ({ visit }) => {
   const owner = await visit('page-mary', '/new-team');
   await makeTeam(owner, 'page-back');
   await owner.getByRole('link', { name: 'Invite people' }).click();
-  const link = await invite(owner, 'somebody@tinmug.example', 'member', 'anywhere');
+  const link = await invite(owner, 'somebody@tinmug.example', 'member', 'anything, by mail');
   const guest = await visit('page-pat', path(link));
   await expect(title(guest)).toHaveText('page-mary invites you to page-back');
   await owner.getByRole('button', { name: 'Take back the invitation of somebody@tinmug.example' }).click();
@@ -101,7 +101,7 @@ test('changes a role, takes somebody out, and deletes the team', async ({ visit,
   await expect(title(guest)).toHaveText('2 people');
 
   await owner.reload();
-  await owner.getByLabel('What page-theo is').selectOption('owner');
+  await owner.getByLabel('Role of page-theo').selectOption('owner');
   await expect(owner.getByText('page-theo is now an owner')).toBeVisible();
   // With two owners either can go.
   await expect(owner.getByRole('button', { name: 'Leave' })).toBeVisible();
@@ -109,10 +109,10 @@ test('changes a role, takes somebody out, and deletes the team', async ({ visit,
   await expect(guest.getByText('You are an owner of page-crew.')).toBeVisible();
 
   // What somebody cannot take back alone is asked first.
-  await owner.getByLabel('What page-joan is').selectOption('member');
+  await owner.getByLabel('Role of page-joan').selectOption('member');
   await expect(owner.getByRole('dialog')).toContainText('Only another owner can make you one again.');
   await owner.getByRole('dialog').getByRole('button', { name: 'No' }).click();
-  await expect(owner.getByLabel('What page-joan is')).toHaveValue('owner');
+  await expect(owner.getByLabel('Role of page-joan')).toHaveValue('owner');
   await owner.getByRole('button', { name: 'Remove page-theo' }).click();
   await owner.getByRole('dialog').getByRole('button', { name: 'No' }).click();
   await expect(title(owner)).toHaveText('2 people');

@@ -492,6 +492,16 @@ A test can give a check its own time: `toHaveRow('select 1', { timeout: 300 })`.
 
 Tests that run at once share your program. The Python, Go and Ruby examples answer one request at a time, so a check that waits holds up the other tests. The JavaScript and Rust ones go on answering while they wait. To do the same in the others, answer each request in a thread of its own, and hold a lock while you print an answer.
 
+## Say what the time went on
+
+Your answer can say why an action took as long as it did, so that people see what to make faster:
+
+```json
+{ "id": 7, "result": null, "phases": [{ "kind": "condition", "at": 0, "ms": 412 }] }
+```
+
+[The protocol](/docs/protocol/) lists the kinds. In Rust, `phases::spend(phases::REQUEST, work).await` does it for you.
+
 ## Options
 
 Tests set options under the name of your plugin with `Options` behind it. They arrive when a session opens:

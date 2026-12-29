@@ -296,7 +296,8 @@ impl State {
     }
 
     fn weigh_idle_in(&mut self, id: &str) -> bool {
-        let inside = self.children(id).iter().fold(true, |all, child| self.weigh_idle_in(child) && all);
+        // Each of them is weighed, whatever the others say.
+        let inside = !self.children(id).iter().map(|child| self.weigh_idle_in(child)).collect::<Vec<_>>().contains(&false);
         self.frames.get_mut(id).is_none_or(|frame| {
             frame.idle = frame.traffic.is_quiet && (inside || frame.traffic.is_unseen);
             frame.idle

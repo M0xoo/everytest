@@ -1,7 +1,7 @@
 import json,glob,re,collections,os
 c=collections.defaultdict(lambda:[0,0]); d=collections.defaultdict(list)
 for f in sorted(glob.glob('late-*-*-*.log')):
-    b,w=re.match(r'late-(\w+)-(\d+)-',f).groups()
+    b,w=re.match(r'late-(\w+)-(\w+)-',f).groups()
     s=open(f).read(); j=json.loads(s[s.index('{'):s.rindex('}')+1])
     def walk(x):
         for sp in x.get('specs',[]):

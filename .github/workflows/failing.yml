@@ -1,0 +1,35 @@
+name: Failing tests
+on:
+  push:
+    branches: [failing-tests-trial]
+permissions:
+  contents: read
+concurrency:
+  group: failing-tests-trial
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: dev-shm without the fix, ref: 78fc7af454b2121c322c8cc899ad012c8f24fef9, test: dev_shm }
+          - { name: dev-shm with the fix, ref: f36dec9f0eeec74f0de579d378dd1843d61b9277, test: dev_shm }
+          - { name: moved by others, ref: 78f96fa66a7a7d8e74b78921d66ff59be1b1ee89, test: a_click_ }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+        working-directory: compat/playwright/conformance
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: df -m /tmp /dev/shm
+      - run: cargo test --locked -p everytest-chromium --no-fail-fast ${{ matrix.test }}

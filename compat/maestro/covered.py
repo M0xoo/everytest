@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Which of Maestro's commands and options are proven: used by a flow that passed in both tools, in every round.
+"""Which of Maestro's commands and options do the same in EveryTest, which do another thing on purpose, and which are open.
+
+What changes something does the same once effects.py has seen the same state after both tools, and another state without it. What
+changes nothing does so once it held where it has to and failed where it has to, in both. That both tools passed a flow proves
+neither: those commands are open, with a note.
 
     covered.py --workspaces MAESTRO/e2e/workspaces RESULT.json...
 
@@ -45,11 +49,12 @@ KNOWN = [name for command, options in COMMANDS.items() for name in [command, *(f
 KNOWN += [f"{group}.{option}" for group, options in GROUPS.items() for option in options.split()]
 
 CLOUD = "missing: it asks Maestro's paid cloud, and is an error here"
-DOUBLE = "works; differs on the web, where it is a real double click and Maestro's two clicks are too far apart for one"
+DOUBLE = "a real double tap or click; Maestro 2.14.0 leaves too much time between its two for one"
+ENABLED = "on the web, Maestro 2.14.0 knows of nothing whether it is enabled, and never finds anything with it"
 NOTES = {
     "assertNoDefectsWithAI": CLOUD, "assertWithAI": CLOUD, "assertWithAI.assertion": CLOUD,
     "extractTextWithAI": CLOUD, "extractTextWithAI.query": CLOUD, "extractTextWithAI.outputVariable": CLOUD,
-    "doubleTapOn": DOUBLE,
+    "doubleTapOn": DOUBLE, "selector.enabled": ENABLED,
 }
 # What changes a phone, a page or a file. That both tools say it passed does not prove it: effects.py has to have seen it.
 CHANGES = set("""tapOn doubleTapOn longPressOn back clearKeychain hideKeyboard pasteText scroll toggleAirplaneMode toggleDarkMode
@@ -128,6 +133,10 @@ def named(folder):
     return {next(yaml.safe_load_all(path.read_text())).get("name", path.stem): path for path in sorted(folder.glob("*.yaml"))}
 
 
+def changes(name):
+    return name.split(".")[0] in CHANGES or name == "selector.point"
+
+
 def of_effect(effect, commands):
     """What an effect proves: what was taken out of its flow, and what says which effect that has."""
     for wanted in effect["proves"]:
@@ -143,19 +152,24 @@ def main():
     parser.add_argument("--workspaces", type=Path, required=True)
     parser.add_argument("results", nargs="+", type=Path, help="what measure.py and effects.py wrote")
     options = parser.parse_args()
-    proofs, seen, both_ways = {}, set(), set()
+    passed, same, on_purpose = ({platform: set() for platform in FOLDERS} for _ in range(3))
     named_effects = {(on, effect["name"]): effect for effect in yaml.safe_load((HERE / "effects/effects.yaml").read_text()) for on in effect["platforms"]}
     for result in options.results:
         result = json.loads(result.read_text())
+        platform = result["platform"]
         if "effects" in result:
-            both_ways.update(name for way in result.get("both ways", []) if not way["wrong"] and way.get("is alike", True) for name in way["proves"])
+            for way in result.get("both ways", []):
+                if not way["wrong"]:
+                    (same if way.get("is alike", True) else on_purpose)[platform].update(name for name in way["proves"] if not changes(name))
             for effect in result["effects"]:
-                if not effect["wrong"] and "on purpose" not in named_effects[result["platform"], effect["name"]]:
-                    seen.update(of_effect(effect, named_effects[result["platform"], effect["name"]]["commands"]))
-                    for used in of_commands(named_effects[result["platform"], effect["name"]]["commands"], HERE):
-                        proofs.setdefault(used, {}).setdefault(result["platform"], f"effect {effect['name']}")
+                known = named_effects.get((platform, effect["name"]))
+                if known and not effect["wrong"]:
+                    if "on purpose" in known:
+                        on_purpose[platform].update(known["proves"])
+                    else:
+                        same[platform].update(name for name in of_effect(known, known["commands"]) if changes(name))
             continue
-        platform, runs = result["platform"], [run for run in result["runs"] if run["round"] > 0]
+        runs = [run for run in result["runs"] if run["round"] > 0]
         for group in {run["group"] for run in runs}:
             theirs = options.workspaces / ("web" if platform == "web" else "wikipedia")
             flows = named(HERE / FOLDERS[platform] if group == "conformance flows" else theirs)
@@ -163,27 +177,25 @@ def main():
             both = {run["tool"] for run in runs if run["group"] == group} == {"Maestro", "EveryTest"}
             for name, path in flows.items():
                 if both and not name.startswith("fails-") and all(name in run and run[name]["passed"] for run in of):
-                    for used in of_flow(path):
-                        proofs.setdefault(used, {}).setdefault(platform, name)
-    unknown = sorted(set(proofs) - set(KNOWN))
+                    passed[platform].update(of_flow(path))
+    unknown = sorted(set().union(*passed.values(), *same.values(), *on_purpose.values()) - set(KNOWN))
     if unknown:
         raise SystemExit(f"not in the list: {', '.join(unknown)}")
-    works = [name for name in KNOWN if name in proofs and NOTES.get(name) != CLOUD]
-    print(f"{len(works)} of {len(KNOWN)} commands and options pass in both tools ({len(works) / len(KNOWN):.0%})")
-    changing = [name for name in works if name.split(".")[0] in CHANGES or name == "selector.point"]
-    by_effect = [name for name in changing if name in seen]
-    print(f"- {len(by_effect)} change something, and are proven by effect")
-    print(f"- {len(changing) - len(by_effect)} change something, and only have the same verdict")
-    still = [name for name in works if name not in changing]
-    both = [name for name in still if name in both_ways]
-    print(f"- {len(both)} change nothing, and are proven both ways: they hold where they have to, and fail where they have to")
-    print(f"- {len(still) - len(both)} change nothing, and only have the same verdict\n")
-    print("| command or option | state | Android | iPhone | web |\n| --- | --- | --- | --- | --- |")
+
+    def state(platform, name):
+        if name in on_purpose[platform]:
+            return "different on purpose"
+        if name in same[platform]:
+            return "same effect"
+        return "open, passes in both" if name in passed[platform] else "open"
+
+    print(f"Of {len(KNOWN)} commands and options:\n\n| | same effect | different on purpose | open |\n| --- | --- | --- | --- |")
+    for platform in FOLDERS:
+        states = [state(platform, name) for name in KNOWN]
+        print(f"| {platform} | {states.count('same effect')} | {states.count('different on purpose')} | {sum(each.startswith('open') for each in states)} |")
+    print("\n| command or option | Android | iPhone | web | |\n| --- | --- | --- | --- | --- |")
     for name in KNOWN:
-        state = NOTES.get(name, "works") if name in proofs or NOTES.get(name) == CLOUD else "not proven"
-        if name in works and name not in (seen if name in changing else both_ways):
-            state = "same verdict only"
-        print(f"| `{name}` | {state} | {' | '.join(proofs.get(name, {}).get(platform, '') for platform in FOLDERS)} |")
+        print(f"| `{name}` | {' | '.join(state(platform, name) for platform in FOLDERS)} | {NOTES.get(name, '')} |")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ use oxc_ast::ast;
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator, UpdateOperator};
 
-use crate::{Obstacle, Translation, jsx, plain};
+use crate::{GLOBAL, Obstacle, Translation, jsx, plain};
 
 /// Where the lines of a text begin.
 pub struct Lines<'s> {
@@ -224,7 +224,8 @@ impl Translator<'_> {
                 }
                 if import.specifiers.is_none() {
                     // Only for what it does when it is loaded.
-                    let local = format!("import {from}").into();
+                    let local = Name::from(format!("import {from}"));
+                    self.used.insert(Arc::clone(&local));
                     imports.push(Import { from, what: Imported::Everything, local });
                 }
             }
@@ -692,6 +693,7 @@ impl Translator<'_> {
                 Some(function) => ExprKind::Function(Arc::new(function)),
                 None => NOTHING,
             },
+            ast::Expression::ClassExpression(class) => ExprKind::Class(Arc::new(self.class(class, ""))),
             ast::Expression::AwaitExpression(wait) => return self.wait(&wait.argument),
             ast::Expression::CallExpression(found) => {
                 let called = self.call(found);
@@ -791,7 +793,10 @@ impl Translator<'_> {
             ast::Expression::TSNonNullExpression(inner) => return self.expression(&inner.expression),
             ast::Expression::TSInstantiationExpression(inner) => return self.expression(&inner.expression),
             other => match other.as_member_expression() {
-                Some(found) => return self.member(found),
+                Some(found) => match self.global(found) {
+                    Some(name) => ExprKind::Name(name),
+                    None => return self.member(found),
+                },
                 None => self.obstacle(other.span(), "this expression"),
             },
         };
@@ -828,7 +833,23 @@ impl Translator<'_> {
         Expr { at: called.at, kind: ExprKind::Wait(Box::new(called)) }
     }
 
+    /// The file that `require('…')` names, unless the file says itself what `require` is.
+    fn required(&mut self, found: &ast::CallExpression) -> Option<Name> {
+        let ast::Expression::Identifier(callee) = &found.callee else { return None };
+        let [ast::Argument::StringLiteral(from)] = &found.arguments[..] else { return None };
+        let is_own =
+            ["const", "let", "var", "function"].iter().any(|word| self.lines.source.contains(&format!("{word} require")));
+        (callee.name == "require" && !is_own).then(|| self.text(from))
+    }
+
     fn call(&mut self, found: &ast::CallExpression) -> Expr {
+        if let Some(from) = self.required(found) {
+            // As with `import()`, the file is there already.
+            let local = Name::from(format!("require {from}"));
+            self.used.insert(Arc::clone(&local));
+            self.imports.push(Import { from, what: Imported::Required, local: Arc::clone(&local) });
+            return Expr { at: self.at(found.span), kind: ExprKind::Name(local) };
+        }
         let mut callee = self.expression(&found.callee);
         let at = callee.at;
         let method = method_of(&callee).cloned();
@@ -873,6 +894,14 @@ impl Translator<'_> {
                 other => Item::One(self.expression(other.to_expression())),
             })
             .collect()
+    }
+
+    /// `globalThis.name` and `global.name`, which mean the same whatever the file itself calls `name`.
+    fn global(&mut self, found: &ast::MemberExpression) -> Option<Name> {
+        let ast::MemberExpression::StaticMemberExpression(found) = found else { return None };
+        let ast::Expression::Identifier(object) = &found.object else { return None };
+        let is_global = matches!(&*object.name, "globalThis" | "global") && !self.out.declared.contains(&*object.name);
+        (is_global && !found.optional).then(|| self.refer(&format!("{GLOBAL}{}", found.property.name), found.span))
     }
 
     fn member(&mut self, found: &ast::MemberExpression) -> Expr {

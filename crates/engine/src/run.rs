@@ -78,6 +78,9 @@ pub struct Options {
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
+    /// Whether somebody is at the terminal, to open a report for.
+    #[serde(default)]
+    pub interactive: bool,
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
@@ -328,7 +331,8 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
                 &crew.launcher.directory,
                 kept.config.shard,
             );
-            let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
+            let mut report =
+                Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
@@ -774,7 +778,7 @@ struct Work<'r> {
 async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
-    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
+    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
@@ -1084,6 +1088,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         views: Vec::new(),
         annotations: Vec::new(),
         attachments: Vec::new(),
+        video_starts: Vec::new(),
         said,
         timeout: None,
         expected: "passed".to_owned(),

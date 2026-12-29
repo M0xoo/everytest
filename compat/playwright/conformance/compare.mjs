@@ -41,16 +41,23 @@ const verdicts = new Map(
 const onlyNative =
   process.env.EVERYTEST_RUNTIME === 'node'
     ? [
-        'aria.spec.ts › writes what is on the page', 'frames.spec.ts', 'handles.spec.ts', 'info.spec.ts', 'launch.spec.ts › has them in every context',
+        'aria.spec.ts › writes what is on the page', 'frames.spec.ts', 'handles.spec.ts', 'info.spec.ts',
         'matchers.spec.ts › properties of elements', 'matchers.spec.ts › classes', 'matchers.spec.ts › chosen options',
         'matchers.spec.ts › descriptions and complaints', 'pictures.spec.ts', 'slow.spec.ts › waits after what it does, not after what it reads',
         'windows.spec.ts',
       ]
     : [];
+// Playwright looks by the clock and types without waiting for the drawing. If it looks in the few milliseconds between an element
+// and its drawing, it fails here and passes when it tries again.
+const isByChance = (name) => name.startsWith('late.spec.ts') && reference.get(name) === 'flaky' && verdicts.get(name) === 'passed';
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (onlyNative.some((start) => name.startsWith(start))) continue;
   if (reference.get(name) === verdicts.get(name)) continue;
+  if (isByChance(name)) {
+    console.log(`${name}: flaky in Playwright, which does not wait for the drawing`);
+    continue;
+  }
   differences++;
   console.log(`${name}\n    playwright: ${reference.get(name)}   everytest: ${verdicts.get(name)}`);
 }

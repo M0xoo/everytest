@@ -6,6 +6,7 @@
   "effects.cy.js › screenshot › once": "Cypress resizes and scrolls the page to take a picture, EveryTest leaves it alone",
   "effects.cy.js › screenshot › twice": "Cypress resizes and scrolls the page to take a picture, EveryTest leaves it alone",
   "effects.cy.js › go › twice": { "15": "Cypress shows the last page without asking the server again" },
+  "network.cy.js › a request of a page that is left › that a test still thinks about": { "13": "Cypress still sends it to the server, for a page that is gone" },
   "node.cy.js › settings › are known": { "13": "Cypress does not call the Chrome that it is given a path to `chrome`" },
   "plugins.cy.js › plugins › real events": { "13": { "sometimes": "in Cypress the click of the plugin does not always reach the page" } },
   "after:spec plugins.cy.js #0": { "13": { "sometimes": "counts the test above" } },

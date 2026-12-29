@@ -6,7 +6,7 @@ import WebKit
 final class Workbench: NSObject, NSApplicationDelegate {
     private let shelf = Shelf()
     private let folders = Folders()
-    private let status = NSTextField(labelWithString: "Ready")
+    private let status = Status(labelWithString: "Ready")
     private var windows: [NSWindow] = []
 
     static func main() {
@@ -121,6 +121,10 @@ final class Workbench: NSObject, NSApplicationDelegate {
     }
 }
 
+final class Status: NSTextField {
+    override var stringValue: String { didSet { tell("status says \(stringValue)") } }
+}
+
 final class Shelf: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private var tools = (1 ... 200).map { ("Tool \($0)", "\(($0 * 37) % 200)") }
     private let table = NSTableView()
@@ -229,6 +233,11 @@ final class Tray: NSBox {
 
 private func scrolling(_ view: NSView) -> NSScrollView {
     let scroller = NSScrollView()
+    let name = view.accessibilityIdentifier()
+    scroller.contentView.postsBoundsChangedNotifications = true
+    NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroller.contentView, queue: nil) { [weak scroller] _ in
+        MainActor.assumeIsolated { tell("place of \(name)=\(Int(scroller?.contentView.bounds.minY ?? 0))") }
+    }
     scroller.documentView = view
     scroller.hasVerticalScroller = true
     return scroller

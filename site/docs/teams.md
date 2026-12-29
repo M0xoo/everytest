@@ -1,13 +1,14 @@
 ---
 title: Teams
-description: See the runs of a whole team on one server, and what to fix first.
+description: See the runs of a whole team on your own server, and what to fix first.
 feature: teams
 ---
 
 ## Where it runs
 
-- **On your own server:** `everytest server` is part of EveryTest. All pages here come from it, and your runs stay on it. [Set up a server](/docs/server/)
-- **Hosted by us:** not open yet.
+On a server of your own. `everytest server` is one program that keeps everything in one file, and these pages come from it. People sign in with GitHub, GitLab, Google, Microsoft or a service of yours. [Set up a server](/docs/server/)
+
+Your tests run where they do now, on your computer or in CI. Each run is [sent to the server](/docs/server/#runs) with a key.
 
 ## What to fix first
 
@@ -23,22 +24,12 @@ A run has the same page while it goes on and afterwards. Its time line shows whe
 
 ## Members and roles
 
-Invite people with a link. It works once, for 7 days.
+An owner invites people with a link that works once, for 7 days. Members make projects and keys, and viewers only look. [What each role may do](/docs/server/#teams)
 
 {{shot teams-people "The members of a team, each with a role"}}
 
-| Role | What it may do |
-|---|---|
-| Viewer | See the team, its projects and their runs |
-| Member | Make projects and keys as well |
-| Owner | Invite people, change roles, and limit or delete projects as well |
-
-Who is taken out of the team is out at once, and the keys they made stop.
-
 ## Projects and keys
 
-CI cannot sign in, so it gets a key. A key is for one project, is shown once, and ends after 90 days or when you say.
+CI cannot sign in, so it gets a key. A key is for one project and is shown once. It ends after 90 days, or when you say. [More about keys](/docs/server/#projects-and-keys)
 
 {{shot teams-keys "A project with its keys: who made each, when it was last used and when it ends"}}
-
-[Send a run with a key](/docs/server/#runs)

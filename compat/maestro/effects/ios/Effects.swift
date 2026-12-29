@@ -71,6 +71,7 @@ final class Watched: UIWindow {
 final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate {
     var window: UIWindow?
     private let places = CLLocationManager()
+    private let page = Page()
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let kept = UserDefaults.standard
@@ -94,7 +95,7 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
         places.startUpdatingLocation()
 
         window = Watched(frame: UIScreen.main.bounds)
-        window?.rootViewController = Page()
+        window?.rootViewController = page
         window?.makeKeyAndVisible()
         return true
     }
@@ -114,7 +115,9 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let place = locations.last?.coordinate else { return }
-        Told.tell("place", [place.latitude, place.longitude].map { ($0 * 10_000).rounded() / 10_000 })
+        let sides = [place.latitude, place.longitude].map { ($0 * 10_000).rounded() / 10_000 }
+        Told.tell("place", sides)
+        page.late.text = "Now at \(sides[0]) and \(sides[1])"
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
@@ -138,7 +141,7 @@ final class Twice: UILabel {
 }
 
 final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
-    private let late = UILabel()
+    let late = UILabel()
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .all }
 

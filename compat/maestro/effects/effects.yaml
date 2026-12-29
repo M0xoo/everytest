@@ -211,13 +211,23 @@
   first: [setOrientation: PORTRAIT]
   proves: [setOrientation]
   commands: [launchApp, setOrientation: LANDSCAPE_LEFT]
-- {name: place, platforms: [android, ios], reads: [place], proves: [setLocation], after: 3, commands: [launchApp, setLocation: {latitude: 52.3676, longitude: 4.9041}]}
+# Until the app says so: a tool that lets go of the place at its end may do so before the app hears of it.
+- name: place
+  platforms: [android, ios]
+  reads: [place]
+  proves: [setLocation]
+  commands:
+    - launchApp
+    - setLocation: {latitude: 52.3676, longitude: 4.9041}
+    - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
 - name: journey
   platforms: [android, ios]
   reads: [place]
   proves: [travel]
-  after: 3
-  commands: [launchApp, travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}]
+  commands:
+    - launchApp
+    - travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}
+    - extendedWaitUntil: {visible: Now at 52.3686 and 4.9051, timeout: 20000}
 - {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
 - {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
 - name: picture-of-part

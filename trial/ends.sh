@@ -10,7 +10,7 @@ isMac=false; [ "$(uname)" = Darwin ] && isMac=true
 electron=node_modules/electron/dist/$(cat node_modules/electron/path.txt)
 screen() { if $isMac; then "$RUNNER_TEMP/screen"; fi; }
 $isMac && swiftc -o "$RUNNER_TEMP/screen" "$root/trial/screen.swift"
-apps() { ps -Ao pid=,command= | grep "[e]xample/app" | grep -v -e '--type=' -e 'check --no-session' -e playwright | awk '{print $1}'; }
+apps() { ps -Ao pid=,command= | grep "[e]xample/app" | grep -v -e '--type=' -e 'check --no-session' -e 'playwright test' -e perl | awk '{print $1}'; }
 ours() { TIMES=$1 perl -e 'alarm 100; exec @ARGV' "$bin" check --no-session -c own.config.ts own/ends.spec.ts > ours.txt 2>&1; grep -aE 'CLOSE' ours.txt || tail -15 ours.txt; }
 theirs() { TIMES=$1 perl -e 'alarm 100; exec @ARGV' node_modules/.bin/playwright test -c own.config.ts own/ends.spec.ts > theirs.txt 2>&1; grep -aE 'CLOSE' theirs.txt || tail -15 theirs.txt; }
 alone() {
@@ -23,7 +23,7 @@ ours 3 | tee first.txt; grep -q CLOSE first.txt || stop ours ours.txt
 echo "playwright: $(theirs 3)"; alone
 $isMac || exit 0
 # the recorder has to find an app that runs
-"$electron" example/app > alone.txt 2>&1 & running=$!; sleep 3; sampled 5 || { apps; ps -Ao pid,command | grep Electron | head -5; echo 'NOTHING RECORDED'; exit 1; }; kill $running
+"$PWD/$electron" "$PWD/example/app" --fast > alone.txt 2>&1 & running=$!; sleep 3; sampled 5 || { apps; ps -Ao pid,command | grep Electron | head -5; echo 'NOTHING RECORDED'; exit 1; }; kill $running
 slow() { grep -aqE 'CLOSE.* 10[0-9]{3} '; }
 seen=; launched=0
 while [ $SECONDS -lt 2700 ]; do

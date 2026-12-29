@@ -56,7 +56,7 @@ Files that Git ignores are not copied.
 
 Your tests and the app get the variables under `env` and `secrets`, and those that programs need to run at all, such as `PATH` and `HOME`. Of everything else that is set on your computer they see nothing.
 
-The values of secrets show as `***` in the output, in reports, traces and names of files. They are not hidden in pictures and videos, nor when they are shorter than 4 characters. Use keys made for tests.
+The values of secrets show as `•••` in the output, in reports, traces and names of files. They are not hidden in pictures and videos, nor when they are shorter than 4 characters. Use keys made for tests.
 
 > A folder of its own keeps runs apart. It is no wall: tests run with your rights and can read your other files. Do not run code there that you do not trust.
 

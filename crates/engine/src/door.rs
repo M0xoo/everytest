@@ -47,6 +47,13 @@ mod platform {
             Ok(accepted?.0.into_split())
         }
     }
+
+    impl Drop for Door {
+        fn drop(&mut self) {
+            // Nobody may have come, as when Node is missing.
+            let _ = fs::remove_file(&self.place);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -85,5 +92,19 @@ mod platform {
             pipe.connect().await?;
             self.pipe.take().map(split).ok_or_else(|| io::ErrorKind::NotConnected.into())
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn leaves_nothing_behind_when_nobody_came() {
+        let door = Door::open(&format!("everytest-{}-door.sock", std::process::id())).unwrap();
+        let place = door.place().to_owned();
+        assert!(place.exists());
+        drop(door);
+        assert!(!place.exists());
     }
 }

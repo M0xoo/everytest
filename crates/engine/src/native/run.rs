@@ -34,6 +34,8 @@ use super::{
 use crate::{
     Event, Filter, event,
     plugins::Need,
+    report,
+    run::worker_count,
     worker,
     worker::{
         CarriedOn, Collected, Failure, FromWorker, LeftOver, LoadError, Location, PageView, Stage, Start, Status, SubjectView,
@@ -62,8 +64,8 @@ pub async fn work(
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
             ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(Box::new(config)))),
-            ToWorker::Collect { projects, filters, grep, grep_invert } => worker
-                .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref())
+            ToWorker::Collect { projects, filters, grep, grep_invert, kept_back } => worker
+                .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref(), &kept_back)
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
@@ -253,6 +255,7 @@ impl Worker {
         filters: &[Filter],
         grep: Option<&str>,
         grep_invert: Option<&str>,
+        kept_back: &[PathBuf],
     ) -> Result<Collected, Refusal> {
         let config = self.config();
         let grep = Patterns::from_option("--grep", grep)?;
@@ -261,20 +264,35 @@ impl Worker {
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
-            let live = self.live.as_ref().filter(|_| !filters.is_empty());
-            for path in
-                live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()])
-            {
+            let is_missing = |path: &&PathBuf| {
                 let shown = path.to_string_lossy();
-                if live.is_none() && (!project.matches.match_any(&shown) || project.ignores.match_any(&shown)) {
-                    continue;
-                }
+                files::would_take(&project.test_dir, project.respects_git_ignore, path)
+                    && project.matches.match_any(&shown)
+                    && !project.ignores.match_any(&shown)
+                    && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+                    && !path.exists()
+                    && !errors.iter().any(|error| error.file == **path)
+            };
+            let missing: Vec<_> = kept_back.iter().filter(is_missing).cloned().collect();
+            errors.extend(missing.into_iter().map(|file| {
+                let failure = Failure { message: worker::KEPT_BACK.to_owned(), location: None, snippet: None };
+                LoadError { file, failure }
+            }));
+            let live = self.live.as_ref().filter(|_| !filters.is_empty());
+            let mut paths =
+                live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()]);
+            paths.retain(|path| {
+                let shown = path.to_string_lossy();
+                (live.is_some() || project.matches.match_any(&shown) && !project.ignores.match_any(&shown))
+                    && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+            });
+            let threads = worker_count(config.workers.as_deref()).unwrap_or(1);
+            self.world.modules.read_ahead(&paths, threads);
+            for path in paths {
+                let shown = path.to_string_lossy();
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
                 let wanted: Vec<_> = filters.iter().filter(|filter| filter.matches(&shown)).collect();
-                if !filters.is_empty() && wanted.is_empty()
-                    || errors.iter().any(|error| error.file == path)
-                    || left.iter().any(|left| left.file == path)
-                {
+                if errors.iter().any(|error| error.file == path) || left.iter().any(|left| left.file == path) {
                     continue;
                 }
                 let loaded = match self.load(&path).await {
@@ -339,6 +357,7 @@ impl Worker {
                     }
                 }
             }
+            self.world.modules.forget_ahead();
         }
         // It may have been fine in an earlier project.
         chosen.retain(|(test, _)| !left.iter().any(|left| left.file == test.file));
@@ -538,7 +557,13 @@ impl Worker {
         let titles = test.titles();
         let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
         let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
-        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&titles.join(" "))), hash);
+        let title = titles.join(" ");
+        let mut shown = self.world.for_a_name(&title);
+        if shown != title {
+            // Without what is hidden, it could be the title of another test.
+            shown += &format!(" {}", &hash(&title)[..5]);
+        }
+        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&shown)), hash);
         // Runs of a test that may exist next to each other.
         if !project.name.is_empty() {
             folder += &format!("-{}", for_path(&project.name));
@@ -770,16 +795,24 @@ impl Attempt<'_> {
     async fn guard(&self, work: impl Future<Output = Flow<()>>) -> Flow<()> {
         tokio::select! {
             biased;
-            outcome = work => outcome,
+            outcome = self.running.watch(work, &self.world().is_looping) => outcome,
             reason = self.running.over() => Err(reason),
         }
     }
 
     /// Remembers how a part went, and answers whether the test can go on.
     fn note(&mut self, outcome: Flow<()>) -> bool {
+        let limit = self.running.take_out_of_time();
+        let is_in_time = limit.is_none();
+        if let Some(limit) = &limit {
+            // What went wrong before comes first, as the first error says how the test ended.
+            self.errors.extend(self.running.soft_errors.take());
+            self.errors.push(limit.clone());
+        }
         match outcome {
-            Ok(()) => return true,
+            Ok(()) => return is_in_time,
             Err(Stop::Skipped) => self.is_skipped = true,
+            Err(stop) if limit.is_some_and(|limit| limit.message() == stop.message()) => {}
             Err(stop) => self.errors.push(stop),
         }
         false
@@ -1185,11 +1218,11 @@ impl Attempt<'_> {
             Status::Passed
         };
         if self.running.should_fail.get() && self.status != Status::Skipped {
-            if has_failed {
-                self.status = Status::Passed;
-            } else {
+            if !has_failed {
                 self.errors.push(Stop::error("Expected to fail, but passed"));
                 self.status = Status::Failed;
+            } else if !report::is_out_of_time(&self.errors[0].message()) {
+                self.status = Status::Passed;
             }
         }
         *self.world().test.borrow_mut() = None;

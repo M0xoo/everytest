@@ -12,12 +12,16 @@ use std::{
 use everytest_plugin_sdk::{Events, Json, Result, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, sleep_until},
+};
 
 use crate::{
     cdp::{Cdp, Event, LET_GO, Line, Pending},
     film::Film,
     network::{Gate, Topic, translate},
+    order::Order,
     trace::{self, Trace},
 };
 
@@ -419,8 +423,19 @@ impl Tab {
 
     /// Keeps the tab's [`State`] current from its event stream.
     async fn track(self: Arc<Self>, mut events: Line) {
-        while let Some(event) = events.recv().await {
-            self.notice(&event);
+        let mut order = Order::default();
+        loop {
+            let deadline = order.deadline();
+            let next = tokio::select! {
+                event = events.recv() => match event {
+                    Some(event) => order.hear(event),
+                    None => break,
+                },
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => order.overdue(Instant::now()),
+            };
+            for event in next {
+                self.notice(&event);
+            }
         }
         self.state.send_modify(|state| state.closed = true);
         self.report("page_gone", &());
@@ -707,7 +722,10 @@ impl Tab {
                 let ContextCreated { context } = event.parse().ok()?;
                 let Some(id) = context.aux_data.frame_id else {
                     let mut workers = state.workers.values_mut().chain(state.frames.values_mut());
-                    workers.find(|worker| worker.session == event.session)?.main = Some(context.id);
+                    let worker = workers.find(|worker| worker.session == event.session)?;
+                    if context.aux_data.is_default || worker.main.is_none() {
+                        worker.main = Some(context.id);
+                    }
                     return Some(());
                 };
                 let frame = state.frames.get_mut(&id).filter(|frame| frame.session == event.session)?;

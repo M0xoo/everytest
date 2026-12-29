@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use everytest_protocol::mask::HIDDEN;
 use serde_json::Value;
 
 use crate::{
@@ -14,7 +15,6 @@ use crate::{
     zip::{self, Archive},
 };
 
-const HIDDEN: &str = "***";
 /// Shorter values are part of too many other words.
 const SHORTEST: usize = 4;
 
@@ -194,7 +194,7 @@ mod tests {
         let folder = "a-p-s-s-wörd-47-b".to_owned();
         for text in [VALUE.to_owned(), json.to_string(), nested, address, "x second line".to_owned(), folder, xml, page] {
             let hidden = secrets.hide(&text).into_owned();
-            assert!(hidden.contains("***") && !hidden.contains("rd") && !hidden.contains("second"), "{text} became {hidden}");
+            assert!(hidden.contains(HIDDEN) && !hidden.contains("rd") && !hidden.contains("second"), "{text} became {hidden}");
         }
         assert_eq!(secrets.hide("nothing here, 123"), "nothing here, 123");
     }
@@ -203,7 +203,7 @@ mod tests {
     fn hides_them_in_events() {
         let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
         let event = secrets.hide_event(Box::new(Event::Printed { text: "is token-4711".to_owned(), is_error: true }));
-        assert!(matches!(*event, Event::Printed { text, is_error: true } if text == "is ***"));
+        assert!(matches!(*event, Event::Printed { text, is_error: true } if text == "is •••"));
     }
 
     #[test]
@@ -220,11 +220,11 @@ mod tests {
         fs::write(folder.join("outer.zip"), outer.finish()).unwrap();
         let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
         assert_eq!(secrets.hide_in(std::slice::from_ref(&folder)), [folder.join("broken.zip")]);
-        assert_eq!(fs::read_to_string(folder.join("***/a.txt")).unwrap(), "is ***.");
+        assert_eq!(fs::read_to_string(folder.join("•••/a.txt")).unwrap(), "is •••.");
         assert_eq!(fs::read(folder.join("binary")).unwrap(), b"\xff\x00**********\xfe");
         assert_eq!(fs::read(folder.join("same")).unwrap(), b"\xff\x00");
         let outer = zip::read(&fs::read(folder.join("outer.zip")).unwrap()).unwrap();
-        assert_eq!(zip::read(&outer[0].1).unwrap(), [("trace".to_owned(), b"***".to_vec())]);
+        assert_eq!(zip::read(&outer[0].1).unwrap(), [("trace".to_owned(), HIDDEN.as_bytes().to_vec())]);
         fs::remove_dir_all(folder).unwrap();
     }
 }

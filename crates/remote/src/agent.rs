@@ -58,7 +58,9 @@ impl Home {
         let home = env::home_dir().ok_or_else(|| Error::Setup("this user has no home directory".into()))?;
         // Not in a folder with a dot, as many tools leave out what is in one.
         let base = home.join("everytest").join(&project.key);
-        let root = base.join(&project.name);
+        // Next to it is what EveryTest keeps itself.
+        let is_taken = ["runs", USED, SENT].contains(&project.name.to_lowercase().as_str());
+        let root = base.join(if is_taken { format!("{}-project", project.name) } else { project.name.clone() });
         let runs = base.join("runs");
         let failed = |source| Error::Io { context: format!("cannot create {}", base.display()), source };
         // Files and logs are nothing for others who use this machine.
@@ -72,7 +74,7 @@ impl Home {
         let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
-        Ok(Self { root, directory, sent: base.join("sent.json"), runs, is_bound: project.is_bound })
+        Ok(Self { root, directory, sent: base.join(SENT), runs, is_bound: project.is_bound })
     }
 
     fn log(&self, run: &str) -> PathBuf {
@@ -100,6 +102,8 @@ impl Home {
     }
 }
 
+/// Which files a project was sent.
+const SENT: &str = "sent.json";
 /// Its time says when a project was last asked for.
 const USED: &str = "used";
 
@@ -365,9 +369,10 @@ async fn follow(log: PathBuf, from: usize, outbox: Outbox) {
                 end(
                     &log,
                     if was_stopped {
-                        "it was stopped"
+                        "this run was stopped before it was over, so it has no result. Run the command again"
                     } else {
-                        "EveryTest stopped there before the run was over; was the machine restarted?"
+                        "EveryTest ended there before the run was over, as when a machine restarts or has no memory left. \
+                         Tests without a result above did not finish. Run the command again"
                     },
                 );
                 is_over = false;

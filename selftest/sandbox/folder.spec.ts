@@ -96,7 +96,7 @@ test('with ' + key, async ({ request, terminal }, info) => {
   });
   const { said, exitCode } = await shop.run(['check'], { SHOP_KEY: secret });
   expect(exitCode).toBe(1);
-  expect(said).toContain('***');
+  expect(said).toContain('•••');
   const files = filesIn(shop.directory).filter((path) => !path.endsWith('.ts'));
   expect(files.filter((path) => path.endsWith('.zip'))).toHaveLength(1);
   expect(files.filter((path) => /report\.(json|xml)$/.test(path))).toHaveLength(2);

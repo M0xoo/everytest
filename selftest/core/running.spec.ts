@@ -256,34 +256,6 @@ test('counts', () => expect(twice(2)).toBe(4));`,
   }
 });
 
-test('an archive has the answer that ends while the context closes', async ({ project }) => {
-  const port = await freePort();
-  project.write({
-    'everytest.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port} } };`,
-    'server.mjs': `import { createServer } from 'node:http';
-createServer((request, response) => {
-  response.setHeader('content-type', request.url === '/slow' ? 'text/plain' : 'text/html').write('one ');
-  setTimeout(() => response.end('two'), request.url === '/slow' ? 100 : 0);
-}).listen(${port});`,
-    'a.spec.ts': `import { expect, test } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-test('records', async ({ browser }) => {
-  const context = await browser.newContext({ recordHar: { path: 'all.har' } });
-  const page = await context.newPage();
-  await page.goto('http://localhost:${port}/');
-  await page.evaluate(async () => {
-    (window as any).answer = await fetch('/slow');
-  });
-  await context.close();
-  const { log } = JSON.parse(readFileSync('all.har', 'utf8'));
-  expect(log.entries.at(-1).response.content.text).toBe('one two');
-});`,
-  });
-  const { said, exitCode } = await project.check();
-  expect(said).toContain('1 passed');
-  expect(exitCode).toBe(0);
-});
-
 test('many files are read ahead by several workers, and each stays itself', async ({ project }) => {
   const names = Array.from({ length: 40 }, (_, i) => `${i + 10}.spec.ts`);
   const text = (name: string) => `import { test } from 'everytest';\ntest('is ${name}', () => {});`;

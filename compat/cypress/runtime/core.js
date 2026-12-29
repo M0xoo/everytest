@@ -20,6 +20,8 @@ const state = {
   steps: [],
   /** Set while a callback of `should` runs, where commands make no sense. */
   isAsserting: false,
+  /** What was asked for last and not found. */
+  missing: null,
   /** Ends the test from outside its commands. */
   interrupt: null,
   /** What `cy.state` and plugins keep here. */
@@ -261,7 +263,10 @@ const runQuery = async (command, list, at) => {
 /** Where nobody says otherwise, elements that are asked for have to be there. */
 const checkExistence = (command, subject, chain) => {
   if (command.extra.ensureExistenceFor === 'dom' || command.extra.ensureExistenceFor === undefined) {
-    if (isJQuery(subject) && !subject.length) stop(notFound(command, chain), { name: 'AssertionError' });
+    if (isJQuery(subject) && !subject.length) {
+      state.missing = command.args[0];
+      stop(notFound(command, chain), { name: 'AssertionError' });
+    }
     if (isJQuery(subject) && command.definition.isOwn !== true && !subject.toArray().every(isAttached)) stop('The element is no longer attached to the DOM.');
   }
 };
@@ -333,12 +338,13 @@ const runAction = async (command, list, at) => {
 /** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a callback or a command of the project. */
 const runAssertions = async (command, assertions) => {
   const chain = chainOf(command.chain);
+  const { looksOnce } = command.definition;
   let base;
   const result = await retry(() => {
     base = subjectOf(chain);
     if (!asksForExistence(assertions)) checkAttached(assertions[0], base);
     return [hold(assertions, base, command)];
-  }, command.definition.looksOnce && !command.nested.length ? 0 : (command.extra.timeout ?? setting('defaultCommandTimeout')));
+  }, looksOnce === 'always' || (looksOnce && !command.nested.length) ? 0 : (command.extra.timeout ?? setting('defaultCommandTimeout')));
   assertions.forEach((assertion) => (assertion.isDone = true));
   if (result[0] !== base) state.subjects.set(command.chain, [result[0]]);
 };

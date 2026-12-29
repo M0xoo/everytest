@@ -282,7 +282,9 @@ const isolate = async (test) => {
 };
 
 const endOfTest = async (test, errors) => {
-  if (errors.length && setting('screenshotOnRunFailure') !== false) await call('failed', { titles: test.titlePath(), attempt: test.attempt }).catch(() => {});
+  if (!errors.length) return;
+  const missing = String(errors[0].message).includes(`Expected to find element: \`${state.missing}\``) ? state.missing : null;
+  await call('failed', { titles: test.titlePath(), attempt: test.attempt, view: { missing }, hasPicture: setting('screenshotOnRunFailure') !== false }).catch(() => {});
 };
 
 // --- commands about the page ---

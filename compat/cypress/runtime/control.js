@@ -66,7 +66,7 @@ action('within', async function (subject, ...given) {
     state.within = outside;
   }
   this.keepsChain = true;
-}, { subject: ['element', 'document'], looksOnce: true });
+}, { subject: ['element', 'document'], looksOnce: 'always' });
 
 parent('wrap', async function (value, options = {}) {
   if (options.timeout) this.set('timeout', options.timeout);

@@ -49,7 +49,7 @@ window.__everytest_forget = (spec) => {
 window.__everytest_run = async (chosen) => {
   const all = numbered();
   if (loadErrors.length) {
-    if (setting('screenshotOnRunFailure') !== false) await call('failed', { titles: ['An uncaught error was detected outside of a test'], attempt: 0 }).catch(() => {});
+    if (setting('screenshotOnRunFailure') !== false) await call('failed', { titles: ['An uncaught error was detected outside of a test'], attempt: 0, hasPicture: true }).catch(() => {});
     return say('broken', { errors: loadErrors.map((error) => told(fromTest(error, false))) });
   }
   page.renew();

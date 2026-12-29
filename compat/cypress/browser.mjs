@@ -104,7 +104,7 @@ export class Tab {
     const settings = { viewport: { width: config.viewportWidth, height: config.viewportHeight } };
     // Without it a page may read frames and answers of other origins.
     const args = [...ONE_PROCESS, ...(config.chromeWebSecurity === false ? ['--disable-web-security'] : [])];
-    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args, ...(config.showsScrollbars && { ignored: ['--hide-scrollbars'] }) } } });
+    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args, headed: config.headed, ...(config.showsScrollbars && { ignored: ['--hide-scrollbars'] }) } } });
     connection.listen(PLUGIN, tab.#session, (event, data) => {
       if (event === 'cdp') tab.#event(data.data ?? data);
     });
@@ -420,6 +420,15 @@ export class Tab {
       for (const one of await this.#stored(url, domain)) if (!name || one.name === name) await this.send('Network.deleteCookies', { name: one.name, domain: one.domain, path: one.path });
     },
   };
+
+  /** What the application shows, for the report of a failure. `missing` is a selector that found nothing. */
+  async view(missing) {
+    const look = (selector) =>
+      this.#call('look', { target: [{ kind: 'css', value: 'iframe[name="everytest-page"]' }, { kind: 'frame' }, { kind: 'css', value: selector }], timeout: 1000 }).catch(() => null);
+    // jQuery knows selectors that the browser does not.
+    const view = (missing && (await look(missing))) || (await look('html'));
+    return view?.url === 'about:blank' ? null : view;
+  }
 
   async picture(clip) {
     const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { ...clip, scale: 1 } });

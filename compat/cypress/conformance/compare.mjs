@@ -42,7 +42,7 @@ async function everytest() {
   if (all) return all;
   console.log('EveryTest did not finish: now each file on its own');
   unfinished.push('all files at once');
-  const whole = { tests: new Map(), seen: [], effects: {} };
+  const whole = { tests: new Map(), seen: [], effects: {}, told: [] };
   for (const file of FILES) {
     const one = await check(basename(file).split('.')[0], [file], 90);
     if (!one) {
@@ -51,6 +51,7 @@ async function everytest() {
     }
     for (const [name, end] of one.tests) whole.tests.set(name, end);
     whole.seen.push(...one.seen);
+    whole.told.push(...one.told);
     Object.assign(whole.effects, one.effects);
   }
   return whole;
@@ -62,7 +63,8 @@ async function check(name, files, seconds) {
   const report = join(output, `${name}.json`);
   process.env.EFFECTS = join(output, `${name}.effects`);
   begin(process.env.EFFECTS);
-  for (const path of [facts, report]) rmSync(path, { force: true });
+  const told = join(directory, '.everytest/last-run.json');
+  for (const path of [facts, report, told]) rmSync(path, { force: true });
   const close = await serve([4600, 4601]);
   const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report, XDG_CACHE_HOME: cache };
   let text = '';
@@ -100,7 +102,7 @@ async function check(name, files, seconds) {
   };
   for (const suite of suites) visit(suite, [suite.title.split('/').at(-1)]);
   const lines = existsSync(facts) ? readFileSync(facts, 'utf8').trim().split('\n') : [];
-  return { tests, seen: lines.filter(Boolean).map((line) => JSON.parse(line)), effects: seenIn(process.env.EFFECTS) };
+  return { tests, seen: lines.filter(Boolean).map((line) => JSON.parse(line)), effects: seenIn(process.env.EFFECTS), told: existsSync(told) ? read(told).tests : [] };
 }
 
 /** Makes a command do nothing in the tests that are about it: at all in "once", and from the second time on in "twice". */
@@ -204,6 +206,24 @@ for (const name of Object.values(watched).flat()) {
   if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
 }
 
+// What EveryTest tells about a test beside how it ended: the steps with their time, the page at the failure, and nothing secret.
+const untold = [];
+const isStep = (steps, wanted) => steps.some(({ title, steps: inner }) => title.includes(wanted) || isStep(inner, wanted));
+let timelines = 0;
+for (const { title, steps = [], errors = [], page, duration } of mine.told) {
+  const [place, command, ...more] = title.split(' › ');
+  if (steps.some(({ start, duration: took }) => !(start >= 0 && took >= 0 && start + took <= duration + 50))) untold.push(`${title}: a step outside the time of its test`);
+  if (errors.some(({ message }) => message.includes('Expected to find element: `')) && !page) untold.push(`${title}: no page at the failure`);
+  // A stub and a spy are no commands of their own.
+  if (!place.includes('effects.cy.js') || !more.length || ['stub', 'spy'].includes(command)) continue;
+  if (isStep(steps, `.${command}(`)) timelines++;
+  else untold.push(`${title}: its command is not among the steps`);
+  if (isStep(steps, 'aB{enter}')) untold.push(`${title}: a step shows what was typed`);
+}
+console.log(`${timelines} tests of a command show it among their steps, ${mine.told.filter(({ page }) => page).length} failed tests show their page`);
+if (!timelines) untold.push('no test has steps');
+for (const text of untold) console.log(text);
+
 let unexpected = 0;
 for (const [name, texts] of differs) {
   if (listed[name]) continue;
@@ -224,4 +244,4 @@ console.log(`same verdict only: ${verdictOnly} tests`);
 console.log(`not proven: ${[...proven].filter(([, isProven]) => !isProven).map(([command]) => command).join(', ') || 'none'}`);
 writeFileSync(join(output, 'differences.json'), JSON.stringify(Object.fromEntries(differs), null, 1));
 if (unfinished.length) console.log(`did not finish: ${unfinished.join(', ')}`);
-process.exitCode = unexpected || gone.length || unfinished.length || !total ? 1 : 0;
+process.exitCode = unexpected || untold.length || gone.length || unfinished.length || !total ? 1 : 0;

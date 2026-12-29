@@ -90,7 +90,7 @@ const givenFor = (file, resumed = null) => {
 };
 
 const openTab = async (heard) => {
-  tab = await Tab.open(connection, { ...project.config, major: project.major, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
+  tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
   if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
 };
 
@@ -179,6 +179,8 @@ const runFile = async ({ file, tests }) => {
   const left = new Set(chosen);
   const begun = new Map();
   const seen = [];
+  /** What the application showed when the test failed. */
+  let shown = null;
   let finish;
   const over = new Promise((resolve, reject) => (finish = { resolve, reject }));
   await bundle([...(support ? [support] : []), file]);
@@ -192,7 +194,8 @@ const runFile = async ({ file, tests }) => {
     if (!left.delete(index)) return;
     begin(index);
     seen.push({ index, state });
-    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: null } });
+    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null } });
+    shown = null;
   };
   const load = async (origin, resumed) => {
     await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed));
@@ -240,8 +243,9 @@ const runFile = async ({ file, tests }) => {
     request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major }),
     env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
     screenshot: picture,
-    failed: async ({ titles, attempt }) => {
-      await picture({ titles, attempt, isFailure: true, clip: { x: 0, y: 0, width: tab.width, height: tab.height } });
+    failed: async ({ titles, attempt, view, hasPicture }) => {
+      if (view) shown = await tab.view(view.missing);
+      if (hasPicture) await picture({ titles, attempt, isFailure: true, clip: { x: 0, y: 0, width: tab.width, height: tab.height } });
     },
     sharedSession: ({ key, session, clear }) => {
       if (clear) sharedSessions.clear();
@@ -299,8 +303,9 @@ const HANDLERS = {
   async start({ config: path, overrides, env, worker_index, parallel_index }) {
     for (const name of Object.keys(process.env)) if (!(name in env) && name !== 'EVERYTEST_EXECUTABLE') delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
-    const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false } = overrides ?? {};
+    const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
     project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
+    project.headed = use?.headless === false;
     connection.send({
       ready: {
         root: project.root, workers: String(workers), forbid_only: forbidOnly, max_failures: maxFailures, shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet, test_root: project.root, reporter, described: {},

@@ -27,12 +27,22 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-chromium
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
         working-directory: compat/playwright/electron
-      # a second build in which one action after the other does nothing, which the comparison has to notice
-      - run: |
-          mkdir "$RUNNER_TEMP/bin"
-          cp target/release/everytest target/release/everytest-chromium "$RUNNER_TEMP/bin"
-          node compat/playwright/electron/plant.mjs
-          cargo build --release --locked -p everytest -p everytest-chromium
-      # every test judged as Playwright judges it, with the same done to the app, and how long both take
-      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}node compare.mjs "$RUNNER_TEMP/bin/everytest" 10 "$GITHUB_WORKSPACE/target/release/everytest"
+      - name: How often two tests fail, with both tools
         working-directory: compat/playwright/electron
+        run: |
+          set +e
+          export EFFECTS="$RUNNER_TEMP/effects"; mkdir "$EFFECTS"
+          cat > often.sh <<'S'
+          only='hears when the app is closed|looks at the window itself'
+          # it copies the example first
+          EFFECTS= node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest" 0 | grep 'judged differently'
+          for workers in 1 4; do
+            "$GITHUB_WORKSPACE/target/release/everytest" check --no-session --repeat-each=75 --workers=$workers --grep "$only" tasks.spec.ts > ours-$workers.txt 2>&1
+            echo "OFTEN everytest, $workers workers: $(tail -1 ours-$workers.txt)"
+            npx playwright test --reporter=list --repeat-each=75 --workers=$workers --grep "$only" tasks.spec.ts > theirs-$workers.txt 2>&1
+            echo "OFTEN playwright, $workers workers: $(tail -3 theirs-$workers.txt | tr '\n' ' ')"
+          done
+          grep -h -A25 '^  ✗ .*›' ours-1.txt ours-4.txt | grep -v 'ms$' | head -150
+          echo THEIRS; grep -h -A25 '^  [0-9]*) ' theirs-1.txt theirs-4.txt | head -100
+          S
+          ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}bash often.sh

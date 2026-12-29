@@ -50,7 +50,8 @@ jobs:
               ("plugins/web/src/browser.rs", "Point { x: point.x.floor(), y: point.y.floor() }", "Point { ..*point }", 1),
               ("plugins/web/src/browser.rs", 'if is_shifted { format!("Shift+{key}") } else { key }', "if is_shifted { key } else { key }", 1),
               ("plugins/web/src/choose.js", 'list.dispatchEvent(new Event("change", { bubbles: true }));', 'for (const kind of ["input", "change"]) list.dispatchEvent(new Event(kind, { bubbles: true }));', 1),
-              ("crates/engine/src/native/maestro.ts", "await target.tapAt({ ...place, held, times, apart: Number(delay) }, patience(given));", "for (let tap = 0; tap < times; tap++) await target.tapAt({ ...place, held }, patience(given));", 1),
+              ("crates/engine/src/native/maestro.ts", "await target.tapAt({ ...place, held, times, apart: Math.max(Number(delay), this.platform === \"web\" ? TAPS_APART : 0) }, patience(given));", "for (let tap = 0; tap < times; tap++) { if (tap) await new Promise((done) => setTimeout(done, Math.max(Number(delay), TAPS_APART))); await target.tapAt({ ...place, held }, patience(given)); }", 1),
+              ("crates/engine/src/native/maestro.ts", "const TAPS_APART = 527;", "const TAPS_APART = 0;", 1),
           ):
               file = Path(path)
               text = file.read_text()
@@ -59,7 +60,7 @@ jobs:
           END
           git diff
           cargo build --release --locked
-      - name: Without them, exactly their six tests fail
+      - name: Without them, exactly their seven tests fail
         run: |
           set +e
           node selftest/run.mjs maestro > "$RUNNER_TEMP/said" 2>&1
@@ -67,10 +68,10 @@ jobs:
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/said"
           test "$ended" -ne 0 || exit 1
           for name in 'a page goes back as far as it went' 'a page hears of two clicks, and of no double click' 'a place in percent is a whole pixel' \
-              'both taps of two go to the same place' 'a page hears of every key, as from a keyboard' 'a page hears once that something was chosen'; do
+              'both taps of two go to the same place' 'two taps are as far apart as with Maestro' 'a page hears of every key, as from a keyboard' 'a page hears once that something was chosen'; do
             grep -qF "$name" "$RUNNER_TEMP/said" || { echo "passes without its fix: $name"; exit 1; }
           done
-          grep -qE '(^|[^0-9])6 failed' "$RUNNER_TEMP/said"
+          grep -qE '(^|[^0-9])7 failed' "$RUNNER_TEMP/said"
         shell: bash
   web:
     if: contains(inputs.platforms || 'web', 'web')

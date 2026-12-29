@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -395,6 +395,32 @@ pub struct TestResult {
     pub kept: bool,
 }
 
+impl TestResult {
+    fn clean(&mut self, mask: &Mask) {
+        fn clean_phases(phases: &mut [Phase], mask: &Mask) {
+            phases.iter_mut().filter_map(|phase| phase.detail.as_mut()).for_each(|said| mask.clean(said));
+        }
+        fn clean_step(step: &mut Step, mask: &Mask) {
+            [&mut step.title].into_iter().chain(&mut step.error).for_each(|said| mask.clean(said));
+            clean_phases(&mut step.phases, mask);
+            step.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        }
+        self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        clean_phases(&mut self.phases, mask);
+        for Failure { message, snippet, .. } in &mut self.errors {
+            [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
+        }
+        self.page_errors.iter_mut().for_each(|said| mask.clean(said));
+        if let Some(PageView { url, title, similar, outline, .. }) = self.page.as_deref_mut() {
+            [url, title].into_iter().chain(similar).chain(outline).for_each(|said| mask.clean(said));
+        }
+        for SubjectView { view: View { title, lines, .. }, .. } in &mut self.views {
+            [title].into_iter().chain(lines).for_each(|said| mask.clean(said));
+        }
+        self.annotations.iter_mut().for_each(|said| mask.clean_json(said));
+    }
+}
+
 /// Attachments for a file that people and agents read, where a screenshot in base64 would drown the rest.
 fn without_bodies<S: Serializer>(attachments: &[serde_json::Value], serializer: S) -> std::result::Result<S::Ok, S::Error> {
     let short = attachments.iter().cloned().map(|mut attachment| {
@@ -461,7 +487,7 @@ pub struct Step {
 }
 
 impl FromWorker {
-    /// Hands what a test printed to its result. This has to happen where the worker's messages come
+    /// Hands what a test printed to its result, and hides secrets in it. This has to happen where the worker's messages come
     /// from: once they reach the run, the worker may have printed more.
     pub fn with_output(mut self, console: &Console) -> Self {
         let result = match &mut self {
@@ -475,6 +501,7 @@ impl FromWorker {
         };
         if let Some(result) = result {
             result.said = console.take();
+            result.clean(&console.mask());
         }
         self
     }
@@ -523,9 +550,10 @@ enum Body {
 }
 
 impl Launcher {
-    pub fn launch(&self, id: WorkerId, runtime: Runtime) -> Result<Worker> {
+    /// `script`: what Node runs, if it is to run the tests.
+    pub fn launch(&self, id: WorkerId, runtime: Runtime, script: &str) -> Result<Worker> {
         if runtime == Runtime::Node {
-            return self.launch_node(id);
+            return self.launch_node(id, script);
         }
         let (outbox, done) =
             native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.of(id))
@@ -533,10 +561,10 @@ impl Launcher {
         Ok(Worker { outbox, body: Body::Thread(done) })
     }
 
-    fn launch_node(&self, id: WorkerId) -> Result<Worker> {
+    fn launch_node(&self, id: WorkerId, script: &str) -> Result<Worker> {
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
-        let script = runtime::script("worker.mjs")?;
+        let script = runtime::script(script)?;
         let mut process = Command::new(&self.node)
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(runtime::script("start.cjs")?)
@@ -637,7 +665,7 @@ async fn receive(
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
             message => drop(inbox.send((id, Notice::Message(Box::new(message.with_output(console)))))),
         }
     }

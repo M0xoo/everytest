@@ -1,0 +1,81 @@
+# How Cypress behaves where the documentation does not say
+
+Seen in Cypress 16.7.0, 15.21.2 and 13.17.0 on 28 December 2026, with the tests in `conformance/cypress/e2e`. They write down what
+they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means that only version 16 does so.
+
+## The queue (`queue.cy.js`)
+
+- Commands run after the code around them, and commands inside a callback run before those that come after it.
+- `then` gives what its callback returns; `undefined` keeps the subject, `null` replaces it. With commands inside and nothing
+  returned it gives what the last of them gave. A value returned next to commands fails: "you are mixing up async and sync code".
+- `wrap` and `then` wait for a promise as long as a command may take, and fail with the reason it was rejected with.
+- `each` gives the list. If its callback runs commands, it gives what the last of them gave.
+- After an action that replaces its element, a chain that goes on fails with "the page updated as a result of this command". It
+  names `cy.should()` if an assertion comes next.
+- An alias of elements is looked for again when it is used; one of the type `static` is not.
+
+## Trying again (`retry.cy.js`)
+
+- All queries since the last command that is none are asked again with the assertions that follow, until the time of the last one
+  is over. The time given to the query counts, not the one in the config.
+- A `should` that has passed is not asked again while a query after it waits. One that changes the subject is read anew for the
+  assertion right after it: `should('have.attr', 'href').and('eq', '/two')` waits for the attribute to change.
+- `have.attr`, `have.prop`, `have.css` and `have.data` change the subject to the value if only a name is given. `have.property` does
+  always.
+- What a `should` callback returns is ignored, and commands in it are refused.
+
+## Finding (`queries.cy.js`)
+
+- `contains` finds the deepest element with the text, but prefers a button, a link or a label around it. Of all fields only
+  `input[type=submit]` is found by its value. Space is folded, case counts, `script` and `style` are left out.
+
+## Actions (`actions.cy.js`)
+
+- `select` compares values and positions first, and texts only if no value fits. A text has to fit exactly, double spaces too.
+- `check` and `uncheck` with values give only the elements that have them.
+- `trigger` sends a plain `Event` unless `eventConstructor` is given.
+- Keys pressed together, as `{shift+alt+q}`, type nothing. With `{ctrl}` held, a letter that follows is still typed.
+- Typing sends `beforeinput`, `textInput`, `input`; the last has no `inputType`.
+- A right click sends `contextmenu` before `pointerup`, and no `auxclick`. `buttons` is 0 on release in 16, and still 2 before.
+- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between, and
+  mostly clicks at once on what CSS moves. Here an element has to stand still for a frame, unless its animation never ends.
+- `select` presses the menu twice, and an `option` never.
+- When the browser window does not have the focus, the browser sends no `focus`, `focusin`, `blur` and `focusout`. Cypress sends them
+  itself then, also when the page moves the focus: not trusted, not `composed`, without a `relatedTarget`, and made in its own window.
+  `document.hasFocus()` always says yes to the page. The window of Cypress seldom loses the focus by itself (seen once,
+  in 13 and in 15, for the rest of a file), and always when another tab is in front. EveryTest keeps the focus, and does the same where a test takes it away.
+- An assertion right behind a `then`, `spread`, `each` or `within` whose callback added no commands is looked at once, and not tried
+  again. The same goes for a command of the project. Behind `within` it is so with commands inside too.
+- `invoke` does not wait for a promise that the function returns, though its documentation says so: the promise is what it gives.
+- 16 asks the browser's `checkVisibility` whether an element is visible; before, Cypress has rules of its own.
+
+## Errors and hooks (`errors.cy.js`)
+
+- An error of the page fails the running test, also from a timer or a rejected promise, unless a listener of `uncaught:exception`
+  returns `false`. `console.error` and missing files do not fail it.
+- If a `beforeEach` or `afterEach` fails, the rest of its block is left out. If an `after` fails, the last test of the block fails.
+- If a `before` fails, the first test of its block fails and the rest is left out.
+- Hooks of a test run again when the test does; `before` does not.
+- `Cypress.config()` in a test lasts for the tests after it in the file.
+
+## Between tests (`isolation.cy.js`)
+
+- Each test starts on `about:blank` with no cookies, local storage or session storage. With `testIsolation: false` the page stays.
+- `session` clears the page and all storage, and puts cookies and storage back. It is made once for each name, and made again when
+  `validate` fails. A `validate` that plainly returns `false` counts as valid; only a promise or a command that yields `false` does not.
+- `getCookies` and `clearCookies` are about the host of the page, whatever the path of a cookie.
+
+## Pages and the network (`pages.cy.js`, `network.cy.js`)
+
+- The first page of a test may be at any origin. A second origin in the same test needs `cy.origin`; without it the next command that
+  touches the page fails, naming both origins.
+- Pages are shown without `x-frame-options` and `content-security-policy`, and take themselves for the outermost window where they
+  compare `top` or `window.parent` with their own, or read its `location`.
+- When the server sends the first visit of a test to another origin, the tests go on at that one, without `cy.origin`. The test begins
+  again there, and so do the `before` hooks around it.
+- `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".
+  Two routes may have one name: their requests are taken in the order of the routes.
+- An assertion or an error in a function given to `intercept` fails the test.
+- `cy.visit` asks with `accept: text/html,*/*`; a link or a form asks as the browser does.
+- In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
+- Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.

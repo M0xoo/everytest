@@ -12,6 +12,7 @@ mod config;
 mod coverage;
 mod date;
 mod declare;
+mod electron;
 mod events;
 mod expect;
 mod exposed;
@@ -66,6 +67,7 @@ use std::{
 };
 
 use everytest_language::Expr;
+use everytest_protocol::mask::Mask;
 use tokio::{
     sync::{mpsc, oneshot},
     task::LocalSet,
@@ -120,6 +122,20 @@ struct World {
 }
 
 impl World {
+    /// The title of a test for the name of a file, without the secrets of the environment. What tests type is
+    /// not looked at, as the same test has to get the same name in every run.
+    fn for_a_name(&self, title: &str) -> String {
+        let mut mask = Mask::default();
+        if let Value::Object(environment) = &self.environment {
+            let fields = environment.fields.borrow();
+            let texts: Vec<_> = fields.iter().map(|(name, value)| (name.to_string(), value.to_text().to_string())).collect();
+            mask.read_env(texts.iter().map(|(name, value)| (name, value)));
+        }
+        let mut shown = title.to_owned();
+        mask.clean(&mut shown);
+        shown
+    }
+
     fn new(directory: PathBuf, console: Console, line: Line) -> Rc<Self> {
         let globals = Scope::of_file(PathBuf::new().into(), None);
         for (name, value) in builtins::globals() {

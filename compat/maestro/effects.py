@@ -232,9 +232,15 @@ def is_same(one, other):
     return True
 
 
+def part_of(options, whole):
+    at, parts = map(int, options.part.split("/"))
+    return whole[at - 1 :: parts]
+
+
 def both_ways(options, phone):
     """Whether what checks, finds and decides says yes and no where both tools have to."""
     checks = [check for check in yaml.safe_load((SOURCE / "both-ways.yaml").read_text()) if options.platform in check.get("platforms", PLATFORMS)]
+    checks = part_of(options, checks)
     head = {"url": PAGE} if options.platform == "web" else {"appId": APP}
     said = {}
     for tool, check_with in TOOLS.items():
@@ -323,6 +329,10 @@ def compared(options, phone, effect):
     return found
 
 
+def save(options, effects, ways):
+    options.output.write_text(json.dumps({"platform": options.platform, "effects": effects, "both ways": ways}, indent=1))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("platform", choices=[*PLATFORMS, "plant"])
@@ -331,6 +341,7 @@ def main():
     parser.add_argument("--maestro", default="maestro")
     parser.add_argument("--everytest", default="everytest")
     parser.add_argument("--only", default="")
+    parser.add_argument("--part", default="1/1", help="2/3 is the second of three parts")
     parser.add_argument("--planted", action="store_true", help="find the bugs that `plant` put into this build")
     parser.add_argument("--output", type=Path, default=Path("effects.json"))
     options = parser.parse_args()
@@ -340,20 +351,20 @@ def main():
     phone, results = PLATFORMS[options.platform](options), []
     if options.planted:
         find_planted(options, phone, effects)
-    ways = [] if options.only else both_ways(options, phone)
-    print("| check | |\n| --- | --- |")
-    for way in ways:
-        print(f"| {', '.join(way['proves'])} | {'<br>'.join(way['wrong']).replace('|', '/') or 'proven both ways'} |")
-    print()
     print("| effect | proves | |\n| --- | --- | --- |")
-    for effect in effects:
+    for effect in part_of(options, effects):
         if options.only not in effect["name"]:
             continue
         results.append(compared(options, phone, effect))
-        options.output.write_text(json.dumps({"platform": options.platform, "effects": results, "both ways": ways}, indent=1))
+        save(options, results, [])
         proves, wrong = ", ".join(effect["proves"]), "<br>".join(results[-1]["wrong"])
         said = wrong.replace("|", "/") or ("differs on purpose: " + json.dumps(results[-1]["runs"]) if "on purpose" in effect else "same effect")
         print(f"| {effect['name']} | {proves} | {said} |", flush=True)
+    ways = [] if options.only else both_ways(options, phone)
+    save(options, results, ways)
+    print("\n| check | |\n| --- | --- |")
+    for way in ways:
+        print(f"| {', '.join(way['proves'])} | {'<br>'.join(way['wrong']).replace('|', '/') or 'proven both ways'} |")
     wrong = sum(bool(result["wrong"]) for result in results)
     print(f"\n{len(results) - wrong} of {len(results)} effects are as they have to be, {sum(not way['wrong'] for way in ways)} of {len(ways)} checks are proven both ways")
     raise SystemExit(wrong > 0 or any(way["wrong"] for way in ways))

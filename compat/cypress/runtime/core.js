@@ -223,10 +223,6 @@ const hold = (assertions, subject, command) => {
 const asksForExistence = (assertions) =>
   assertions.some(({ args: [chainer] }) => typeof chainer === 'string' && /(^|\.)(exist|length|lengthOf|undefined|null)(\.|$)|^be\.(undefined|null)$/.test(chainer));
 
-/** What is said of an element wants one to be there. All else is said of an empty list as well. */
-const OF_ELEMENTS = /(^|\.)(attr|prop|css|text|html|value|data|class|id|descendants|visible|hidden|selected|checked|enabled|disabled|focus|focused|match|contains?|includes?)(\.|$)/;
-const wantsElement = (assertions) => !assertions.length || assertions.some(({ args: [chainer] }) => typeof chainer !== 'string' || OF_ELEMENTS.test(chainer));
-
 const runQuery = async (command, list, at) => {
   const chain = chainOf(command.chain);
   const { definition } = command;
@@ -252,7 +248,8 @@ const runQuery = async (command, list, at) => {
   const result = await retry(
     () => {
       base = subjectOf(chain);
-      if (!mayBeNothing && wantsElement(assertions)) checkExistence(command, base, chain);
+      // What is said right behind it is asked first, as some of it holds for nothing too.
+      if (!mayBeNothing && !assertions.length) checkExistence(command, base, chain);
       if (assertions.length && !asksForExistence(assertions)) checkAttached(assertions[0], base);
       try {
         return [hold(assertions, base, command)];

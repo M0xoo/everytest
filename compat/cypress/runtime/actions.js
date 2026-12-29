@@ -263,9 +263,9 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
     }
   }
   onFocus?.(hasFocus);
-  if (button === 2) send(element, 'MouseEvent', 'contextmenu', { ...init, buttons, detail: 0 });
   const still = button === 2 && !isVersion(16) ? buttons : 0;
   const release = follow();
+  if (button === 2) send(release, 'MouseEvent', 'contextmenu', { ...init, buttons, detail: 0 });
   send(release, 'PointerEvent', 'pointerup', { ...init, ...POINTER, buttons: still, detail: 0 });
   if (!pointerDown.isPrevented && !isDisabled(release)) send(release, 'MouseEvent', 'mouseup', { ...init, buttons: still });
   follow();
@@ -345,8 +345,9 @@ const clicking = (name, doIt) =>
 clicking('click', press);
 clicking('dblclick', (element, point, how) => {
   press(element, point, { ...how, detail: 1 });
-  press(element, point, { ...how, detail: 2 });
-  if (!isDisabled(element)) send(element, 'MouseEvent', 'dblclick', mouseInit(point, { detail: 2, button: 0, buttons: 0, ...how.keys }));
+  const second = how.isForced ? element : (elementAt(element, point) ?? element);
+  press(second, point, { ...how, detail: 2 });
+  if (!isDisabled(second)) send(second, 'MouseEvent', 'dblclick', mouseInit(point, { detail: 2, button: 0, buttons: 0, ...how.keys }));
 });
 clicking('rightclick', (element, point, how) => press(element, point, { ...how, button: 2 }));
 

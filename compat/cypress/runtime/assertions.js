@@ -93,7 +93,10 @@ const onElements = (name, check) => {
     }));
   }
 };
-const says = (assertion, holds, what, was = '') => {
+const says = (assertion, holds, what, was = '', mayBeNothing = false) => {
+  const object = flagOf(assertion, 'object');
+  // Of nothing neither this holds nor its opposite.
+  if (isJQuery(object) && !object.length && !mayBeNothing) throw new chai.AssertionError(`expected 'subject' ${flagOf(assertion, 'negate') ? 'not ' : ''}to ${what}`);
   assertion.assert(holds, `expected #{this} to ${what}${was}`, `expected #{this} not to ${what}`);
 };
 const BUT_WAS = (what, value) => `, but the ${what} was ${chai.util.inspect(value)}`;
@@ -190,7 +193,7 @@ Assertion.overwriteProperty('empty', (original) =>
   function () {
     const object = flagOf(this, 'object');
     if (!isJQuery(object) && !isElement(object)) return original.call(this);
-    says(this, $(object).is(':empty'), "be 'empty'");
+    says(this, $(object).is(':empty'), "be 'empty'", '', true);
   });
 
 Assertion.overwriteProperty('exist', (original) =>

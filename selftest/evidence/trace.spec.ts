@@ -10,7 +10,7 @@ const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 
 
 const SPEC = `import { test, expect } from 'everytest';
 test('orders', async ({ page }) => {
-  await page.setContent('<h1>Shop</h1><button onclick="this.textContent = \\'Ordered\\'">Order</button>');
+  await page.setContent('<h1>Shop</h1><button onclick="this.textContent = \\'Ordered\\'; throw new TypeError(\\'no receipt\\')">Order</button>');
   await page.getByRole('button').click();
   await expect(page.getByText('Thank you')).toBeVisible();
 });
@@ -54,7 +54,10 @@ test("Playwright's command line reads a trace", async ({ terminal, archive }, in
   expect(actions.filter(({ title }) => /click/i.test(title)).map(({ status }) => status)).toEqual(['passed']);
   expect(actions.filter(({ title }) => /toBeVisible/.test(title)).map(({ status }) => status)).toEqual(['failed']);
   const errors = JSON.parse(await read('errors', '--json'));
-  expect(errors.map(({ message }) => message).join('\n')).toContain('toBeVisible');
+  const told = errors.map(({ message }) => message).join('\n');
+  expect(told).toContain('toBeVisible');
+  // What went wrong in the page.
+  expect(told).toContain('no receipt');
 });
 
 test("Playwright's trace viewer shows a trace", async ({ page, archive, viewer }) => {
@@ -63,7 +66,10 @@ test("Playwright's trace viewer shows a trace", async ({ page, archive, viewer }
   await page.locator('.action-title', { hasText: /click/i }).first().click();
   // The page as it was after the click.
   await page.getByRole('tab', { name: 'After' }).click();
-  await expect(page.frameLocator('iframe.snapshot-visible').getByRole('button')).toHaveText('Ordered');
+  // The viewer loads it in a second frame, and then shows that one instead.
+  await expect(async () => {
+    await expect(page.frameLocator('iframe.snapshot-visible').getByRole('button')).toHaveText('Ordered', { timeout: 500 });
+  }).toPass({ timeout: 10_000 });
 });
 
 test("Playwright's trace viewer refuses what is no trace", async ({ page, viewer }, info) => {

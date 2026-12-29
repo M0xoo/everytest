@@ -169,7 +169,7 @@ for (const kind of ['browser', 'terminal']) {
     try {
       fs.writeFileSync(spec, source(fails));
       const first = await check();
-      expect(first.stdout).toContain('carries on from there');
+      expect(first.stdout).toContain('It waits where it stopped');
       const before = await look(videos[0]);
 
       fs.writeFileSync(spec, source(failsLater));

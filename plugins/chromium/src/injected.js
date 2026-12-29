@@ -404,11 +404,18 @@
     return normalize(referenced(element, 'aria-errormessage').map((part) => part.textContent).join(' '));
   }
 
+  /** What an element adds to a name that it is one of the labels of. */
+  function ownNameOf(element, naming) {
+    const label = normalize(element.getAttribute('aria-label'));
+    if (label || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName)) return label;
+    return normalize(contentName(element, element, naming)) || normalize(element.title);
+  }
+
   function nameOf(element, nested = false, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => (label === element ? normalize(element.getAttribute('aria-label')) : partOf(label, element, naming))).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
     }
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;

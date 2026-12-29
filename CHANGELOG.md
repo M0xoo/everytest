@@ -12,7 +12,9 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of command line programs in a terminal, full-screen ones too.
 - Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
 - Tests of iPhone and iPad apps, in simulators.
-- Tests of Mac apps.
+- Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
+  clicks, drag and drop and file panels.
+- Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test web pages or terminals yet.
 - Tests of SQLite databases.
 - Flows of Maestro, on Android, on the web and in iPhone simulators. Compared with Maestro 2.14.0 from outside both tools, these
   commands leave the same behind:
@@ -26,13 +28,18 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   The others are not proven yet, and neither is any on an iPhone.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again.
-- Plugins, in any language, for everything else.
+- Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there.
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
-- The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json` and `junit`.
+- The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
+  `blob`. `html` and reporters of your own run through your project's Playwright.
+- `EVERYTEST_NODE` names the Node to use where one is needed.
+- Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - An MCP server and a skill for coding agents.
+- Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
+  what happens in a run.
 - A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
   use, the error says by which run.
 - An installer for macOS and Linux, and a package for npm with types for editors.

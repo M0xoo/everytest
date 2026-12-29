@@ -238,10 +238,11 @@ test('the report says which steps were not done again', async ({ project }) => {
   expect(steps[1].steps[0].kept).toBe(true);
 });
 
-for (const [what, variable] of [['home directory', 'HOME'], ['cache', 'XDG_CACHE_HOME']]) {
+const HOME = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+for (const [what, variable] of [['home directory', HOME], ['cache', 'XDG_CACHE_HOME']]) {
   test(`a test is kept, however long the path of the ${what} is`, async ({ project }) => {
     project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
-    if (variable === 'HOME') project.env.XDG_CACHE_HOME = null;
+    if (variable === HOME) project.env.XDG_CACHE_HOME = null;
     project.env[variable] = project.at('long/'.repeat(30));
     expect((await project.checkAgain('--continue=always')).stdout).toContain('carries on from there');
     expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');

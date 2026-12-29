@@ -82,7 +82,8 @@ export const test = base.extend<{ project: Project }>({
     const project = new Project(terminal);
     await use(project);
     await project.run([everytest, 'stop', '--all']);
-    rmSync(project.directory, { recursive: true, force: true });
+    // Windows may take seconds to clear away a browser that was killed in there.
+    rmSync(project.directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   },
 });
 

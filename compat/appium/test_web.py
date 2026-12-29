@@ -43,7 +43,7 @@ COMMANDS = {
     "send keys": lambda page: css(page, "#item").send_keys("Milk 2"),
     "send keys and enter": lambda page: css(page, "#item").send_keys("Milk", Keys.ENTER),
     "send keys to delete": lambda page: css(page, "#item").send_keys(Keys.BACKSPACE),
-    "clear": lambda page: css(page, "#item").clear(),
+    "clear": lambda page: (page.execute_script("document.querySelector('#item').value = 'Rye'"), css(page, "#item").clear()),
     "clear what was typed": lambda page: (css(page, "#item").send_keys("ab"), css(page, "#item").clear()),
     "choose": lambda page: css(page, f"#size option[value={next(SIZES)}]").click(),
     "choose what is chosen": lambda page: css(page, "#size option[value=s]").click(),

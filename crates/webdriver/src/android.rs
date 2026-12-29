@@ -582,12 +582,16 @@ impl Session {
 
     /// Writes into a field without the keyboard, instead of what is there.
     pub async fn write(&mut self, id: &str, text: &str) -> Result<()> {
+        // The app hears of both, as with Appium.
+        self.set(id, text, !text.is_empty()).await
+    }
+
+    async fn set(&mut self, id: &str, text: &str, empties: bool) -> Result<()> {
         let (seen, node) = self.element(id).await?;
         let node = &seen.whole.nodes[node];
         // A line break only becomes part of the text; spelled out like this it stands for the key.
         let plain = text.strip_suffix("\\n");
-        // The app hears of both, as with Appium.
-        if !text.is_empty() {
+        if empties {
             self.ask(json!({ "do": "set", "key": node.key, "text": "" })).await?;
         }
         if self.ask(json!({ "do": "set", "key": node.key, "text": plain.unwrap_or(text) })).await? == false {
@@ -988,7 +992,7 @@ impl Session {
             "replaceElementValue" => {
                 let id = arguments["elementId"].as_str().or(arguments[ELEMENT].as_str());
                 let id = id.ok_or_else(|| Failure::argument("`elementId` is missing"))?;
-                self.write(id, text(arguments, "text")?).await?;
+                self.set(id, text(arguments, "text")?, false).await?;
             }
             // Every look at the screen reads it anew, so what is left is the wait.
             "resetAccessibilityCache" => drop(self.settled().await?),
@@ -1000,7 +1004,7 @@ impl Session {
                 let said = self.shell(&format!("pm list packages --show-versioncode{user}")).await?;
                 let app = |line: &str| {
                     let (name, version) = line.trim().strip_prefix("package:")?.split_once(" versionCode:")?;
-                    Some((name.to_owned(), json!({ "versionCode": version.parse::<u64>().ok()? })))
+                    Some((name.to_owned(), json!({ "packageName": name, "versionCode": version.parse::<u64>().ok()? })))
                 };
                 return Ok(said.lines().filter_map(app).collect::<Map<_, _>>().into());
             }
@@ -1026,8 +1030,7 @@ impl Session {
                     "manufacturer": line(0), "model": line(1), "brand": line(2), "platformVersion": line(3), "apiVersion": line(4),
                     "carrierName": line(5), "locale": if line(6).is_empty() { line(7) } else { line(6) }.replace('-', "_"),
                     "timeZone": line(8), "androidId": line(9),
-                    // As Android counts them: on and off.
-                    "bluetooth": { "state": if line(10) == "1" { 12 } else { 10 } },
+                    "bluetooth": { "state": if line(10) == "1" { "ON" } else { "OFF" } },
                     "realDisplaySize": format!("{}x{}", display.right, display.bottom),
                     "displayDensity": self.density().await?,
                 }));

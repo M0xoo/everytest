@@ -422,6 +422,8 @@ public final class Device {
                 return false;
             }
             if (!isTaken) throw new IllegalStateException("the system refused the input");
+            // An app that is slow to take the first touch must not make the finger faster.
+            if (index == 0) start = SystemClock.uptimeMillis();
             if (kind == 2) fingers.remove((Integer) finger);
         }
         return true;

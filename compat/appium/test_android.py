@@ -478,7 +478,9 @@ def test_reads_the_network(driver, tell):
 
 
 def test_reads_about_the_device(driver, tell):
-    tell(**driver.execute_script("mobile: deviceInfo", {}))
+    about = driver.execute_script("mobile: deviceInfo", {})
+    # Android gives every app that asks another one.
+    tell(**{**about, "androidId": len(about["androidId"])})
 
 
 def test_lists_the_apps(driver, tell):
@@ -499,7 +501,11 @@ def test_reads_the_log(driver, tell):
         mark = f"mark {time.time_ns()}"
         adb("shell", f"log -t shop {mark}")
         time.sleep(1)
-        told = [entry for entry in driver.get_log("logcat") if mark in entry["message"]]
+        lines = driver.get_log("logcat")
+        told = [entry for entry in lines if mark in entry["message"]]
+        if not told:
+            last = lines[-1]["message"] if lines else "none"
+            raise AssertionError(f"{time_}: not among {len(lines)} lines, the last is {last[:90]}, and the device has {adb('shell', 'logcat -d -v threadtime -t 1')[-90:]}")
         again = [entry for entry in driver.get_log("logcat") if mark in entry["message"]]
         tell(**{time_: [len(told), len(again), told[0]["level"], abs(told[0]["timestamp"] / 1000 - time.time()) < 60]})
 
@@ -518,8 +524,10 @@ def test_films_the_screen(driver, tell):
     for options in [{}, {"timeLimit": "600", "bitRate": "4000000"}]:
         started = driver.start_recording_screen(**options)
         during = films()
-        by_id(driver, "add").click()
-        time.sleep(3)
+        # A screen that stands still adds nothing to the film.
+        for _ in range(4):
+            by_id(driver, "add").click()
+            time.sleep(1)
         film = driver.stop_recording_screen()
         tell(**{f"with {options}": [started, during, films(), 1 < seconds_of(film) < 30]})
     driver.start_recording_screen()

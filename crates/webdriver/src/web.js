@@ -153,7 +153,6 @@
                 const chosen = list.multiple ? !of.selected : true;
                 if (of.selected !== chosen) {
                     of.selected = chosen;
-                    list.dispatchEvent(new Event('input', { bubbles: true }));
                     list.dispatchEvent(new Event('change', { bubbles: true }));
                 }
                 list.click();

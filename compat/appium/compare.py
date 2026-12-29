@@ -127,7 +127,7 @@ def run(name, options, folder, tests, swallows=False):
         lines = re.findall(r"^\w+\.py:\d+", "" if failure is None else failure.text or "", re.MULTILINE)
         found[case.get("name")] = {
             "ends": "passes" if failure is None else "fails",
-            "why": "" if failure is None else f"{lines[-1] if lines else ''} " + failure.get("message", "").split("\n")[0][:300],
+            "why": "" if failure is None else f"{lines[-1] if lines else ''} " + failure.get("message", "").split("\n")[0][:900],
             "seconds": float(case.get("time")),
             "said": answers.get(case.get("name"), {}),
         }

@@ -15,7 +15,7 @@ def knows_a_finger():
 
 
 def screen():
-    adb("shell", "uiautomator dump /data/local/tmp/screen.xml")
+    adb("shell", "rm -f /data/local/tmp/screen.xml; uiautomator dump /data/local/tmp/screen.xml")
     return adb("shell", "cat /data/local/tmp/screen.xml")
 
 
@@ -24,25 +24,34 @@ def finger():
     """Goes through the settings of the phone as a person does, with finger 1."""
     adb("shell", f"input keyevent 224; wm dismiss-keyguard; locksettings set-pin {PIN}")
     adb("shell", "am start -W -a android.settings.FINGERPRINT_ENROLL")
+    seen = ""
     for _ in range(60):
         if knows_a_finger():
             break
-        seen = screen()
-        buttons = re.findall(r'text="(I agree|Agree|More|Next|Start|Continue|OK)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', seen)
+        before, seen = seen, screen()
+        nodes = [dict(re.findall(r'([\w-]+)="([^"]*)"', node)) for node in re.findall(r"<node ([^>]*)>", seen)]
+        buttons = [
+            node["bounds"]
+            for node in nodes
+            if node["class"].endswith("Button") and node["enabled"] == "true" and not re.search("no thanks|cancel|not now|skip|later", node["text"], re.I)
+        ]
         if "com.android.settings:id/password_entry" in seen:
             adb("shell", f"input text {PIN}; input keyevent 66")
         elif buttons:
-            _, left, top, right, bottom = buttons[-1]
+            if seen == before:
+                # It may have to be read to its end first.
+                adb("shell", "input swipe 270 900 270 200 200")
+            left, top, right, bottom = re.findall(r"\d+", buttons[-1])
             adb("shell", f"input tap {(int(left) + int(right)) // 2} {(int(top) + int(bottom)) // 2}")
         else:
             adb("emu", "finger", "touch", "1")
             time.sleep(0.3)
             adb("emu", "finger", "remove")
         time.sleep(0.7)
-    said = f"{knows_a_finger()}: {re.findall(r'text=.([^>]+?). resource-id=.([^ ]*).', screen())}"
+    said = [(node["text"][:25], node["class"].split(".")[-1], node["enabled"], node["bounds"]) for node in nodes if node["clickable"] == "true"]
     adb("shell", "input keyevent 3")
     try:
-        assert knows_a_finger(), f"the phone did not learn a finger, and shows {said[:1500]}"
+        assert knows_a_finger(), f"the phone did not learn a finger, and one can press {said}"
         yield
     finally:
         # A phone that asks for a PIN is another one for the tests that follow.

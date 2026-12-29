@@ -18,6 +18,7 @@ use crate::{
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
+    runtime,
     schedule::{Group, Schedule},
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
@@ -102,7 +103,19 @@ struct Kept {
 }
 
 /// Variables that differ from one command to the next without meaning anything to a test.
-const PASSING_VARIABLES: &[&str] = &["_", "COLUMNS", "LINES", "OLDPWD", "SHLVL"];
+const PASSING_VARIABLES: &[&str] = &[
+    "_",
+    "COLUMNS",
+    "LINES",
+    "OLDPWD",
+    "SHLVL",
+    // Every login over SSH has others.
+    "SSH_AUTH_SOCK",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "XDG_SESSION_ID",
+];
 
 impl Kept {
     /// Whether `options` ask for the same run again.
@@ -308,7 +321,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
-    let mut first = crew.hire(if asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
+    let is_cypress = runtime::is_cypress(&directory, options.config.as_deref());
+    let mut first = crew.hire(if is_cypress || asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
     let mut config = crew.ready(first).await?;
     if let Err(reasons) = config {
@@ -1049,7 +1063,9 @@ impl Crew {
     fn launch(&mut self, runtime: Runtime) -> Result<(WorkerId, Worker)> {
         let id = self.next;
         self.next += 1;
-        Ok((id, self.launcher.launch(id, runtime)?))
+        let config = self.run.as_ref().and_then(|run| run.config.as_deref());
+        let is_cypress = runtime::is_cypress(&self.launcher.directory, config);
+        Ok((id, self.launcher.launch(id, runtime, if is_cypress { "cypress/worker.mjs" } else { "worker.mjs" })?))
     }
 
     fn launch_node(&mut self) -> Result<()> {

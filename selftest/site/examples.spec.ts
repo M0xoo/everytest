@@ -120,7 +120,7 @@ for (const file of FILES) {
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
   let help = '';
-  for (const command of [[], ['check'], ['stop']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
+  for (const command of [[], ['check'], ['stop'], ['login']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
   const OTHERS = ['--release', '--manifest-path', '--with-deps', '--no-install', '--repo'];

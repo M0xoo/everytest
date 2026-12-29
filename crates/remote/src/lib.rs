@@ -7,7 +7,7 @@ mod kit;
 mod launch;
 mod machines;
 mod paths;
-mod plugin;
+pub mod plugin;
 mod programs;
 mod stream;
 mod trust;
@@ -18,8 +18,9 @@ use std::fmt::Write;
 pub use agent::act;
 pub use client::{Ending, attach, check};
 pub use kit::{create, examine};
-pub use machines::names;
+pub use machines::{names, read_yaml};
 use sha2::{Digest, Sha256};
+pub use trust::settings;
 
 /// The SHA-256 of `content`, as text.
 fn hash(content: &[u8]) -> String {

@@ -47,7 +47,7 @@
   platforms: [ios]
   reads: [answers, may be found]
   proves: [launchApp.permissions]
-  commands: [launchApp: {permissions: {all: allow}}]
+  commands: [launchApp: {permissions: {camera: deny, photos: allow}}]
 # Maestro knows no `deny` for the location of an iPhone.
 - name: allowed
   platforms: [ios]
@@ -255,10 +255,10 @@
 # A page only gets to say that it is dark when the browser is not closed at once.
 - {name: dark, platforms: [android], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
 # Maestro's iPhone is light again once Maestro is done, and only the app knows that it was dark.
-- {name: dark, platforms: [ios], reads: [was dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
+- {name: dark, platforms: [ios], reads: [was dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
 - {name: dark, platforms: [web], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
 - {name: dark-toggled, platforms: [android], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
-- {name: dark-toggled, platforms: [ios], reads: [was dark], proves: [toggleDarkMode], commands: [launchApp, setDarkMode: disabled, toggleDarkMode]}
+- {name: dark-toggled, platforms: [ios], reads: [was dark], proves: [toggleDarkMode], commands: [launchApp, setDarkMode: disabled, toggleDarkMode, assertVisible: It is dark]}
 - {name: dark-toggled, platforms: [web], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode, assertVisible: It is dark]}
 - {name: offline, platforms: [android], reads: [is offline], proves: [setAirplaneMode], commands: [setAirplaneMode: enabled]}
 - {name: offline-toggled, platforms: [android], reads: [is offline], proves: [toggleAirplaneMode], commands: [toggleAirplaneMode]}

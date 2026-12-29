@@ -1,6 +1,6 @@
 """Compares what Maestro and EveryTest really do to a phone or a page, and not only what they say about it.
 
-    effects.py web --maestro PATH --everytest PATH [--only NAME]
+    effects.py web --maestro PATH --everytest PATH [--only PATTERN]
     effects.py android --device emulator-5554 --app effects.apk ...
     effects.py ios --device UDID --app Effects.app ...
     effects.py plant; cargo build --release; effects.py web --planted ...
@@ -152,6 +152,8 @@ class IPhone:
         self.simctl("privacy", "reset", "all", APP)
         self.simctl("keychain", "reset")
         self.simctl("ui", "appearance", "light")
+        # Once it was told to open a link of an app, it does not ask again.
+        self.simctl("spawn", "defaults", "delete", "com.apple.launchservices.schemeapproval", check=False)
         self.simctl("location", "set", "1,1")
         self.pictures = self.gallery()
 
@@ -210,7 +212,7 @@ def run(options, phone, tool, effect, commands):
         theirs = Path.home() / ".maestro" / "tests"
         before = set(theirs.glob("*"))
         done, _, cases = TOOLS[tool](options, [str(flow)], folder)
-        why = done.stdout[-600:] + done.stderr[-600:] if not cases else next(iter(cases.values()))[0]
+        why = done.stdout[:300] + done.stderr[:600] if not cases else next(iter(cases.values()))[0]
         time.sleep(effect.get("after", 0))
         state = {**phone.state(), **(phone.screen() if "on the screen" in effect["reads"] else {}), **pictures_of([folder, *(set(theirs.glob("*")) - before)])}
     read = {name: state.get(name) for name in effect["reads"]}
@@ -240,7 +242,9 @@ def part_of(options, whole):
 def both_ways(options, phone):
     """Whether what checks, finds and decides says yes and no where both tools have to."""
     checks = [check for check in yaml.safe_load((SOURCE / "both-ways.yaml").read_text()) if options.platform in check.get("platforms", PLATFORMS)]
-    checks = part_of(options, checks)
+    checks = [check for check in part_of(options, checks) if re.search(options.only, " ".join(check["proves"]))]
+    if not checks:
+        return []
     head = {"url": PAGE} if options.platform == "web" else {"appId": APP}
     said = {}
     for tool, check_with in TOOLS.items():
@@ -311,7 +315,7 @@ def compared(options, phone, effect):
         found["runs"][tool] = [run(options, phone, tool, effect, effect["commands"]) for _ in range(2)]
         for at, (why, _) in enumerate(found["runs"][tool]):
             if why is not None:
-                found["wrong"].append(f"{tool} fails in run {at + 1}: {' '.join(why.split())[:300]}")
+                found["wrong"].append(f"{tool} fails in run {at + 1}: {' '.join(why.split())[:600]}")
     theirs, ours = found["runs"].values()
     for tool, meant in effect.get("on purpose", {}).items():
         for at, (_, state) in enumerate(found["runs"][tool]):
@@ -353,14 +357,14 @@ def main():
         find_planted(options, phone, effects)
     print("| effect | proves | |\n| --- | --- | --- |")
     for effect in part_of(options, effects):
-        if options.only not in effect["name"]:
+        if not re.search(options.only, effect["name"]):
             continue
         results.append(compared(options, phone, effect))
         save(options, results, [])
         proves, wrong = ", ".join(effect["proves"]), "<br>".join(results[-1]["wrong"])
         said = wrong.replace("|", "/") or ("differs on purpose: " + json.dumps(results[-1]["runs"]) if "on purpose" in effect else "same effect")
         print(f"| {effect['name']} | {proves} | {said} |", flush=True)
-    ways = [] if options.only else both_ways(options, phone)
+    ways = both_ways(options, phone)
     save(options, results, ways)
     print("\n| check | |\n| --- | --- |")
     for way in ways:

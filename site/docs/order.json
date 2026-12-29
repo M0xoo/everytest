@@ -12,7 +12,8 @@
     "desktop"
   ] },
   { "title": "Coming from", "pages": [
-    "playwright"
+    "playwright",
+    "maestro"
   ] },
   { "title": "Run and fix", "pages": [
     "command-line",

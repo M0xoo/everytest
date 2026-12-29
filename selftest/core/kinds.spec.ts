@@ -4,14 +4,17 @@ import { expect, freePort, Project, test } from '../project';
 
 const example = (project: Project, name: string) => project.copy(join(__dirname, '../../examples', name));
 
+const isWindows = process.platform === 'win32';
+
 for (const [name, count] of [
   ['pages', 2],
-  ['database', 6],
+  ['database', isWindows ? 5 : 6],
   ['terminal', 11],
 ] as const) {
   test(`the example for ${name}`, async ({ project }) => {
+    test.skip(isWindows && name === 'terminal', 'it is about the shells of other systems');
     example(project, name);
-    const { stdout, exitCode } = await project.check();
+    const { stdout, exitCode } = await project.check(...(isWindows ? ['-G', 'waits for what a program writes'] : []));
     expect(stdout).toContain(`\n  ${count} passed (`);
     expect(exitCode).toBe(0);
   });

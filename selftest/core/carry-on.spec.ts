@@ -249,6 +249,7 @@ for (const [what, variable] of [['home directory', 'HOME'], ['cache', 'XDG_CACHE
 }
 
 test('it says when nothing can be kept', async ({ project }) => {
+  test.skip(process.platform === 'win32', 'Windows itself knows where the home directory is');
   project.write({ 'a.spec.ts': STOPS });
   Object.assign(project.env, { XDG_CACHE_HOME: null, HOME: null });
   const { stdout, stderr } = await project.checkAgain('--continue=always');

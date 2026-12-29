@@ -370,6 +370,8 @@ async fn answer(
             turn.halted.notify_waiters();
             let _taken = timeout(Duration::from_secs(8), turn.taken.lock()).await;
             let_go(engine).await;
+            // Only the end of this process hangs up. Until then Windows lets nobody delete its folder.
+            std::mem::forget((reader, writer));
             return false;
         }
         Ok(None) | Err(_) => return true,

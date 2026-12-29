@@ -23,6 +23,7 @@ use everytest_protocol::mask::Mask;
 
 pub use event::Event;
 pub use output::Output;
+pub use report::show;
 pub use run::{Engine, Filter, Options};
 pub use runtime::cache;
 pub use selection::{Listed, changed_since};

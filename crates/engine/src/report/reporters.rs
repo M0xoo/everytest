@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::html;
 use crate::worker::Shard;
@@ -126,6 +126,17 @@ impl Reporters {
     }
 }
 
+/// The `reporter` of a config with these after it.
+pub fn with_added(reporter: Value, added: &[String]) -> Value {
+    let mut all = match reporter {
+        Value::Array(all) => all,
+        Value::String(name) => vec![json!([name])],
+        _ => vec![json!(["list"])],
+    };
+    all.extend(added.iter().map(|name| json!([name])));
+    all.into()
+}
+
 /// Paths in the environment start where the command runs, and those in the config next to it.
 fn output_file(
     format: Format,
@@ -163,8 +174,6 @@ fn output_file(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn read(option: &Value, env: &[(&str, &str)]) -> Reporters {
@@ -179,6 +188,17 @@ mod tests {
         assert_eq!(read(&json!("null"), &[]).screen, Screen::Nothing);
         assert_eq!(read(&json!([["junit", { "outputFile": "a.xml" }]]), &[]).screen, Screen::List);
         assert_eq!(read(&json!("json"), &[]).screen, Screen::Nothing);
+    }
+
+    #[test]
+    fn adds_to_what_the_config_says() {
+        let added = |reporter| with_added(reporter, &["github".into(), "html".into()]);
+        assert_eq!(added(Value::Null), json!([["list"], ["github"], ["html"]]));
+        assert_eq!(added(json!("dot")), json!([["dot"], ["github"], ["html"]]));
+        assert_eq!(
+            added(json!([["json", { "outputFile": "a" }]])),
+            json!([["json", { "outputFile": "a" }], ["github"], ["html"]])
+        );
     }
 
     #[test]

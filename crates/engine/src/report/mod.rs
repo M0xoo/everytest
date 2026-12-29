@@ -15,8 +15,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub use reporters::Reporters;
+pub use html::show;
 use reporters::{Format, Screen};
+pub use reporters::{Reporters, with_added};
 use serde::Serialize;
 
 use crate::{

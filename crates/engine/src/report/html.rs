@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, UNIX_EPOCH},
 };
@@ -12,7 +12,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 
 use super::{Entry, Report, Run, relative};
-use crate::{output::Output, worker::Status};
+use crate::{Error, Result, output::Output, worker::Status};
 
 const PAGE: &str = include_str!("html/page.html");
 /// Where the run belongs in it.
@@ -40,6 +40,20 @@ pub fn opens(options: &Value, env: &HashMap<String, String>, all_passed: bool) -
         Some("never") => false,
         _ => !all_passed,
     }
+}
+
+/// The page of the last run or of a folder, which it opens too.
+pub fn show(folder: Option<&Path>, directory: &Path, env: &HashMap<String, String>) -> Result<PathBuf> {
+    let usual = || from_env(env, &["PLAYWRIGHT_HTML_OUTPUT_DIR", "PLAYWRIGHT_HTML_REPORT"]).unwrap_or("playwright-report");
+    let folder = directory.join(folder.unwrap_or_else(|| Path::new(usual())));
+    let file = folder.join("index.html");
+    if !file.is_file() {
+        return Err(Error::Setup(format!("No report found at \"{}\"", folder.display())));
+    }
+    if from_env(env, &["CLAUDECODE", "COPILOT_CLI"]).is_none() {
+        open(&file, env);
+    }
+    Ok(file)
 }
 
 /// Opens the page in the browser of the system. Where there is none, the run has said where the page is.

@@ -17,7 +17,7 @@ use crate::{
     Error, Event, Result, event, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
+    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors, with_added},
     runtime,
     schedule::{Group, Schedule},
     selection::{
@@ -76,6 +76,8 @@ pub struct Options {
     /// The seed of a random order.
     #[serde(default)]
     pub shuffle: Option<String>,
+    /// Reporters beside those of the config.
+    pub add_reporters: Vec<String>,
     /// Only what changed since this commit.
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
@@ -371,7 +373,10 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
             explain("Node runs the tests, as EveryTest cannot read their config yet:", &reasons, &directory, &console);
         }
     }
-    let config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    let mut config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    if !options.add_reporters.is_empty() {
+        config.reporter = with_added(config.reporter, &options.add_reporters);
+    }
     if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }

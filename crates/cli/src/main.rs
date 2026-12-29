@@ -11,7 +11,7 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Error, Filter, Listed, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, Listed, Options, Output, Result, Shard, for_node, session, show};
 use everytest_remote as remote;
 use everytest_server as server;
 use flows::FlowArgs;
@@ -35,9 +35,17 @@ struct ServerArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; has 33 of the 40 options of `playwright test` 1.66.1
+    /// Run tests; has 34 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
+    /// Open the HTML report of the last run, or the one in a folder
+    ShowReport {
+        report: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        host: Option<String>,
+        #[arg(long, hide = true)]
+        port: Option<String>,
+    },
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
     /// Stop the background session that is kept ready for the next run in this folder
@@ -235,6 +243,21 @@ struct CheckArgs {
     /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
+    /// Reporters beside those of the config, separated by commas
+    #[arg(long, value_name = "NAMES")]
+    add_reporter: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    ui: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    ui_host: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    ui_port: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    debug: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    run_agents: Option<String>,
+    #[arg(long, hide = true, num_args = 0..=1, default_missing_value = "")]
+    update_source_method: Option<String>,
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
     #[arg(long)]
     watch: bool,
@@ -268,6 +291,7 @@ async fn main() -> ExitCode {
     let directory = env::current_dir().unwrap_or_default();
     let passed = match Cli::parse().command {
         Command::Check(args) => check(*args).await,
+        Command::ShowReport { report, host, port } => show_report(report.as_deref(), host.or(port).is_some(), &directory),
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
@@ -320,6 +344,9 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
+    if let Some(missing) = missing(&args) {
+        return Err(Error::Setup(missing));
+    }
     if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
         return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
     }
@@ -419,6 +446,30 @@ fn seed(given: String) -> String {
     if given.is_empty() { (RandomState::new().build_hasher().finish() % 1_000_000_000).to_string() } else { given }
 }
 
+fn show_report(report: Option<&Path>, is_served: bool, directory: &Path) -> Result<bool> {
+    if is_served {
+        return Err(Error::Setup("no server is needed for the report, so --host and --port are not there".into()));
+    }
+    let file = show(report, directory, &env::vars().collect())?;
+    println!("  The report: {}", file.display());
+    Ok(true)
+}
+
+/// What `playwright test` has and we do not, with what there is instead.
+fn missing(args: &CheckArgs) -> Option<String> {
+    let interactive = "--headed shows the browser, and at a terminal a failed test stays open to carry on";
+    let all = [
+        ("--ui", &args.ui, interactive),
+        ("--ui-host", &args.ui_host, interactive),
+        ("--ui-port", &args.ui_port, interactive),
+        ("--debug", &args.debug, interactive),
+        ("--run-agents", &args.run_agents, "tests start no agents, and agents run tests with `everytest mcp`"),
+        ("--update-source-method", &args.update_source_method, "-u writes snapshots to files, and never into a test"),
+    ];
+    let (name, _, instead) = all.into_iter().find(|(_, given, _)| given.is_some())?;
+    Some(format!("EveryTest does not have {name}: {instead}"))
+}
+
 /// Whether to write in color, as Playwright decides it.
 fn in_color(variable: &dyn Fn(&str) -> String, is_terminal: bool) -> bool {
     let is_no = |name| ["0", "false"].contains(&variable(name).as_str());
@@ -444,6 +495,7 @@ fn options(args: CheckArgs, directory: &Path) -> Result<Options> {
         last_failed: args.last_failed,
         last_run: args.last_failed_file.map(|file| directory.join(file)),
         shuffle: args.shuffle.map(seed),
+        add_reporters: args.add_reporter.iter().flat_map(|names| names.split(',')).map(str::to_owned).collect(),
         only_changed: args.only_changed,
         changed: None,
         pass_with_no_tests: args.pass_with_no_tests,

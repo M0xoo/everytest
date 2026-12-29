@@ -14,6 +14,7 @@ import http.server
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -101,22 +102,27 @@ def run(name, options, folder, tests, swallows=False):
     report.unlink(missing_ok=True)
     said.unlink(missing_ok=True)
     env = {**os.environ, "SERVER": f"http://127.0.0.1:{SWALLOWING if swallows else PORTS[name]}", "SWALLOWS": str(int(swallows)), "DEVICE": options.device, "SAID": str(said)}
-    command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "-o", "faulthandler_timeout=240", f"--junitxml={report}", "--tb=short", *tests]
+    command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", *tests]
     server = start(name, options, folder)
-    ended = "did not get through the tests"
     try:
         with open(folder / "tests.log", "w") as log:
-            subprocess.run(command, cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=2400)
-    except subprocess.TimeoutExpired:
-        ended = "was not through with the tests after 40 minutes"
+            tests = subprocess.Popen(command, cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                tests.wait(2400)
+            except subprocess.TimeoutExpired:
+                # What has ended by now still counts.
+                tests.send_signal(signal.SIGINT)
+                tests.wait(300)
     finally:
         server.terminate()
         server.wait(30)
     if not report.exists():
-        raise SystemExit(f"{name} {ended}:\n{(folder / 'tests.log').read_text()}\n{(folder / f'{name}.log').read_text()[-20000:]}")
+        raise SystemExit(f"no tests ran with {name}:\n{(folder / 'tests.log').read_text()}\n{(folder / f'{name}.log').read_text()[-20000:]}")
     answers = dict(json.loads(line) for line in said.read_text().splitlines()) if said.exists() else {}
     found = {}
     for case in xml.parse(report).getroot().iter("testcase"):
+        if not case.get("name"):
+            continue  # it was cut off
         failure = next((child for child in case if child.tag in ("failure", "error")), None)
         lines = re.findall(r"^\w+\.py:\d+", "" if failure is None else failure.text or "", re.MULTILINE)
         found[case.get("name")] = {

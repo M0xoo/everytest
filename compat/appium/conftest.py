@@ -1,6 +1,7 @@
 import contextlib
 import json
 import os
+import signal
 import subprocess
 import time
 import urllib.request
@@ -13,6 +14,23 @@ from appium.options.android import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.support.ui import WebDriverWait
+
+# One that hangs is counted as failed, and the others still get their turn.
+LONGEST = 240
+
+
+@pytest.hookimpl(wrapper=True)
+def limited(item):
+    signal.signal(signal.SIGALRM, lambda *_: pytest.fail(f"took longer than {LONGEST} seconds"))
+    signal.alarm(LONGEST)
+    try:
+        return (yield)
+    finally:
+        signal.alarm(0)
+
+
+pytest_runtest_setup = pytest_runtest_call = pytest_runtest_teardown = limited
+
 
 APP = str(Path(__file__).resolve().parent / "app" / "shop.apk")
 

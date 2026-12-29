@@ -407,8 +407,9 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         // Those without any, and those that are not there, which say so themselves.
         _ => return Ok(()),
     };
-    let given =
-        arguments.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null() && **value != Value::Bool(false));
+    // What is off is as good as not asked for, except where it turns something off.
+    let is_asked = |value: &Value| !value.is_null() && (*value != Value::Bool(false) || name == "setConnectivity");
+    let given = arguments.as_object().into_iter().flatten().filter(|(_, value)| is_asked(value));
     let other: Vec<_> = given.map(|(name, _)| &**name).filter(|name| !more.0.contains(name) && !more.1.contains(name)).collect();
     if other.is_empty() {
         return Ok(());

@@ -671,3 +671,26 @@ async fn receive(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_the_time_went_on_shows_no_secret() {
+        let phases = json!([{ "kind": "request", "at": 0, "ms": 5, "detail": "/reset/hunter22" }]);
+        let step =
+            json!({ "title": "a", "kind": "expect", "start": 0, "duration": 5, "error": null, "phases": phases, "steps": [] });
+        let result = json!({
+            "index": 0, "status": "passed", "duration": 5, "errors": [], "steps": [step], "phases": phases, "page_errors": []
+        });
+        let mut result: TestResult = serde_json::from_value(result).unwrap();
+        let mut mask = Mask::default();
+        mask.add("hunter22");
+        result.clean(&mask);
+        let shown = serde_json::to_string(&result).unwrap();
+        assert_eq!(shown.matches("/reset/•••").count(), 2, "{shown}");
+    }
+}

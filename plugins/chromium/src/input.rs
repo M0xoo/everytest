@@ -379,7 +379,7 @@ impl Page {
                 self.press("Delete", deadline).await?;
             } else {
                 self.held().has_typed = true;
-                self.send("Input.insertText", json!({ "text": text })).await?;
+                reacted([self.send("Input.insertText", json!({ "text": text }))]).await?;
             }
         }
         Ok(Typed { is_secret })

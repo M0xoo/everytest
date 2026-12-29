@@ -315,3 +315,27 @@ mod platform {
         HANDLE(owner.as_raw_handle())
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use tokio::process::Command;
+
+    /// Whether anybody still calls this address, which only the test does.
+    async fn is_called(address: &str) -> bool {
+        let list = "Get-CimInstance Win32_Process -Filter \"Name = 'PING.EXE'\" | ForEach-Object { $_.CommandLine }";
+        let said = Command::new("powershell").args(["-NoProfile", "-Command", list]).output().await.unwrap();
+        String::from_utf8_lossy(&said.stdout).contains(address)
+    }
+
+    #[tokio::test]
+    async fn ends_what_the_browser_started_too() {
+        const ADDRESS: &str = "127.0.0.117";
+        let mut command = Command::new("powershell");
+        // What `start` adds to the command is a comment there.
+        command.args(["-NoProfile", "-Command", &format!("ping -n 60 {ADDRESS} #")]);
+        let (_cdp, mut process) = super::start(command).unwrap();
+        while !is_called(ADDRESS).await {}
+        process.kill().await;
+        assert!(!is_called(ADDRESS).await);
+    }
+}

@@ -5,6 +5,7 @@
 //! routes calls without parsing what only the plugin understands.
 
 pub mod connection;
+pub mod event;
 
 use std::io::ErrorKind;
 
@@ -154,6 +155,12 @@ pub struct Setup {
 pub struct View {
     pub title: String,
     pub lines: Vec<String>,
+    /// Where what the lines are about is on the screen: left, top, width and height.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<[f64; 4]>>,
+    /// The size of the screen, by the same measure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// An action by this name is called when a test fails.

@@ -1080,7 +1080,7 @@ impl Attempt<'_> {
         let file = &*self.test.place.file;
         let changed = modules.changed();
         if let Some(other) = changed.iter().find(|path| *path != file) {
-            return Err(format!("{} changed too", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
+            return Err(format!("{} changed", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
         }
         if changed.is_empty() {
             return Ok((Rc::clone(&self.test), false));
@@ -1103,7 +1103,10 @@ impl Attempt<'_> {
         let test = position.and_then(|position| tests.get(position));
         match test.filter(|test| before.is_some() && around(test, modules.source(file)) == before) {
             Some(test) => Ok((Rc::clone(test), true)),
-            None => Err("more than the test itself changed".to_owned()),
+            None => Err(format!(
+                "{} changed outside of this test",
+                file.strip_prefix(&self.worker.directory).unwrap_or(file).display()
+            )),
         }
     }
 

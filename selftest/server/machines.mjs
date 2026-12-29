@@ -46,8 +46,8 @@ const connection = {
 };
 
 const actions = {
-  offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0 }),
-  async start({ owner, name, minutes, wants: { region, ...others } }) {
+  offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0, least: options.least ?? 60 }),
+  async start({ owner, name, seconds, wants: { region, ...others } }) {
     if (existsSync(file('broken'))) throw new Error('there are no machines today');
     const [unknown] = Object.keys(others);
     if (unknown) throw new Never(`nobody can choose the ${unknown} here`);
@@ -59,7 +59,7 @@ const actions = {
     mkdirSync(file('on', owner), { recursive: true });
     if (!existsSync(file('on', owner, name))) {
       writeFileSync(file('on', owner, name), '');
-      appendFileSync(file('machines.log'), `start ${name} ${minutes}\n`);
+      appendFileSync(file('machines.log'), `start ${name} ${seconds / 60}\n`);
       if (options.slow) return { is_on: false };
     }
     return { is_on: true };

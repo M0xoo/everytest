@@ -278,18 +278,20 @@ impl Accounts {
             if run.state != State::Waiting {
                 changes.push(removed(format!("{WAITING}{place}"), waiting.version));
             }
-            // If something was faster, the next round sees it.
             // Before others see that it has one.
             let starting = minutes.map(|_| machines.shells.starting(&run.id));
-            if self.store.write(changes).await? {
-                self.tell(month, news);
-                if let (Some(minutes), Some(starting)) = (minutes, starting) {
-                    let start = Arc::clone(self).start(run.id, minutes);
-                    tokio::spawn(async move {
-                        start.await;
-                        drop(starting);
-                    });
-                }
+            if !self.store.write(changes).await? {
+                // Something was faster. All is looked at again at once, so that nobody who came later goes first.
+                machines.news.notify_one();
+                return Ok(());
+            }
+            self.tell(month, news);
+            if let (Some(minutes), Some(starting)) = (minutes, starting) {
+                let start = Arc::clone(self).start(run.id, minutes);
+                tokio::spawn(async move {
+                    start.await;
+                    drop(starting);
+                });
             }
         }
         Ok(())

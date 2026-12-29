@@ -462,6 +462,30 @@ fn waits_for_frames_and_says_when_there_is_none() {
     assert_eq!(error["message"], "no frame matches");
 }
 
+/// A page may load what comes next in a second frame, and show that one instead of the first.
+#[test]
+fn looks_again_which_frame_matches() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "seen = []; setTimeout(() => { a.className = ''; b.className = 'shown' }, 700)";
+    let frames = "<iframe id=a class=shown srcdoc='<p>old</p>'></iframe><iframe id=b \
+                  srcdoc='<button onclick=\"parent.seen.push(1)\">New</button><input type=file>'></iframe>";
+    let inside = |css: &str| json!([{ "kind": "css", "value": ".shown" }, { "kind": "frame" }, { "kind": "css", "value": css }]);
+    let ways = [
+        ("expect", json!({ "target": inside("button"), "matcher": "toHaveText", "expected": "New" })),
+        ("click", json!({ "target": inside("button") })),
+        ("dispatch_event", json!({ "target": inside("button"), "type": "click", "init": {} })),
+        ("read", json!({ "target": inside("button"), "property": "text" })),
+        ("set_files", json!({ "target": inside("input"), "paths": [] })),
+    ];
+    for (action, asked) in ways {
+        plugin.call(session, "goto", page(&format!("{frames}<script>{script}</script>"))).unwrap();
+        plugin.call(session, action, asked).unwrap_or_else(|error| panic!("{action}: {error}"));
+        let clicks = usize::from(matches!(action, "click" | "dispatch_event"));
+        assert_eq!(plugin.evaluate(session, "() => seen.length"), clicks, "{action}");
+    }
+}
+
 /// An editor that keeps its own caret learns of a new one from `selectionchange`, which comes when the page draws.
 #[test]
 fn keys_wait_until_the_page_heard_where_the_caret_is() {

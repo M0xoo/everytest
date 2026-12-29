@@ -758,9 +758,12 @@
     };
     let point = center();
     const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
-    if (outside || !accepts(element, hitTest(point))) {
-      holderOf(drawn, element).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    if (!outside && accepts(element, hitTest(point))) return point;
+    // What covers it may stay where it is on the screen, so each place on the screen is tried, as Playwright does.
+    for (const place of [...(outside ? ['center'] : []), 'end', 'center', 'start', 'center']) {
+      holderOf(drawn, element).scrollIntoView({ block: place, inline: place, behavior: 'instant' });
       point = center();
+      if (accepts(element, hitTest(point))) break;
     }
     return point;
   }

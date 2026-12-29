@@ -13,10 +13,21 @@ test('says what to fix, a sentence for each reason', async ({ pages, page }) => 
   ]);
   await expect(items.nth(0)).toContainText('3 tests stop here');
   await expect(items.nth(0)).toContainText('fix-agent');
-  // The name of a test is text, whatever it looks like.
-  await expect(items.nth(2)).toContainText('<img src=x onerror=alert(1)>');
+  await expect(items.nth(2)).toContainText('lists the mugs');
+  // Nobody saw the screen of this one: what it expects and got stands there.
+  await expect(items.nth(1).locator('.shown')).toHaveText(/Expected: "Delivery free"\s+Received: "Delivery \$4\.00"/);
   await items.nth(0).getByRole('heading').getByRole('link').click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Step 5 looks for the button “Place order”. The closest is “Pay now”.');
+});
+
+test('the name of a test is only text', async ({ pages, page }) => {
+  const by = { name: 'Mara', kind: 'person' };
+  const fix = { run: 'r_214', test: 'cli.spec.ts#11', project: 'tinmug-cli', titles: ['<img src=x onerror=alert(1)>'], file: 'cli.spec.ts', line: 3, error: 'Error: <b>no</b> mugs', similar: [], tests: 1, since: Date.now(), by };
+  await page.route('**/v1/accounts/*/fixes', route => route.fulfill({ json: { tests: 1, failing: 1, fixes: [fix], projects: [] } }));
+  await pages.open('/acme');
+  await expect(page.locator('.item')).toContainText('<img src=x onerror=alert(1)>');
+  await expect(page.locator('.item .shown')).toHaveText('Error: <b>no</b> mugs');
+  await expect(page.locator('.item img')).toHaveCount(0);
 });
 
 test('an agent gets all it needs', async ({ pages, page }) => {

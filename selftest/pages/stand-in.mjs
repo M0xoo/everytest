@@ -118,7 +118,7 @@ const FIXES = {
   fixes: [
     reason(TESTS[0], { step: 5, title: `page.${find}.click()`, error: LOST, similar: ['button "Pay now"'], tests: 3, picture: 'checkout.svg', again: { run: 'r_215', by: agent, since: now - 2 * MINUTE } }),
     reason(TESTS[3], { step: 4, title: "expect(page.getByRole('status')).toHaveText('Delivery free')", error: TOTAL, similar: [] }),
-    reason(TESTS[11], { project: 'tinmug-cli', titles: ['<img src=x onerror=alert(1)>'], error: 'Error: the program ended with 101', similar: [], text: '$ tinmug list\nthread main panicked' }),
+    reason(TESTS[11], { project: 'tinmug-cli', titles: ['lists the mugs'], error: 'Error: the program ended with 101', similar: [], text: '$ tinmug list\nthread main panicked' }),
   ],
   projects: [{ id: 'shop-web', tests: 12, failing: 4 }, { id: 'tinmug-cli', tests: 12, failing: 1 }],
 };

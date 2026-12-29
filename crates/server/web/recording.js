@@ -6,6 +6,7 @@ export class Recording {
   tests = new Map();
   finished = false;
   problem = undefined;
+  #last = { at: 0, heard: performance.now() };
 
   hear(event) {
     if (event.event === 'found') for (const listed of event.tests) this.tests.set(listed.id, { ...listed, status: 'waiting', tries: [] });
@@ -14,11 +15,13 @@ export class Recording {
     if (!test) return;
     if (event.event === 'began') {
       test.status = 'running';
+      this.#reached(event.at);
       test.tries.push({ at: event.at, worker: event.worker, duration: 0, steps: [], frames: [], errors: [], carriesOn: event.carries_on });
       return;
     }
     const now = test.tries.at(-1);
     if (!now) return;
+    this.#reached(now.at + (event.event === 'step_began' ? event.start : event.event === 'screen' ? event.at : event.event === 'ended' ? event.duration : 0));
     if (event.event === 'step_began') now.steps.push({ id: event.step, parent: event.parent, title: event.title, kind: event.kind, start: event.start, file: event.file, line: event.line });
     if (event.event === 'step_ended') {
       const step = now.steps.findLast(step => step.id === event.step);
@@ -39,6 +42,20 @@ export class Recording {
 
   get failed() {
     return this.done.filter(test => test.status === 'failed' || test.status === 'timedOut');
+  }
+
+  /** How long it has been going on. What it said last may be a while ago. */
+  get now() {
+    return this.#last.at + performance.now() - this.#last.heard;
+  }
+
+  #reached(at) {
+    if (at > this.now) this.#last = { at, heard: performance.now() };
+  }
+
+  /** How often a test began, again or for the first time. */
+  get tries() {
+    return [...this.tests.values()].reduce((sum, test) => sum + test.tries.length, 0);
   }
 
   /** How long it took so far, by its tests. */

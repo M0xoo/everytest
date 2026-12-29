@@ -17,14 +17,20 @@ function forAgent(fix) {
   return said.join('\n');
 }
 
+/** What stands in for a screen that nobody saw. */
+function told(error) {
+  const values = error.split('\n').filter(line => /^\s*(Expected|Received)\b.*:/.test(line));
+  return (values.length ? values.map(line => line.trim()).join('\n') : error).trim();
+}
+
 function item(fix) {
   const reason = failure(fix);
   const shown = fix.picture
     ? h('img', { src: picture(fix.run, fix.picture), alt: 'The screen when the test failed', loading: 'lazy' })
-    : fix.text && h('pre', {}, fix.text);
+    : h('pre', {}, fix.text || told(fix.error));
   return h('li', { class: 'item' },
     // The same link as the sentence beside it.
-    shown ? h('a', { class: 'shown', href: at(fix), tabindex: -1, 'aria-hidden': 'true' }, shown) : h('span', {}),
+    h('a', { class: 'shown', href: at(fix), tabindex: -1, 'aria-hidden': 'true' }, shown),
     h('div', {},
       h('h2', {}, h('a', { href: at(fix) }, marked(reason))),
       h('p', { class: 'facts' }, h('span', {}, fix.project), fix.branch && h('span', {}, fix.branch), h('span', {}, fix.titles.at(-1)), fix.tests > 1 && h('span', {}, `${fix.tests} tests stop here`),

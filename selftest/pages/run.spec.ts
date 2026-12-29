@@ -81,6 +81,9 @@ test('goes on by itself, also when the connection breaks', async ({ pages, page 
   await expect(headline(page)).toContainText('8 of 12 pass.');
   await expect(headline(page)).toContainText('None failed so far.');
   await expect(page.locator('.lane .on')).toHaveCount(1);
+  // The bar of a test that still runs grows, though nothing is said about it.
+  const wide = () => page.locator('.lane .on').evaluate((bar: Element) => bar.getBoundingClientRect().width);
+  await expect.poll(wide).toBeGreaterThan(40);
   await expect.poll(() => pages.live('look')).toBe(1);
   await pages.live('break');
   await expect.poll(() => pages.live('look')).toBe(1);

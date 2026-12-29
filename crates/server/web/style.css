@@ -235,6 +235,7 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
   .button.big { width: 100%; justify-content: center; }
   .item { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 24px 0; }
   .item h2 { font-size: 26px; }
+  .shown:has(pre) { aspect-ratio: auto; max-height: 62vw; }
   .item .button { justify-self: start; }
   .foot, .columns, .more { grid-template-columns: minmax(0, 1fr); gap: 36px; }
   .foot { padding-top: 48px; }

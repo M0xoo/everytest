@@ -22,6 +22,8 @@ export async function run(server, me, id) {
   const asked = new URLSearchParams(location.search).get('test');
   let picked;
   let player;
+  /** Makes the tests that still run longer, up to now. */
+  let grow;
 
   const parts = Object.fromEntries(['top', 'timeline', 'one', 'rest'].map(part => [part, h('div', { class: 'part' })]));
   const drawn = {};
@@ -83,19 +85,22 @@ export async function run(server, me, id) {
   }
 
   function timeline() {
+    grow = undefined;
     const { length } = recording;
     const tries = [...recording.tests.values()].flatMap(test => test.tries.map((one, at) => ({ test, one, isLast: at === test.tries.length - 1 }))).sort((a, b) => a.one.at - b.one.at);
     if (!tries.length) return null;
     const workers = [...new Set(tries.map(({ one }) => one.worker))].sort((a, b) => a - b);
+    const bars = [];
     const block = ({ test, one, isLast }) => {
       const goesOn = isLast && test.status === 'running';
-      const took = goesOn ? length - one.at : one.duration;
       const said = isLast ? SAID[test.status] : 'failed, and ran again';
-      const words = `${name(test)}, ${said}${goesOn ? '' : `, ${long(took)}`}`;
-      return h('button', {
+      const words = `${name(test)}, ${said}${goesOn ? '' : `, ${long(one.duration)}`}`;
+      const bar = h('button', {
         class: [isLast && !isBad(test) ? goesOn && 'on' : 'bad'].filter(Boolean).join(' '), title: words, 'aria-label': words, 'aria-pressed': String(test === picked && isLast), 'data-test': test.id,
-        tabindex: test === (picked ?? tries[0].test) && isLast ? 0 : -1, style: { left: `${(one.at / length) * 100}%`, width: `${(took / length) * 100}%` }, onclick: () => pick(test),
+        tabindex: test === (picked ?? tries[0].test) && isLast ? 0 : -1, onclick: () => pick(test),
       });
+      bars.push({ bar, one, goesOn });
+      return bar;
     };
     const lanes = h('div', { class: 'lanes', onkeydown: event => {
       const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
@@ -107,19 +112,32 @@ export async function run(server, me, id) {
     } }, workers.map((worker, at) => h('div', { class: 'lane', role: 'group', 'aria-label': `Worker ${at + 1}` }, tries.filter(({ one }) => one.worker === worker).map(block))));
     const now = one();
     const fan = now && now.duration > 0 && document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const drawnFan = fan && document.createElementNS('http://www.w3.org/2000/svg', 'path');
     if (fan) {
       fan.setAttribute('viewBox', '0 0 100 10');
       fan.setAttribute('preserveAspectRatio', 'none');
       fan.setAttribute('class', 'fan');
       fan.setAttribute('aria-hidden', 'true');
-      const drawnFan = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      drawnFan.setAttribute('d', `M${(now.at / length) * 100} 0H${((now.at + now.duration) / length) * 100}L100 10H0Z`);
       fan.append(drawnFan);
     }
+    let scale;
+    const place = length => {
+      const next = ticks(length);
+      scale?.replaceWith(next);
+      scale = next;
+      for (const { bar, one, goesOn } of bars) {
+        bar.style.left = `${(one.at / length) * 100}%`;
+        bar.style.width = `${((goesOn ? length - one.at : one.duration) / length) * 100}%`;
+      }
+      if (fan) drawnFan.setAttribute('d', `M${(now.at / length) * 100} 0H${((now.at + now.duration) / length) * 100}L100 10H0Z`);
+    };
+    const upTo = () => (isOn() ? Math.max(length, recording.now) : length);
+    place(upTo());
+    if (isOn()) grow = () => place(upTo());
     return h('section', { 'aria-label': 'Timeline' },
       h('div', { class: 'heading' }, h('h2', {}, isOn() ? `Run ${about.number} goes on` : `Run ${about.number} took ${long(length)}`),
         h('p', {}, picked ? [h('b', {}, name(picked)), ` ${SAID[picked.status]}${picked.tries.length > 1 ? `, try ${picked.tries.length}` : ''}`] : 'Press a test to see it again.')),
-      ticks(length), lanes, fan);
+      scale, lanes, fan);
   }
 
   function test() {
@@ -170,7 +188,7 @@ export async function run(server, me, id) {
     if (!picked && !isOn()) picked = recording.failed[0];
     const progress = [about, recording.done.length, recording.failed.length, recording.problem, picked?.id, picked?.status];
     part('top', progress, top);
-    part('timeline', [progress, recording.length], timeline);
+    part('timeline', [progress, recording.length, recording.tries], timeline);
     part('one', [picked?.id, picked?.status, picked?.tries.length], test);
     // Which files somebody opened stays as it is while tests go on.
     if (drawn.rest) for (const file of $$('details[open] summary code', parts.rest)) opened.add(file.textContent);
@@ -199,6 +217,7 @@ export async function run(server, me, id) {
   });
   draw();
   if (about.state === 'refused') return;
+  setInterval(() => grow?.(), 250);
 
   // A run that waits has nothing to tell yet, and one that was stopped ends without a word.
   let later;

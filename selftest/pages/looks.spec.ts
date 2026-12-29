@@ -13,6 +13,7 @@ for (const [width, height] of SIZES) {
         await pages.open(path);
         await expect(page.getByRole('heading', { level: 1 }), name).toBeVisible();
         if (path.startsWith('/runs') && name !== 'refused') await expect(page.locator('.lane').first()).toBeVisible();
+        if (name === 'live') await expect.poll(() => page.locator('.lane .on').evaluate((bar: Element) => bar.getBoundingClientRect().width)).toBeGreaterThan(40);
         await looksGood(page, name);
       }
     });

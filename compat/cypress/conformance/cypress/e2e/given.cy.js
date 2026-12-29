@@ -73,8 +73,9 @@ describe('an element as it is, handed to', () => {
     submit: () => bare('#f').submit(),
     trigger: () => bare('#b').trigger('own'),
     scrollIntoView: () => bare('#b').scrollIntoView(),
-    scrollTo: () => bare('#box').scrollTo('bottom'),
-    selectFile: () => bare('#file').selectFile({ contents: 'x', fileName: 'x.txt' }),
+    scrollTo: () => { bare('#box').scrollTo('bottom'); cy.get('#box').invoke('scrollTop').then((top) => { note('scrolled', top > 0); }); },
+    screenshot: () => bare('#b').screenshot('bare', { onAfterScreenshot: (_, { name }) => { note('picture', name); } }),
+    selectFile: () => bare('#file').selectFile({ contents: Cypress.Buffer.from('x'), fileName: 'x.txt' }).then(($input) => { note('files', [...$input[0].files].map(({ name }) => name)); }),
     find: () => bare('#d').find('button').then((given) => { note('found', kindOf(given)); }),
     contains: () => bare('#d').contains('b').then((given) => { note('found', kindOf(given)); }),
     parent: () => bare('#b').parent().then((given) => { note('found', kindOf(given)); }),
@@ -83,15 +84,19 @@ describe('an element as it is, handed to', () => {
     'a command of the project': () => bare('#b').kind('to a command'),
     'a command of the project for elements': () => bare('#b').kindOfElement('to a command for elements'),
   };
+  // The words of Cypress are those of its own code that breaks.
+  const mayFail = () => cy.on('fail', () => { note('it', 'fails'); return false; });
   for (const [name, act] of Object.entries(commands)) {
     it(name, () => {
-      show('<div id="d"><button id="b">b</button></div><input id="i" value="i"><input id="c" type="checkbox"><input id="on" type="checkbox" checked><input id="file" type="file"><form id="f"></form><select id="s"><option>1</option><option>2</option></select><div id="box" style="height:20px;overflow:auto"><p style="height:90px">p</p></div><script>log = []; f.onsubmit = () => false; for (const type of ["click", "dblclick", "contextmenu", "focus", "input", "change", "blur", "submit", "own", "scroll"]) addEventListener(type, (e) => log.push(type + " " + (e.target.id || e.target.nodeName)), true);</script>');
+      mayFail();
+      show('<div id="d"><button id="b">b</button></div><input id="i" value="i"><input id="c" type="checkbox"><input id="on" type="checkbox" checked><input id="file" type="file"><form id="f"></form><select id="s"><option>1</option><option>2</option></select><div id="box" style="height:20px;overflow:auto"><p style="height:90px">p</p></div><script>log = []; f.onsubmit = () => false; for (const type of ["click", "dblclick", "contextmenu", "focus", "input", "change", "blur", "submit", "own"]) addEventListener(type, (e) => log.push(type + " " + (e.target.id || e.target.nodeName)), true);</script>');
       act();
       cy.window().then((win) => { note('events', win.log); });
     });
   }
   it('click, behind wrap and should', () => {
     show('<button id="b" onclick="textContent = \'clicked\'">b</button>');
+    mayFail();
     cy.get('#b').then(($found) => { cy.wrap($found[0]).should('be.visible').click(); });
     cy.get('#b').should('have.text', 'clicked');
   });

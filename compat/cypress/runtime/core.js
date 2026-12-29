@@ -291,6 +291,11 @@ const MIXED = (name, value) =>
 /** An element never goes on as it is. */
 const handedOn = (value) => (isElement(value) || (Array.isArray(value) && isElement(value[0])) ? $(value) : value);
 
+/** `its`, `invoke` and assertions behind `wrap` hand on the element itself, and most commands fail on it in Cypress too. */
+const TAKES_BARE = ['within', 'scrollTo', 'screenshot', 'selectFile'];
+const refuseBare = (name) =>
+  stop(`\`cy.${name}()\` failed because it was given an element itself, and not one in jQuery, as \`cy.its()\`, \`cy.invoke()\` and the assertions behind \`cy.wrap()\` hand it on. Cypress fails here too.\n\nWrap it before:\n\n  > \`.then((element) => cy.wrap(element)).${name}()\``, { isFinal: true });
+
 const runAction = async (command, list, at) => {
   const { definition, name, args } = command;
   const chain = chainOf(command.chain);
@@ -298,8 +303,12 @@ const runAction = async (command, list, at) => {
   if (command.isFirst && definition.subject !== false && ![definition.subject].flat().includes('optional')) childAlone(command);
   let subject;
   if (hasSubject) {
-    // What `its` and assertions behind `wrap` hand on is the element itself.
-    const now = () => (definition.isOwn && [definition.subject].flat().includes('element') ? handedOn(subjectOf(chain)) : subjectOf(chain));
+    const now = () => {
+      const given = subjectOf(chain);
+      if (!isElement(given) || !definition.isOwn || ![definition.subject].flat().includes('element')) return given;
+      if (!TAKES_BARE.includes(name) || (name === 'scrollTo' && !isVersion(16))) refuseBare(name);
+      return $(given);
+    };
     subject = definition.retries ? undefined : now();
     if (!definition.retries) {
       checkSubject(command, subject);

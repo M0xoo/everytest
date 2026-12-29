@@ -70,7 +70,10 @@ XPATHS = [
     "//*[normalize-space(@text)='Item 3']",
     "//android.widget.ListView//*[position()<3]",
     "/hierarchy/android.widget.FrameLayout",
-    "//*[contains(text(), 'Add')]",
+    "//*[contains(@content-desc, 'pad')]",
+    "//*[text()='Add']",
+    "//*[normalize-space(text())='Add']",
+    "//*[@hint='What do you need?']",
     "//android.widget.TextView[@index=1]",
     "//*[@text='Add'] | //*[@text='Slow']",
     "//*[matches(@text, 'Item [12]$')]",
@@ -124,7 +127,7 @@ def test_finds_in_an_element(driver, tell):
     tell(found=[[element.text for element in list.find_elements(*way)] for way in ways])
 
 
-@pytest.mark.parametrize("way", [(AppiumBy.XPATH, "//*[@text='a'"), (AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().nothing()"), ("no strategy", "a")])
+@pytest.mark.parametrize("way", [(AppiumBy.XPATH, "//*[@text='a'"), (AppiumBy.XPATH, "//*[contains(text(), 'Add')]"), (AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().nothing()"), ("no strategy", "a")])
 def test_says_that_a_locator_is_wrong(driver, tell, way):
     with pytest.raises(WebDriverException) as raised:
         driver.find_element(*way)
@@ -168,8 +171,8 @@ def test_an_attribute_that_is_not_there(driver, tell):
 def test_page_source(driver, tell):
     source = driver.page_source
     nodes = re.findall(r"<([\w.]+) ([^>]*?)/?>", source)
-    kept = ["index", "package", "class", "text", "content-desc", "resource-id", "bounds", "clickable", "enabled", "scrollable", "displayed", "hint"]
-    tell(nodes=[[name, *(f"{key}={value}" for key, value in re.findall(r'([\w-]+)="([^"]*)"', rest) if key in kept)] for name, rest in nodes if name != "xml"])
+    nodes = [(name, dict(re.findall(r'([\w-]+)="([^"]*)"', rest))) for name, rest in nodes if name != "xml"]
+    tell(names=sorted({key for _, attributes in nodes for key in attributes}), nodes=[[name, *sorted(attributes.items())] for name, attributes in nodes])
 
 
 def test_window(driver, tell):
@@ -204,8 +207,9 @@ def test_clears(driver, tell):
     tell(other=field.text)
 
 
-def test_enter_ends_a_text(driver, tell):
-    by_id(driver, "item").send_keys("Milk\n")
+@pytest.mark.parametrize("text", ["Milk\n", "Milk\\n"], ids=["a line break", "spelled out"])
+def test_enter_ends_a_text(driver, tell, text):
+    by_id(driver, "item").send_keys(text)
     tell(status=status(driver), field=by_id(driver, "item").text)
 
 
@@ -326,10 +330,12 @@ def test_scrolls_until_the_end(driver, tell):
 def test_a_dialog(driver, tell):
     by_id(driver, "ask").click()
     tell(title=driver.find_element(AppiumBy.ID, "android:id/alertTitle").text, behind=len(driver.find_elements(AppiumBy.XPATH, "//*[@text='Shopping']")))
+    driver.find_element(AppiumBy.ID, "android:id/button1")
     tell(text=driver.switch_to.alert.text)
     driver.find_element(AppiumBy.ID, "android:id/button2").click()
     tell(kept=status(driver))
     by_id(driver, "ask").click()
+    driver.find_element(AppiumBy.ID, "android:id/button1")
     driver.switch_to.alert.accept()
     tell(emptied=status(driver))
 

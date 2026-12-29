@@ -171,7 +171,10 @@ impl Seen {
         let is_left_out = self.only_important && parent.is_some() && !node.is("a11y-important");
         let inner = if is_left_out { parent } else { Some(told.nodes.len()) };
         if !is_left_out {
-            told.nodes.push(Node { parent, ..node.clone() });
+            let mut node = Node { parent, ..node.clone() };
+            // It is there for those who ask for it, but not in the source.
+            node.attributes.retain(|(name, _)| *name != "hint");
+            told.nodes.push(node);
         }
         let first_window = usize::from(!self.all_windows);
         let children = self.whole.children(index).take(if index == 0 && first_window == 1 { 1 } else { usize::MAX });
@@ -259,18 +262,16 @@ pub fn written(node: &Node) -> &str {
 pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
     let node = &seen.whole.nodes[node];
     let known = match name {
-        "name" => {
-            let label = node.get("content-desc").filter(|label| !label.is_empty());
-            return Ok(label.or(node.get("text")).into());
-        }
-        "contentDescription" => "content-desc",
+        "name" => "text",
+        // Appium says this as a text, and tests compare with it.
+        "contentDescription" | "content-desc" => return Ok(node.get("content-desc").unwrap_or("null").into()),
         "resourceId" => "resource-id",
         "className" => "class",
         "longClickable" => "long-clickable",
         "importantForAccessibility" => "a11y-important",
         "errorText" => "error",
-        known @ ("text" | "content-desc" | "resource-id" | "class" | "package" | "hint" | "error" | "bounds" | "displayed"
-        | "a11y-important" | "showing-hint" | "heading" | "pane-title") => known,
+        known @ ("text" | "resource-id" | "class" | "package" | "hint" | "error" | "bounds" | "displayed" | "a11y-important"
+        | "showing-hint" | "heading" | "pane-title") => known,
         other => FLAGS.iter().map(|(name, _)| *name).find(|known| *known == other).ok_or_else(|| {
             Failure::new(Kind::UnknownCommand, format!("the attribute `{other}` is not known for elements of Android"))
         })?,
@@ -489,8 +490,8 @@ impl Session {
     pub async fn write(&mut self, id: &str, text: &str, is_instead: bool) -> Result<()> {
         let (seen, node) = self.element(id).await?;
         let node = &seen.whole.nodes[node];
-        // Both the character and how some clients spell it stand for the key.
-        let plain = text.strip_suffix("\\n").or_else(|| text.strip_suffix('\n'));
+        // A line break only becomes part of the text; spelled out like this it stands for the key.
+        let plain = text.strip_suffix("\\n");
         let new = if is_instead { String::new() } else { written(node).to_owned() } + plain.unwrap_or(text);
         if self.ask(json!({ "do": "set", "key": node.key, "text": new })).await? == false {
             return Err(Failure::new(

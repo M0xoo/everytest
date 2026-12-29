@@ -52,6 +52,7 @@ jobs:
           sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
           mkdir -p "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot > "$RUNNER_TEMP/emulator.log" 2>&1 &

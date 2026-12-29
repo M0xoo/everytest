@@ -11,6 +11,8 @@ import pytest
 from appium import webdriver
 from appium.options.android import UiAutomator2Options
 from appium.webdriver.common.appiumby import AppiumBy
+from selenium.common.exceptions import WebDriverException
+from selenium.webdriver.support.ui import WebDriverWait
 
 APP = str(Path(__file__).resolve().parent / "app" / "shop.apk")
 
@@ -124,7 +126,9 @@ def driver(session):
     session.execute_script("mobile: terminateApp", {"appId": "org.everytest.shop"})
     session.execute_script("mobile: clearApp", {"appId": "org.everytest.shop"})
     session.execute_script("mobile: activateApp", {"appId": "org.everytest.shop"})
-    session.find_element(AppiumBy.ID, "org.everytest.shop:id/list")
+    # A server may answer while the app is still on its way.
+    starting = WebDriverWait(session, 60, ignored_exceptions=[WebDriverException])
+    starting.until(lambda session: session.find_element(AppiumBy.ID, "org.everytest.shop:id/list"))
     return session
 
 

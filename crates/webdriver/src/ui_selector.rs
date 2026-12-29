@@ -261,15 +261,18 @@ pub fn find(tree: &Tree, built: &Built, root: usize) -> Result<Vec<usize>> {
     if let Some(instance) = selector.instance {
         found = found.get(instance).copied().into_iter().collect();
     }
-    // What is looked for next is looked for in or around the first one only.
-    if let Some(child) = selector.child {
-        return found.first().map_or(Ok(Vec::new()), |outer| find(tree, child, *outer));
+    let (inner, outer) = match (selector.child, selector.parent) {
+        (Some(child), _) => (child, found),
+        (None, Some(other)) => (other, found.iter().filter_map(|node| tree.nodes[*node].parent).collect()),
+        (None, None) => return Ok(found),
+    };
+    // Each gives the first one in it, until one has none.
+    let mut firsts = Vec::new();
+    for outer in outer {
+        let Some(first) = find(tree, inner, outer)?.first().copied() else { break };
+        firsts.push(first);
     }
-    if let Some(other) = selector.parent {
-        let around = found.first().and_then(|node| tree.nodes[*node].parent);
-        return around.map_or(Ok(Vec::new()), |outer| find(tree, other, outer));
-    }
-    Ok(found)
+    Ok(firsts)
 }
 
 /// How a `UiScrollable` looks for something.

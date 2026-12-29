@@ -545,6 +545,14 @@ impl Search<'_> {
     }
 
     fn call(&self, name: &str, arguments: &[Expression], here: &Here) -> Result<Found> {
+        // Appium refuses it as well: the text of an element is its attribute.
+        let is_text = |argument: &Expression| match argument {
+            Expression::Path { steps, .. } => steps.last().is_some_and(|step| step.test == Test::Nothing),
+            _ => false,
+        };
+        if matches!(name, "contains" | "starts-with" | "ends-with" | "matches") && arguments.iter().any(is_text) {
+            return Err(wrong(self.path, &format!("`{name}()` cannot use `text()`; the text is in `@text`")));
+        }
         let given = arguments.iter().map(|argument| self.evaluate(argument, here)).collect::<Result<Vec<_>>>()?;
         let takes = |least: usize, most: usize| {
             let fits = (least..=most).contains(&given.len());
@@ -711,15 +719,24 @@ mod tests {
         assert_eq!(found("//*[string-length(@text) = 5]"), [2]);
         assert_eq!(found("//*[substring(@text, 2, 3) = 'itl' or ends-with(@content-desc, 'bread')]"), [2, 8]);
         assert_eq!(found("//*[name()='android.widget.Button' and @text]"), [5, 8]);
-        assert_eq!(found("//*[contains(text(), 'Milk')]"), [0usize; 0]);
+        assert_eq!(found("//*[text()='Milk']"), [0usize; 0]);
         assert_eq!(found("//*[@text='it''s']"), [0usize; 0]);
     }
 
     #[test]
     fn says_what_is_wrong() {
-        for path in
-            ["//*[@text='a]", "//*[", "//*[@text=='a']", "//[@text]", "//*[nothing(@a)]", "count(//*)", "//a//", "//*/@text", ""]
-        {
+        for path in [
+            "//*[contains(text(), 'Milk')]",
+            "//*[@text='a]",
+            "//*[",
+            "//*[@text=='a']",
+            "//[@text]",
+            "//*[nothing(@a)]",
+            "count(//*)",
+            "//a//",
+            "//*/@text",
+            "",
+        ] {
             assert_eq!(find(&app(), path, None).unwrap_err().kind, crate::failure::Kind::InvalidSelector, "{path}");
         }
     }

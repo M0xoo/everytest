@@ -120,6 +120,13 @@ def run(name, options, folder, tests, swallows=False):
     return found
 
 
+def parts(key, appium, everytest):
+    """Where two answers part, as the beginning of a page source says nothing."""
+    told = [json.dumps(answer, ensure_ascii=False) for answer in (appium, everytest)]
+    same = len(os.path.commonprefix(told))
+    return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + 300]}" for name, text in zip(PORTS, told))
+
+
 def is_nothing(said, time):
     """Whether what is there after a command is what was there before, and nothing was logged."""
     return said.get(time) == said.get(f"before the {time}")
@@ -132,7 +139,7 @@ def unproven(test, rounds, swallowed):
     for name, other in said:
         for key in {**first, **other}:
             if first.get(key) != other.get(key):
-                return f"{key}\n    {said[0][0]:9} {json.dumps(first.get(key))}\n    {name:9} {json.dumps(other.get(key))}"
+                return f"{key}\n    {said[0][0]:9} {json.dumps(first.get(key), ensure_ascii=False)}\n    {name:9} {json.dumps(other.get(key), ensure_ascii=False)}"
     if not first:
         return "nothing was read"
     if LEAVES_ALONE in test:
@@ -194,11 +201,9 @@ def main():
             if test in different or test.startswith(PROVEN_BY_EFFECT):
                 continue
             answers = [both[name]["said"] for name in names]
-            for key in {**answers[0], **answers[1]}:
-                if answers[0].get(key) != answers[1].get(key):
-                    told = [json.dumps(answer.get(key))[:1500] for answer in answers]
-                    different[test] = f"{key}\n    Appium    {told[0]}\n    EveryTest {told[1]}"
-                    break
+            keys = [key for key in {**answers[0], **answers[1]} if answers[0].get(key) != answers[1].get(key)]
+            if keys:
+                different[test] = "".join(parts(key, *(answer.get(key) for answer in answers)) for key in keys)
     all = sorted(set().union(*(tests[name] for tests in rounds for name in names)))
     changing = [test for test in all if test.startswith(PROVEN_BY_EFFECT)]
     others = [test for test in all if test not in changing]

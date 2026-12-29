@@ -1,2 +1,3 @@
 import { defineConfig } from '@playwright/test';
-export default defineConfig({ testDir: '.', use: { userAgent: 'playwright' } });
+import base from '../playwright.config';
+export default defineConfig({ ...base, testDir: '.', timeout: 40_000, reporter: 'list' });

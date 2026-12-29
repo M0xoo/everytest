@@ -13,7 +13,7 @@ const VIEWS = [
     feature: 'profiler',
     name: 'Profiler',
     page: 'profile',
-    text: 'See where the time of a test went, and what would make it faster.',
+    text: 'See where the time of a test run went, and what would make it faster.',
     picture: 'profiler-run',
     alt: 'The profile of a run: what its time went on, the slowest steps, and what to change',
   },

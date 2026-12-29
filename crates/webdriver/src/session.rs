@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    iter,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,10 +17,14 @@ use crate::{
     plugin::Plugin,
     pointers::{self, Gesture},
     tree::Node,
+    web::{self, Web},
 };
 
 /// The name under which WebDriver tells and takes elements.
 pub const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
+
+/// The context of the app itself.
+const NATIVE: &str = "NATIVE_APP";
 
 /// An app that has been quiet for this long is done with what it was asked for. It is what Appium waits for as well.
 const QUIET_FOR: u64 = 500;
@@ -61,6 +66,9 @@ pub struct Session {
     elements: HashMap<String, Known>,
     /// When something was last done.
     did: Option<Instant>,
+    /// The web view that commands are for, instead of the app.
+    web: Option<Web>,
+    browser: Option<Arc<Plugin>>,
 }
 
 pub fn text<'v>(value: &'v Value, name: &str) -> Result<&'v str> {
@@ -68,7 +76,7 @@ pub fn text<'v>(value: &'v Value, name: &str) -> Result<&'v str> {
 }
 
 /// What a client may send as a list or as a text.
-fn typed(body: &Value) -> Result<String> {
+pub fn typed(body: &Value) -> Result<String> {
     if let Some(text) = body["text"].as_str() {
         return Ok(text.to_owned());
     }
@@ -89,6 +97,8 @@ impl Session {
             implicit: Duration::ZERO,
             elements: HashMap::new(),
             did: None,
+            web: None,
+            browser: None,
         }
     }
 
@@ -103,7 +113,68 @@ impl Session {
         self.act("ask", message).await
     }
 
-    pub async fn close(&self) -> Result<()> {
+    /// The web views of the device: what a client calls each, and the socket that it answers on.
+    async fn web_views(&self) -> Result<Vec<(String, String)>> {
+        let mut found = Vec::new();
+        for (name, socket) in self.web_sockets().await? {
+            let port = self.act("forward", socket.clone().into()).await?;
+            let port = port.as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or_default();
+            // One without a page is nothing that a test could do something with.
+            let has_pages = !web::pages(port).await.unwrap_or_default().is_empty();
+            self.act("endForward", port.into()).await?;
+            if has_pages {
+                found.push((name, socket));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Lets the commands that follow be for a web view, or for the app again.
+    pub async fn switch(&mut self, name: &str) -> Result<()> {
+        if self.web.as_ref().is_some_and(|web| web.name == name) {
+            return Ok(());
+        }
+        let missing = || Failure::new(Kind::NoSuchContext, format!("No such context found: {name}"));
+        let socket = if name == NATIVE {
+            None
+        } else {
+            let views = self.web_views().await?;
+            // `WEBVIEW` alone is the first one.
+            let is_it = |known: &str| known == name || name == "WEBVIEW" && known.starts_with("WEBVIEW_");
+            Some(views.into_iter().find(|(known, _)| is_it(known)).ok_or_else(missing)?)
+        };
+        if let Some(web) = self.web.take() {
+            let left = web.leave().await;
+            self.act("endForward", web.port.into()).await?;
+            left?;
+        }
+        let Some((name, socket)) = socket else {
+            self.did();
+            return Ok(());
+        };
+        let browser = match self.browser.clone().filter(|browser| !browser.is_gone()) {
+            Some(browser) => browser,
+            None => Arc::clone(self.browser.insert(Arc::new(Plugin::start("chromium").await?))),
+        };
+        let port = self.act("forward", socket.into()).await?;
+        let port = port.as_u64().and_then(|port| u16::try_from(port).ok());
+        let port = port.ok_or_else(|| Failure::unknown("the device gave no port for the web view"))?;
+        match Web::join(browser, name, port).await {
+            Ok(web) => self.web = Some(web),
+            Err(failure) => {
+                self.act("endForward", port.into()).await?;
+                return Err(failure);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn close(&mut self) -> Result<()> {
+        // A device that is gone has nothing left to give back.
+        let _ = self.switch(NATIVE).await;
+        if let Some(browser) = self.browser.take() {
+            browser.stop().await;
+        }
         self.plugin.request(Method::Close, Some(self.phone), None, None).await?;
         Ok(())
     }
@@ -333,6 +404,19 @@ impl Session {
 
     /// Answers a command, whose path is what comes after the id of the session.
     pub async fn answer(&mut self, method: &str, path: &[&str], body: &Value) -> Result<Value> {
+        let is_about_the_app = match path {
+            [] | ["appium" | "context" | "contexts" | "orientation" | "location" | "timeouts", ..] => true,
+            ["execute", ..] => body["script"].as_str().is_some_and(|script| script.starts_with("mobile:")),
+            _ => false,
+        };
+        if let Some(web) = &mut self.web {
+            if !is_about_the_app {
+                return web.answer(method, path, body, self.implicit).await;
+            }
+            if path == ["timeouts"] {
+                web.wait(body);
+            }
+        }
         match (method, path) {
             ("GET", []) => return Ok(self.capabilities.clone()),
             ("GET", ["appium", "capabilities"]) => return Ok(json!({ "capabilities": self.capabilities })),
@@ -414,19 +498,21 @@ impl Session {
             }
             ("GET", ["appium", "settings"]) => return Ok(self.settings.clone().into()),
             ("POST", ["appium", "settings"]) => self.set(&body["settings"])?,
-            ("GET", ["context"]) => return Ok("NATIVE_APP".into()),
-            ("POST", ["context"]) => match body["name"].as_str() {
-                Some("NATIVE_APP") | None => {}
-                Some(other) => {
-                    return Err(Failure::new(Kind::UnsupportedOperation, format!("the context `{other}` is not supported yet")));
-                }
-            },
+            ("GET", ["context"]) => return Ok(self.web.as_ref().map_or(NATIVE, |web| &web.name).into()),
+            ("GET", ["contexts"]) => {
+                let views = self.web_views().await?;
+                return Ok(iter::once(NATIVE.to_owned()).chain(views.into_iter().map(|(name, _)| name)).collect());
+            }
+            ("POST", ["context"]) => self.switch(body["name"].as_str().unwrap_or(NATIVE)).await?,
             ("POST", ["execute", "sync"] | ["execute"]) => {
                 let script = text(body, "script")?;
                 let arguments = body["args"].get(0).cloned().unwrap_or_else(|| json!({}));
                 let name = script.strip_prefix("mobile:").map(str::trim);
                 let name = name.ok_or_else(|| {
-                    Failure::new(Kind::UnsupportedOperation, "JavaScript only runs in web views, which are not supported yet")
+                    Failure::new(
+                        Kind::UnsupportedOperation,
+                        "JavaScript only runs in web views, and the context is that of the app",
+                    )
                 })?;
                 android::check(name, &arguments)?;
                 return self.execute(name, &arguments).await;

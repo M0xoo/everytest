@@ -29,10 +29,10 @@ PORTS = {"Appium": 4723, "EveryTest": 4733}
 
 SWALLOWING = 4743
 # These come first, as their sessions need the device for themselves.
-TESTS = ["test_sessions.py", "test_effects.py", "test_moving.py", "test_android.py"]
+TESTS = ["test_sessions.py", "test_effects.py", "test_moving.py", "test_web.py", "test_android.py"]
 WITHOUT_EFFECTS = "test_android.py"
 MOVING = "test_moving["
-PROVEN_BY_EFFECT = ("test_session[", "test_session_that_ends[", "test_effect[", MOVING)
+PROVEN_BY_EFFECT = ("test_session[", "test_session_that_ends[", "test_effect[", "test_web_effect", MOVING)
 # These are right when nothing happens, so a server that does nothing cannot be caught with them.
 LEAVES_ALONE = "[leaves alone: "
 READS = ("queryAppState", "isAppInstalled", "isKeyboardShown", "isLocked", "getCurrent", "pullFile")
@@ -83,7 +83,7 @@ class Swallowing(http.server.BaseHTTPRequestHandler):
 
 def start(name, options, folder):
     command = {
-        "Appium": [options.appium, "--address", "127.0.0.1", "--port", str(PORTS[name]), "--log-level", "error", "--allow-insecure", "uiautomator2:adb_shell"],
+        "Appium": [options.appium, "--address", "127.0.0.1", "--port", str(PORTS[name]), "--log-level", "error", "--allow-insecure", "uiautomator2:adb_shell,uiautomator2:chromedriver_autodownload"],
         "EveryTest": [options.everytest, "appium", "--port", str(PORTS[name])],
     }[name]
     server = subprocess.Popen(command, stdout=open(folder / f"{name}.log", "w"), stderr=subprocess.STDOUT)

@@ -8,6 +8,7 @@ mod server;
 mod session;
 mod tree;
 mod ui_selector;
+mod web;
 mod xpath;
 
 pub use server::{Options, Server};

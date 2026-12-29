@@ -310,6 +310,15 @@ impl Phone {
         Ok(Some(match action {
             "ask" => self.device.ask(first.clone()).await?,
             "about" => json!({ "serial": self.device.adb.serial, "package": self.package }),
+            "forward" => {
+                let socket = first.as_str().ok_or_else(|| PluginError::invalid("expected the name of a socket"))?;
+                self.device.adb.forward(socket).await?.into()
+            }
+            "endForward" => {
+                let port = first.as_u64().ok_or_else(|| PluginError::invalid("expected a port"))?;
+                self.device.adb.end_forward(port).await?;
+                Value::Null
+            }
             "install" => {
                 let app = first["app"].as_str().ok_or_else(|| PluginError::invalid("expected { app }"))?;
                 let app = self.directory.join(app);

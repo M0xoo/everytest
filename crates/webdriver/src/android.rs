@@ -527,6 +527,28 @@ impl Session {
         }
     }
 
+    /// Where web views can be reached that let themselves be debugged, and what clients of Appium call them.
+    pub async fn web_sockets(&self) -> Result<Vec<(String, String)>> {
+        const VIEW: &str = "webview_devtools_remote_";
+        let listed = self.run("grep -oE '@[^ ]*_devtools_remote[^ ]*' /proc/net/unix | sort -u").await?.0;
+        let mut found = Vec::new();
+        for socket in listed.lines().filter_map(|line| line.trim().strip_prefix('@')) {
+            let name = match socket.strip_prefix(VIEW).map(|process| process.parse::<u32>()) {
+                Some(Ok(process)) => {
+                    let name = self.run(&format!("ps -p {process} -o NAME=")).await?.0;
+                    if name.trim().is_empty() {
+                        continue;
+                    }
+                    format!("WEBVIEW_{}", name.trim())
+                }
+                _ if socket == "chrome_devtools_remote" => "CHROMIUM".to_owned(),
+                _ => format!("WEBVIEW_{socket}"),
+            };
+            found.push((name, socket.to_owned()));
+        }
+        Ok(found)
+    }
+
     pub async fn stop_app(&mut self, package: &str) -> Result<bool> {
         let is_running = self.run(&format!("pidof {}", quoted(package))).await?.2 == 0;
         self.shell(&format!("am force-stop {}", quoted(package))).await?;
@@ -1060,17 +1082,6 @@ impl Session {
                 }
                 return Ok(parts.join("\n").into());
             }
-            ("GET", ["contexts"]) => {
-                // Not to say that there are none when there may be some.
-                let views = self.run("cat /proc/net/unix | grep -c -E '@.*_devtools_remote'").await?.0;
-                if views.trim() == "0" {
-                    return Ok(json!(["NATIVE_APP"]));
-                }
-                return Err(Failure::new(
-                    Kind::UnsupportedOperation,
-                    "there are web views, and their contexts are not supported yet",
-                ));
-            }
             ("POST", ["appium", "device", device]) => match *device {
                 "activate_app" => "activateApp",
                 "terminate_app" => "terminateApp",
@@ -1160,6 +1171,9 @@ const KNOWN: &[&str] = &[
     "appWaitPackage",
     "autoGrantPermissions",
     "autoLaunch",
+    "autoWebview",
+    "autoWebviewName",
+    "autoWebviewTimeout",
     "avd",
     "dontStopAppOnReset",
     "forceAppLaunch",
@@ -1288,6 +1302,17 @@ impl Session {
         });
         told.extend(more.as_object().cloned().unwrap_or_default());
         self.capabilities = told.into();
+        if is("autoWebview") {
+            let name = named("autoWebviewName").or(self.package.as_deref()).map(|name| format!("WEBVIEW_{name}"));
+            let limit = wanted.get("autoWebviewTimeout").and_then(Value::as_u64).unwrap_or(2000);
+            let end = Instant::now() + Duration::from_millis(limit);
+            while let Err(failure) = self.switch(name.as_deref().unwrap_or("WEBVIEW")).await {
+                if Instant::now() >= end {
+                    return Err(failure);
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        }
         Ok(())
     }
 
@@ -1359,7 +1384,11 @@ mod tests {
         let told = |capabilities: Value| options(capabilities.as_object().unwrap(), 1);
         assert_eq!(told(json!({ "udid": "emulator-5554", "systemPort": 8200 })).unwrap()["serial"], "emulator-5554");
         assert!(told(json!({ "settings[waitForIdleTimeout]": 0, "autoWebview": false })).is_ok());
-        for wrong in [json!({ "autoWebview": true }), json!({ "automationName": "Espresso" }), json!({ "app": "/nowhere.apk" })] {
+        for wrong in [
+            json!({ "recreateChromeDriverSessions": true }),
+            json!({ "automationName": "Espresso" }),
+            json!({ "app": "/nowhere.apk" }),
+        ] {
             assert_eq!(told(wrong).unwrap_err().kind, Kind::SessionNotCreated);
         }
     }

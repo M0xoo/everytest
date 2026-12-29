@@ -85,6 +85,20 @@ impl Display for Profile {
             share(owners.everytest),
             share(owners.unexplained)
         )?;
+        if self.findings.is_empty() {
+            writeln!(to, "\n  Nothing found that would make this run much faster")?;
+        } else {
+            writeln!(to, "\n  What would make it faster; the times are estimates")?;
+        }
+        for finding in self.findings.iter().take(LINES) {
+            let limit = if finding.is_at_most { "up to " } else { "about " };
+            let place = finding.place.as_ref().map(|place| format!("{place}  ")).unwrap_or_default();
+            writeln!(to, "    {limit}{}  {place}{}", time(finding.saves_ms), finding.evidence)?;
+            writeln!(to, "             {}", finding.change)?;
+        }
+        if self.findings.len() > LINES {
+            writeln!(to, "    and {} more with --json", self.findings.len() - LINES)?;
+        }
         writeln!(to, "\n  Where the {} of the tests went", time(self.tests_ms))?;
         for phase in self.phases.iter().filter(|phase| phase.ms >= 1.0) {
             let (length, kind, owner) = (time(phase.ms), &phase.kind, whose(phase.owner));
@@ -116,19 +130,6 @@ impl Display for Profile {
         writeln!(to, "\n  {} before the first test", time(self.before_ms))?;
         if let Some(end) = self.end.as_ref().filter(|end| end.alone_ms >= 1.0) {
             writeln!(to, "  Held up the end: {}, alone for the last {}", end.title, time(end.alone_ms))?;
-        }
-        if self.findings.is_empty() {
-            return writeln!(to, "\n  Nothing found that would make this run much faster");
-        }
-        writeln!(to, "\n  What would make it faster; the times are estimates")?;
-        for finding in self.findings.iter().take(LINES) {
-            let limit = if finding.is_at_most { "up to " } else { "about " };
-            let place = finding.place.as_ref().map(|place| format!("{place}  ")).unwrap_or_default();
-            writeln!(to, "    {limit}{}  {place}{}", time(finding.saves_ms), finding.evidence)?;
-            writeln!(to, "             {}", finding.change)?;
-        }
-        if self.findings.len() > LINES {
-            writeln!(to, "    and {} more with --json", self.findings.len() - LINES)?;
         }
         Ok(())
     }

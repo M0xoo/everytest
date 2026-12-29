@@ -231,6 +231,26 @@ fn a_click_comes_after_what_the_last_key_made_the_page_do() {
 }
 
 #[test]
+fn a_click_comes_after_a_script_that_takes_over_the_loaded_page() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button>Menu</button><p id=o>-</p><script> \
+        let left = 40; \
+        const { port1, port2 } = new MessageChannel(); \
+        port1.onmessage = () => { \
+          const start = performance.now(); \
+          while (performance.now() - start < 3); \
+          if (--left) port2.postMessage(0); \
+          else document.querySelector('button').onclick = () => (o.textContent = 'open'); \
+        }; \
+        onload = () => port2.postMessage(0); \
+        </script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Menu") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "open", "nothing answered the click yet");
+}
+
+#[test]
 fn a_click_does_not_wait_long_for_a_page_that_stays_busy() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

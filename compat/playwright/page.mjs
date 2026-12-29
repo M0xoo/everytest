@@ -309,12 +309,12 @@ export class Page extends Emitter(Finders(Object)) {
       const decide = (id, decision) => this.#ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
-    if (['crash', 'dialog_closed', 'page_gone'].includes(event)) return;
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
-    if (event !== 'dialog') return this.#traffic.hear(event, data);
+    if (['request', 'response', 'headers', 'request_ended'].includes(event)) return this.#traffic.hear(event, data);
+    if (event !== 'dialog') return;
     const dialog = new Dialog(this._api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
     return this._tell('dialog', dialog) || dialog.dismiss();
   }

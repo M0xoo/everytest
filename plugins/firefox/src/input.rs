@@ -21,6 +21,8 @@ pub struct Held {
     is_ahead: bool,
     /// What the test waited for appeared since then.
     pub is_fresh: bool,
+    /// Something was typed since the page was last known to have drawn.
+    has_typed: bool,
 }
 
 /// How long a page may take to draw before keys go on without it.
@@ -280,10 +282,22 @@ impl Page {
         self.let_draw().await;
     }
 
+    /// Editors put the caret behind what was typed once they have drawn it, so a key that types nothing itself comes after that.
+    async fn catch_up_for(&self, key: &str, modifiers: u8) {
+        let types = keys::lookup(key, false).is_some_and(|key| key.text.is_some());
+        {
+            let mut held = self.held();
+            let is_command = !types || (held.modifiers | modifiers) & !keys::SHIFT != 0;
+            held.is_fresh |= held.has_typed && is_command && keys::modifier_bit(key).is_none();
+        }
+        self.catch_up().await;
+    }
+
     /// Waits until what the test saw appear is drawn. Pages often change once more then.
     pub async fn let_draw(&self) {
         let is_fresh = std::mem::take(&mut self.held().is_fresh);
         if is_fresh {
+            self.held().has_typed = false;
             let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
         }
     }
@@ -311,6 +325,7 @@ impl Page {
 
     pub async fn insert_text(&self, text: &str, deadline: Instant) -> Result<()> {
         self.catch_up().await;
+        self.held().has_typed = !text.is_empty();
         let mut frame = self.root();
         loop {
             let given = vec![json!({ "type": "string", "value": text })];
@@ -324,9 +339,9 @@ impl Page {
 
     pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {
         let (modifiers, last) = keys::split_chord(chord);
-        modifier_bits(&modifiers)?;
+        let bits = modifier_bits(&modifiers)?;
         keys::lookup(last, false).ok_or_else(|| unknown_key(last))?;
-        self.catch_up().await;
+        self.catch_up_for(last, bits).await;
         let mut steps = Vec::new();
         for modifier in &modifiers {
             steps.push(self.down(modifier)?);
@@ -346,7 +361,11 @@ impl Page {
     }
 
     pub async fn key(&self, name: &str, is_down: bool, deadline: Instant) -> Result<()> {
-        self.catch_up().await;
+        if is_down {
+            self.catch_up_for(name, 0).await;
+        } else {
+            self.catch_up().await;
+        }
         let step = if is_down { self.down(name)? } else { self.up(name)? };
         self.perform(vec![step]).await?;
         self.settle(&self.tab.root, deadline).await
@@ -356,6 +375,7 @@ impl Page {
         let mut held = self.held();
         let key = keys::lookup(name, held.modifiers & keys::SHIFT != 0).ok_or_else(|| unknown_key(name))?;
         held.modifiers |= keys::modifier_bit(&key.key).unwrap_or(0);
+        held.has_typed |= key.text.is_some() && held.modifiers & !keys::SHIFT == 0;
         Ok(Step::Key(json!({ "type": "keyDown", "value": value_of(&key).ok_or_else(|| unknown_key(name))? })))
     }
 

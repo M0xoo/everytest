@@ -287,7 +287,7 @@ impl Tables {
         {
             let named = || Value::object(Fields::from_iter([("browserName".into(), Value::Text(Arc::clone(&browser)))]));
             let layer = self.browsers.entry(Arc::clone(&browser)).or_insert_with(named).clone();
-            table = self.extend(&table, &layer, true)?;
+            table = self.extend(&table, &layer, Kind::Use, declare)?;
         }
         Ok(table)
     }

@@ -1,7 +1,5 @@
 // Projects, and the keys for them: who may make them, what a key opens, and when it stops.
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { type Server, type Somebody, bring, enter, expect, test } from './team';
+import { type Server, type Somebody, bring, enter, expect, onDisk, test } from './team';
 
 /** What the server says to whoever has the key. */
 async function use(server: Server, request: any, key: string, path = '/key', method = 'GET') {
@@ -51,8 +49,7 @@ test('the files of the server have no key', async ({ server, person, request }) 
   await hugo.ask('POST', '/accounts/hugo/projects', { id: 'shop' });
   const { key, id } = await make(hugo, 'hugo');
   await use(server, request, key);
-  const files = readdirSync(server.folder).filter((name) => name.startsWith('everytest.db'));
-  const content = files.map((name) => readFileSync(join(server.folder, name), 'latin1')).join('');
+  const content = onDisk(server);
   expect(content.includes(id)).toBe(true);
   expect(content.includes(key)).toBe(false);
   expect(content.includes(key.replace('everytest_key_', ''))).toBe(false);

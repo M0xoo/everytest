@@ -24,7 +24,9 @@ use crate::{
     runtime,
     schedule::{Group, Schedule},
     secrets::Secrets,
-    selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
+    selection::{
+        changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, weighs_without_skipped,
+    },
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
@@ -678,12 +680,12 @@ impl Finder<'_> {
             if options.no_deps { BTreeSet::new() } else { needed(&given, projects) }
         };
         let workers = worker_count(config.workers.as_deref())?;
-        divide(&mut tests, workers);
         if let Some(shard) = config.shard {
             let everywhere = needed(&tests);
             tests.retain(|test| !everywhere.contains(&test.project));
-            keep_shard(&mut tests, shard)?;
+            keep_shard(&mut tests, shard, weighs_without_skipped(&config.root))?;
         }
+        divide(&mut tests, workers);
         is_all &= tests.len() == found;
 
         // What others depend on runs in full.

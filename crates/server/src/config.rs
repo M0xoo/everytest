@@ -31,6 +31,18 @@ struct File {
     machines: Option<Chosen>,
     #[serde(default)]
     limits: Limits,
+    #[serde(default)]
+    clock: Clock,
+}
+
+/// Who sees to what has to happen without anybody asking, such as ending a machine whose run went silent.
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Clock {
+    #[default]
+    Own,
+    /// Something calls `POST /v1/clock` about once a minute, as the server only goes on while it answers.
+    Outside,
 }
 
 fn on() -> String {
@@ -66,6 +78,7 @@ pub struct Config {
     pub ci: BTreeMap<String, Chosen>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
+    pub clock: Clock,
 }
 
 pub fn read(file: &Path) -> Result<Config> {
@@ -79,7 +92,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, store, sign_in, ci, machines, limits } =
+    let File { listen, address, on, keep_runs, store, sign_in, ci, machines, limits, clock } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if sign_in.is_empty() {
         return Err(": `sign-in` has to name at least one way to sign in".into());
@@ -104,7 +117,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `tell` has to begin with https://".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in, ci, machines, limits })
+    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in, ci, machines, limits, clock })
 }
 
 /// Whether nobody on the way can read what is sent there.

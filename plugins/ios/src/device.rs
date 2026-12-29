@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_app_sdk::{Driver, Finger, Lock, Point, Screen};
+use everytest_app_sdk::{Area, Driver, Finger, Lock, Point, Screen};
 use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
@@ -41,6 +41,10 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
+/// In the first second of an app a switch feels a quicker finger, and does not turn.
+const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
+/// How long a field may take to show what was typed.
+const SHOWS_WITHIN: Duration = Duration::from_millis(300);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 const STARTS_WITHIN: Duration = Duration::from_secs(20);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
@@ -58,6 +62,8 @@ pub struct Device {
     film: Mutex<Option<Film>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
+    /// Where the switches were when it was last looked at.
+    switches: std::sync::Mutex<Vec<Area>>,
     _lock: Option<Lock>,
 }
 
@@ -202,6 +208,7 @@ impl Device {
             asked_since: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
+            switches: std::sync::Mutex::default(),
             _lock: lock,
         };
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
@@ -341,6 +348,36 @@ impl Device {
         }
         Err(PluginError::timeout(format!("{bundle} did not come to the front; it may have crashed")))
     }
+
+    /// Whether the field shows `text` behind what was in it, instead of in its place.
+    async fn is_added(&self, old: &str, text: &str) -> Result<bool> {
+        let end = Instant::now() + SHOWS_WITHIN;
+        loop {
+            let screen = self.look().await?;
+            let now = written(&screen);
+            if is_behind(old, text, &now) {
+                return Ok(true);
+            }
+            if now == text || Instant::now() >= end {
+                return Ok(false);
+            }
+            self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
+        }
+    }
+}
+
+/// What is in the field that has the focus.
+fn written(screen: &Screen) -> String {
+    screen.elements.iter().find(|element| element.is_focused).map(|element| element.text.clone()).unwrap_or_default()
+}
+
+/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected. Passwords show as dots.
+fn is_behind(old: &str, text: &str, now: &str) -> bool {
+    let [old_length, length, new_length] = [old, text, now].map(|text| text.chars().count());
+    if text.is_empty() {
+        return old_length > 1 && new_length + 1 == old_length && old.starts_with(now);
+    }
+    old_length > 0 && new_length == old_length + length && now.starts_with(old)
 }
 
 async fn bundle_of(app: &Path) -> Result<String> {
@@ -356,7 +393,10 @@ async fn bundle_of(app: &Path) -> Result<String> {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        Ok(screen::screen(&self.see().await?))
+        let screen = screen::screen(&self.see().await?);
+        let switches = screen.elements.iter().filter(|element| element.role == "switch").map(|element| element.area);
+        *self.switches.lock().unwrap_or_else(PoisonError::into_inner) = switches.collect();
+        Ok(screen)
     }
 
     async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
@@ -369,8 +409,11 @@ impl Driver for Device {
         if let Some(since) = asked {
             sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
         }
+        let is_on_switch = matches!(finger.path[..], [(point, _)]
+            if self.switches.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|switch| switch.has(point)));
+        let held = if is_on_switch { finger.held.max(TURNS_A_SWITCH) } else { finger.held };
         let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
-        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(|_| true)
+        self.ask(json!({ "do": "touch", "path": path, "held": held.as_millis() })).await.map(|_| true)
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
@@ -388,12 +431,28 @@ impl Driver for Device {
     }
 
     async fn set_text(&self, text: &str) -> Result<()> {
-        self.press("Meta+a").await?;
-        if text.is_empty() { self.press("Backspace").await } else { self.type_text(text).await }
+        for _ in 0..3 {
+            let old = written(&self.look().await?);
+            self.press("Meta+a").await?;
+            if text.is_empty() {
+                self.press("Backspace").await?
+            } else {
+                self.type_text(text).await?
+            }
+            // A busy app misses that everything was selected.
+            if !self.is_added(&old, text).await? {
+                return Ok(());
+            }
+        }
+        Err(PluginError::timeout("the field keeps what was in it"))
     }
 
     async fn press(&self, key: &str) -> Result<()> {
         let (key, modifiers) = keys::parse(key)?;
+        // The key itself does nothing on newer versions of iOS, and the character does.
+        if key == "\u{8}" && modifiers == 0 {
+            return self.type_text(&key).await;
+        }
         self.touched();
         self.ask(json!({ "do": "key", "key": key, "modifiers": modifiers })).await.map(drop)
     }
@@ -455,6 +514,17 @@ impl Driver for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sees_when_nothing_was_selected() {
+        assert!(is_behind("camera", "cam", "cameracam"));
+        assert!(is_behind("•••", "new", "••••••"));
+        assert!(is_behind("cam", "", "ca"));
+        assert!(!is_behind("camera", "cam", "cam"));
+        assert!(!is_behind("", "cam", "cam"));
+        assert!(!is_behind("a", "", ""));
+        assert!(!is_behind("+1 555", "555", "+1 555"));
+    }
 
     #[test]
     fn sends_only_the_corners_of_a_gesture() {

@@ -26,5 +26,9 @@ jobs:
       - run: ../../target/release/everytest check --timeout 120000
         working-directory: examples/ios
       - if: ${{ !cancelled() }}
-        run: ../../../../target/release/everytest check
+        run: ../../../../target/release/everytest check busy.spec.ts
+        working-directory: plugins/ios/tests/busy
+      # each run boots the simulator again, and only the first start after that can be starved
+      - if: ${{ !cancelled() }}
+        run: for _ in 1 2; do ../../../../target/release/everytest check --no-session start.spec.ts || exit 1; done
         working-directory: plugins/ios/tests/busy

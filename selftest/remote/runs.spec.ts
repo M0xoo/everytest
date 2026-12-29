@@ -31,9 +31,11 @@ test('fails', async ({}, info) => {
 });
 `,
   });
-  const here = await office.run(['check', '--no-session', '--reporter=list,json'], { PLAYWRIGHT_JSON_OUTPUT_NAME: 'here.json' });
+  // One worker, or the two files end in any order.
+  const how = ['--workers=1', '--reporter=list,json'];
+  const here = await office.run(['check', '--no-session', ...how], { PLAYWRIGHT_JSON_OUTPUT_NAME: 'here.json' });
   await office.here('mv test-results here-results');
-  const there = await office.run([...AFAR, '--reporter=list,json'], { PLAYWRIGHT_JSON_OUTPUT_NAME: 'there.json' });
+  const there = await office.run([...AFAR, ...how], { PLAYWRIGHT_JSON_OUTPUT_NAME: 'there.json' });
   expect(there.exitCode).toBe(1);
   expect(essence(there.stdout)).toBe(essence(here.stdout));
   expect(there.stdout).toContain('Run it again: everytest check --on office tests/fails.spec.ts:3');

@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{Error, Result, is_script};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
 use crate::{
@@ -315,6 +315,14 @@ pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
 pub fn stays(root: &Path) -> Vec<String> {
     let text = git(root, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
     text.unwrap_or_default().split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect()
+}
+
+/// Scripts among them, which may be tests.
+pub fn scripts_that_stay(root: &Path) -> Vec<PathBuf> {
+    let below = |folder: &str| walk(&root.join(folder), None).into_iter().map(|path| format!("{folder}{path}")).collect();
+    let paths = stays(root).into_iter().filter(|path| !path.split('/').any(|name| NEVER.contains(&name)));
+    let files = paths.flat_map(|path| if path.ends_with('/') { below(&path) } else { vec![path] });
+    files.map(|path| root.join(path)).filter(|path| is_script(path)).collect()
 }
 
 #[cfg(test)]

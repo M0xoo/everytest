@@ -16,6 +16,9 @@ class Diverged extends Error {}
 export class Journal {
   entries = [];
   diverged = false;
+  /** The entry that has to succeed for this run to be ahead of the one before. */
+  target = 0;
+  ahead = false;
   /** The test handed out functions that are called when something happens; what they remember cannot be rebuilt. */
   cannotRepeat = false;
   #kept;
@@ -36,6 +39,10 @@ export class Journal {
     this.saved = saved;
     this.#stored = stored;
     this.#start = goLive;
+  }
+
+  get stored() {
+    return this.#stored;
   }
 
   get isReplaying() {
@@ -103,7 +110,14 @@ export class Journal {
 
   /** The entry that has to succeed for a new attempt to be ahead of this one. */
   get stoppedAt() {
+    if (this.target && !this.ahead) return this.target;
     return this.entries.length - (this.entries.at(-1)?.error ? 1 : 0);
+  }
+
+  /** Whether it got to the step it had to get past. A step that acts and was given up may still do so later. */
+  get isStuck() {
+    const entry = this.entries[this.target];
+    return Boolean(entry && (entry.read || entry.end !== undefined));
   }
 }
 

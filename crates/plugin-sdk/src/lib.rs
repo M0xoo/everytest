@@ -18,7 +18,7 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Typed, Usage, VIEW, View, connection, from_json, sign_in, store, to_json,
+    Shot, Typed, Usage, VIEW, View, ci, connection, from_json, machines, sign_in, store, to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 pub use pattern::Pattern;
@@ -66,6 +66,11 @@ pub struct Events {
 }
 
 impl Events {
+    /// Reports to nobody, for tests of a plugin.
+    pub fn unheard() -> Self {
+        Self { session: 0, out: mpsc::unbounded_channel().0 }
+    }
+
     pub fn emit(&self, event: &str, data: Json) {
         // The engine is gone when this fails, and the plugin is about to stop.
         let _ = self.out.send(Message {

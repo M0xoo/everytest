@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use everytest_plugin_sdk::{Json, PluginError, Result, to_json};
+use everytest_plugin_sdk::{Json, PluginError, Result, Typed, phases, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
@@ -54,6 +54,8 @@ pub struct Held {
     is_ahead: bool,
     /// What the test waited for appeared since then.
     pub is_fresh: bool,
+    /// Text was typed since then.
+    has_typed: bool,
 }
 
 /// How long a page may take to draw before keys go on without it.
@@ -170,7 +172,7 @@ impl Page {
             match self.outwards(&frame, point, aimed.force).await? {
                 Ok(point) => return Ok((point, frame)),
                 Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Err(_) => sleep(PAUSE).await,
+                Err(_) => phases::spend(phases::COVERED, sleep(PAUSE)).await,
             }
         }
     }
@@ -187,10 +189,7 @@ impl Page {
             sent.push(self.mouse("mouseReleased", Some(options.button), count));
         }
         sent.extend(self.hold_modifiers(before)?.1);
-        for reply in sent {
-            reply.await?;
-        }
-        Ok(())
+        reacted(sent).await
     }
 
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
@@ -283,8 +282,7 @@ impl Page {
         };
         let (start, end) = (touch("touchStart", &[point]), touch("touchEnd", &[]));
         let done = async {
-            start.await?;
-            end.await?;
+            reacted([start, end]).await?;
             self.settle(&self.root(), deadline).await
         };
         self.unless_closed(done.await).map(drop)
@@ -296,7 +294,7 @@ impl Page {
             (held.pointer, held.modifiers)
         };
         let turned = json!({ "type": "mouseWheel", "x": left, "y": top, "deltaX": x, "deltaY": y, "modifiers": modifiers });
-        self.send("Input.dispatchMouseEvent", turned).await.map(drop)
+        reacted([self.send("Input.dispatchMouseEvent", turned)]).await
     }
 
     pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
@@ -364,7 +362,7 @@ impl Page {
 
     // --- keyboard ---
 
-    pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
+    pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<Typed> {
         if trace::is_on() {
             self.focus(target, deadline).await?;
             self.before_input(None, Some(target)).await;
@@ -372,16 +370,25 @@ impl Page {
         // Between selecting and typing, the page could set a value that the text then follows.
         self.catch_up().await;
         // Inputs such as dates take a value directly; text is typed over the selection.
-        let (is_typed, _): (bool, _) =
+        let ((is_typed, is_secret), _): ((bool, bool), _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
         if is_typed {
             if text.is_empty() {
+                // It is selected already, and the page must not change that now.
+                self.held().has_typed = false;
                 self.press("Delete", deadline).await?;
             } else {
-                self.send("Input.insertText", json!({ "text": text })).await?;
+                self.held().has_typed = true;
+                reacted([self.send("Input.insertText", json!({ "text": text }))]).await?;
             }
         }
-        Ok(())
+        Ok(Typed { is_secret })
+    }
+
+    /// Whether typing goes where a password goes, or into a frame, which may have such a place.
+    pub async fn types_secret(&self, deadline: Instant) -> Result<Typed> {
+        let is_secret: Option<bool> = self.inject("types_secret", &(), deadline).await?;
+        Ok(Typed { is_secret: is_secret.unwrap_or(true) })
     }
 
     /// A page hears that its caret moved when it draws next, which no person could type ahead of.
@@ -393,10 +400,24 @@ impl Page {
         self.let_draw().await;
     }
 
+    /// Editors put the caret behind what was typed once they have drawn it, so a key that moves the caret comes after that.
+    pub async fn catch_up_for(&self, key: &str, modifiers: u8) {
+        {
+            let mut held = self.held();
+            let moves_caret =
+                keys::lookup(key, false).is_some_and(|key| keys::moves_caret(held.modifiers | modifiers, &key.code));
+            held.is_fresh |= held.has_typed && moves_caret;
+        }
+        self.catch_up().await;
+    }
+
     /// Waits until what the test saw appear is drawn. Pages often change once more then.
     pub async fn let_draw(&self) {
         if std::mem::take(&mut self.held().is_fresh) {
-            let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
+            self.held().has_typed = false;
+            let began = Instant::now();
+            let _: Result<()> = self.inject("drawn", &(), began + FRAME_TIMEOUT).await;
+            phases::note(phases::NOTICE, Some("drawing".to_owned()), began, began.elapsed());
         }
     }
 
@@ -404,7 +425,9 @@ impl Page {
     pub async fn load_fonts(&self) {
         let is_fresh = std::mem::take(&mut self.held().is_fresh);
         let argument = json!({ "isFresh": is_fresh });
-        let _: Result<()> = self.inject("fonts_loaded", &argument, Instant::now() + FONTS_TIMEOUT).await;
+        let began = Instant::now();
+        let _: Result<()> = self.inject("fonts_loaded", &argument, began + FONTS_TIMEOUT).await;
+        phases::note(phases::NOTICE, Some("fonts".to_owned()), began, began.elapsed());
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
@@ -423,14 +446,15 @@ impl Page {
 
     pub async fn insert_text(&self, text: &str) -> Result<()> {
         self.catch_up().await;
-        self.send("Input.insertText", json!({ "text": text })).await.map(drop)
+        self.held().has_typed = true;
+        reacted([self.send("Input.insertText", json!({ "text": text }))]).await
     }
 
     pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {
         let (modifiers, last) = keys::split_chord(chord);
-        modifier_bits(&modifiers)?;
+        let bits = modifier_bits(&modifiers)?;
         keys::lookup(last, false).ok_or_else(|| unknown_key(last))?;
-        self.catch_up().await;
+        self.catch_up_for(last, bits).await;
 
         let mut sent = Vec::new();
         for modifier in &modifiers {
@@ -442,9 +466,7 @@ impl Page {
             sent.push(self.key_up(modifier)?);
         }
         let done = async {
-            for reply in sent {
-                reply.await?;
-            }
+            reacted(sent).await?;
             self.settle(&self.root(), deadline).await
         };
         self.unless_closed(done.await).map(drop)
@@ -461,6 +483,7 @@ impl Page {
         if modifiers & !keys::SHIFT != 0 {
             key.text = None;
         }
+        self.held().has_typed |= key.text.is_some();
         let commands = if cfg!(target_os = "macos") { keys::mac_commands(modifiers, &key.code) } else { &[] };
         let kind = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
         Ok(self.key_event(kind, modifiers, &key, repeats, commands))
@@ -506,6 +529,17 @@ impl Page {
         }
         sent
     }
+}
+
+/// The browser answers an input once the page has reacted.
+async fn reacted(sent: impl IntoIterator<Item = Pending>) -> Result<()> {
+    let replies = async {
+        for reply in sent {
+            reply.await?;
+        }
+        Ok(())
+    };
+    phases::spend(phases::HANDLE, replies).await
 }
 
 fn unknown_key(name: &str) -> PluginError {

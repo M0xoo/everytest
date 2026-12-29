@@ -1,0 +1,10 @@
+{
+  "productName": "Board",
+  "version": "0.1.0",
+  "identifier": "dev.everytest.board",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "Board", "width": 720, "height": 560 }]
+  }
+}

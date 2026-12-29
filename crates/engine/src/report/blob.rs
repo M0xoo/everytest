@@ -78,12 +78,18 @@ pub fn write(report: &Report, elapsed: Duration, passed: bool) -> Vec<u8> {
     let status = if passed { "passed" } else { "failed" };
     let result = json!({ "status": status, "startTime": milliseconds(report.began), "duration": elapsed.as_secs_f64() * 1000.0 });
     blob.say("onEnd", json!({ "result": result }));
-    blob.archive.add("report.jsonl", blob.messages.concat().as_bytes());
+    let mask = report.console.mask();
+    let tell = |message: &mut Value| {
+        mask.clean_json(message);
+        format!("{message}\n")
+    };
+    let messages: String = blob.messages.iter_mut().map(tell).collect();
+    blob.archive.add("report.jsonl", messages.as_bytes());
     blob.archive.finish()
 }
 
 struct Blob {
-    messages: Vec<String>,
+    messages: Vec<Value>,
     archive: Archive,
     /// Those in the archive.
     files: HashSet<String>,
@@ -93,7 +99,7 @@ struct Blob {
 
 impl Blob {
     fn say(&mut self, method: &str, params: Value) {
-        self.messages.push(format!("{}\n", json!({ "method": method, "params": params })));
+        self.messages.push(json!({ "method": method, "params": params }));
     }
 
     fn left_out(&mut self, entry: &Entry, id: &str, retry: usize) {
@@ -119,7 +125,7 @@ impl Blob {
             let (kind, text) = match output {
                 Output::Out(text) => ("stdout", text),
                 Output::Err(text) => ("stderr", text),
-                Output::Event(_) => continue,
+                Output::Event(_) | Output::Kept(_) => continue,
             };
             self.say("onStdIO", json!({ "testId": id, "resultId": result, "type": kind, "data": text, "isBase64": false }));
         }

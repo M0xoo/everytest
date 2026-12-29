@@ -10,7 +10,7 @@ import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, now, record, trimStack } from './current.mjs';
 import { KEPT_BACK, walk, wouldTake } from './files.mjs';
-import { FixturePool, areShared, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
+import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
 import { pack } from './values.mjs';
@@ -51,6 +51,11 @@ function* testsIn(suite) {
 }
 
 const titlesOf = (test) => [...test.suite.path.map((suite) => suite.title), test.title].filter(Boolean);
+/** What `Mask::read_env` in crates/protocol/src/mask.rs hides, for the names of folders. */
+const NAMES_A_SECRET = /(?:^|_)(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)$|(?:API_KEY|ACCESS_KEY|PRIVATE_KEY)$/i;
+const withoutSecrets = (title) => Object.entries(process.env)
+  .filter(([name, value]) => NAMES_A_SECRET.test(name) && value.length >= 8)
+  .reduce((shown, [, value]) => shown.replaceAll(value, ' '), title);
 const inherited = (test, key) => test.suite.path.findLast((suite) => suite[key] !== undefined)?.[key];
 const isOnly = (test) => test.only || test.suite.path.some((suite) => suite.only);
 
@@ -202,7 +207,7 @@ class RunningTest {
     this.expired.catch(() => {});
     this.setTimeout(this.limit);
     const running = this;
-    const slug = `${basename(file)}-${titlesOf(test).join('-')}`.replace(/[^\w]+/g, '-').slice(0, 100)
+    const slug = withoutSecrets(`${basename(file)}-${titlesOf(test).join('-')}`).replace(/[^\w]+/g, '-').slice(0, 100)
       + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
       title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
@@ -242,8 +247,16 @@ class RunningTest {
     this.deadline = limit ? this.startedAt + limit : Infinity;
     clearTimeout(this.#timer);
     if (!limit) return;
-    // Calls into the engine give up at the deadline and say why, so let them speak first.
-    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded.`)), Math.max(0, this.deadline - now()) + 100);
+    // Calls into the engine give up at the deadline and say why, so let them speak too.
+    this.#timer = setTimeout(() => {
+      this.checkTime();
+      this.#timer = setTimeout(() => this.#expire(this.outOfTime), 100);
+    }, Math.max(0, this.deadline - now()));
+  }
+
+  /** Notices that the time ended while the test was waiting. One that is late without having waited is not out of time, as in Playwright. */
+  checkTime() {
+    if (now() >= this.deadline) this.outOfTime ??= new Error(`Test timeout of ${this.limit}ms exceeded.`);
   }
 
   /** Stops waiting for the test. */
@@ -255,6 +268,8 @@ class RunningTest {
     clearTimeout(this.#timer);
   }
 }
+
+const isOutOfTime = (error) => String(error?.message).startsWith('Test timeout of ');
 
 class TestRun {
   #chance = new Chance();
@@ -275,7 +290,7 @@ class TestRun {
     for (const read of pageErrors) read().length = 0;
     this.running = current.test = new RunningTest(test, this.project, this.file, this.attempt, this.round);
     this.running.errorSources = pageErrors;
-    current.requestDefaults = requestDefaults(this.table);
+    Object.assign(current, defaultsOf(this.table));
   }
 
   #tableFor(layers) {
@@ -283,14 +298,19 @@ class TestRun {
   }
 
   async #attempt(run) {
+    const problems = [];
     try {
       await Promise.race([run(), this.running.expired]);
-      return true;
     } catch (error) {
-      if (error instanceof Skipped) this.skipped = true;
-      else this.errors.push(error);
-      return false;
+      problems.push(error);
     }
+    const { outOfTime, softErrors } = this.running;
+    this.running.outOfTime = undefined;
+    // After what went wrong before, as the first error says how the test ended.
+    if (outOfTime) (softErrors.length ? softErrors : this.errors).push(outOfTime);
+    if (problems[0] instanceof Skipped) this.skipped = true;
+    else this.errors.push(...problems.filter((problem) => !outOfTime || problem !== outOfTime));
+    return !problems.length && !outOfTime;
   }
 
   async #call(hook, layers = this.layers) {
@@ -443,9 +463,9 @@ class TestRun {
     const failed = errors.length > 0;
     let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
     if (running.expected === 'failed' && status !== 'skipped') {
-      status = failed ? 'passed' : 'failed';
-      if (failed) errors.length = 0;
-      else errors.push(new Error('Expected to fail, but passed'));
+      status = failed && !isOutOfTime(errors[0]) ? 'passed' : 'failed';
+      if (status === 'passed') errors.length = 0;
+      else if (!failed) errors.push(new Error('Expected to fail, but passed'));
     }
     return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
   }
@@ -462,15 +482,15 @@ async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
   const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
   const own = current.test;
-  const defaults = current.requestDefaults;
-  current.requestDefaults = requestDefaults(table);
+  const { requestDefaults, contextDefaults } = current;
+  Object.assign(current, defaultsOf(table));
   const pool = new FixturePool('hook', workerPool);
   let errors;
   try {
     await record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
   } finally {
     errors = await pool.tearDown();
-    current.requestDefaults = defaults;
+    Object.assign(current, { requestDefaults, contextDefaults });
   }
   if (errors.length) throw errors[0];
 }
@@ -557,7 +577,7 @@ function around(path, body) {
 async function findChanges({ run, index }) {
   const changed = [...loaded].filter(([path, source]) => !existsSync(path) || readFileSync(path, 'utf8') !== source).map(([path]) => path);
   const other = changed.find((path) => path !== run.file);
-  if (other) return { problem: `${relative(process.cwd(), other)} changed too` };
+  if (other) return { problem: `${relative(process.cwd(), other)} changed` };
   if (!changed.length) return { test: run.test, testChanged: false };
 
   const before = around(run.file, run.test.body);
@@ -565,7 +585,7 @@ async function findChanges({ run, index }) {
   const all = [...testsIn(root)];
   const test = all[index % all.length];
   // Hooks, fixtures and helpers have already run as they were.
-  if (!test || before !== around(run.file, test.body)) return { problem: 'more than the test itself changed' };
+  if (!test || before !== around(run.file, test.body)) return { problem: `${relative(process.cwd(), run.file)} changed outside of this test` };
   return { test, testChanged: true };
 }
 

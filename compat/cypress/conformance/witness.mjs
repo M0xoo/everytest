@@ -95,7 +95,11 @@ export function seenIn(path) {
     else (effect.pages[page] ??= [])[count] = what;
   }
   // Whether the window gets the focus again depends in Cypress on the test before.
-  for (const { pages: all } of Object.values(effects)) for (const [page, told] of Object.entries(all)) all[page] = told.filter(([kind, target]) => !(['focus', 'blur'].includes(kind) && target === 'window'));
+  for (const { pages: all } of Object.values(effects)) for (const [page, told] of Object.entries(all)) {
+    const rest = told.filter(([kind, target]) => !(['focus', 'blur'].includes(kind) && target === 'window'));
+    // The browser tells of scrolling when it draws, which is by chance before or after what a command does next: they are compared on their own.
+    all[page] = [...rest.filter(([kind]) => kind !== 'scroll'), ...rest.filter(([kind]) => kind === 'scroll')];
+  }
   for (const file of globSync('**/*.*', { cwd: WRITTEN })) of(basename(file).split('.')[0]).files[file] = readFileSync(join(WRITTEN, file)).toString('base64');
   for (const file of globSync('**/effects.cy.js/*.png', { cwd: PICTURES })) {
     if (file.includes('(failed)')) continue;

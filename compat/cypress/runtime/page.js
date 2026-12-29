@@ -114,6 +114,7 @@ const page = {
     // Before the page listens, as its window has the focus all along.
     if (!isBridge) win.focus();
     watchErrors(win);
+    sayFocus(win);
     win.alert = (text) => void tell('window:alert', text);
     win.confirm = (text) => !tell('window:confirm', text).includes(false);
     win.prompt = () => null;
@@ -360,6 +361,7 @@ parent('visit', async function (url, options = {}) {
       win.location.hash = target.hash;
       page.moved(win);
     } else {
+      if (page.hasVisited) await requests.arrive();
       await call('visitWith', { url: target.href, method, headers, body, auth: options.auth, isFirst });
       let isLed = false;
       // The server sent the first visit to another origin, where the tests belong then.

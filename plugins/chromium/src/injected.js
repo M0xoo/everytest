@@ -404,11 +404,18 @@
     return normalize(referenced(element, 'aria-errormessage').map((part) => part.textContent).join(' '));
   }
 
+  /** What an element adds to a name that it is one of the labels of. */
+  function ownNameOf(element, naming) {
+    const label = normalize(element.getAttribute('aria-label'));
+    if (label || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName)) return label;
+    return normalize(contentName(element, element, naming)) || normalize(element.title);
+  }
+
   function nameOf(element, nested = false, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => (label === element ? normalize(element.getAttribute('aria-label')) : partOf(label, element, naming))).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
     }
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;
@@ -438,10 +445,18 @@
 
   // --- element state ---
 
+  const boxesOf = (drawn) => [...drawn.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
+
+  function rangeOf(text) {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    return range;
+  }
+
   function isVisible(element) {
     if (!element.isConnected) return false;
     const style = getComputedStyle(element);
-    if (style.display === 'contents') return [...element.childNodes].some((node) => (node.nodeType === Node.ELEMENT_NODE ? isVisible(node) : normalize(node.data)));
+    if (style.display === 'contents') return [...element.childNodes].some((node) => (node.nodeType === Node.ELEMENT_NODE ? isVisible(node) : node.nodeType === Node.TEXT_NODE && boxesOf(rangeOf(node)).length > 0));
     if (style.visibility !== 'visible' || !element.checkVisibility()) return false;
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0;
@@ -719,20 +734,39 @@
     return hit?.closest('label')?.control === element || isDrawnBy(hit, element);
   }
 
+  /** With `display: contents` an element has no box of its own: the first thing inside that has one, an element or the range of a text. */
+  function drawnOf(element) {
+    if (element.getClientRects().length || getComputedStyle(element).display !== 'contents') return element;
+    const assigned = element.nodeName === 'SLOT' ? element.assignedNodes() : [];
+    for (const node of assigned.length ? assigned : (element.shadowRoot ?? element).childNodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) continue;
+      const drawn = node.nodeType === Node.TEXT_NODE ? rangeOf(node) : drawnOf(node);
+      if (boxesOf(drawn).length) return drawn;
+    }
+    return element;
+  }
+
+  /** What can be scrolled to in place of `drawn`: a text cannot, what it stands in can. */
+  function holderOf(drawn, element) {
+    let holder = drawn instanceof Range ? parentOf(element) : drawn;
+    while (!holder.getClientRects().length && parentOf(holder)) holder = parentOf(holder);
+    return holder;
+  }
+
   function reachablePoint(element, position) {
+    const drawn = drawnOf(element);
     const center = () => {
       if (position) {
         const box = element.getBoundingClientRect();
         return { x: box.left + element.clientLeft + position.x, y: box.top + element.clientTop + position.y };
       }
-      const boxes = [...element.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
-      const box = boxes[0] ?? element.getBoundingClientRect();
+      const box = boxesOf(drawn)[0] ?? drawn.getBoundingClientRect();
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     };
     let point = center();
     const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
     if (outside || !accepts(element, hitTest(point))) {
-      element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      holderOf(drawn, element).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       point = center();
     }
     return point;
@@ -1471,7 +1505,7 @@
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
         if (isMoving(element)) return `${describe(element)} is still moving`;
-        element.scrollIntoViewIfNeeded(true);
+        holderOf(drawnOf(element), element).scrollIntoViewIfNeeded(true);
         return { value: null };
       }, timeout),
 

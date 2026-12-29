@@ -198,7 +198,7 @@ describe('time', () => {
     });
   }
   it('says when the page began', () => {
-    const about = ({ performance }) => [typeof performance.timeOrigin === 'number' && performance.timeOrigin, performance.now()];
+    const about = ({ performance, Date }) => [typeof performance.timeOrigin === 'number' && performance.timeOrigin, performance.now(), Date.now()];
     cy.clock(5000);
     show('<p>one</p>');
     cy.window().then((win) => { note('first page', about(win)); });
@@ -206,6 +206,9 @@ describe('time', () => {
     cy.window().then((win) => { note('later', about(win)); });
     show('<p>two</p>');
     cy.window().then((win) => { note('second page', about(win)); });
+    cy.tick(40);
+    cy.window().then((win) => { note('later there', about(win)); });
+    cy.clock().then((clock) => { note('the clock says', clock.details().now); });
   });
   it('moves on again in the next test', () => {
     show('<p id="p">x</p><script>setTimeout(() => { p.textContent = "ran" }, 50)</script>');

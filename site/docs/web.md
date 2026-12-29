@@ -1,6 +1,6 @@
 ---
 title: Web pages
-description: Test pages in Chromium with the API you know from Playwright.
+description: Test pages in Chromium and Firefox with the API you know from Playwright.
 ---
 
 ## A test
@@ -29,6 +29,29 @@ export default defineConfig({
   webServer: { command: 'npm start', url: 'http://localhost:3000' },
 });
 ```
+
+## Firefox
+
+```ts everytest.config.ts
+import { defineConfig, devices } from 'everytest';
+
+export default defineConfig({
+  projects: [
+    { name: 'chromium', use: devices['Desktop Chrome'] },
+    { name: 'firefox', use: devices['Desktop Firefox'] },
+  ],
+});
+```
+
+This runs every test in both. EveryTest drives the Firefox you have installed, not a changed one as Playwright does. `EVERYTEST_FIREFOX=/path` names another one. Each test gets a profile that is thrown away, never your own.
+
+What does not work in Firefox yet fails with a message that names it:
+
+- `trace` and `video`, `page.pdf()` and `bypassCSP`
+- `omitBackground` and `scale: 'css'` of screenshots
+- Dragging with the mouse does not move anything that uses the drag events of HTML, `draggable="true"` for example. The test fails at its next check.
+
+`isMobile` has no effect there, as in Playwright.
 
 ## Videos, pictures and traces
 

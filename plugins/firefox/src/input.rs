@@ -254,6 +254,8 @@ impl Page {
     // --- keyboard ---
 
     pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
+        // Between selecting and typing, the page could set a value that the text then follows.
+        self.catch_up().await;
         // Inputs such as dates take a value directly; text is typed over the selection.
         let (is_typed, _): (bool, _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;

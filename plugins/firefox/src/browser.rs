@@ -78,6 +78,8 @@ pub struct Launch {
     channel: Option<String>,
     executable: Option<PathBuf>,
     headed: bool,
+    /// Tells it from others that are started the same way.
+    start: Option<u64>,
     args: Vec<String>,
     /// Replaces our own environment.
     env: Option<BTreeMap<String, String>>,
@@ -101,10 +103,18 @@ impl Browser {
         // What nobody accepts begins there before it is refused.
         preferences += &format!("user_pref(\"browser.download.dir\", {});\n", json!(profile));
         fs::write(profile.join("user.js"), preferences).map_err(PluginError::internal)?;
-        let mut process = spawn(&executable, launch, &profile)
-            .map_err(|error| PluginError::internal(format!("{}: {error}", executable.display())))?;
-        let bidi = join(&mut process).await?;
-        Ok(Self { bidi, process: Mutex::new(process), profile })
+        let started = async {
+            let mut process = spawn(&executable, launch, &profile)
+                .map_err(|error| PluginError::internal(format!("{}: {error}", executable.display())))?;
+            Ok((join(&mut process).await?, process))
+        };
+        match started.await {
+            Ok((bidi, process)) => Ok(Self { bidi, process: Mutex::new(process), profile }),
+            Err(error) => {
+                let _ = fs::remove_dir_all(&profile);
+                Err(error)
+            }
+        }
     }
 
     pub async fn stop(&self) {

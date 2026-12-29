@@ -581,7 +581,7 @@ dependencies = [
 name = "everytest-firefox"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
+ "base64",
  "everytest-plugin-sdk",
  "everytest-web",
  "reqwest",

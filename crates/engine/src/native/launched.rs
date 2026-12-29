@@ -347,7 +347,7 @@ async fn launch(world: &World, kind: Name, given: Fields) -> Flow<Rc<Browser>> {
     let config = browser.config(world)?;
     let is_shared = world.browser().kind == browser.kind && config == settings::launch(|name| world.option(name))?;
     if !is_shared {
-        let name = json!([browser.kind, config]).to_string();
+        let name = json!([&*browser.kind, config]).to_string();
         let start = STARTS.lock().unwrap().entry(name.clone()).or_default().take();
         browser.start = Some(start);
         let forecast = json!({ "sessions": 1, "at_once": 1, "config": { "launch": browser.config(world)? } });

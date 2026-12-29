@@ -274,6 +274,13 @@ impl Plugin for Firefox {
 
     async fn prepare(&self, forecast: Forecast) -> Result<()> {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
+        if forecast.sessions == 0 {
+            // Someone waits for a browser that runs, and is the next to have it.
+            let ready = self.idle(&config.launch).await?;
+            let mut idle = self.idle.lock().unwrap();
+            idle.entry(config.launch).or_default().push_front(tokio::spawn(async { Ok(ready) }));
+            return Ok(());
+        }
         let mut idle = self.idle.lock().unwrap();
         let ready = idle.entry(config.launch.clone()).or_default();
         while ready.len() < forecast.sessions.min(forecast.at_once) {

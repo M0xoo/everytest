@@ -732,10 +732,22 @@
 
   // --- pointer actions ---
 
+  /** Where elements with a running animation were when we last looked. */
+  const places = new WeakMap();
+
   /** An element still being moved by an animation would be missed. */
   function isMoving(element) {
     for (let node = element; node; node = parentOf(node)) {
-      if (node.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime))) return true;
+      const running = node.getAnimations().find((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
+      if (!running) continue;
+      const { x, y, width, height } = element.getBoundingClientRect();
+      const place = `${x} ${y} ${width} ${height}`;
+      const hasMoved = place !== (places.get(element) ?? place);
+      places.set(element, place);
+      const name = running.transitionProperty ?? running.animationName ?? 'an animation';
+      // Only an element that changes its place keeps us waiting. For any other we wait to be sure.
+      hindrance = hasMoved ? ['still', name] : ['notice', name];
+      return true;
     }
     return false;
   }
@@ -796,7 +808,6 @@
     if (!isVisible(element)) return `${describe(element)} is not visible`;
     hindrance = ['enabled'];
     if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
-    hindrance = ['still'];
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
     const hit = hitTest(point);

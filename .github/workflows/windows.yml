@@ -2,7 +2,7 @@ name: Windows
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: [plugins/desktop/**, crates/**, examples/desktop/windows/**, Cargo.lock, .github/workflows/windows.yml]
+    paths: [plugins/desktop/**, plugins/chromium/**, compat/playwright/**, crates/**, examples/desktop/windows/**, Cargo.lock, .github/workflows/windows.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -63,3 +63,42 @@ jobs:
       - run: ../../target/release/everytest check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/api
+  pages:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
+        shell: bash
+        working-directory: compat/playwright/conformance
+      - run: cargo clippy --locked --all-targets -p everytest-chromium -- -D warnings
+      - run: cargo test --locked -p everytest-chromium
+        if: ${{ !cancelled() }}
+      - run: cargo test --locked -p everytest-chromium
+        if: ${{ !cancelled() }}
+        env:
+          EVERYTEST_CHROMIUM: C:\Program Files\Google\Chrome\Application\chrome.exe
+      - run: cargo test --locked -p everytest-chromium
+        if: ${{ !cancelled() }}
+        env:
+          EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+      - id: build
+        run: cargo build --release --locked -p everytest -p everytest-chromium
+        if: ${{ !cancelled() }}
+      - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest.exe"
+        shell: bash
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 6
+        working-directory: compat/playwright/conformance
+      - run: node features.mjs "$GITHUB_WORKSPACE/target/release/everytest.exe"
+        shell: bash
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 6
+        working-directory: compat/playwright/conformance

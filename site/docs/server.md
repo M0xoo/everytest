@@ -32,7 +32,8 @@ everytest server
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
 | `on` | What `--on` calls this server; `everytest` if you say nothing |
 | `keep-runs` | For how many days runs are kept; 30 if you say nothing |
-| `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file |
+| `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file, `aws` [in DynamoDB](#dynamodb-and-s3) |
+| `files` | The plugin that keeps pictures and other large things; the one of `storage` if you say nothing |
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
@@ -191,6 +192,23 @@ sign-in:
 
 `id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing. `since` names the field with the day on which they came to the service, for `start-minutes`.
 
+## DynamoDB and S3
+
+Several servers can share what they know when none of them keeps it on its own disk. The plugin `aws` keeps it in a DynamoDB table and the files in an S3 bucket:
+
+```yaml server.yml
+storage: { plugin: aws, table: everytest, region: eu-north-1 }
+files: { plugin: aws, bucket: acme-everytest, region: eu-north-1 }
+```
+
+The credentials come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, and from nowhere else. Without `region`, `AWS_REGION` says it. `endpoint` is the address of another server that speaks the same language.
+
+You make both yourself, and nobody else needs to reach them:
+
+- The table has the partition key `group` and the sort key `name`, both of them strings. Turn on its time to live for `expires`.
+- The bucket needs a lifecycle rule that deletes what is two days older than `keep-runs`: after 32 days if you say nothing.
+- The server has to be allowed `dynamodb:GetItem`, `dynamodb:Query`, `dynamodb:PutItem` and `dynamodb:DeleteItem` for the table, `s3:ListBucket` for the bucket, and `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` for what is in it.
+
 ## Plugins of your own
 
-`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.

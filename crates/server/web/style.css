@@ -33,7 +33,7 @@ ul, ol { list-style: none; padding: 0; }
 img { display: block; max-width: 100%; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid; outline-offset: 3px; border-radius: 4px; }
-mark { background: linear-gradient(transparent 8%, var(--mark) 8% 94%, transparent 94%); color: inherit; padding: 0 .1em; margin: 0 -.1em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+mark { background: linear-gradient(transparent 8%, var(--mark) 8% 94%, transparent 94%); color: var(--ink); padding: 0 .1em; margin: 0 -.1em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 
 .icon { width: 16px; height: 16px; flex: none; vertical-align: -.15em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .wide { width: min(1240px, 100% - 80px); margin-inline: auto; }
@@ -88,7 +88,7 @@ nav b { font-weight: 600; margin-left: 6px; }
 .switch a:hover, .switch button:hover { background: var(--bg); }
 .switch a b { display: block; font-weight: 600; }
 .switch small { color: var(--soft); font-size: 14px; }
-.switch a[aria-current] { position: relative; padding-right: 40px; background: var(--chosen); }
+.switch a[aria-current] { position: relative; padding-right: 40px; background: color-mix(in srgb, var(--rail) 70%, var(--lift)); }
 .switch a .icon { position: absolute; right: 12px; top: calc(50% - 8px); }
 
 .who { white-space: nowrap; }
@@ -272,6 +272,7 @@ input:not([type=range]), select { font: inherit; letter-spacing: inherit; backgr
 .fill p, .lead .fill p { font-size: 25px; line-height: 1.9; letter-spacing: -.012em; margin: 0; color: var(--ink); max-width: none; }
 .made { border: 2px solid var(--yellow); padding: 22px 26px; margin-top: 14px; }
 .made p { margin-bottom: 12px; }
+.plainly + p { margin: 12px 0 0; }
 .made p:focus { outline: 0; }
 .plainly code::before { content: ""; }
 .roles { display: grid; grid-template-columns: 120px minmax(0, 1fr); font-size: 18px; }

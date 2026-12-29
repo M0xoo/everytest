@@ -176,17 +176,19 @@ export async function run(server, me, id) {
     if (drawn.rest) for (const file of $$('details[open] summary code', parts.rest)) opened.add(file.textContent);
     part('rest', [progress, recording.done.length], rest);
     for (const file of $$('details', parts.rest)) file.open ||= opened.has($('code', file).textContent);
+    hints.hidden = !player;
     document.title = `${picked ? picked.titles.at(-1) : `Run ${about.number}`} · EveryTest`;
   }
   const opened = new Set();
+  const hints = h('p', { class: 'keys' },
+    h('kbd', {}, 'Space'), ' replay ', h('kbd', {}, '←'), h('kbd', {}, '→'), ' steps ', h('kbd', {}, 'C'), ' copy for your agent');
 
   async function refresh() {
     about = await ask(path);
     draw();
   }
 
-  show(`Run ${about.number}`, header(me, account), h('main', { id: 'main', class: 'wide run' }, Object.values(parts), h('p', { class: 'keys' },
-    h('kbd', {}, 'Space'), ' replay ', h('kbd', {}, '←'), h('kbd', {}, '→'), ' steps ', h('kbd', {}, 'C'), ' copy for your agent')));
+  show(`Run ${about.number}`, header(me, account), h('main', { id: 'main', class: 'wide run' }, Object.values(parts), hints));
   addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || $('dialog[open]')) return;
     if (event.target.closest('input, select, textarea') || (event.key === ' ' && event.target.closest('button, a, summary'))) return;

@@ -31,6 +31,14 @@ function faint() {
   return found;
 }
 
+/** Times on a line of time that run into each other. */
+function crowded() {
+  return [...document.querySelectorAll('.ticks')].flatMap(line => {
+    const marks = [...line.children].filter(mark => (mark as HTMLElement).checkVisibility());
+    return marks.slice(1).filter((mark, at) => mark.getBoundingClientRect().left < marks[at].getBoundingClientRect().right).map(mark => mark.textContent);
+  });
+}
+
 /** Checks the page that is open, and keeps a picture of it. */
 export async function looksGood(page: any, name: string) {
   const { width } = page.viewportSize();
@@ -38,5 +46,6 @@ export async function looksGood(page: any, name: string) {
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: join(__dirname, `.everytest/pictures/${name}-${width}-${scheme}.png`), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth), `${name} is not wider than the screen`).toBeLessThanOrEqual(width);
+  expect(await page.evaluate(crowded), `the times of ${name} are apart`).toEqual([]);
   expect(await page.evaluate(faint), `${name} can be read`).toEqual([]);
 }

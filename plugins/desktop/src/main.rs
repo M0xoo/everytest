@@ -1,5 +1,5 @@
-//! Desktop apps on a Mac, used through what they tell to assistive technology. They stay in the background: the mouse, the
-//! keyboard and the front window belong to whoever sits there, and tests can use many apps at once.
+//! Desktop apps on a Mac and on Windows, used through what they tell to assistive technology. They stay in the background: the
+//! mouse, the keyboard and the front window belong to whoever sits there, and tests can use many apps at once.
 
 #[cfg(target_os = "macos")]
 mod app;
@@ -8,17 +8,31 @@ mod ax;
 #[cfg(target_os = "macos")]
 mod keys;
 #[cfg(target_os = "macos")]
+mod process;
+#[cfg(any(target_os = "macos", windows))]
+mod seen;
+#[cfg(any(target_os = "macos", windows))]
 mod session;
+#[cfg(any(target_os = "macos", windows))]
+mod start;
+#[cfg(windows)]
+mod windows;
 
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+use windows::app;
+
+#[cfg(any(target_os = "macos", windows))]
 fn main() -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
     keys::learn();
+    #[cfg(windows)]
+    windows::get_ready()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(everytest_plugin_sdk::serve(session::Desktop))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() {
-    eprintln!("desktop apps can only be tested on a Mac so far");
+    eprintln!("desktop apps can only be tested on a Mac and on Windows so far");
     std::process::exit(1);
 }

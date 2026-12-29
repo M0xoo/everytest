@@ -1,0 +1,167 @@
+{
+  "draft": true,
+  "machines": {
+    "linux": "GitHub Actions, Ubuntu 24.04, 4 processors",
+    "linux-small": "GitHub Actions, Ubuntu 24.04, 2 processors",
+    "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
+    "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6"
+  },
+  "results": [
+    {
+      "id": "web", "place": "kinds", "kind": "Web, 8 flows", "mode": "first", "race": "Web, 8 flows",
+      "tests": "8 web flows", "about": "Maestro’s own flows, on local pages",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "e416a86",
+      "machine": "linux", "date": "2026-12-28", "run": 52394284383, "same": [8, 8],
+      "total": { "tool": { "rounds": 10, "median": 34.88, "low": 34.09, "high": 35.24 }, "everytest": { "rounds": 10, "median": 5.73, "low": 5.6, "high": 5.77 } },
+      "effect": null, "app": null,
+      "parts": [
+        ["Tap by CSS selector", 3.665, 0.655], ["Date input", 3.174, 0.514], ["Flutter", 2.624, 0.344], ["Iframe, other origin", 4.892, 0.7],
+        ["Iframe, same origin", 7.665, 1.056], ["Screenshot", 2.303, 1.127], ["Page changes", 2.591, 0.415], ["Text area", 4.759, 0.849]
+      ]
+    },
+    {
+      "id": "shop", "place": "table",
+      "tests": "7 web flows", "about": "Maestro’s own flows, on a public shop",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "e416a86",
+      "machine": "linux", "date": "2026-12-28", "run": 52394284383, "same": [7, 7],
+      "total": { "tool": { "rounds": 10, "median": 97.22, "low": 95.93, "high": 97.89 }, "everytest": { "rounds": 10, "median": 11.835, "low": 11.76, "high": 11.9 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-one", "place": "kinds", "kind": "Web, one test", "mode": "first", "race": "Web, one test",
+      "tests": "1 web test", "about": "One test of a small to-do app",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [1, 1],
+      "total": { "tool": { "rounds": 9, "median": 1.36, "low": 1.33, "high": 1.43 }, "everytest": { "rounds": 9, "median": 0.27, "low": 0.25, "high": 0.33 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-one-next", "place": "kinds", "kind": "Web, one test", "mode": "next",
+      "tests": "1 web test, next run", "about": "One test of a small to-do app, with EveryTest’s session ready",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [1, 1],
+      "total": { "tool": { "rounds": 9, "median": 1.36, "low": 1.33, "high": 1.43 }, "everytest": { "rounds": 9, "median": 0.09, "low": 0.09, "high": 0.1 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-24", "place": "kinds", "kind": "Web, 24 tests", "mode": "first",
+      "tests": "24 web tests", "about": "The tests of a small to-do app, one after the other",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
+      "total": { "tool": { "rounds": 9, "median": 6.17, "low": 6.08, "high": 6.27 }, "everytest": { "rounds": 9, "median": 3.48, "low": 3.41, "high": 3.54 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-24-next", "place": "kinds", "kind": "Web, 24 tests", "mode": "next",
+      "tests": "24 web tests, next run", "about": "The tests of a small to-do app, one after the other, with EveryTest’s session ready",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
+      "total": { "tool": { "rounds": 9, "median": 6.17, "low": 6.08, "high": 6.27 }, "everytest": { "rounds": 9, "median": 3.08, "low": 3.0, "high": 3.16 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "todo-24-four", "place": "table",
+      "tests": "24 web tests, 4 at a time", "about": "The tests of a small to-do app",
+      "tool": "Playwright", "versions": { "tool": "1.66.1", "everytest": "0.0.1" }, "commit": "5c87275",
+      "machine": "linux", "date": "2026-12-28", "run": 52401469733, "same": [24, 24],
+      "total": { "tool": { "rounds": 9, "median": 4.99, "low": 4.92, "high": 5.49 }, "everytest": { "rounds": 9, "median": 2.36, "low": 2.34, "high": 2.4 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "android", "place": "kinds", "kind": "Android, 2 flows", "mode": "first", "race": "Android, 2 flows",
+      "tests": "2 Android flows", "about": "Maestro’s own flows for the Wikipedia app",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
+      "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 48.37 }, "everytest": { "rounds": 1, "median": 21.02 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "android-each", "place": "table",
+      "tests": "2 Android flows, a start for each", "about": "The Wikipedia app. Maestro is quicker when it starts once for all flows, so that is what we compare with above.",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "105ae39",
+      "machine": "android", "date": "2026-12-28", "run": 52392987006, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 55.99 }, "everytest": { "rounds": 1, "median": 21.11 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "iphone", "place": "kinds", "kind": "iPhone, 2 flows", "mode": "first", "race": "iPhone, 2 flows",
+      "tests": "2 iPhone flows", "about": "Maestro’s own flows for the Wikipedia app. In the round that does not count, one of them failed in EveryTest",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 262.14 }, "everytest": { "rounds": 1, "median": 80.65 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "iphone-each", "place": "table",
+      "tests": "2 iPhone flows, a start for each", "about": "The Wikipedia app",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "iphone", "date": "2026-12-28", "run": 52388199741, "same": [2, 2],
+      "total": { "tool": { "rounds": 1, "median": 342.46 }, "everytest": { "rounds": 1, "median": 56.47 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "bulletproof-react", "place": "projects",
+      "tests": "bulletproof-react", "about": "3 tests of a React app",
+      "tool": "Playwright", "versions": { "tool": "1.59.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [3, 3], "planted": [2, 2],
+      "total": { "tool": { "rounds": 3, "median": 27.45, "low": 26.21, "high": 27.77 }, "everytest": { "rounds": 3, "median": 19.35, "low": 18.52, "high": 19.5 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "quill", "place": "projects", "race": "quill, 29 tests",
+      "tests": "quill", "about": "29 tests of a text editor",
+      "tool": "Playwright", "versions": { "tool": "1.54.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [29, 29], "planted": [4, 4],
+      "total": { "tool": { "rounds": 3, "median": 19.91, "low": 19.84, "high": 20.04 }, "everytest": { "rounds": 3, "median": 22.04, "low": 21.76, "high": 22.06 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "epic-stack", "place": "projects",
+      "tests": "epic-stack", "about": "26 tests of a full web app, with login, uploads and a database",
+      "tool": "Playwright", "versions": { "tool": "1.58.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [26, 26], "planted": [5, 5],
+      "total": { "tool": { "rounds": 3, "median": 23.86, "low": 23.56, "high": 27.05 }, "everytest": { "rounds": 3, "median": 64.39, "low": 63.48, "high": 65.35 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "tiptap", "place": "projects",
+      "tests": "tiptap", "about": "722 tests of a text editor. Three of them failed in one round each with Playwright, and passed in its other rounds.",
+      "tool": "Playwright", "versions": { "tool": "1.62.1", "everytest": "0.0.1" }, "commit": "2c397ae",
+      "machine": "linux", "date": "2026-12-28", "run": 52397562321, "same": [719, 722], "planted": [17, 17],
+      "total": { "tool": { "rounds": 3, "median": 397.17, "low": 396.62, "high": 402.08 }, "everytest": { "rounds": 3, "median": 377.4, "low": 374.17, "high": 377.44 } },
+      "effect": null, "app": null
+    },
+    {
+      "id": "never", "place": "close", "scope": "without starting and ending",
+      "tests": "Waiting for something that never comes", "about": "One web flow that looks for a text that is not there. It has to fail, and does in both. Most of the time is the wait before they give up.",
+      "tool": "Maestro", "versions": { "tool": "2.14.0", "everytest": "0.0.1" }, "commit": "4a9b9dc",
+      "machine": "linux", "date": "2026-12-28", "run": 52388199741, "same": [1, 1],
+      "total": { "tool": { "rounds": 1, "median": 18.365 }, "everytest": { "rounds": 1, "median": 17.004 } },
+      "effect": null, "app": null
+    }
+  ],
+  "missing": [
+    ["Cypress", "not measured yet"],
+    ["Selenium", "not measured yet"],
+    ["WebdriverIO", "not measured yet"],
+    ["Puppeteer", "not measured yet"],
+    ["Appium", "not measured yet"]
+  ],
+  "runs": {
+    "read": "2026-12-28",
+    "tools": ["EveryTest", "Playwright", "Maestro", "Cypress", "Appium"],
+    "rows": [
+      ["Web pages in Chromium", "yes", "yes", "trial", "yes", "yes"],
+      ["Web pages in Firefox", "no", "yes", "no", "yes", "yes"],
+      ["Web pages in WebKit or Safari", "no", "yes", "no", "trial", "yes"],
+      ["Android apps", "yes", "no", "yes", "no", "yes"],
+      ["iPhone apps, in a simulator", "yes", "no", "yes", "no", "yes"],
+      ["iPhone apps, on a real iPhone", "no", "no", "no", "no", "yes"],
+      ["Mac apps", "yes", "no", "no", "no", "yes"],
+      ["Windows and Linux apps", "no", "no", "no", "no", "yes"],
+      ["Terminal programs", "yes", "no", "no", "no", "no"],
+      ["Runs on a Windows computer", "no", "yes", "yes", "yes", "yes"],
+      ["Installs from a package", "no", "yes", "yes", "yes", "yes"]
+    ]
+  }
+}

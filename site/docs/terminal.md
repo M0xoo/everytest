@@ -46,7 +46,7 @@ expect((await terminal.output()).split('\n')).toHaveLength(100);
 use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
 ```
 
-Both work as they do [for the web](/docs/web/#videos-pictures-and-traces). EveryTest draws them itself, so they need no window and look the same on a server. After `exec`, the picture shows what the command printed.
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces). EveryTest draws them itself, so they need no window. After `exec`, the picture shows what the command printed.
 
 The video is an animated GIF, `video.gif`. Next to it is `video.cast`, which `asciinema play` runs in your terminal. `terminal.screenshot({ path: 'menu.png' })` takes a picture at any time.
 

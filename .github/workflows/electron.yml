@@ -4,6 +4,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - crates/engine/src/native/electron.rs
+      - crates/web/**
       - plugins/chromium/**
       - examples/electron/**
       - compat/playwright/electron/**

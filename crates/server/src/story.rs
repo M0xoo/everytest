@@ -132,7 +132,15 @@ pub struct Story {
 impl Story {
     pub fn hear(&mut self, event: Event) {
         match event {
-            Event::Found { tests } => self.listed.extend(tests),
+            // A run that is carried on with finds its tests again.
+            Event::Found { tests } => {
+                for test in tests {
+                    match self.listed.iter_mut().find(|known| known.id == test.id) {
+                        Some(known) => *known = test,
+                        None => self.listed.push(test),
+                    }
+                }
+            }
             Event::Began { test, .. } => {
                 self.tries.insert(test, Try::default());
             }
@@ -269,6 +277,14 @@ mod tests {
         }
         events.push(ended("a", "failed", None));
         assert_eq!(story(events).reasons()[0].step, Some(1));
+    }
+
+    #[test]
+    fn a_test_that_is_found_again_is_still_one() {
+        let failed = || [found(&["a"]), began("a", 0), ended("a", "failed", Some("too slow"))];
+        let story = story(failed().into_iter().chain(failed()));
+        assert_eq!((story.tests(), story.done(), story.failed()), (1, 1, 1));
+        assert_eq!(story.reasons()[0].tests, 1);
     }
 
     #[test]

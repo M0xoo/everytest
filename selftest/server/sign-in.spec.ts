@@ -71,7 +71,8 @@ test('two that claim one code at the same time get one token', async ({ server, 
 
 test('refuses what no command sends', async ({ server, request }) => {
   const refused: [string, number][] = [
-    ['/v1/sign-in/stand-in', 400],
+    [`/v1/sign-in/stand-in?challenge=${hash('a')}`, 400],
+    ['/v1/sign-in/stand-in?port=9', 400],
     [`/v1/sign-in/stand-in?port=0&challenge=${hash('a')}`, 400],
     [`/v1/sign-in/stand-in?port=evil.example&challenge=${hash('a')}`, 400],
     [`/v1/sign-in/other?port=9&challenge=${hash('a')}`, 404],

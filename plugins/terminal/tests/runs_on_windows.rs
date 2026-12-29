@@ -4,6 +4,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -19,7 +20,12 @@ struct Plugin {
 
 impl Plugin {
     fn start() -> Self {
+        Self::start_with(0)
+    }
+
+    fn start_with(flags: u32) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_everytest-terminal"));
+        command.creation_flags(flags);
         let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let input = process.stdin.take().unwrap();
         let output = BufReader::new(process.stdout.take().unwrap());
@@ -157,6 +163,19 @@ fn a_shell_is_resized_and_its_program_interrupted() {
     terminal.sees("Control-C");
     terminal.call("submit", json!(["exit 7"])).unwrap();
     assert_eq!(terminal.code(), 7);
+}
+
+#[test]
+fn programs_can_be_interrupted_whoever_started_us() {
+    // Programs in a new group ignore Control+C, and so does what they start.
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    let mut plugin = Plugin::start_with(CREATE_NEW_PROCESS_GROUP);
+    let mut terminal = plugin.open(Value::Null);
+    terminal.call("run", json!([["ping", "-n", "600", "127.0.0.35"]])).unwrap();
+    terminal.sees("Reply from");
+    terminal.call("press", json!(["Control+c"])).unwrap();
+    terminal.code();
+    assert!(terminal.output().contains("Control-C"));
 }
 
 #[test]

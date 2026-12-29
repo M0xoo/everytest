@@ -1,0 +1,39 @@
+name: Low room
+on:
+  push:
+    branches: [low-room-trial]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          truncate -s 3G "$RUNNER_TEMP/small.img"
+          mkfs.ext4 -q "$RUNNER_TEMP/small.img"
+          sudo mkdir /mnt/small-disk
+          sudo mount -o loop "$RUNNER_TEMP/small.img" /mnt/small-disk
+          sudo chmod 1777 /mnt/small-disk
+      - name: The test without the fix, which has to fail
+        run: |
+          git checkout -q 58f8b167f0ab52bdb49968cdbb7a932a6b21dcf4
+          if SMALL_DISK=/mnt/small-disk cargo test --locked -p everytest-chromium --test drives_a_page -- --ignored 2>&1 | tee before.txt; then exit 1; fi
+          grep -q "test result: FAILED. 0 passed; 1 failed" before.txt
+          rm -rf /mnt/small-disk/filler
+        shell: bash
+      - name: With the fix
+        run: |
+          git checkout -q 370ef02886e55d2ca7a48b4443c5078d83759223
+          SMALL_DISK=/mnt/small-disk cargo test --locked -p everytest-chromium --test drives_a_page -- --ignored
+          cargo test --locked -p everytest-chromium
+          cargo clippy --all-targets --locked -- -D warnings

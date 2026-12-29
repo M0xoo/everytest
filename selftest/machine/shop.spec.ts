@@ -1,6 +1,6 @@
 // A shop with a server and a browser, whose tests run in a machine for each run.
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, chmodSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { everytest } from '../project';
 import { expect, running, test as base } from './computer';
@@ -89,7 +89,7 @@ test.describe('on another computer', () => {
     symlinkSync(kept, join(there, 'machines'));
     project.write({ 'bin/ssh': `#!/bin/sh\nexec /usr/bin/ssh -F "${project.at('box/ssh_config')}" "$@"\n` });
     chmodSync(project.at('bin/ssh'), 0o755);
-    Object.assign(project.env, { CI: null, PATH: `${project.at('bin')}:${process.env.PATH}`, XDG_CACHE_HOME: project.at('here') });
+    Object.assign(project.env, { CI: null, PATH: `${project.at('bin')}:${process.env.PATH}`, XDG_CACHE_HOME: join(machines.cache, 'here') });
   });
   test.afterEach(({ project }) => {
     execFileSync(SSH, ['stop', project.at('box')]);
@@ -105,7 +105,7 @@ test.describe('on another computer', () => {
     expect(second.said).toContain('1 passed');
     expect(second.said).not.toContain('Setting up');
     // Here is nothing of the machine, and there nothing outside of it.
-    expect(project.has('here/everytest/machines')).toBe(false);
+    expect(existsSync(join(machines.cache, 'here/everytest/machines'))).toBe(false);
     expect(project.has('box/my home/everytest')).toBe(false);
 
     await expect.poll(() => machines.left()).toEqual([]);

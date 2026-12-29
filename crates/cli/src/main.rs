@@ -84,6 +84,9 @@ enum Command {
         #[arg(default_value = "serve")]
         act: String,
     },
+    /// Tells a server about a run for another computer; what it needs comes over stdin
+    #[command(hide = true)]
+    Tell,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
@@ -132,7 +135,8 @@ enum PluginCommand {
 struct CheckArgs {
     /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
-    /// Where to run them: a name in `machines.yml`, or an address such as `ssh://build-box`; on this computer if nothing is said
+    /// Where to run them: a name in `machines.yml`, an address such as `ssh://build-box`, or `everytest` for a machine of the
+    /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
@@ -270,6 +274,7 @@ async fn main() -> ExitCode {
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
+        Command::Tell => server::tell().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
         Command::ForCypress { output, files } => {
             let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
@@ -321,10 +326,14 @@ async fn check(args: CheckArgs) -> Result<bool> {
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
+        // A group of that name in `machines.yml` means what it says there.
+        if on == server::CLOUD && !remote::names(&on, &directory)? {
+            return shown_afar(server::check(proof, &directory, options, &|output| output.print()).await);
+        }
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
-        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
+        return shown_afar(remote::check(&on, &on, &directory, options, None, &|output| output.print()).await);
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();

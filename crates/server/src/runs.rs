@@ -15,13 +15,13 @@ use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
 use crate::{
-    accounts::Accounts,
-    api::{Again, Begun, By, Fix, Fixes, Heard, KeyFor, Kind, NewRun, Role, Run, Runs, State, Tested},
+    accounts::{Accounts, now},
+    api::{Again, Begun, By, Fix, Fixes, Heard, JobKey, KeyFor, Kind, NewRun, Role, Run, Runs, State, Tested},
     config::Clock,
     http::Refused,
     limits::Going,
     projects::{no_project, touched_project},
-    secret::hash,
+    secret::{hash, random},
     store::{Found, Large, changed, new, removed},
     story::{Reason, Story, has_failed},
 };
@@ -40,6 +40,10 @@ const ANSWER: usize = 4 << 20;
 const LONGEST: usize = 200;
 /// How many entries are removed at once.
 const AT_ONCE: usize = 50;
+/// What the key of a machine begins with that tells about its run.
+pub const TELLER: &str = "everytest_run_";
+/// How long it may tell the rest after the longest run, in seconds.
+const TELLS_ON: u64 = 60 * 60;
 const DAY: u64 = 24 * 60 * 60;
 
 #[derive(Serialize, Deserialize)]
@@ -66,6 +70,9 @@ pub struct Kept {
     /// The names of those it has.
     #[serde(default)]
     pub machines: Vec<String>,
+    /// Whether nobody needs them any more.
+    #[serde(default)]
+    pub is_let_go: bool,
     duration: Option<f64>,
     tests: usize,
     done: usize,
@@ -150,6 +157,14 @@ impl Kept {
     }
 }
 
+/// Who may tell what happens in one run.
+#[derive(Serialize, Deserialize)]
+struct Teller {
+    account: String,
+    project: String,
+    run: String,
+}
+
 /// The way from the id of a run to its entry.
 #[derive(Serialize, Deserialize)]
 struct Place {
@@ -210,6 +225,10 @@ fn events_key(id: &str, from: usize) -> String {
     format!("events/{id}/{from:010}")
 }
 
+fn teller_key(secret: &str) -> String {
+    format!("teller/{}", hash(secret))
+}
+
 fn count_key(account: &str) -> String {
     format!("count/{account}")
 }
@@ -255,7 +274,7 @@ impl Accounts {
     }
 
     /// The run, if it is one that `key` may write.
-    async fn own(&self, key: &KeyFor, id: &str) -> Result<Known, Refused> {
+    pub async fn own(&self, key: &KeyFor, id: &str) -> Result<Known, Refused> {
         let known = self.known(id).await?.filter(|known| known.account == key.account);
         known.filter(|known| known.run.value.project == key.project).ok_or_else(no_run)
     }
@@ -309,6 +328,7 @@ impl Accounts {
                 wanted: machines as usize,
                 wants: wants.clone(),
                 machines: Vec::new(),
+                is_let_go: false,
                 duration: None,
                 tests: 0,
                 done: 0,
@@ -353,6 +373,10 @@ impl Accounts {
         }
         loop {
             let Known { account, key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
+            if text.is_empty() && !run.machines.is_empty() {
+                // From the command or from the machine, which do not know how far the other one is.
+                return self.stays(id).await;
+            }
             if from != run.lines {
                 return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
             }
@@ -410,6 +434,42 @@ impl Accounts {
                 return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
             }
         }
+    }
+
+    /// Hears that the machines of a run are still needed.
+    async fn stays(&self, id: &str) -> Result<Heard, Refused> {
+        loop {
+            let Known { key, run: Found { value: mut run, version }, .. } = self.known(id).await?.ok_or_else(no_run)?;
+            let heard = Heard { lines: run.lines, state: run.state(), why: run.why.clone() };
+            if run.is_let_go || matches!(heard.state, State::Stopped | State::Refused) || clock() < run.heard + HEARD {
+                return Ok(heard);
+            }
+            run.heard = clock();
+            let change = Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) };
+            if self.store.write(vec![change]).await? {
+                self.step().await;
+                return Ok(heard);
+            }
+        }
+    }
+
+    /// Lets a machine tell what happens in the run `id`, and nothing else.
+    pub async fn let_tell(&self, key: &KeyFor, id: &str) -> Result<JobKey, Refused> {
+        let known = self.own(key, id).await?;
+        if known.run.value.state() != State::Running {
+            return Err(Refused::conflict("this run does not go on"));
+        }
+        let secret = format!("{TELLER}{}", random()?);
+        let teller = Teller { account: known.account, project: known.run.value.project, run: id.to_owned() };
+        let ends = now() + u64::from(self.limits.longest) * 60 + TELLS_ON;
+        self.store.write(vec![new(teller_key(&secret), &teller, Some(ends))]).await?;
+        Ok(JobKey { key: secret })
+    }
+
+    pub async fn teller(&self, secret: &str) -> Result<(KeyFor, String), Refused> {
+        let refused = || Refused::unauthorized("this is no key, or the run it is for is over");
+        let Teller { account, project, run } = self.store.read::<Teller>(teller_key(secret)).await?.ok_or_else(refused)?.value;
+        Ok((KeyFor { id: None, name: String::new(), account, project, ends: 0 }, run))
     }
 
     /// How many bytes the runs of an account take.
@@ -592,6 +652,35 @@ impl Accounts {
                 }
             }
         }))
+    }
+
+    pub async fn stop_run(&self, me: &str, id: &str) -> Result<(), Refused> {
+        self.seen(me, id, Role::Member).await?;
+        self.stop(id).await
+    }
+
+    /// The same for whoever sends the run.
+    pub async fn stop_own_run(&self, key: &KeyFor, id: &str) -> Result<(), Refused> {
+        self.own(key, id).await?;
+        self.stop(id).await
+    }
+
+    /// Ends a run that waits or goes on, and takes its machines at once. One that is over only gives them back.
+    async fn stop(&self, id: &str) -> Result<(), Refused> {
+        while let Some(Known { key, run: Found { value: mut run, version }, .. }) = self.known(id).await? {
+            if matches!(run.state(), State::Waiting | State::Running) {
+                (run.state, run.why) = (State::Stopped, Some("somebody stopped it".into()));
+            } else if run.machines.is_empty() || run.is_let_go {
+                break;
+            }
+            run.is_let_go = true;
+            let change = Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) };
+            if self.store.write(vec![change]).await? {
+                self.step().await;
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Removes a run and everything that belongs to it.

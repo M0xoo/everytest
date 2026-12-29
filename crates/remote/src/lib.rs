@@ -21,6 +21,7 @@ pub use kit::{create, examine};
 pub use machines::{names, read_yaml};
 use sha2::{Digest, Sha256};
 pub use trust::settings;
+pub use wire::{Telling, Tells};
 
 /// The SHA-256 of `content`, as text.
 fn hash(content: &[u8]) -> String {

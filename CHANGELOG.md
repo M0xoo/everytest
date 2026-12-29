@@ -32,7 +32,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   about their actions.
 - The report `html`: a page with the pictures, videos and traces of every test. Click a step to see that moment in the video.
 - Failures with the closest matches, the steps so far and the page as text.
-- A failed test waits where it stopped, and the next run carries on from there.
+- A failed test waits where it stopped, and the next run carries on from there. A server that only shows a change after a restart
+  is restarted for it.
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
 - Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
   and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.

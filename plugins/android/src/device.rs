@@ -413,6 +413,9 @@ fn screen(told: &Value) -> Screen {
 }
 
 impl Driver for Device {
+    /// Quicker than a person, but as far: the finger rests before it is lifted.
+    const SCROLLS_IN: Duration = Duration::from_millis(80);
+
     async fn look(&self) -> Result<Screen> {
         let mut tries = 0;
         loop {

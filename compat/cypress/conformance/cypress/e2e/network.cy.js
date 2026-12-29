@@ -305,6 +305,7 @@ describe('a request of a page that is left', () => {
     'that the server still thinks about': [400, undefined],
     'that a test still thinks about': [0, () => later()],
     'that a test still thinks about, to see the answer': [0, (req) => later().then(() => { req.continue(() => {}); })],
+    'that the server still thinks about, though a test wants to see the answer': [400, (req) => { req.continue(() => {}); }],
     'whose answer a test still thinks about': [0, (req) => { req.continue(() => later()); }],
     'that a test answers late': [0, (req) => { req.reply({ delay: 400, body: { slow: 'mine' } }); }],
   };

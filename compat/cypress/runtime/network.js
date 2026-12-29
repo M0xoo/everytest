@@ -36,6 +36,8 @@ const requests = {
   waiters: new Set(),
   /** How often a name was waited for. */
   waited: new Map(),
+  /** Those that went with the page that sent them. */
+  gone: new Set(),
   count: 0,
 
   forget() {
@@ -43,6 +45,7 @@ const requests = {
     this.onTheirWay = new Map();
     this.waiters = new Set();
     this.waited = new Map();
+    this.gone = new Set();
   },
   wake() {
     for (const wake of this.waiters) wake();
@@ -71,7 +74,7 @@ const requests = {
     const request = requestOf(raw);
     const seen = [];
     const listeners = { 'before:response': [], response: [], 'after:response': [] };
-    this.onTheirWay.set(id, { seen, listeners, request });
+    this.onTheirWay.set(id, { seen, listeners, request, run });
     let answer = null;
     try {
       for (const route of asked) {
@@ -90,11 +93,11 @@ const requests = {
       if (state.run === run) state.interrupt?.(toError(error));
       return call('goOn', { id });
     }
-    seen.forEach((one) => (one.state = 'Intercepted'));
+    if (answer || asked.some(({ handler }) => handler)) seen.forEach((one) => (one.state = 'Intercepted'));
     if (answer && !answer.goesOn) return this.answer(id, answer, seen, request);
     if (answer?.onResponse) listeners.response.push(answer.onResponse);
     const changes = changesOf(request, raw);
-    await call('goOn', { id, changes, wantsResponse: true });
+    if ((await call('goOn', { id, changes, wantsResponse: true })) === false) this.left({ id });
   },
 
   async answer(id, answer, seen, request) {
@@ -106,7 +109,7 @@ const requests = {
     const response = await built(answer);
     const { origin } = request.headers;
     response.headers = { 'access-control-allow-origin': origin && origin !== 'null' ? origin : '*', 'access-control-allow-credentials': 'true', ...response.headers };
-    await call('answer', { id, status: response.statusCode, headers: response.headers, ...written(response.body), throttleKbps: answer.throttleKbps });
+    if ((await call('answer', { id, status: response.statusCode, headers: response.headers, ...written(response.body), throttleKbps: answer.throttleKbps })) === false) return this.left({ id });
     this.complete(seen, { ...response, body: parsed(typeof response.body === 'string' ? response.body : JSON.stringify(response.body) ?? '', response.headers), url: request.url, method: request.method, httpVersion: '1.1' });
   },
 
@@ -123,6 +126,7 @@ const requests = {
     const response = {
       headers: raw.headers, url: request.url, method: request.method, statusCode: raw.status, statusMessage: raw.statusText || STATUS_TEXTS[raw.status] || '', httpVersion: '1.1', body: raw.bytes ? bytesOf(raw.bytes).buffer : parsed(raw.text, raw.headers),
     };
+    if (listeners['before:response'].length || listeners.response.length) for (const one of seen) Object.assign(one, { response, state: 'ResponseIntercepted' });
     const before = JSON.stringify([response.headers, response.statusCode, raw.bytes ? null : response.body]);
     let sent = null;
     let options = {};
@@ -155,10 +159,12 @@ const requests = {
     }
     const isChanged = sent || before !== JSON.stringify([response.headers, response.statusCode, raw.bytes ? null : response.body]);
     if (options.delay ?? sent?.delay) await wait(options.delay ?? sent.delay);
+    let isThere;
     if (isChanged || options.throttleKbps) {
       const { 'content-encoding': _, 'content-length': __, 'transfer-encoding': ___, ...headers } = response.headers;
-      await call('answer', { id, status: response.statusCode, headers, ...(raw.bytes && !sent ? { bytes: raw.bytes } : written(response.body)), throttleKbps: options.throttleKbps });
-    } else await call('goOn', { id });
+      isThere = await call('answer', { id, status: response.statusCode, headers, ...(raw.bytes && !sent ? { bytes: raw.bytes } : written(response.body)), throttleKbps: options.throttleKbps });
+    } else isThere = await call('goOn', { id });
+    if (isThere === false) return this.left({ id });
     this.complete(seen, { ...response, body: typeof response.body === 'string' ? parsed(response.body, response.headers) : response.body });
     for (const listener of listeners['after:response']) await listener(response);
   },
@@ -173,6 +179,34 @@ const requests = {
   /** All requests with this name: of the routes that have it, and those that a function has given it. */
   named(name) {
     return [...this.routes.values()].flatMap((route) => route.calls.filter(({ request }) => (request.alias ?? route.alias) === name));
+  },
+
+  /** The page that sent it was left, or gave it up. */
+  left({ id, isUnderWay = false }) {
+    const known = this.onTheirWay.get(id);
+    if (!known) return;
+    const { seen, listeners, run } = known;
+    // Before 16 nobody hears of one that only the server still thinks about.
+    if (isUnderWay && !isVersion(16) && !listeners.response.length) return;
+    for (const one of seen) {
+      if (one.state === 'Complete') continue;
+      this.gone.add(one);
+      one.error = new Error('The browser closed the connection before the response completed.');
+      if (one.state !== 'ResponseIntercepted') one.state = 'Errored';
+    }
+    this.wake();
+    if (!listeners.response.length || seen.some(({ response }) => response) || known.isTold || state.run !== run) return;
+    known.isTold = true;
+    const why = isVersion(15)
+      ? 'the connection to the browser closed before a response was received.\n\nThis connection commonly closes when the page navigates, the request is aborted, or the browser, tab, or window closes, including if the browser crashes.'
+      : 'a network error occurred while making the request:\n\nError: Socket closed before finished writing response';
+    state.interrupt?.(new CypressError(`A callback was provided to intercept the upstream response, but ${why}`));
+  },
+
+  /** Lets what is on its way arrive before the page is left, though not for long: Cypress takes this time anyway. */
+  arrive() {
+    const isOver = (one) => this.gone.has(one) || ['Complete', 'Errored'].includes(one.state);
+    return this.until(() => [...this.onTheirWay.values()].every(({ seen }) => seen.every(isOver)), 100);
   },
 
   /** The next request to a route that nobody has waited for yet, once it is answered. */
@@ -192,13 +226,16 @@ const requests = {
       if (!(await this.until(holds, timeout))) stop(`Timed out retrying after ${timeout}ms: \`cy.wait()\` timed out waiting \`${timeout}ms\` for the ${ordinal(count)} ${what} to the route: \`${name}\`. No ${what} ever occurred.`);
     };
     let interception;
+    // Any that is answered will do, in the order in which they were sent, and not only the one that was taken first.
+    const isAnswered = (one) => !one.responseWaited && ['Complete', 'Errored'].includes(one.state) && !(isVersion(16) && this.gone.has(one));
     const take = () => {
       interception = this.named(name).find(({ requestWaited }) => !requestWaited);
       if (interception) interception.requestWaited = true;
       return interception;
     };
     await inTime('request', take, options.requestTimeout ?? options.timeout ?? setting('requestTimeout'));
-    await inTime('response', () => ['Complete', 'Errored'].includes(interception.state), interception.request.responseTimeout ?? options.responseTimeout ?? options.timeout ?? setting('responseTimeout'));
+    const { responseTimeout } = interception.request;
+    await inTime('response', () => (interception = this.named(name).find(isAnswered)), responseTimeout ?? options.responseTimeout ?? options.timeout ?? setting('responseTimeout'));
     interception.responseWaited = true;
     return interception;
   },
@@ -209,6 +246,7 @@ const hearOf = ({ kind, ...given }) => {
   if (kind === 'request') return requests.arrived(given);
   if (kind === 'response') return requests.answered(given);
   if (kind === 'failed') return requests.failed(given);
+  if (kind === 'left') return requests.left(given);
   if (kind === 'led') return page.led?.(given.origin);
   if (kind === 'outside') return page.sendTo(given.url);
   if (kind === 'moved') page.elsewhere = given.origin === location.origin ? null : given.origin;

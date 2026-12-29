@@ -46,6 +46,9 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   in 13 and in 15, for the rest of a file), and always when another tab is in front. EveryTest keeps the focus, and does the same where a test takes it away.
 - An assertion right behind a `then`, `spread`, `each` or `within` whose callback added no commands is looked at once, and not tried
   again. The same goes for a command of the project. Behind `within` it is so with commands inside too.
+- Behind a `then`, `spread`, `each` or a command of the project that did add some, the assertion belongs to the last command inside,
+  which is asked again with it; of an `each`, to that of its last turn.
+- `type` on an element that is no field, but has one inside, presses it first, and refuses only if nothing got the focus.
 - `invoke` does not wait for a promise that the function returns, though its documentation says so: the promise is what it gives.
 - 16 asks the browser's `checkVisibility` whether an element is visible; before, Cypress has rules of its own.
 
@@ -75,6 +78,12 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   again there, and so do the `before` hooks around it.
 - `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".
   Two routes may have one name: their requests are taken in the order of the routes.
+  It does not stay with one request: two waits get the two that were answered, whichever they are.
+- A page that is left takes its requests along. One whose handler still thinks is `Errored`, one whose answer a handler still looks at
+  stays `ResponseIntercepted`, and `req.continue(callback)` for one that is gone fails the test. One that only the server thinks about
+  is `Errored` in 16, and stays `Received` before. `cy.wait` passes over all of these in 16; before, it gives those that are `Errored`.
+- Cypress asks for a page itself before it leaves the one before it, so a short request on its way mostly still arrives. EveryTest is
+  quicker, and lets what a test intercepts arrive before `cy.visit` leaves the page, for 100 ms at most.
 - An assertion or an error in a function given to `intercept` fails the test.
 - `cy.visit` asks with `accept: text/html,*/*`; a link or a form asks as the browser does.
 - In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.

@@ -86,6 +86,8 @@ export class Tab {
   #changes = new Map();
   /** Visits by their network id, as a server may send them on. */
   #visits = new Map();
+  /** The requests that a test hears of, by the name the network has for them. */
+  #heardOf = new Map();
   #isAway = false;
   /** The address of our own page, and that of the application. */
   #own = null;
@@ -190,6 +192,7 @@ export class Tab {
     if (method === 'Page.frameNavigated' && !params.frame.parentId && /^https?:/.test(this.#own ?? '') && params.frame.url !== this.#own) this.lost?.('the application has left it');
     else if (method === 'Inspector.targetCrashed') this.lost?.('it has crashed');
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
+    else if (method === 'Network.loadingFailed' && params.canceled && this.#heardOf.has(params.requestId)) this.tell({ news: { kind: 'left', id: this.#heardOf.get(params.requestId), isUnderWay: true } });
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {
       const { origin } = new URL(params.frame.url);
       this.#at = params.frame.url;
@@ -279,6 +282,7 @@ export class Tab {
     if (routes.length) {
       const bytes = Buffer.concat((request.postDataEntries ?? []).map((entry) => Buffer.from(entry.bytes ?? '', 'base64')));
       const body = visit?.text !== undefined ? { text: visit.text } : isText(headers['content-type']) ? { text: bytes.toString() } : { bytes: bytes.toString('base64') };
+      this.#heardOf.set(params.networkId, requestId);
       return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } });
     }
     return this.#pass(requestId, request);
@@ -381,9 +385,9 @@ export class Tab {
       this.#watched.delete(id);
       if (response) return this.#unlessGone(this.#show(response));
       if (wantsResponse) this.#watched.set(id, null);
-      if (await this.#unlessGone(this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {}))) return;
-      this.#watched.delete(id);
-      this.tell({ news: { kind: 'failed', id, message: 'net::ERR_ABORTED' } });
+      const isThere = await this.#unlessGone(this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {}));
+      if (!isThere) this.#watched.delete(id);
+      return isThere;
     },
     answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
       for (const known of [this.#headers, this.#changes, this.#watched]) known.delete(id);
@@ -391,7 +395,7 @@ export class Tab {
       let body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
       if (this.config.modifyObstructiveCode !== false && given.some(({ name, value }) => /^content-type$/i.test(name) && /html/i.test(value))) body = settled(body) ?? body;
       if (throttleKbps) await new Promise((next) => setTimeout(next, (body.length * 8) / throttleKbps));
-      await this.#unlessGone(this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') }));
+      return this.#unlessGone(this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') }));
     },
     fail: ({ id }) => this.#unlessGone(this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' })),
     visitWith: async ({ url, method, headers, body, auth, isFirst = false }) => {
@@ -407,6 +411,7 @@ export class Tab {
     begin: async ({ keeps }) => {
       this.#visit = null;
       this.#visits.clear();
+      this.#heardOf.clear();
       if (this.#routes.size) await this.asked.routes({ clear: true });
       if (keeps) return;
       this.#origins.clear();

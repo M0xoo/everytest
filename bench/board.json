@@ -484,38 +484,73 @@
       "tool": "Playwright",
       "mode": "first",
       "atOnce": 1,
-      "how": "as the project sets it",
+      "how": "one worker, its server already running",
       "count": 26,
       "isProject": true,
       "versions": {
         "tool": "1.58.1",
         "everytest": "0.0.1"
       },
-      "commit": "2c397ae",
+      "commit": "60d28ae",
       "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52397562321,
+      "date": "2026-12-29",
+      "run": 52540779486,
       "same": [
         26,
         26
       ],
       "effect": null,
-      "planted": [
-        5,
-        5
-      ],
       "total": {
         "tool": {
-          "rounds": 3,
-          "median": 23.86,
-          "low": 23.56,
-          "high": 27.05
+          "rounds": 10,
+          "median": 23.64,
+          "low": 22.2,
+          "high": 24.47
         },
         "everytest": {
-          "rounds": 3,
-          "median": 64.39,
-          "low": 63.48,
-          "high": 65.35
+          "rounds": 10,
+          "median": 16.82,
+          "low": 16.31,
+          "high": 17.73
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-epic-stack-playwright-first-2",
+      "platform": "web",
+      "suite": "epic-stack",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 2,
+      "how": "the project's own two workers, its server already running",
+      "count": 26,
+      "isProject": true,
+      "versions": {
+        "tool": "1.58.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "60d28ae",
+      "machine": "linux",
+      "date": "2026-12-29",
+      "run": 52540779486,
+      "same": [
+        26,
+        26
+      ],
+      "effect": null,
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 15.58,
+          "low": 14.8,
+          "high": 16.17
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 11.78,
+          "low": 11.39,
+          "high": 12.12
         }
       },
       "app": null

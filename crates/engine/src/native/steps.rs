@@ -7,7 +7,7 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::{Phase, Typed, phase};
+use everytest_protocol::{Method, Phase, Typed, phase};
 use tokio::{
     sync::Notify,
     task::JoinHandle,
@@ -168,11 +168,16 @@ pub fn note(world: &World, kind: &str, began: Instant) {
 }
 
 /// Notes what a plugin says that its answer took.
-pub fn note_answer(world: &World, began: Instant, phases: Vec<Phase>) {
+pub fn note_answer(world: &World, method: Method, began: Instant, phases: Vec<Phase>) {
     let Some(timeline) = here(world) else { return };
     let total = began.elapsed();
     if phases.is_empty() {
-        return timeline.note(phase::UNEXPLAINED, None, began, total);
+        let kind = match method {
+            Method::Open => phase::START,
+            Method::Close => phase::CLOSE,
+            _ => phase::UNEXPLAINED,
+        };
+        return timeline.note(kind, None, began, total);
     }
     // It has a clock of its own. The way there takes about as long as the way back.
     let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);

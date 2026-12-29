@@ -1,5 +1,22 @@
+diff --git a/plugins/chromium/src/injected.js b/plugins/chromium/src/injected.js
+index e75069b3..0618b415 100644
+--- a/plugins/chromium/src/injected.js
++++ b/plugins/chromium/src/injected.js
+@@ -653,7 +653,11 @@
+       isOver = true;
+     };
+     requestAnimationFrame(() => setTimeout(once));
+-    setTimeout(once, 100); // a page in the background is not drawn
++    const began = performance.now();
++    setTimeout(() => {
++      if (!isOver) document.documentElement.dataset.gaveUp = `${document.documentElement.dataset.gaveUp ?? ''} after ${Math.round(performance.now() - began)} ms`;
++      once();
++    }, 100);
+   }
+ 
+   /** The page was waited for once already, and went on loading. */
 diff --git a/plugins/chromium/src/page.rs b/plugins/chromium/src/page.rs
-index ccbacb6e..ca2a3244 100644
+index ccbacb6e..f5a75ce2 100644
 --- a/plugins/chromium/src/page.rs
 +++ b/plugins/chromium/src/page.rs
 @@ -231,21 +231,27 @@ impl Page {
@@ -31,11 +48,37 @@ index ccbacb6e..ca2a3244 100644
          let origins = {
              let state = self.tab.state.borrow();
              if state.closed || state.had_foreign_frames {
-@@ -270,6 +276,7 @@ impl Page {
-         for reply in cleanup {
-             timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
+@@ -267,9 +273,15 @@ impl Page {
+                 .iter()
+                 .map(|origin| self.send("Storage.clearDataForOrigin", json!({ "origin": origin, "storageTypes": "all" }))),
+         );
+-        for reply in cleanup {
+-            timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
++        let names = ["cookies", "cache", "history", "metrics"];
++        let count = cleanup.len();
++        for (index, reply) in cleanup.into_iter().enumerate() {
++            let name = names.get(index).copied().unwrap_or(if index + origins.len() < count { "input" } else { "storage" });
++            let reply = async { let reply = reply.await; note(&format!("answered {name}")); reply };
++            // Far longer than the product waits, to see when it comes.
++            timeout_at(deadline + std::time::Duration::from_secs(28), reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
          }
 +        note("clean");
          self.tab.state.send_modify(|state| state.origins.clear());
          Ok(true)
      }
+diff --git a/plugins/chromium/tests/drives_a_page.rs b/plugins/chromium/tests/drives_a_page.rs
+index 4865b7be..8b856778 100644
+--- a/plugins/chromium/tests/drives_a_page.rs
++++ b/plugins/chromium/tests/drives_a_page.rs
+@@ -623,7 +623,10 @@ fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {
+         plugin.call(session, moving, home.clone()).unwrap();
+         let caret =
+             "() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(getSelection().anchorOffset))))";
+-        assert_eq!(plugin.evaluate(session, caret), 0, "{typing}, then {moving}");
++        let at = plugin.evaluate(session, caret);
++        let gave_up = plugin.evaluate(session, "() => document.documentElement.dataset.gaveUp ?? 'no'");
++        eprintln!("caret {at}, gave up: {gave_up}");
++        assert_eq!(at, 0, "{typing}, then {moving}");
+     }
+ }
+ 

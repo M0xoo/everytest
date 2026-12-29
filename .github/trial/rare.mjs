@@ -8,25 +8,31 @@ const run = (test) => new Promise((resolve) => {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => (said += data));
   child.on('close', (code) => resolve({ code, said }));
 });
-for (const share of [0, 1, 3]) {
+const answered = {};
+const carets = {};
+for (const share of [0, 1]) {
   const burners = Array.from({ length: share * availableParallelism() }, () => spawn(process.execPath, ['-e', 'for (;;);']));
   for (const test of TESTS) {
     const end = Date.now() + 60_000;
     let ran = 0, failed = 0;
-    const resets = [];
     await Promise.all(Array.from({ length: 4 }, async () => {
       while (Date.now() < end) {
         const { code, said } = await run(test);
         ran++;
-        resets.push([...said.matchAll(/reset (\d+) ms: clean/g)].map(([, ms]) => Number(ms)));
+        for (const [, ms, name] of said.matchAll(/reset (\d+) ms: (answered \w+|clean|blank)/g)) ((answered[share] ??= {})[name] ??= []).push(Number(ms));
+        for (const [, at, up] of said.matchAll(/caret (.+), gave up: (.+)/g)) {
+          const key = `load ${share}: caret ${at}, ${up.includes('after') ? 'gave up waiting' : 'was drawn'}`;
+          carets[key] = (carets[key] ?? 0) + 1;
+        }
         if (code && ++failed <= 2) console.log(`--- ${test}, load ${share}\n${said.slice(-2000)}`);
       }
     }));
     console.log(`=== load ${share}: ${failed} of ${ran} failed, ${test}`);
-    if (test === TESTS[0]) for (const nth of [0, 1, 2, 3, 4]) {
-      const took = resets.map((all) => all[nth]).filter((ms) => ms !== undefined).sort((a, b) => a - b);
-      console.log(`    reset ${nth + 1}: median ${took[took.length >> 1]} ms, longest ${took.at(-1)} ms, ${took.length} finished`);
-    }
   }
   for (const burner of burners) burner.kill();
 }
+for (const [share, names] of Object.entries(answered)) for (const [name, took] of Object.entries(names)) {
+  took.sort((a, b) => a - b);
+  console.log(`=== load ${share}, ${name}: ${took.length} times, median ${took[took.length >> 1]} ms, longest ${took.at(-1)} ms since the reset began`);
+}
+for (const [what, count] of Object.entries(carets)) console.log(`=== ${what}: ${count}`);

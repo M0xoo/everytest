@@ -355,9 +355,10 @@ impl Session {
                 return Ok(self.remember(focused, None));
             }
             ("POST", ["element", id, "click"]) => self.tap(id).await?,
-            ("POST", ["element", id, "value"]) => self.write(id, &typed(body)?, false).await?,
-            ("POST", ["appium", "element", id, "replace_value"]) => self.write(id, &typed(body)?, true).await?,
-            ("POST", ["element", id, "clear"]) => self.write(id, "", true).await?,
+            ("POST", ["element", id, "value"] | ["appium", "element", id, "replace_value"]) => {
+                self.write(id, &typed(body)?).await?
+            }
+            ("POST", ["element", id, "clear"]) => self.write(id, "").await?,
             (
                 "GET",
                 ["element", id, what @ ("text" | "enabled" | "displayed" | "selected" | "name" | "rect" | "location" | "size")],

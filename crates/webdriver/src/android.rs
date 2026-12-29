@@ -522,14 +522,13 @@ impl Session {
         Ok(())
     }
 
-    /// Writes into a field without the keyboard, behind what is there or instead of it.
-    pub async fn write(&mut self, id: &str, text: &str, is_instead: bool) -> Result<()> {
+    /// Writes into a field without the keyboard, instead of what is there.
+    pub async fn write(&mut self, id: &str, text: &str) -> Result<()> {
         let (seen, node) = self.element(id).await?;
         let node = &seen.whole.nodes[node];
         // A line break only becomes part of the text; spelled out like this it stands for the key.
         let plain = text.strip_suffix("\\n");
-        let new = if is_instead { String::new() } else { written(node).to_owned() } + plain.unwrap_or(text);
-        if self.ask(json!({ "do": "set", "key": node.key, "text": new })).await? == false {
+        if self.ask(json!({ "do": "set", "key": node.key, "text": plain.unwrap_or(text) })).await? == false {
             return Err(Failure::new(
                 Kind::InvalidElementState,
                 format!("Cannot set the element to '{text}'. Did you interact with the correct element?"),

@@ -1,6 +1,7 @@
 # Evidence, tested with EveryTest itself
 
 Runs a small test in a browser and one in a terminal, and has a browser decode the pictures and videos they leave.
+Playwright's command line and its trace viewer read a trace. They come with `npm install` in `compat/playwright/conformance`.
 
 ```sh
 cd selftest/evidence

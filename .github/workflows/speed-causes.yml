@@ -1,5 +1,5 @@
 name: Causes
-# What each change saves in the seven rows next to Hurl, on three machines.
+# Several ways to use mimalloc in the seven rows next to Hurl, on three machines.
 on:
   push:
     branches: [speed-board-trial]
@@ -18,15 +18,25 @@ jobs:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
-          for step in base:4b9ac2c77d0f7afb6329f3148272e03df1f6d73d queue:origin/allocator~2 print:origin/allocator~1 allocator:origin/allocator; do
-            git checkout -q "${step#*:}"; git log -1 --format="${step%%:*} is %H %s"
+          build() {
             # Cargo goes by the time of the files
             find crates -name '*.rs' -exec touch {} +
             cargo build --release --locked -p everytest
-            mkdir -p "builds/${step%%:*}" && cp target/release/everytest "builds/${step%%:*}"
+            mkdir -p "builds/$1" && cp target/release/everytest "builds/$1"
+          }
+          git checkout -q origin/allocator~1; build print
+          git checkout -q origin/allocator; build v3
+          for way in v3-small:no_thp v2:v2 'v2-small:v2", "no_thp'; do
+            git checkout -q Cargo.toml
+            sed -i "s/^mimalloc = .*/mimalloc = { version = \"0.1.52\", features = [\"${way#*:}\"] }/" Cargo.toml
+            grep ^mimalloc Cargo.toml
+            build "${way%%:*}"
           done
-          ls -l builds/*/everytest; sha256sum builds/*/everytest
-          test "$(sha256sum builds/*/everytest | cut -d' ' -f1 | sort -u | wc -l)" = 4
+          sha256sum builds/*/everytest
+          test "$(sha256sum builds/*/everytest | cut -d' ' -f1 | sort -u | wc -l)" = 5
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: builds
@@ -58,5 +68,12 @@ jobs:
           curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
           echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
           mkdir hurl-8 && tar -xzf hurl.tar.gz -C hurl-8 --strip-components=1
+          sudo apt-get update -qq; sudo apt-get install -qy "linux-tools-$(uname -r)" > /dev/null || echo 'no perf here'
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_mlock_kb=65536
+          cat /sys/kernel/mm/transparent_hugepage/enabled
           node bench/trial/causes.mjs builds hurl-8/bin/hurl | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - if: ${{ !cancelled() && matrix.machine == 1 }}
+        run: |
+          echo ==== own; perf report -i /tmp/perf --no-children --sort symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 60 { print substr($0, 1, 170) }'
+          echo ==== with what it calls; perf report -i /tmp/perf --children --sort symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 220 { print substr($0, 1, 200) }'

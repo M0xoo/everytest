@@ -1,4 +1,4 @@
-// Seven rows, one change added after the other, in turns with Hurl.
+// Seven rows, several ways to use mimalloc next to the system's allocator, in turns with Hurl.
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -16,7 +16,7 @@ for (const copies of [1, 25, 125]) for (const [folder, end] of [['playwright', '
     for (let i = 2; i <= copies; i++) writeFileSync(join(at, file.replace(end, `-${i}${end}`)), readFileSync(join(at, file)));
 }
 const middle = (values) => { const sorted = values.toSorted((a, b) => a - b); return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2; };
-const STEPS = ['base', 'queue', 'print', 'allocator'];
+const STEPS = ['print', 'v3', 'v3-small', 'v2', 'v2-small'];
 const ROWS = [['1 test', 1, 0], ['8 tests, 4 at once', 1, 4], ['200 tests, 1 at once', 25, 1], ['200 tests, 4 at once', 25, 4], ['1000 tests, 1 at once', 125, 1], ['1000 tests, 2 at once', 125, 2], ['1000 tests, 4 at once', 125, 4]];
 const cases = ROWS.flatMap(([row, copies, j]) => [
   ...STEPS.map((step) => [step, row, `playwright-${copies}`, join(builds, step, 'everytest'), ['check', '--no-session', ...(j ? ['-j', String(j)] : ['-g', 'answers in JSON'])]]),
@@ -43,14 +43,16 @@ for (let round = 0; round <= ROUNDS; round++) {
     if (round) seen.set(`${tool} ${j}`, [...(seen.get(`${tool} ${j}`) ?? []), [wall, user * 1000, system * 1000, waits, memory]]);
   }
 }
-console.log('| | tool | wall ms | fastest | slowest | user ms | system ms | waits | memory KB | of the step before | rounds faster than it | of Hurl | |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+console.log('| | tool | wall ms | fastest | slowest | user ms | system ms | waits | memory KB | of the system allocator | rounds faster than it | of Hurl | |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|');
 for (const [tool, row] of cases) {
   const runs = seen.get(`${tool} ${row}`), walls = runs.map(([wall]) => wall), theirs = seen.get(`hurl ${row}`).map(([wall]) => wall);
-  const before = seen.get(`${STEPS[STEPS.indexOf(tool) - 1]} ${row}`)?.map(([wall]) => wall);
+  const before = tool === 'print' ? undefined : seen.get(`print ${row}`)?.map(([wall]) => wall);
   const cells = [middle(walls), Math.min(...walls), Math.max(...walls), ...[1, 2, 3, 4].map((at) => middle(runs.map((run) => run[at])))].map((value, i) => value.toFixed(i < 3 ? 1 : 0));
   const within = (value, all) => value >= Math.min(...all) && value <= Math.max(...all);
   const verdict = tool === 'hurl' ? '' : within(middle(walls), theirs) || within(middle(theirs), walls) ? 'not clear' : middle(walls) < middle(theirs) ? 'faster' : 'LOSS';
   console.log(`| ${row} | ${tool} | ${cells.join(' | ')} | ${before ? (middle(walls) / middle(before)).toFixed(3) : ''} | ${before ? walls.filter((wall, i) => wall < before[i]).length : ''} | ${(middle(walls) / middle(theirs)).toFixed(2)} | ${verdict} |`);
 }
+const [, , cwd, program, args] = cases.find(([tool, row]) => tool === 'print' && row === '1000 tests, 1 at once');
+spawnSync('perf', ['record', '-e', 'cpu-clock', '-F', '4999', '--call-graph', 'dwarf,16384', '-o', '/tmp/perf', program, ...args], { cwd, env, stdio: 'ignore' });
 server.kill();
 process.exitCode = isBad ? 1 : 0;

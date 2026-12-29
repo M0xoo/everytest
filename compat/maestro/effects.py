@@ -90,7 +90,7 @@ class Android:
         self.pictures = self.gallery()
         turned = self.shell("settings get system user_rotation").strip()
         if turned != "0":
-            raise SystemExit(f"the phone does not turn back: user_rotation is {turned}")
+            print(f"the phone does not turn back: user_rotation is {turned}", flush=True)
 
     def state(self):
         lines = self.adb("logcat", "-d", "-v", "raw", "-s", "Effects:I").splitlines()

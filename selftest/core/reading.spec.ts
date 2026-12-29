@@ -1,5 +1,5 @@
 // What a person or an agent reads after a run: on the screen, and in .everytest/last-run.json.
-import { existsSync } from 'node:fs';
+import { existsSync, symlinkSync } from 'node:fs';
 import { expect, test } from '../project';
 
 const SHOP = `import { test, expect } from 'everytest';
@@ -124,7 +124,7 @@ test('the whole story is in a file', async ({ project }) => {
   project.write({ 'shop.spec.ts': SHOP });
   await project.check('-j1', 'shop.spec.ts:7', 'shop.spec.ts:19');
   const { totals, tests } = project.lastRun();
-  expect(totals).toEqual({ passed: 0, flaky: 0, failed: 2, skipped: 0, did_not_run: 0 });
+  expect(totals).toEqual({ passed: 0, flaky: 0, failed: 2, skipped: 0, did_not_run: 0, interrupted: 0 });
   const [saves] = tests;
   expect(saves).toMatchObject({ title: 'shop.spec.ts:7 › saves', verdict: 'failed', attempts: 1 });
   expect(saves.errors[0].location).toMatchObject({ file: project.at('shop.spec.ts'), line: 12, column: 62 });
@@ -194,4 +194,40 @@ test('a trace of a failure, and only of that', async ({ project, terminal }) => 
   expect(events.some(({ type }) => type === 'context-options')).toBe(true);
   const failed = events.find(({ type, error }) => type === 'after' && error);
   expect(JSON.stringify(failed)).toContain('no element matches');
+  const launched = events.find(({ method }) => method === 'launched');
+  if (process.platform === 'linux') expect(launched.params.sharedMemory).toMatch(/^\//);
+});
+
+const plain = (name: string) => `import { test } from '@playwright/test';\ntest('${name}', () => {});\n`;
+// Something that only Node can run.
+const GAP = 'const read = () => new Response().body!.pipeThrough(new TextDecoderStream());\n';
+
+for (const testDir of ['.', './', './tests', 'tests/', 'tests/../tests', '../project/tests', 'linked']) {
+  test(`Node finds the tests of a file that is left to it, with testDir ${testDir}`, async ({ project }) => {
+    const name = project.directory.split('/').pop()!;
+    project.write({
+      'playwright.config.ts': `export default { testDir: '${testDir.replace('project', name)}' };`,
+      'tests/a.spec.ts': plain('in Rust'),
+      'tests/b.spec.ts': plain('in Node') + GAP,
+    });
+    if (testDir === 'linked') symlinkSync(project.at('tests'), project.at('linked'));
+    const { stdout, said, exitCode } = await project.check();
+    expect(said).toContain('b.spec.ts:3: `TextDecoderStream`');
+    expect(stdout).toContain('in Node');
+    expect(stdout).toContain('  2 passed (');
+    expect(exitCode).toBe(0);
+  });
+}
+
+test('a file that is left to Node cannot come back without its tests', async ({ project }) => {
+  // Whether none is there or none came back looks the same.
+  project.write({ 'a.spec.ts': plain('in Rust'), 'b.spec.ts': "import '@playwright/test';\n" + GAP });
+  const lost = await project.check();
+  expect(lost.said).toContain('Error: EveryTest left ./b.spec.ts to Node, which found no tests in it\n');
+  expect(lost.exitCode).toBe(1);
+  // Tests that nobody asked for are not lost.
+  project.write({ 'b.spec.ts': plain('in Node') + GAP });
+  const chosen = await project.check('--grep', 'in Rust');
+  expect(chosen.stdout).toContain('  1 passed (');
+  expect(chosen.exitCode).toBe(0);
 });

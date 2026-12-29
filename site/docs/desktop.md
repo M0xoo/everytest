@@ -1,7 +1,7 @@
 ---
-title: Mac apps
-description: Test a desktop app in the background, while you go on working.
-short: Mac
+title: Mac and Windows apps
+description: Test a desktop app by the names of its buttons, fields and menus.
+short: Desktop
 ---
 
 ## A test
@@ -19,7 +19,7 @@ test('writes a note', async ({ desktop }) => {
 });
 ```
 
-Apps stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can use many apps at once.
+EveryTest starts your app hidden, and uses it through what it tells assistive technology. On a Mac, a menu that a button opens is still on the screen for a moment.
 
 ## Menus and shortcuts
 
@@ -30,10 +30,45 @@ await desktop.press('Meta+a');
 
 `menu` names the way through the menu bar.
 
-## Allow it once
+## Double clicks and drag and drop
+
+macOS keeps double clicks, dragging, context menus and file panels from apps that are hidden. For those, show the windows:
+
+```ts
+test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
+```
+
+The app you work in stays in front and keeps the keyboard and the mouse. For double clicks, EveryTest uses a function of macOS
+that Apple does not document. If a later macOS lacks it, the double click fails and says so.
+
+When an app that you test crashes, macOS shows a dialog that would come to the front. EveryTest presses Ignore in it before that, and macOS keeps its crash report. If your own copy of the same app crashes within a minute after that, its dialog is answered too.
+
+An Electron app is only started with `shown: true`, because it shows its windows by itself and may take the focus.
+
+Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#electron-apps): they reach the page and the main process, and on a Mac the windows stay invisible.
+
+## On Windows
+
+Name the program, and nothing else changes:
+
+```ts
+test.use({ desktopOptions: { app: 'build/Notes.exe' } });
+```
+
+The apps run on a desktop of their own that nobody sees, so there is no `shown`, and double clicks, dragging and context menus work without it. What an app drags for other apps to take cannot be dropped, and shortcuts with the Windows key are refused. Somebody has to be signed in: a service or an SSH session has no desktop.
+
+To build only what works on Windows so far:
+
+```sh
+cargo build --release -p everytest -p everytest-desktop
+```
+
+It is tested on Windows Server 2025, with Windows Forms, WPF and Notepad. Other kinds of apps are not tested yet.
+
+## Allow it once on a Mac
 
 macOS asks once whether your terminal may use other apps. Allow it in Privacy & Security › Accessibility.
 
-It works on macOS only, not on Windows or Linux yet. There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
+It does not work on Linux yet. There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
 
 > Everything the plugin can do is on the [plugin page](/plugins/desktop/).

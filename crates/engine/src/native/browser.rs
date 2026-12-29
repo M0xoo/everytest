@@ -95,6 +95,8 @@ pub struct Context {
     downloads: RefCell<Vec<Rc<Download>>>,
     /// The service workers, each with the page that stands for it.
     services: RefCell<Vec<(Rc<Page>, Rc<Worker>)>>,
+    /// What stands for the main process of an app made with Electron.
+    main: RefCell<Option<Rc<Page>>>,
     filming: Option<Filming>,
     /// Of its pages, also of those that are closed.
     pub videos: RefCell<Vec<Rc<Video>>>,
@@ -162,6 +164,7 @@ impl Context {
             granted: RefCell::default(),
             downloads: RefCell::default(),
             services: RefCell::default(),
+            main: RefCell::default(),
             filming,
             videos: RefCell::default(),
             tracing: Tracing::of_context(this),
@@ -225,6 +228,21 @@ impl Context {
         let expected = self.expected.borrow().clone();
         expected.iter().for_each(|event| drop(page.expect(world, event)));
         worker
+    }
+
+    /// Lets an app made with Electron begin. Answers a page that runs scripts in its main process, and the number of that.
+    pub async fn begin_main(self: &Rc<Self>, world: &World) -> Flow<(Rc<Page>, Option<u32>)> {
+        #[derive(Deserialize)]
+        struct Begun {
+            page: u64,
+            pid: Option<u32>,
+        }
+        let begun = self.ask(world, "begin_main", &json!({})).await;
+        let begun = begun.and_then(|begun| parsed(begun.as_ref())).map_err(|error| failed("electron.launch", &error));
+        let Begun { page, pid } = begun?;
+        let page = self.make_page(page);
+        *self.main.borrow_mut() = Some(Rc::clone(&page));
+        Ok((page, pid))
     }
 
     /// Lets a recorder hear of what goes on, until the context is closed.
@@ -327,7 +345,7 @@ impl Context {
             _ => {
                 let Ok(Told { page, data }) = parsed(data) else { return };
                 if let Some(page) = self.page(page) {
-                    if matches!(event, "input" | "picture" | "snapshot") {
+                    if matches!(event, "browser" | "input" | "picture" | "snapshot") {
                         return self.tracing.take(&page, event, &data);
                     }
                     page.hear(world, event, data);
@@ -339,7 +357,8 @@ impl Context {
     fn page(&self, id: u64) -> Option<Rc<Page>> {
         let services = self.services.borrow();
         let known = self.pages.borrow();
-        known.iter().chain(services.iter().map(|(page, _)| page)).find(|page| page.id == id).cloned()
+        let main = self.main.borrow();
+        known.iter().chain(services.iter().map(|(page, _)| page)).chain(&*main).find(|page| page.id == id).cloned()
     }
 
     /// Something the test does.
@@ -663,6 +682,7 @@ impl Context {
         self.pages.borrow().iter().for_each(|page| page.history.forget());
         self.pages.borrow_mut().clear();
         self.services.borrow_mut().clear();
+        self.main.take();
         self.downloads.take().iter().for_each(|download| download.forget());
         let closed = world.line.request(PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
         if self.is_whole {
@@ -1477,6 +1497,20 @@ impl Page {
         Ok(())
     }
 
+    /// Where the next document is told that it was opened from.
+    pub fn referer(&self, given: &Fields) -> Flow<Option<String>> {
+        let header = |headers: &RefCell<Fields>| {
+            let headers = headers.borrow();
+            headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("referer")).map(|(_, value)| value.to_text().to_string())
+        };
+        let header = header(&self.headers).or_else(|| header(&self.context.headers));
+        let given = given.get("referer").and_then(Value::as_text).map(|referer| referer.to_string());
+        if given.is_some() && header.is_some() && given != header {
+            return Err(Stop::error("\"referer\" is already specified as extra HTTP header"));
+        }
+        Ok(given.or(header))
+    }
+
     async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
         let mut headers = self.context.headers.borrow().clone();
         headers.extend(self.headers.borrow().clone());
@@ -1562,7 +1596,7 @@ impl Host for Page {
                 }
                 "goBack" | "goForward" => {
                     let delta = if &*method == "goBack" { -1 } else { 1 };
-                    let asked = params([("delta", delta.into())]);
+                    let asked = params([("delta", delta.into()), ("until", until.unwrap_or_default())]);
                     self.navigate(&world, None, || format!("page.{method}()"), "traverse", asked, limit).await?
                 }
                 "waitForTimeout" => {

@@ -42,6 +42,8 @@ pub struct Import {
 pub enum Imported {
     Name(Name),
     Everything,
+    /// What `require` answers.
+    Required,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,6 +243,7 @@ pub enum ExprKind {
         entries: Vec<Entry>,
     },
     Function(Arc<Function>),
+    Class(Arc<Class>),
     /// JavaScript that does not run here but in the page it is given to.
     InPage(Name),
     /// Something the language has no words for, which matters only if it is reached.

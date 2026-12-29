@@ -54,6 +54,8 @@ pub struct Held {
     is_ahead: bool,
     /// What the test waited for appeared since then.
     pub is_fresh: bool,
+    /// Text was typed since then.
+    has_typed: bool,
 }
 
 /// How long a page may take to draw before keys go on without it.
@@ -369,14 +371,19 @@ impl Page {
             self.focus(target, deadline).await?;
             self.before_input(None, Some(target)).await;
         }
+        // Between selecting and typing, the page could set a value that the text then follows.
+        self.catch_up().await;
         // Inputs such as dates take a value directly; text is typed over the selection.
         let ((is_typed, is_secret), _): ((bool, bool), _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
         if is_typed {
             if text.is_empty() {
+                // It is selected already, and the page must not change that now.
+                self.held().has_typed = false;
                 self.press("Delete", deadline).await?;
             } else {
-                self.insert_text(text).await?;
+                self.held().has_typed = true;
+                self.send("Input.insertText", json!({ "text": text })).await?;
             }
         }
         Ok(Typed { is_secret })
@@ -397,9 +404,21 @@ impl Page {
         self.let_draw().await;
     }
 
+    /// Editors put the caret behind what was typed once they have drawn it, so a key that types nothing itself comes after that.
+    pub async fn catch_up_for(&self, key: &str, modifiers: u8) {
+        let types = keys::lookup(key, false).is_some_and(|key| key.text.is_some());
+        {
+            let mut held = self.held();
+            let is_command = !types || (held.modifiers | modifiers) & !keys::SHIFT != 0;
+            held.is_fresh |= held.has_typed && is_command && keys::modifier_bit(key).is_none();
+        }
+        self.catch_up().await;
+    }
+
     /// Waits until what the test saw appear is drawn. Pages often change once more then.
     pub async fn let_draw(&self) {
         if std::mem::take(&mut self.held().is_fresh) {
+            self.held().has_typed = false;
             let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
         }
     }
@@ -412,12 +431,14 @@ impl Page {
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
+        self.let_draw().await;
         let (moves_caret, _): (bool, _) = self.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
         self.held().is_ahead |= moves_caret;
         Ok(())
     }
 
     pub async fn select_text(&self, target: &RawValue, deadline: Instant) -> Result<()> {
+        self.let_draw().await;
         let ((), _) = self.inject_at(target, "select_text", RawValue::to_owned, deadline).await?;
         self.held().is_ahead = true;
         Ok(())
@@ -425,14 +446,15 @@ impl Page {
 
     pub async fn insert_text(&self, text: &str) -> Result<()> {
         self.catch_up().await;
+        self.held().has_typed = true;
         self.send("Input.insertText", json!({ "text": text })).await.map(drop)
     }
 
     pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {
         let (modifiers, last) = keys::split_chord(chord);
-        modifier_bits(&modifiers)?;
+        let bits = modifier_bits(&modifiers)?;
         keys::lookup(last, false).ok_or_else(|| unknown_key(last))?;
-        self.catch_up().await;
+        self.catch_up_for(last, bits).await;
 
         let mut sent = Vec::new();
         for modifier in &modifiers {
@@ -463,6 +485,7 @@ impl Page {
         if modifiers & !keys::SHIFT != 0 {
             key.text = None;
         }
+        self.held().has_typed |= key.text.is_some();
         let commands = if cfg!(target_os = "macos") { keys::mac_commands(modifiers, &key.code) } else { &[] };
         let kind = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
         Ok(self.key_event(kind, modifiers, &key, repeats, commands))

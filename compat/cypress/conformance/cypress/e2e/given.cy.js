@@ -58,27 +58,43 @@ describe('what is handed on', () => {
 });
 
 describe('an element as it is, handed to', () => {
-  const ways = { 'wrap and should': (selector) => cy.get(selector).then(($found) => cy.wrap($found[0]).should('be.visible')), its: (selector) => cy.get(selector).its(0), invoke: (selector) => cy.get(selector).invoke('get', 0) };
-  for (const [name, get] of Object.entries(ways)) {
-    it(`commands, by ${name}`, () => {
-      show('<div id="d"><button id="b">b</button></div><input id="i"><input id="c" type="checkbox"><select id="s"><option>1</option><option>2</option></select><script>log = []; for (const type of ["click", "focus", "input", "change", "blur", "own", "scroll"]) addEventListener(type, (e) => log.push(type + " " + (e.target.id || e.target.nodeName)), true);</script>');
-      get('#b').click();
-      get('#i').type('x').should('have.value', 'x');
-      get('#i').clear();
-      get('#i').focus();
-      get('#i').blur();
-      get('#c').check();
-      get('#c').uncheck();
-      get('#s').select('2');
-      get('#b').trigger('own');
-      get('#b').scrollIntoView();
-      get('#d').find('button').then((given) => { note('found', kindOf(given)); });
-      get('#d').within(() => { cy.get('button').should('have.length', 1); });
-      get('#b').kind('to a command');
-      get('#b').kindOfElement('to a command for elements');
+  const bare = (selector) => cy.get(selector).its(0);
+  const commands = {
+    click: () => bare('#b').click(),
+    dblclick: () => bare('#b').dblclick(),
+    rightclick: () => bare('#b').rightclick(),
+    type: () => bare('#i').type('x'),
+    clear: () => bare('#i').clear(),
+    focus: () => bare('#i').focus(),
+    blur: () => { cy.get('#i').focus(); bare('#i').blur(); },
+    check: () => bare('#c').check(),
+    uncheck: () => bare('#on').uncheck(),
+    select: () => bare('#s').select('2'),
+    submit: () => bare('#f').submit(),
+    trigger: () => bare('#b').trigger('own'),
+    scrollIntoView: () => bare('#b').scrollIntoView(),
+    scrollTo: () => bare('#box').scrollTo('bottom'),
+    selectFile: () => bare('#file').selectFile({ contents: 'x', fileName: 'x.txt' }),
+    find: () => bare('#d').find('button').then((given) => { note('found', kindOf(given)); }),
+    contains: () => bare('#d').contains('b').then((given) => { note('found', kindOf(given)); }),
+    parent: () => bare('#b').parent().then((given) => { note('found', kindOf(given)); }),
+    first: () => bare('#b').first().then((given) => { note('found', kindOf(given)); }),
+    within: () => bare('#d').within(() => { cy.get('button').should('have.length', 1); }),
+    'a command of the project': () => bare('#b').kind('to a command'),
+    'a command of the project for elements': () => bare('#b').kindOfElement('to a command for elements'),
+  };
+  for (const [name, act] of Object.entries(commands)) {
+    it(name, () => {
+      show('<div id="d"><button id="b">b</button></div><input id="i" value="i"><input id="c" type="checkbox"><input id="on" type="checkbox" checked><input id="file" type="file"><form id="f"></form><select id="s"><option>1</option><option>2</option></select><div id="box" style="height:20px;overflow:auto"><p style="height:90px">p</p></div><script>log = []; f.onsubmit = () => false; for (const type of ["click", "dblclick", "contextmenu", "focus", "input", "change", "blur", "submit", "own", "scroll"]) addEventListener(type, (e) => log.push(type + " " + (e.target.id || e.target.nodeName)), true);</script>');
+      act();
       cy.window().then((win) => { note('events', win.log); });
     });
   }
+  it('click, behind wrap and should', () => {
+    show('<button id="b" onclick="textContent = \'clicked\'">b</button>');
+    cy.get('#b').then(($found) => { cy.wrap($found[0]).should('be.visible').click(); });
+    cy.get('#b').should('have.text', 'clicked');
+  });
 });
 
 describe('more than one element', () => {

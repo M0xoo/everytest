@@ -111,6 +111,20 @@ fn clicks_types_and_waits_for_the_result() {
 }
 
 #[test]
+fn scripts_styles_and_the_title_are_no_text() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<title>sold</title><style>.sold{}</style><p>Soon</p><script>'sold'</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    let target = json!([{ "kind": "text", "value": "sold" }]);
+    let error = plugin.call(session, "wait_for", json!({ "target": target, "state": "attached", "timeout": 200 })).unwrap_err();
+    assert_eq!(error["code"], "timeout");
+    let body =
+        json!({ "target": [{ "kind": "css", "value": "body" }], "matcher": "toHaveText", "expected": "Soon", "not": false });
+    plugin.call(session, "expect", body).unwrap();
+}
+
+#[test]
 fn explains_why_a_click_cannot_happen() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

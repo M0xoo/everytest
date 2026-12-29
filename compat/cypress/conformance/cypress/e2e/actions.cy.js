@@ -205,6 +205,25 @@ describe('the keyboard', () => {
     cy.get('p').type('x');
   });
 
+  it('types into the field that a press on what is around it focuses', () => {
+    show('<div id="around" style="width:200px"><input id="f" value="ab" style="width:190px"></div><script>heard = []; for (const name of ["focus", "input", "change", "blur"]) f.addEventListener(name, () => heard.push(name + f.value))</script>');
+    cy.get('#around').type('cd');
+    cy.get('#f').should('have.value', 'abcd').then(($f) => note('focused', $f[0].ownerDocument.activeElement)).blur();
+    cy.window().then(({ heard }) => note('heard', [...heard]));
+  });
+
+  it('types into the field in a label', () => {
+    show('<label id="around">Name <input id="f"></label>');
+    cy.get('#around').type('abc');
+    cy.get('#f').should('have.value', 'abc');
+  });
+
+  it('refuses what is around a field that the press misses', () => {
+    failsWith('not a typeable element');
+    show('<div id="around" style="height:300px"><input id="f"></div>');
+    cy.get('#around').type('abc');
+  });
+
   it('refuses a key nobody knows', () => {
     failsWith('not recognized');
     show('<input>');

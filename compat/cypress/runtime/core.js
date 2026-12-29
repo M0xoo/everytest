@@ -203,11 +203,12 @@ const retry = async (ask, timeout, { onFail } = {}) => {
 
 const isAssertion = (command) => command?.name === 'should' || command?.name === 'and';
 
-/** The assertions right behind a command, which are a part of it. */
+/** The assertions right behind a command, which are a part of it: for the last one in a callback, also those behind the callback. */
 const assertionsBehind = (list, at) => {
   const found = [];
-  for (let next = at + 1; isAssertion(list[next]) && list[next].chain === list[at].chain; next++) found.push(list[next]);
-  return found;
+  let next = at + 1;
+  for (; isAssertion(list[next]) && list[next].chain === list[at].chain; next++) found.push(list[next]);
+  return next === list.length && list.behind ? [...found, ...list.behind()] : found;
 };
 
 /** Runs the assertions on `subject`, and answers what the last one gave. */
@@ -317,6 +318,7 @@ const runAction = async (command, list, at) => {
     }
     if (hasCommands && isDefined(result) && !(result instanceof Chainer) && result !== cy && !isAsync) stop(MIXED(name, result));
     inner = command.nested;
+    if (definition.passesOn) inner.behind = () => assertionsBehind(list, at);
     gives = result;
   } finally {
     state.running.pop();

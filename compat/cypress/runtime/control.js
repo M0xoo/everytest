@@ -11,14 +11,14 @@ action('then', function (subject, ...given) {
   const [options, fn] = callbackOf('then', given);
   if (options.timeout) this.set('timeout', options.timeout);
   return fn.call(state.context, subject);
-}, { subject: 'optional', looksOnce: true });
+}, { subject: 'optional', looksOnce: true, passesOn: true });
 
 action('spread', function (subject, ...given) {
   const [options, fn] = callbackOf('spread', given);
   if (options.timeout) this.set('timeout', options.timeout);
   if (typeof subject !== 'object' || typeof subject?.length !== 'number') stop('`cy.spread()` requires the existing subject be array-like.');
   return fn.apply(state.context, [...subject]);
-}, { looksOnce: true });
+}, { looksOnce: true, passesOn: true });
 
 /** Runs the commands that a callback has added before anything after it. */
 const runNested = async (command, body) => {

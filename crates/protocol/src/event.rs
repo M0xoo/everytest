@@ -47,6 +47,9 @@ pub enum Event {
         test: String,
         step: u64,
         duration: f64,
+        /// Its title, now that nothing in it has to be hidden.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
         error: Option<String>,
         /// Done by an earlier attempt, and not again.
         kept: bool,

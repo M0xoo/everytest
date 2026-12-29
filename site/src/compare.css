@@ -44,7 +44,7 @@
 .empty{display:grid;gap:10px}.empty li{display:grid;grid-template-columns:170px 1fr;align-items:center;gap:20px}.empty b{font-weight:600}
 .empty span{display:flex;align-items:center;min-height:48px;padding:8px 18px;border:1.5px dashed var(--them);border-radius:0 8px 8px 0;color:var(--soft)}
 .able th,.able td{padding:13px 12px;line-height:1.35}.able tbody th{font-weight:500;width:32%}.able th:first-child{padding-left:0}
-.able td{width:13.6%;color:var(--soft)}.able .yes{color:var(--ink);font-weight:600}.able .us{background:var(--lift)}.able thead th{vertical-align:bottom}.able thead .us{border-radius:12px 12px 0 0;box-shadow:inset 0 4px 0 var(--plug)}
+.able td{width:13.6%;color:var(--soft)}.able .yes{color:var(--ink);font-weight:600}.able .us{background:var(--lift)}.able thead th{vertical-align:bottom}.able thead .us{border-radius:12px 12px 0 0}
 .able td::before{content:"";display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:9px;box-shadow:inset 0 0 0 1.5px var(--them)}
 .able .yes::before{background:var(--ink);box-shadow:none}.able .us.yes::before{background:var(--plug)}.able .trial::before{background:linear-gradient(90deg,var(--them) 50%,transparent 50%)}
 .every{font-size:.98rem}.every th,.every td{padding:12px 14px 12px 0;line-height:1.4}.every tbody th{font-weight:500;width:18%}.every td b{font-weight:600;white-space:nowrap}.every code{font-size:.88em}
@@ -64,7 +64,7 @@
  .kinds td{margin-top:18px}.kinds td::before{content:attr(data-is);display:block;color:var(--soft);margin-bottom:6px}
  .every td{display:grid;grid-template-columns:36% 1fr;gap:10px;margin-top:6px}.every td::before{content:attr(data-is);color:var(--soft)}
  .able{table-layout:fixed;font-size:.93rem}.able thead th:not(:first-child){writing-mode:vertical-rl;rotate:180deg;height:104px;padding:10px 0;line-height:42px}
- .able thead .us{border-radius:0 0 12px 12px;box-shadow:inset 0 -4px 0 var(--plug)}.able thead th:not(:first-child){width:12.6%}.able tbody th{padding:12px 6px 12px 0}.able td{padding:12px 2px;text-align:center;font-size:.8rem}.able td::before{display:block;margin:2px auto 5px}
+ .able thead .us{border-radius:0 0 12px 12px}.able thead th:not(:first-child){width:12.6%}.able tbody th{padding:12px 6px 12px 0}.able td{padding:12px 2px;text-align:center;font-size:.8rem}.able td::before{display:block;margin:2px auto 5px}
 }
 @media(max-width:559px){
  .race .ways,.tools div{position:relative;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:-4px -20px;padding:7px 56px 7px 20px;mask-image:linear-gradient(90deg,#000 calc(100% - 56px),transparent)}.race .ways{padding-left:10px}.race .ways button,.tools button{flex:none;white-space:nowrap}

@@ -65,6 +65,7 @@ pub struct Connection {
     /// Sessions the test opened besides the first.
     others: RefCell<Vec<Rc<Connection>>>,
     is_filmed: Cell<bool>,
+    pub film_began: Cell<Instant>,
     /// Whether it needs no other picture.
     pub is_pictured: Cell<bool>,
 }
@@ -107,6 +108,7 @@ impl Connection {
                 manifest,
                 others: RefCell::default(),
                 is_filmed: Cell::default(),
+                film_began: Cell::new(Instant::now()),
                 is_pictured: Cell::default(),
             })
         });
@@ -154,11 +156,11 @@ impl Connection {
     }
 
     /// How its screen looks, for those who watch.
-    pub async fn glance(&self, world: &World) -> Option<Shown> {
+    pub async fn glance(&self, world: &World, wants_picture: bool) -> Option<Shown> {
         let text = self.action("text").filter(|action| action.kind == ActionKind::Read);
         let (action, shown): (_, fn(String) -> Shown) = match text {
             Some(action) => (action, Shown::Text),
-            None => (self.action(SCREENSHOT)?, Shown::Picture),
+            None => (self.action(SCREENSHOT).filter(|_| wants_picture)?, Shown::Picture),
         };
         let usage = json!(Usage { timeout: 1000, ..Usage::default() });
         let answer = world.line.request(world, &self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
@@ -184,6 +186,7 @@ impl Connection {
         let begun = self.request(world, FILM, vec![json!(shot)]).await;
         begun.map_err(|error| failed(&format!("filming the \"{}\" fixture", self.name), &error))?;
         self.is_filmed.set(true);
+        self.film_began.set(Instant::now());
         Ok(())
     }
 

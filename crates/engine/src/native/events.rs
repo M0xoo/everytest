@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    task::{Context, Waker},
 };
 
 use everytest_language::Name;
@@ -72,6 +73,14 @@ struct Listener {
     purpose: Purpose,
 }
 
+/// Runs `work` as far as it gets right now: a listener may add others, for what is told next.
+fn begin(work: impl Future<Output = ()> + 'static) {
+    let mut work = Box::pin(tokio::task::unconstrained(work));
+    if work.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+        spawn(work);
+    }
+}
+
 #[derive(Default)]
 pub struct Listeners {
     list: RefCell<Vec<Listener>>,
@@ -136,7 +145,7 @@ impl Listeners {
         let is_heard = !told.is_empty();
         for Listener { purpose, .. } in told {
             let (world, value) = (Rc::clone(world), value.clone());
-            spawn(async move {
+            begin(async move {
                 match purpose {
                     Purpose::Tell { function, blame, .. } => {
                         blame.take(call_and_wait(&world, &function, vec![value]).await.map(drop));

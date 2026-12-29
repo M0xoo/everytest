@@ -206,6 +206,22 @@ impl Chromium {
             let page = Page::open(&session.cdp, &session.context).await?;
             return to_json(&session.add(page).await?);
         }
+        if action == "hold_worker_requests" {
+            #[derive(Deserialize)]
+            struct Hold {
+                patterns: Vec<String>,
+            }
+            let Hold { patterns } = from_json(params)?;
+            let workers: Vec<_> = {
+                let mut pages = session.pages.lock().unwrap();
+                pages.held.clone_from(&patterns);
+                pages.open.values().filter(|page| page.tab.state.borrow().is_service).cloned().collect()
+            };
+            for worker in workers {
+                worker.hold_requests(&patterns).await?;
+            }
+            return to_json(&());
+        }
         if action == "cancel_download" {
             #[derive(Deserialize)]
             struct Unwanted {
@@ -523,6 +539,8 @@ struct Pages {
     films: HashMap<PageId, Arc<Film>>,
     /// The files on their way here.
     downloads: HashSet<String>,
+    /// Which requests of its service workers are held, also of those that are yet to come.
+    held: Vec<String>,
 }
 
 impl Pages {
@@ -654,6 +672,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("endpoint", "Where others can join the browser of a session that has a whole public one"),
     ("meet", "Begin with a session that has a whole browser; answers the pages it shows already"),
     ("begin_main", "Let an app made with Electron begin; answers the page id of its main process, which runs scripts"),
+    ("hold_worker_requests", "Like `hold_requests`, for every service worker of the session"),
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
     ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
@@ -724,7 +743,10 @@ const ACTIONS: &[(&str, &str)] = &[
     ("film", "Make a video of the page, `width` by `height`"),
     ("trace", "Begin the trace `recording` of the page, with `snapshots` and `pictures`; without a `recording`, end it"),
     ("snapshot", "Tell what the page looks like in the `phase` before or after `call`"),
-    ("save_film", "Write the video of a page to `path`, also when the page is closed; with `stays` it goes on"),
+    (
+        "save_film",
+        "Write the video of a page to `path`, also when the page is closed; with `stays` it goes on; answers when it begins, in seconds since 1970",
+    ),
     ("screenshot", "A picture of the page or of `target`, base64 encoded"),
 ];
 

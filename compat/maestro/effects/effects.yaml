@@ -136,8 +136,19 @@
   proves: [scrollUntilVisible]
   commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
 # The same without waiting for the app, and in an app that is not ours.
-- {name: scroll-at-once, platforms: [android], reads: [scrolled], proves: [scroll], commands: [launchApp, scroll]}
-- {name: swipe-at-once, platforms: [android], reads: [scrolled], proves: [swipe], commands: [launchApp, swipe: {direction: UP}]}
+# Right after a start Maestro's finger moves nothing.
+- name: scroll-at-once
+  platforms: [android]
+  reads: [scrolled]
+  proves: [scroll]
+  commands: [launchApp, scroll]
+  on purpose: {Maestro: {scrolled: 0}}
+- name: swipe-at-once
+  platforms: [android]
+  reads: [scrolled]
+  proves: [swipe]
+  commands: [launchApp, swipe: {direction: UP}]
+  on purpose: {Maestro: {scrolled: 0}}
 - name: scroll-settings
   app: com.android.settings
   platforms: [android]

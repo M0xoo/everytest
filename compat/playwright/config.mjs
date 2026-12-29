@@ -60,6 +60,9 @@ function settle(config, root) {
       reuse: server.reuseExistingServer ?? false,
       timeout: server.timeout ?? 60_000,
       env: server.env ?? {},
+      name: server.name ?? 'WebServer',
+      shows_stdout: server.stdout === 'pipe',
+      shows_stderr: server.stderr !== 'ignore',
     })),
   };
 }

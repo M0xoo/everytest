@@ -26,6 +26,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -191,6 +192,7 @@ def run(options, phone, tool, effect, commands):
         before = set(theirs.glob("*"))
         done, _, cases = TOOLS[tool](options, [str(flow)], folder)
         why = done.stdout[-600:] + done.stderr[-600:] if not cases else next(iter(cases.values()))[0]
+        time.sleep(effect.get("after", 0))
         state = {**phone.state(), **pictures_of([folder, *(set(theirs.glob("*")) - before)])}
     read = {name: state.get(name) for name in effect["reads"]}
     if "like" in effect:

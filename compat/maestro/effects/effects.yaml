@@ -1,5 +1,6 @@
 # What the commands that change something have to change. `reads` is the state that shows it, read from outside both tools.
 # `proves` names what is taken out of the flow once, after which that state has to be another one. `first` comes before the flow.
+# `after` is how many seconds later the state is read, for what the system only tells apps now and then.
 - {name: start, platforms: [android, ios, web], reads: [starts], proves: [launchApp], commands: [launchApp]}
 - name: arguments
   platforms: [android, ios]
@@ -24,7 +25,7 @@
   reads: [starts in keychain]
   proves: [launchApp.clearKeychain]
   commands: [launchApp, launchApp: {clearKeychain: true}]
-- {name: stopped, platforms: [android, ios], reads: [is running], proves: [stopApp], commands: [launchApp, stopApp]}
+- {name: stopped, platforms: [android, ios], reads: [is running], proves: [stopApp], commands: [launchApp, assertVisible: Tap me, stopApp]}
 - {name: killed, platforms: [android, ios], reads: [is running], proves: [killApp], commands: [launchApp, pressKey: Home, killApp]}
 - name: denied-at-start
   platforms: [android, ios]
@@ -151,11 +152,12 @@
   first: [setOrientation: PORTRAIT]
   proves: [setOrientation]
   commands: [launchApp, setOrientation: LANDSCAPE_LEFT]
-- {name: place, platforms: [android, ios], reads: [place], proves: [setLocation], commands: [launchApp, setLocation: {latitude: 52.3676, longitude: 4.9041}]}
+- {name: place, platforms: [android, ios], reads: [place], proves: [setLocation], after: 3, commands: [launchApp, setLocation: {latitude: 52.3676, longitude: 4.9041}]}
 - name: journey
   platforms: [android, ios]
   reads: [place]
   proves: [travel]
+  after: 3
   commands: [launchApp, travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}]
 - {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
 - {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}

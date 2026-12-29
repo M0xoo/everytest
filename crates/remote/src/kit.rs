@@ -2,6 +2,7 @@
 
 mod fixture;
 mod report;
+mod secrets;
 
 use std::{
     cell::RefCell,
@@ -45,11 +46,13 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         KIND => include_str!("connection.mjs"),
         report::KIND => include_str!("report.mjs"),
         fixture::KIND => include_str!("fixture.mjs"),
+        secrets::KIND => include_str!("secrets.mjs"),
         _ => {
             return Err(Error::Setup(format!(
-                "there is no example of \"{kind}\" yet, only of \"{}\", \"{}\" and \"{KIND}\"",
+                "there is no example of \"{kind}\" yet, only of \"{}\", \"{}\", \"{}\" and \"{KIND}\"",
                 fixture::KIND,
-                report::KIND
+                report::KIND,
+                secrets::KIND
             )));
         }
     };
@@ -71,6 +74,13 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         println!("    plugins: {{ {name}: '{shown}' }},\n\n  A test has it as a fixture then:\n");
         println!("    test('writes', async ({{ {name} }}) => {{");
         println!("      await {name}.write('a.txt', 'hello');\n      await expect({name}).toHaveFile('a.txt');\n    }});");
+        return Ok(());
+    }
+    if kind == secrets::KIND {
+        println!("  {shown} knows the secrets in a file. Change `value` in it, and see whether it still works:\n");
+        println!("    everytest plugin check {shown} file=secrets.json\n\n  Then name it in the config:\n");
+        println!("    secrets: {{ plugin: '{shown}', file: 'secrets.json' }},\n");
+        println!("  The options of other plugins can say {{ secret: 'NAME' }} then.");
         return Ok(());
     }
     if kind == report::KIND {
@@ -155,13 +165,16 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
         if !passed || !is(KIND) {
             return Ok(passed);
         }
+    } else if is(secrets::KIND) {
+        return secrets::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {
         return Err(Error::Setup(format!(
-            "its `kinds` are {}, and there are checks only for \"{}\", \"{KIND}\" and plugins without `kinds`, which are to be tested",
+            "its `kinds` are {}, and there are checks only for \"{}\", \"{}\", \"{KIND}\" and plugins without `kinds`, which are to be tested",
             manifest.kinds.join(", "),
-            report::KIND
+            report::KIND,
+            secrets::KIND
         )));
     }
     let names = options_of(manifest);

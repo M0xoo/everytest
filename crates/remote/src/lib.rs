@@ -13,6 +13,6 @@ mod wire;
 
 pub use agent::act;
 pub use client::{Ending, attach, check};
-use everytest_engine::{hash, plugin, trust};
+use everytest_engine::{hash, plugin, secrets, trust};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};

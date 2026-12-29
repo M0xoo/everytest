@@ -28,7 +28,9 @@ use tokio::{
 
 use crate::{
     Error, Event, Result, event,
+    output::Console,
     plugin::{Plugin, content, is_ours, locate, received},
+    secrets,
     trust::{self, Named},
 };
 
@@ -46,6 +48,24 @@ pub struct Chosen {
     pub options: Map<String, Value>,
 }
 
+impl Chosen {
+    /// What an entry of the config names: a plugin, or `{ plugin: name, … }` with its options.
+    pub fn read(given: &Value, field: &str) -> Result<Option<Self>> {
+        match given {
+            Value::Null => Ok(None),
+            Value::String(name) => Ok(Some(Self { name: name.clone(), options: Map::new() })),
+            Value::Object(fields) if fields.get("plugin").is_some_and(Value::is_string) => {
+                let mut options = fields.clone();
+                let name = options.remove("plugin").and_then(|name| name.as_str().map(str::to_owned)).unwrap_or_default();
+                Ok(Some(Self { name, options }))
+            }
+            _ => Err(Error::Setup(format!(
+                "`{field}` in the config is a plugin: './tools/ours.mjs', or {{ plugin: './tools/ours.mjs' }}"
+            ))),
+        }
+    }
+}
+
 /// What there is to say about the run, for whoever asks first.
 pub type Known = Arc<tokio::sync::OnceCell<event::Run>>;
 
@@ -59,7 +79,13 @@ pub struct Told {
 
 impl Told {
     /// Starts the plugin without waiting for it. `by` is the config, if that is what names it.
-    pub fn begin(chosen: &Chosen, by: Option<&Path>, root: &Path, env: &HashMap<String, String>, known: Known) -> Result<Self> {
+    pub fn begin(
+        chosen: &Chosen,
+        by: Option<&Path>,
+        root: &Path,
+        env: &HashMap<String, String>,
+        console: &Console,
+    ) -> Result<Self> {
         let Chosen { name, options } = chosen.clone();
         let program = locate(&name, root).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" for a report")))?;
         let by = by.filter(|_| !is_ours(&program)).map(Path::to_owned);
@@ -73,7 +99,7 @@ impl Told {
             trust::check(&Named { name: &name, content: &content, by }, goes_by_lock)?;
         }
         let (events, inbox) = mpsc::channel(MOST_BEHIND);
-        let (root, env) = (root.to_owned(), env.clone());
+        let (root, env, console, known) = (root.to_owned(), env.clone(), console.clone(), console.known());
         let writing = tokio::spawn({
             let name = name.clone();
             async move {
@@ -85,6 +111,9 @@ impl Told {
                     let named = Named { name: &name, content: &content, by };
                     trust::lock(&named, Some(&plugin.manifest.version)).map_err(|error| error.to_string())?;
                 }
+                plugin.manifest.accepts(options.keys()).map_err(|error| error.message)?;
+                let mut options = options;
+                secrets::fill(&mut options, &env, |value| console.mask().add(value)).await?;
                 tell(&plugin, Target { directory: root.clone(), options }, inbox, (root, env), &known).await
             }
         });
@@ -128,7 +157,6 @@ async fn tell(
     known: &Known,
 ) -> std::result::Result<Closing, String> {
     let shown = |error: PluginError| error.message;
-    plugin.manifest.accepts(target.options.keys()).map_err(shown)?;
     let opened = timeout(PATIENCE, plugin.open(&target)).await;
     let (session, _) = opened.map_err(|_| format!("`open` was not answered in {}s", PATIENCE.as_secs()))?.map_err(shown)?;
     let wanted: HashSet<_> = plugin.manifest.actions.iter().map(|action| action.name.as_str()).collect();

@@ -140,6 +140,12 @@ An action named `view` is called when a test fails, with a `timeout` of 0. Tests
 
 Actions named `type`, `fill`, `paste` and `submit` type their first argument. Answer `{"is_secret": true}` when it went where a password goes, and EveryTest leaves it out of the title of the step, reports, traces and everything else it writes.
 
+If your plugin makes a password or a key itself, say so with an event before the answer that has it. EveryTest hides it from then on:
+
+```json
+{ "event": "secret", "data": "correct-horse" }
+```
+
 ## Leave pictures and videos
 
 The options `screenshot` and `video` of a test work with your plugin if you have these actions:

@@ -11,6 +11,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 |---|---|---|
 | Something to test, such as a database, a device or a queue | `plugins: { mail: './tools/mail.mjs' }`, and a test asks for `mail` | [Write a plugin](/docs/write-a-plugin/) |
 | A report of what happens in a run | `reporter: [{ plugin: './tools/report.mjs' }]` | [Write a report](/docs/write-a-report/) |
+| Where passwords and keys come from | `secrets: './tools/vault.mjs'` | [Secrets](/docs/secrets/) |
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
 
 Each one has an example to start from, and checks that tell you what is missing:
@@ -20,7 +21,7 @@ everytest plugin new fixture tools/mail.mjs
 everytest plugin check ./tools/mail.mjs
 ```
 
-Instead of `fixture`, write `report` or `connection` for the others.
+Instead of `fixture`, write `report`, `secrets` or `connection` for the others.
 
 ## What is the same for all of them
 

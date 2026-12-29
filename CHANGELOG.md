@@ -29,6 +29,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `plugins` in the config: which program stands for a name, also in place of a plugin that comes with EveryTest.
 - `everytest plugin new` and `everytest plugin check` for something to test: an example to start from, and what it has to do.
+- Secret options of plugins: `{ secret: 'NAME' }` takes the value from the environment, or from a plugin for your password store.
 - Reports of your own: a plugin that is told what happens in a run while it goes on.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - `.everytest/last-run.json` says what the time of every step went on, and plugins can say it about their actions.

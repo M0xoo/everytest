@@ -113,7 +113,7 @@ enum CloudCommand {
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be: `fixture` for something to test, `report` or `connection`
+        /// What it is to be: `fixture` for something to test, `report`, `secrets` or `connection`
         kind: String,
         /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,

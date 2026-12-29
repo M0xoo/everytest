@@ -338,6 +338,7 @@ impl Config {
             test_root: self.test_root(),
             reporter: self.value.field("reporter").to_json().unwrap_or_default(),
             plugins: self.plugins.clone(),
+            secrets: self.value.field("secrets").to_json().unwrap_or_default(),
             described: self.report(),
             global_setup: !self.global_setup.is_empty(),
             global_teardown: !self.global_teardown.is_empty(),

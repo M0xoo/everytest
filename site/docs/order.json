@@ -34,6 +34,7 @@
     "write-a-plugin",
     "write-a-connection",
     "write-a-report",
+    "secrets",
     "protocol"
   ] }
 ]

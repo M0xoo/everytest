@@ -10,6 +10,7 @@ pub mod event;
 pub mod machines;
 pub mod mask;
 pub mod report;
+pub mod secrets;
 pub mod sign_in;
 pub mod store;
 
@@ -322,6 +323,10 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f64; 2]>,
 }
+
+/// An event by this name has a text that nobody should read, such as a password that the plugin made. It comes before the answer
+/// that has it.
+pub const SECRET: &str = "secret";
 
 /// An action by this name is called when a test fails.
 pub const VIEW: &str = "view";

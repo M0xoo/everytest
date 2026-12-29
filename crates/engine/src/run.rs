@@ -18,9 +18,10 @@ use crate::{
     Error, Event, Result, event, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors},
+    report::{Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors},
     runtime,
     schedule::{Group, Schedule},
+    secrets,
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
     worker::{
@@ -194,12 +195,13 @@ enum Outcome {
 impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
+        let console = Console::default();
         let launcher = Launcher {
             directory,
-            plugins: Arc::new(Plugins::new()),
+            plugins: Arc::new(Plugins::new(console.clone())),
             translated: Arc::default(),
             inbox,
-            console: Console::default(),
+            console,
             node: node::program(None),
         };
         Ok(Self {
@@ -521,6 +523,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let named_by = by.clone().unwrap_or_else(|| config.root.join("everytest.config.ts"));
     // Who runs tests on another machine agreed on their own.
     let goes_by_lock = options.env.contains_key("CI") || options.env.contains_key("EVERYTEST_ON");
+    secrets::keep(Chosen::read(&config.secrets, "secrets")?, &named_by, &config.root, goes_by_lock)?;
     for name in crew.launcher.plugins.stand_in(&config.plugins, &named_by, &config.root, goes_by_lock)? {
         console.error_line(format_args!("  {} stands in for the plugin {name}, as the config says", config.plugins[&name]));
     }
@@ -539,7 +542,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     if !options.list && options.live.is_none() {
         // A report that the command line names needs nobody's word.
         let by = by.filter(|_| options.overrides.get("reporter").is_none());
-        let begin = |chosen| Told::begin(chosen, by.as_deref(), &config.root, &options.env, console.known());
+        let begin = |chosen| Told::begin(chosen, by.as_deref(), &config.root, &options.env, &console);
         console.report_to(reporters.plugins.iter().map(begin).collect::<Result<_>>()?);
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());

@@ -10,7 +10,7 @@ use std::{
 };
 
 use everytest_protocol::{
-    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, Phase, PluginError, Request, SessionId, Typed, from_json,
+    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, Phase, PluginError, Request, SECRET, SessionId, Typed, from_json,
     read_frame, to_json, write_frame,
 };
 use serde::Deserialize;
@@ -104,6 +104,7 @@ struct Plugin {
     built: Option<SystemTime>,
     requests: mpsc::UnboundedSender<Request>,
     routes: Mutex<Routes>,
+    console: Console,
 }
 
 /// A program that the config puts in the place of a name.
@@ -134,6 +135,7 @@ fn stand_in(name: &str) -> Option<StandIn> {
 pub struct Plugins {
     /// Plugins outlive the workers that call them, and with those their runtimes.
     runtime: Handle,
+    console: Console,
     running: Mutex<HashMap<String, Arc<Plugin>>>,
 }
 
@@ -148,8 +150,8 @@ pub struct Need {
 
 impl Plugins {
     /// Has to be called where the plugins are to live.
-    pub fn new() -> Self {
-        Self { runtime: Handle::current(), running: Mutex::default() }
+    pub fn new(console: Console) -> Self {
+        Self { runtime: Handle::current(), console, running: Mutex::default() }
     }
 
     /// Starts a plugin, unless it runs, so that it is there when a test needs it.
@@ -236,14 +238,14 @@ impl Plugins {
         if let Some(plugin) = running.get(name).filter(|plugin| plugin.routes.lock().unwrap().failure.is_none()) {
             return Ok(Arc::clone(plugin));
         }
-        let plugin = Plugin::start(name, &self.runtime)?;
+        let plugin = Plugin::start(name, &self.runtime, self.console.clone())?;
         running.insert(name.to_owned(), Arc::clone(&plugin));
         Ok(plugin)
     }
 }
 
 impl Plugin {
-    fn start(name: &str, runtime: &Handle) -> Result<Arc<Self>, PluginError> {
+    fn start(name: &str, runtime: &Handle, console: Console) -> Result<Arc<Self>, PluginError> {
         // Processes are watched over by the runtime they are started in.
         let _here = runtime.enter();
         let executable = find(name);
@@ -260,7 +262,7 @@ impl Plugin {
             return Err(PluginError::internal("the plugin has no stdin or stdout"));
         };
         let (requests, outgoing) = mpsc::unbounded_channel();
-        let plugin = Arc::new(Self { name: name.to_owned(), executable, built, requests, routes: Mutex::default() });
+        let plugin = Arc::new(Self { name: name.to_owned(), executable, built, requests, routes: Mutex::default(), console });
         tokio::spawn(write(input, outgoing));
         tokio::spawn(Arc::clone(&plugin).read(output, process));
         let hello = to_json(&Hello { protocol: PROTOCOL_VERSION })?;
@@ -351,6 +353,11 @@ impl Plugin {
                     }
                 }
                 None => {}
+            }
+        } else if message.event.as_deref() == Some(SECRET) {
+            // It comes before the answer that has it, and may belong to a session that is not open yet.
+            if let Ok(secret) = from_json::<String>(message.data.as_deref()) {
+                self.console.mask().add(&secret);
             }
         } else if let (Some(session), Some(event)) = (message.session, message.event)
             && let Some(owner) = routes.sessions.get(&session)

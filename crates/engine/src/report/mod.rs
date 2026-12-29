@@ -19,7 +19,7 @@ use std::{
 pub use reporters::Reporters;
 use reporters::{Format, Screen};
 use serde::Serialize;
-pub use told::{Known, Told};
+pub use told::{Chosen, Known, Told};
 
 use crate::{
     Error, Result,

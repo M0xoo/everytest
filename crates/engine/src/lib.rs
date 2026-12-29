@@ -13,6 +13,7 @@ mod report;
 mod run;
 mod runtime;
 mod schedule;
+pub mod secrets;
 mod selection;
 pub mod session;
 mod socket;

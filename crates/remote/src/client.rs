@@ -30,6 +30,7 @@ use crate::{
     machines::{self, Connection, Machine},
     paths::Folders,
     plugin::{Plugin, content, is_ours, locate},
+    secrets,
     stream::{Ends, Way, target},
     trust::{self, Named},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, receive},
@@ -630,7 +631,7 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
                 return Err(Error::Setup(format!("the plugin {name} is no connection: its `kinds` do not have \"{KIND}\"")));
             }
-            let target = target(machine, &folder);
+            let mut target = target(machine, &folder);
             plugin
                 .manifest
                 .accepts(target.options.keys())
@@ -638,6 +639,9 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
             if let Some(named) = &named {
                 trust::lock(named, Some(&plugin.manifest.version))?;
             }
+            // No run has begun yet, so nothing that is printed has a value in it.
+            let filled = secrets::fill(&mut target.options, &env::vars().collect(), |_| {}).await;
+            filled.map_err(|problem| Error::Setup(format!("the plugin {name}: {problem}")))?;
             Ok(Way::Plugin { plugin: Arc::new(plugin), target: Arc::new(target) })
         }
     }

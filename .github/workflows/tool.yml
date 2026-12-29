@@ -1,11 +1,11 @@
-name: When the next page is begun
+name: Tool time after each change
 on:
   push:
-    branches: [loaded-trial]
+    branches: [tool-trial]
 permissions:
   contents: read
 concurrency:
-  group: loaded-trial
+  group: tool-trial
   cancel-in-progress: true
 jobs:
   build:
@@ -18,13 +18,13 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p out && cp -r trial out/ && mkdir -p out/compat/real && cp -r compat/real/projects out/compat/real/ && cp -r compat/time out/compat/
-          for one in now:c51d330413810c21e741a798a10e5ce7d2710e7b proxies:a1b4250de642fee5037090a0bdb5eaf295c9afa6 loaded:de8f34bd7b5e643de5fa964f47a7029be1cd666e after-text:502058b38f98f61d776d475ad56af88d66a051a0; do
+          for one in now:eb6593515ca7efe76c77a9723699e8af5aad6e08 proxies:aacfecf3b40be0f05a5928738338ee6631b1dd1c pictures:695ec3872d73f7418a2ffc6e5085908067f3ff88 quiet:c5721770a3aeea8d656493bcf52bbc93addb5bce; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked
             mkdir "out/${one%%:*}"
             find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} "out/${one%%:*}/" \;
           done
-          for one in loaded after-text; do if cmp "out/now/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
+          for one in pictures quiet; do if cmp "out/now/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
           tar -C out -cf built.tar .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -40,9 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: epic-stack, node: 22, run: "epic-stack 20 playwright,light_now,light_after-text,light_proxies,light_loaded" }
-          - { name: quill, node: 22, run: "quill 10 playwright,light_now,light_proxies,light_loaded" }
-          - { name: tiptap, node: 24, grep: React, run: "tiptap 10 playwright,light_now,light_proxies,light_loaded src/Examples/Default/index src/Extensions/UndoRedo/index src/Nodes/BulletList/index src/Marks/Code/index" }
+          - { name: epic-stack, node: 22, run: "epic-stack 5 time:playwright,light_now,light_proxies,light_pictures,light_quiet" }
+          - { name: quill, node: 22, mark: test/e2e, run: "quill 5 time:playwright,light_now,light_proxies,light_pictures,light_quiet" }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -60,7 +59,7 @@ jobs:
         env:
           RUN: ${{ matrix.run }}
           GREP: ${{ matrix.grep }}
-          WATCH: 1
+          MARK: ${{ matrix.mark }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -43,7 +43,7 @@ console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
 const BEFORE = 'owner_spares,batch,names';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
 Object.assign(STAND_IN, { before_with: 'with' });
-Object.assign(VARIANTS, { light_now: '', light_proxies: '', light_calm: '', light_still: '', light_loaded: '', light_text: '' });
+Object.assign(VARIANTS, { light_now: '', light_proxies: '', light_calm: '', light_still: '', light_pictures: '', light_loaded: '', light_text: '' });
 Object.assign(VARIANTS, { light_joint: '', light_moved: '', 'light_after-text': '', light_quiet: '', light_every: '' });
 const counts = {};
 const started = {};
@@ -125,7 +125,7 @@ if (mode.startsWith('time:')) {
   console.log('');
   console.log(spawnSync(process.execPath, [join(import.meta.dirname, '../compat/time/split.mjs'), join(results, 'time')], { encoding: 'utf8', maxBuffer: 1e9 }).stdout);
   process.kill(-server.pid);
-  process.exit([...started.after].join() === [...started.playwright].join() ? 0 : 1);
+  process.exit(tools.every((tool) => [...started[tool]].join() === [...started.playwright].join()) ? 0 : 1);
 }
 if (mode === 'timeline') {
   for (let round = 1; round <= Number(rounds); round++) {

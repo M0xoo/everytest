@@ -1,0 +1,58 @@
+name: Desktop, next to somebody
+# Whether apps are tested without taking the mouse, the front window or the keyboard, and several at once
+on:
+  # until there is a pull request
+  push:
+    branches: [desktop-stays]
+  pull_request:
+    paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/**, selftest/stays/**, bench/desktop/plant.py, .github/workflows/desktop-stays.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-stays-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  stays:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, plant: mac }
+          - { runner: windows-2025, plant: windows }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - name: A second build, in which an action can do nothing
+        env:
+          PYTHONUTF8: 1
+        run: |
+          mkdir "$RUNNER_TEMP/bin"
+          cp target/release/everytest* "$RUNNER_TEMP/bin"
+          $(command -v python || command -v python3) bench/desktop/plant.py ${{ matrix.plant }}
+          cargo build --release --locked -p everytest-desktop
+      - if: runner.os == 'macOS'
+        run: |
+          examples/desktop/app/build.sh
+          xcrun -sdk macosx swiftc selftest/stays/Bystander.swift -o "$RUNNER_TEMP/bystander.exe"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          examples/desktop/windows/build.ps1
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$env:RUNNER_TEMP\bystander.exe" selftest\stays\Bystander.cs
+          exit $LASTEXITCODE
+      - working-directory: selftest/stays
+        run: |
+          exe=${{ runner.os == 'Windows' && '.exe' || '' }}
+          node check.mjs "$RUNNER_TEMP/bin/everytest$exe" "$GITHUB_WORKSPACE/target/release/everytest$exe" "$RUNNER_TEMP/bystander.exe"

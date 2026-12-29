@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 const [everytest, planted, bystander] = process.argv.slice(2);
 const pause = (time) => new Promise((done) => setTimeout(done, time));
@@ -55,6 +56,7 @@ const isWritten = (logs) => {
 const most = (seen) => Math.max(...seen.map(({ running }) => running));
 
 await until('the bystander is in front', isInFront);
+const isMac = process.platform === 'darwin';
 const { mouse } = last();
 await run(bystander, ['move']);
 await until('it notices a mouse that moves', () => String(last().mouse) !== String(mouse));
@@ -64,7 +66,24 @@ await other.ended;
 watcher.stdin.write('front\n');
 await until('it is in front again', isInFront);
 
-for (const [name, env] of [['', {}], ...(process.platform === 'darwin' ? [[', apps that are shown', { SHOWN: '1' }]] : [])]) {
+// The same app started by hand: what this check would see if one got in the way.
+const examples = new URL('../../examples/desktop/', import.meta.url);
+const byHand = isMac
+  ? start('open', ['-n', fileURLToPath(new URL('app/build/Notes.app', examples))])
+  : start(fileURLToPath(new URL('windows/build/Notes.exe', examples)), []);
+await until('it notices an app that takes the front', () => last().running === 1 && !isInFront());
+const lost = start(bystander, ['keys']);
+await pause(500);
+lost.child.stdin.end();
+const { said: missed } = await lost.ended;
+check('it notices keys that go to that app', missed.trim() !== '' && last().text === '', `${last().text.length} of ${missed.trim().length} letters`);
+if (isMac) await run('pkill', ['-x', 'Notes']);
+else byHand.child.kill();
+await until('that app is gone', () => last().running === 0);
+watcher.stdin.write('front\n');
+await until('the bystander is in front once more', isInFront);
+
+for (const [name, env] of [['', {}], ...(isMac ? [[', apps that are shown', { SHOWN: '1' }]] : [])]) {
   const before = last().text;
   const typist = start(bystander, ['keys']);
   const { code, said, logs, seen } = await use(everytest, 2, env);

@@ -128,6 +128,37 @@ fn explains_why_a_click_cannot_happen() {
 }
 
 #[test]
+fn a_click_waits_until_the_element_stands_still() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html =
+        "<button style='transition: all 500ms' onclick=\"o.textContent=this.getAnimations().length\">Pay</button><p id=o></p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    assert_eq!(plugin.evaluate(session, &change("transform", "translate(300px, 200px)")), json!(["transform"]));
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0");
+}
+
+#[test]
+fn a_click_does_not_wait_for_a_change_of_color() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button style='transition: all 60s' onclick=\"o.textContent='paid'\">Pay</button><p id=o></p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    assert_eq!(plugin.evaluate(session, &change("backgroundColor", "red")), json!(["background-color"]));
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "paid");
+}
+
+/// Changes a style of the button, and answers what is on its way to the new one.
+fn change(style: &str, value: &str) -> String {
+    format!(
+        "() => {{ const button = document.querySelector('button'); getComputedStyle(button).{style}; \
+         button.style.{style} = '{value}'; return button.getAnimations().map((a) => a.transitionProperty); }}"
+    )
+}
+
+#[test]
 fn follows_a_click_into_the_next_document() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

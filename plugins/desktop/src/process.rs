@@ -1,7 +1,6 @@
 //! Starting an app so that it does not bother whoever sits there, and noticing how it ends.
 
 use std::{
-    collections::HashMap,
     ffi::CString,
     fs::File,
     io,
@@ -22,6 +21,8 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+use crate::start::Start;
+
 /// How long the system may take until the program of an app runs.
 const RUNS_WITHIN: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_millis(5);
@@ -40,17 +41,6 @@ unsafe extern "C" {
         pids: *mut libc::c_void,
         size: libc::c_int,
     ) -> libc::c_int;
-}
-
-pub struct Start<'a> {
-    /// A program, or a directory that ends in `.app`.
-    pub app: &'a Path,
-    pub args: &'a [String],
-    pub env: &'a HashMap<String, String>,
-    pub directory: &'a Path,
-    pub log: &'a Path,
-    /// Whether its windows can be seen. The app in front stays there.
-    pub shown: bool,
 }
 
 pub struct Process {
@@ -94,8 +84,8 @@ impl Process {
     async fn open(start: &Start<'_>) -> Result<Self> {
         if !start.shown && start.app.join("Contents/Frameworks/Electron Framework.framework").exists() {
             return Err(PluginError::invalid(
-                "an Electron app shows its windows by itself; desktopOptions: { shown: true } lets it onto the screen, \
-                 where it may take the focus",
+                "an Electron app shows its windows by itself; `_electron.launch()` tests it out of sight, and \
+                 desktopOptions: { shown: true } lets it onto the screen, where it may take the focus",
             ));
         }
         // The system answers with the real path of a file.

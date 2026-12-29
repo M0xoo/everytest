@@ -21,7 +21,7 @@ const block = (system, processor, name) => {
 writeFileSync(
   join(dist, 'everytest.rb'),
   `class Everytest < Formula
-  desc "Test runner for browsers, phones and terminals that runs Playwright suites"
+  desc "Test runner for browsers, phones and terminals that runs Playwright test files"
   homepage "https://everytest.dev"
   version "${release}"
   license "Apache-2.0"

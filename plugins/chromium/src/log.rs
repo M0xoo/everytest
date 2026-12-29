@@ -71,6 +71,23 @@ pub fn ticket() -> u64 {
     *LOADS.borrow()
 }
 
+static COMMITS: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+/// Trial only: a page of a site has taken the place of the one before.
+pub fn commit() {
+    COMMITS.send_modify(|commits| *commits += 1);
+}
+
+pub fn commits() -> u64 {
+    *COMMITS.borrow()
+}
+
+/// Waits until there are more commits than at `ticket`.
+pub async fn committed(ticket: u64) {
+    let mut commits = COMMITS.subscribe();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), commits.wait_for(|commits| *commits > ticket)).await;
+}
+
 /// Waits until more has loaded than at `ticket`.
 pub async fn loaded(ticket: u64) {
     let mut loads = LOADS.subscribe();

@@ -102,10 +102,13 @@ impl Spares {
     fn stock(&mut self, cdp: &Arc<Cdp>, waits: bool) {
         // A quick test can end before the next session is ready, so there is one more behind it.
         while !log::without("spares") && self.ready.len() < self.forecast.sessions.min(self.forecast.at_once + 1) {
-            let (cdp, ticket) = (Arc::clone(cdp), log::ticket());
+            let (cdp, ticket, commits) = (Arc::clone(cdp), log::ticket(), log::commits());
             self.ready.push_back(tokio::spawn(async move {
                 if waits && log::without("spare_early") {
                     log::loaded(ticket).await;
+                }
+                if waits && log::without("spare_before_commit") {
+                    log::committed(commits).await;
                 }
                 prepare(cdp, None).await
             }));

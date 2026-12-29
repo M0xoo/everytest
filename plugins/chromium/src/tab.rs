@@ -644,6 +644,7 @@ impl Tab {
                 if !matches!(document.security_origin.as_str(), "" | "null" | "://") {
                     // Others, such as `about:blank` and `data:`, can store nothing.
                     state.origins.insert(document.security_origin.clone());
+                    crate::log::commit();
                 }
                 let id = document.id.clone();
                 for child in state.children(&id) {

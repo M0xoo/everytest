@@ -10,7 +10,7 @@ import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, now, record, trimStack } from './current.mjs';
 import { walk } from './files.mjs';
-import { FixturePool, areShared, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
+import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
 import { pack } from './values.mjs';
@@ -313,7 +313,7 @@ class TestRun {
     for (const read of pageErrors) read().length = 0;
     this.running = current.test = new RunningTest(test, this.project, this.file, this.attempt, this.round);
     this.running.errorSources = pageErrors;
-    current.requestDefaults = requestDefaults(this.table);
+    Object.assign(current, defaultsOf(this.table));
   }
 
   #tableFor(layers) {
@@ -498,15 +498,15 @@ async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
   const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
   const own = current.test;
-  const defaults = current.requestDefaults;
-  current.requestDefaults = requestDefaults(table);
+  const { requestDefaults, contextDefaults } = current;
+  Object.assign(current, defaultsOf(table));
   const pool = new FixturePool('hook', workerPool);
   let errors;
   try {
     await record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
   } finally {
     errors = await pool.tearDown();
-    current.requestDefaults = defaults;
+    Object.assign(current, { requestDefaults, contextDefaults });
   }
   if (errors.length) throw errors[0];
 }

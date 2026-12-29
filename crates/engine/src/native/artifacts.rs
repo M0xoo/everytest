@@ -210,7 +210,7 @@ fn outcome(test: &RunningTest) -> Outcome {
         _ => Vec::new(),
     };
     Outcome {
-        errors: told("errors").iter().map(|error| error.field("message").to_text().into()).collect(),
+        errors: told("errors").into_iter().map(|error| Stop::Thrown(error).message().into()).collect(),
         attachments: told("attachments").iter().filter_map(Value::to_json).collect(),
     }
 }

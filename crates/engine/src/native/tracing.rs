@@ -451,7 +451,7 @@ impl Tracing {
                 let (method, about) = if event == "close" {
                     ("pageClosed", json!({ "pageId": name }))
                 } else {
-                    let error = json!({ "name": value.field("name").to_text(), "message": value.field("message").to_text() });
+                    let error = describe(&Stop::Thrown(value.clone()));
                     ("pageError", json!({ "pageId": name, "error": { "error": error } }))
                 };
                 self.with_chunk(|chunk| {

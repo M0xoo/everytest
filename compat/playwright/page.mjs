@@ -920,7 +920,7 @@ export class Browser {
     return strictApi(this, 'browser');
   }
   newContext(options) {
-    return BrowserContext.open({ ...this.#defaults, ...options });
+    return BrowserContext.open({ ...this.#defaults, ...current.contextDefaults, ...options });
   }
   async newPage(options) {
     return (await this.newContext(options)).newPage();

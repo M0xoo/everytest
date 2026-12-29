@@ -12,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use everytest_protocol::event::{EVENTS, Event, PICTURES, Shown};
+use everytest_protocol::{
+    event::{EVENTS, Event, PICTURES, Shown},
+    machines::Wants,
+};
 use reqwest::{Method, RequestBuilder};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{
@@ -236,7 +239,8 @@ impl Sending {
             person: run.person,
             agent: run.agent,
             ci: run.ci,
-            machine: false,
+            machines: 0,
+            wants: Wants::default(),
         };
         let run = serde_json::to_vec(&run).map_err(|error| Failed::Refused(error.to_string()))?;
         let request = self.server.request(Method::POST, "/v1/runs").header("content-type", "application/json").body(run);

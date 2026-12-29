@@ -4,7 +4,7 @@ permissions: { contents: read }
 concurrency: { group: electron-between-trial, cancel-in-progress: true }
 jobs:
   often:
-    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15] } }
+    strategy: { fail-fast: false, matrix: { system: [macos-15] } }
     runs-on: ${{ matrix.system }}
     timeout-minutes: 45
     steps:
@@ -14,7 +14,7 @@ jobs:
         with: { node-version: 24 }
       - name: Build main and the fix
         run: |
-          for build in main fixed; do
+          for build in fixed; do
             [ $build = main ] && git checkout -q "$(git merge-base origin/main HEAD)" -- plugins crates || git checkout -q HEAD -- plugins crates
             cargo build --release --locked -p everytest -p everytest-chromium
             mkdir "$RUNNER_TEMP/$build"; cp target/release/everytest target/release/everytest-chromium "$RUNNER_TEMP/$build"

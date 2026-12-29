@@ -1,18 +1,11 @@
 set -u
 cd "$GITHUB_WORKSPACE/compat/playwright/electron"
-bin=$RUNNER_TEMP
-only='hears when the app is closed|looks at the window itself'
-# it copies the example first
-EFFECTS= node compare.mjs "$bin/fixed/everytest" 0 | grep 'judged differently'
-for build in main fixed; do
-  "$bin/$build/everytest" check --no-session -c between.config.ts > between-$build.txt 2>&1; echo "BETWEEN $build: $(tail -1 between-$build.txt)"; grep -A3 'Expected' between-$build.txt | head -5
+EFFECTS= node compare.mjs "$RUNNER_TEMP/fixed/everytest" 0 | grep 'judged differently'
+for workers in 4 1; do
+  "$RUNNER_TEMP/fixed/everytest" check --no-session -c between.config.ts --repeat-each=100 --workers=$workers > saw-$workers.txt 2>&1
+  tail -1 saw-$workers.txt
+  echo "COUNT $workers workers: asked true $(grep -c 'SAW true' saw-$workers.txt), false $(grep -c 'SAW false' saw-$workers.txt), at the end false $(grep -c 'END false' saw-$workers.txt)"
+  grep 'SAW false' saw-$workers.txt | head -25
+  grep 'END false' saw-$workers.txt | grep -v 'SAW false' | head -8
+  echo "GOOD ONES"; grep 'SAW true' saw-$workers.txt | grep -v 'END false' | head -8
 done
-npx playwright test --reporter=list -c between.config.ts > between-theirs.txt 2>&1; echo "BETWEEN playwright: $(tail -1 between-theirs.txt)"; grep -A2 'Expected' between-theirs.txt | head -5
-for workers in 4 1; do for build in main fixed; do
-  "$bin/$build/everytest" check --no-session --repeat-each=75 --workers=$workers --grep "$only" tasks.spec.ts > ours-$build-$workers.txt 2>&1
-  echo "OFTEN $build, $workers workers: $(tail -1 ours-$build-$workers.txt)"
-  grep -aE '^    [A-Za-z.]*\(.*(: |failed)|^    Expected|^    Received' ours-$build-$workers.txt | sort | uniq -c | head
-done; done
-grep -h -A25 '^  ✗ .*›' ours-fixed-*.txt | grep -v 'ms$' | head -80
-echo "TIMES before"; node compare.mjs "$bin/main/everytest" 6 | tail -30
-echo "TIMES after"; node compare.mjs "$bin/fixed/everytest" 6 | tail -30

@@ -56,6 +56,20 @@
   const raise = (window) => (front = [...front.filter((other) => other !== window), window]);
   BrowserWindow.getFocusedWindow = () => front.at(-1) ?? null;
   app.prependListener('browser-window-created', (_, window) => {
+    const began = performance.now();
+    const log = (globalThis.LOG ??= []);
+    const native = window.isVisible.bind(window);
+    const note = (what) => log.push(`${(performance.now() - began).toFixed(1)} ${what} ${window.isDestroyed() ? 'gone' : native()} front=${front.includes(window)}`);
+    globalThis.NOTE = note;
+    note('created');
+    for (const event of ['show', 'hide', 'ready-to-show', 'focus', 'blur', 'minimize']) window.prependListener(event, () => note(event));
+    let last;
+    const sample = setInterval(() => {
+      if (window.isDestroyed()) return clearInterval(sample);
+      const now = native();
+      if (now !== last) note('sample');
+      last = now;
+    }, 1);
     // Linux would not draw it, and pictures of it would never come.
     if (process.platform !== 'linux') {
       let opacity = 1;
@@ -79,13 +93,14 @@
       raise(window);
     };
     setImmediate(() => {
+      note('immediate');
       if (window.isDestroyed() || !window.isVisible()) return;
       raise(window);
       // macOS takes away what a program shows before it has settled.
       const end = Date.now() + 1000;
       const look = () => {
         if (window.isDestroyed() || !front.includes(window)) return;
-        if (!window.isVisible()) window.showInactive();
+        if (!window.isVisible()) { note('again'); window.showInactive(); note('shown'); }
         else if (Date.now() < end) setTimeout(look, 20);
       };
       if (process.platform === 'darwin') look();

@@ -35,7 +35,10 @@ export async function containers(project) {
 export async function killed(project) {
   const run = project.check();
   await expect.poll(() => project.has('open'), { timeout: 60_000 }).toBe(true);
-  await project.run(['sh', '-c', `for p in /proc/[0-9]*; do
+  // A Mac has no /proc, but its ps tells the environment too.
+  await project.run(['sh', '-c', `[ -d /proc ] || ps axeww -o pid=,command= | grep -E " XDG_CACHE_HOME=${project.at('cache')}( |$)" |
+    awk '$2 ~ /\\/everytest-database$/ { print $1 }' | xargs kill -9
+  for p in /proc/[0-9]*; do
     tr '\\0' '\\n' <$p/environ 2>/dev/null | grep -qx "XDG_CACHE_HOME=${project.at('cache')}" && grep -qx everytest-datab $p/comm && kill -9 \${p#/proc/}
   done; true`]);
   return run;

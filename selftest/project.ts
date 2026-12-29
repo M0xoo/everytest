@@ -104,6 +104,7 @@ function remove(directory: string) {
     return;
   } catch (error: any) {
     const log = [`${(performance.now() - began).toFixed(1)} ms: ${test.info().titlePath.join(' > ')}: ${error.message}`];
+    log.push('    ' + execFileSync(process.env.WHO!, [directory]).toString().trim().replaceAll('\n', '\n    '));
     let last = '';
     while (existsSync(directory) && performance.now() - began < 10_000) {
       const now = stuck(directory).join('\n    ');

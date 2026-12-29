@@ -25,6 +25,8 @@ pub const ENDED: u8 = b'e';
 
 // What the kernel is told for the first process.
 pub const MAKE_DISK: &str = "everytest.make-disk";
+/// What the first process prints once the disk is made.
+pub const DISK_MADE: &str = "the disk is made";
 pub const LAYERS: &str = "everytest.layers=";
 
 /// What a program ended with, if this piece says so.

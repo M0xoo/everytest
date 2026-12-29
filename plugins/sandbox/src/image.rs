@@ -32,8 +32,8 @@ pub fn unpack_zstd(packed: &[u8]) -> io::Result<Vec<u8>> {
     Ok(content)
 }
 
-/// The file inside a package of Debian's kind whose name ends with `.tar.zst` and begins with `data`.
-pub fn package_data(package: &[u8]) -> io::Result<Vec<u8>> {
+/// The archive with the files of a package of Debian's kind. That of the modules is not compressed, as they are.
+pub fn package_data(package: &[u8]) -> io::Result<&[u8]> {
     let wrong = || io::Error::new(io::ErrorKind::InvalidData, "not a package");
     let mut rest = package.strip_prefix(b"!<arch>\n").ok_or_else(wrong)?;
     while rest.len() >= 60 {
@@ -41,8 +41,8 @@ pub fn package_data(package: &[u8]) -> io::Result<Vec<u8>> {
         let size: usize =
             std::str::from_utf8(&header[48..58]).ok().and_then(|size| size.trim().parse().ok()).ok_or_else(wrong)?;
         let content = after.get(..size).ok_or_else(wrong)?;
-        if header.starts_with(b"data.tar.zst") {
-            return unpack_zstd(content);
+        if header.starts_with(b"data.tar ") {
+            return Ok(content);
         }
         rest = after.get(size + size % 2..).unwrap_or_default();
     }
@@ -106,6 +106,16 @@ impl<W: Write> Files<W> {
     #[cfg(target_os = "linux")]
     pub fn add_program(&mut self, path: &str, content: &[u8]) -> io::Result<()> {
         self.add(path, &About { mode: FILE | 0o755, owner: (0, 0), links: 1, device: (0, 0) }, content)
+    }
+
+    /// The first program cannot do without `console` and `null`, and the kernel makes no devices before it runs.
+    #[cfg(target_os = "linux")]
+    pub fn add_devices(&mut self) -> io::Result<()> {
+        const DEVICE: u32 = 0o020000;
+        for (path, device) in [("dev/console", (5, 1)), ("dev/null", (1, 3))] {
+            self.add(path, &About { mode: DEVICE | 0o666, owner: (0, 0), links: 1, device }, &[])?;
+        }
+        Ok(())
     }
 
     pub fn finish(mut self) -> io::Result<W> {
@@ -175,6 +185,15 @@ mod tests {
 
     #[test]
     fn finds_the_data_of_a_package() {
+        let part = |name: &str, content: &str| {
+            let size = content.len();
+            let padding = if size % 2 == 0 { "" } else { "\n" };
+            format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n{content}{padding}", 0, 0, 0, 100_644)
+        };
+        let package =
+            ["!<arch>\n", &part("debian-binary", "2.0"), &part("control.tar", "about"), &part("data.tar", "files")].concat();
+        assert_eq!(package_data(package.as_bytes()).unwrap(), b"files");
+        assert!(package_data(&package.as_bytes()[..package.len() - 20]).is_err());
         assert!(package_data(b"!<arch>\n").is_err() && package_data(b"zip").is_err());
     }
 }

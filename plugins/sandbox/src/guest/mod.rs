@@ -20,7 +20,7 @@ use std::{
     thread,
 };
 
-use crate::talk::{DOOR, ENDED, FREEZE, LAYERS, MAKE_DISK, OUTPUT, RUN, SAID};
+use crate::talk::{DISK_MADE, DOOR, ENDED, FREEZE, LAYERS, MAKE_DISK, OUTPUT, RUN, SAID};
 
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// In this order, as each needs the one before.
@@ -69,14 +69,20 @@ fn start() -> io::Result<Never> {
 fn make_disk() -> io::Result<()> {
     must(Command::new("mke2fs").args(["-q", "-t", "ext4", "/dev/vda"]))?;
     mount("/dev/vda", "/mnt", "ext4", "")?;
-    must(Command::new("cp").args(["-ax", "/.", "/mnt"]))?;
-    for folder in ["proc", "sys", "dev", "run", "tmp", "mnt"] {
-        fs::create_dir_all(Path::new("/mnt").join(folder))?;
+    const MOUNTED: [&str; 4] = ["proc", "sys", "dev", "mnt"];
+    for entry in fs::read_dir("/")? {
+        let entry = entry?;
+        if !MOUNTED.iter().any(|name| entry.file_name() == *name) {
+            must(Command::new("cp").arg("-a").arg(entry.path()).arg("/mnt/"))?;
+        }
     }
+    MOUNTED.iter().try_for_each(|name| fs::create_dir(Path::new("/mnt").join(name)))?;
     fs::write("/mnt/etc/resolv.conf", "nameserver 127.0.0.1\n")?;
     fs::write("/mnt/etc/hosts", "127.0.0.1 localhost sandbox\n")?;
     fs::write("/mnt/etc/hostname", "sandbox\n")?;
-    unmount("/mnt")
+    unmount("/mnt")?;
+    println!("{DISK_MADE}");
+    Ok(())
 }
 
 /// Puts the machine's own disk over the one all share, and over those that were kept, which nobody writes to.

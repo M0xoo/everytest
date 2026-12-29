@@ -34,7 +34,7 @@ use crate::{
     image::{Files, package_data, unpack_kernel, unpack_zstd},
     network::Network,
     options::Options,
-    talk::{DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, RUN, ended, next_piece, send_piece},
+    talk::{DISK_MADE, DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, RUN, ended, next_piece, send_piece},
 };
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -452,11 +452,12 @@ async fn base(machines: &Path, say: Say<'_>) -> Result<PathBuf> {
         let mut files = Files::new(Vec::new());
         files.add_folder(&system)?;
         let names = guest::MODULES.map(|name| format!("{name}.ko.zst"));
-        let modules = file_of(tar::Archive::new(&package_data(&modules)?[..]), &names.each_ref().map(String::as_str))?;
+        let modules = file_of(tar::Archive::new(package_data(&modules)?), &names.each_ref().map(String::as_str))?;
         for (name, module) in guest::MODULES.iter().zip(modules) {
             files.add_program(&format!("{name}.ko"), &unpack_zstd(&module)?)?;
         }
         files.add_program(FIRST, &program)?;
+        files.add_devices()?;
         fs::write(folder.join("files"), files.finish()?)
     });
     unpacked.await.map_err(|error| error.to_string())?.map_err(failed)?;
@@ -478,7 +479,7 @@ async fn make_shared_disk(machines: &Path, draft: &Path) -> Result<()> {
     machine.ask("PUT", "/actions", json!({ "action_type": "InstanceStart" })).await?;
     let ended = timeout(COPIES, machine.process.wait()).await;
     let said = fs::read_to_string(machine.place.path.join("console")).unwrap_or_default();
-    if ended.is_err() || said.contains("the machine cannot start") {
+    if ended.is_err() || !said.contains(DISK_MADE) {
         return Err(machine.silent("cannot make the disk of a machine"));
     }
     let done = fs::rename(machine.place.path.join("disk.ext4"), draft.join("disk.ext4"));

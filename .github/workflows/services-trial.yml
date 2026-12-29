@@ -45,3 +45,7 @@ jobs:
       - run: docker pull -q postgres:18-alpine
       - run: node bench/services/compare.mjs "$PWD/target/release/everytest" ${{ matrix.tests }} ${{ matrix.part }} | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.tests }}-${{ matrix.part }}
+          path: bench/services/results-*.json

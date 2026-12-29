@@ -12,12 +12,15 @@ mod schedule;
 mod selection;
 #[cfg_attr(windows, path = "no_session.rs")]
 pub mod session;
+mod socket;
 mod web_server;
 mod worker;
 mod zip;
 
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
+pub use runtime::cache;
+pub use selection::changed_since;
 pub use worker::Shard;
 
 #[derive(Debug, thiserror::Error)]

@@ -488,7 +488,7 @@ enum Body {
     /// Tells when the thread is done.
     Thread(oneshot::Receiver<()>),
     Process {
-        process: Child,
+        process: Box<Child>,
         printing: JoinSet<()>,
     },
 }
@@ -536,7 +536,7 @@ impl Launcher {
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
         });
-        Ok(Worker { outbox, body: Body::Process { process, printing } })
+        Ok(Worker { outbox, body: Body::Process { process: Box::new(process), printing } })
     }
 }
 

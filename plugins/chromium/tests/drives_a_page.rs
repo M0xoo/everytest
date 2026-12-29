@@ -18,7 +18,7 @@ struct Plugin {
 
 impl Plugin {
     fn start() -> Self {
-        Self::start_with("")
+        Self::start_with(&std::env::var("EXTRA").unwrap_or_default())
     }
 
     fn start_with(flags: &str) -> Self {
@@ -399,6 +399,7 @@ fn a_page_cannot_refuse_to_be_reset() {
     let started = std::time::Instant::now();
     plugin.open_shared();
     let took = started.elapsed().as_millis();
+    println!("RESET {took} ms");
     assert!(took < 1500, "the reset ran into its time limit: {took} ms");
 }
 

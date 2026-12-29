@@ -11,13 +11,33 @@ defaults:
   run:
     shell: bash
 jobs:
-  edge:
+  playwright:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+        working-directory: compat/playwright/conformance
+      - timeout-minutes: 4
+        working-directory: compat/playwright/conformance
+        run: node "$GITHUB_WORKSPACE/.github/edge.mjs" msedge
+  ours:
     strategy:
       fail-fast: false
       matrix:
-        threads: [1, 2, 4]
+        include:
+          - name: as-is
+            extra: ""
+          - name: more-flags
+            extra: "--disable-field-trial-config --disable-client-side-phishing-detection --disable-component-extensions-with-background-pages --disable-ipc-flooding-protection --disable-search-engine-choice-screen --disable-infobars --metrics-recording-only --no-service-autorun --allow-pre-commit-input --disable-features=Translate,MediaRouter,OptimizationHints,PaintHolding,AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,ThirdPartyStoragePartitioning,AutoDeElevate,RenderDocument,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion"
+    name: ${{ matrix.name }}
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,12 +47,20 @@ jobs:
           shared-key: windows-pages-debug
           save-if: false
       - run: cargo test --locked -p everytest-chromium --no-run
-      - timeout-minutes: 8
+      - timeout-minutes: 5
         env:
           EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+          EXTRA: ${{ matrix.extra }}
         run: |
-          failed=0
-          for round in 1 2 3; do
-            cargo test --locked -p everytest-chromium --test drives_a_page -- --nocapture --test-threads=${{ matrix.threads }} || failed=1
+          shown=0
+          for test in a_page_cannot_refuse_to_be_reset notices_the_end_of_one_browser_among_others; do
+            for round in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              if cargo test --locked -q -p everytest-chromium --test drives_a_page -- --exact --nocapture $test > said.txt 2>&1; then
+                echo "$test $round ok $(grep -a RESET said.txt)"
+              else
+                echo "$test $round FAILED $(grep -aE 'RESET|"error"' said.txt)"
+                shown=$((shown + 1))
+                if [ $shown -le 5 ]; then echo "::group::said"; grep -avE "Network\.|Runtime.consoleAPI" said.txt | head -700; echo "::endgroup::"; fi
+              fi
+            done
           done
-          exit $failed

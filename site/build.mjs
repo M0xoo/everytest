@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 import { Marked } from 'marked';
 import { fill as fillFeatures, shows } from './features.mjs';
 import { look } from './look.mjs';
+import { compare } from './compare.mjs';
 
 const here = import.meta.dirname, out = process.env.SITE_OUT ?? join(here, 'dist');
 const read = file => readFileSync(join(here, file), 'utf8');
@@ -46,7 +47,7 @@ const fold = html => html.replace(/(<pre[^>]*>)([\s\S]*?)(<\/pre>)/g, (_, open, 
 
 function page(path, { title, description, body, here: tab, script = '', kind = '' }) {
   const root = '../'.repeat(path.split('/').length - 1) || './';
-  const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', footer: read('src/footer.html') };
+  const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', compare: tab === 'compare' ? 'aria-current="page"' : '', footer: read('src/footer.html') };
   let html = read('src/frame.html');
   for (const name of ['body', ...Object.keys(fill)]) html = html.replaceAll(`{{${name}}}`, () => fill[name]);
   write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB).replaceAll('{{address}}', ADDRESS).replaceAll('{{path}}', path.replace(/index\.html$/, '')));
@@ -67,7 +68,11 @@ async function make() {
       heading({ tokens, depth }) { const html = this.parser.parseInline(tokens), id = slug(html); if (depth === 2) parts.push({ id, html }); return `<h${depth} id="${id}"><a href="#${id}">${html}</a></h${depth}>\n`; },
       code({ text, lang = '' }) { const [kind, ...name] = lang.split(' '); return `<figure class="code">${name.length ? `<figcaption>${escape(name.join(' '))}</figcaption>` : ''}<pre class="${kind}">${lines(text, kind)}</pre></figure>\n`; },
       blockquote({ tokens }) { return `<aside>${this.parser.parse(tokens)}</aside>\n`; },
-      table({ header, rows }) { return `<dl class="facts">${rows.map(([a, ...rest]) => `<div><dt>${this.parser.parseInline(a.tokens)}</dt><dd>${rest.map(cell => this.parser.parseInline(cell.tokens)).join(' ')}</dd></div>`).join('')}</dl>\n`; },
+      table({ header, rows }) {
+        const cells = (row, tag) => `<tr>${row.map(cell => `<${tag}>${this.parser.parseInline(cell.tokens)}</${tag}>`).join('')}</tr>`;
+        if (header.length > 2) return `<table><thead>${cells(header, 'th')}</thead><tbody>${rows.map(row => cells(row, 'td')).join('')}</tbody></table>\n`;
+        return `<dl class="facts">${rows.map(([a, ...rest]) => `<div><dt>${this.parser.parseInline(a.tokens)}</dt><dd>${rest.map(cell => this.parser.parseInline(cell.tokens)).join(' ')}</dd></div>`).join('')}</dl>\n`;
+      },
     } });
     const html = marked.parse(fillFeatures(doc.text)).replace(/href="\//g, 'href="{{root}}')
       .replace(/(?:<section data-tab="[^"]+">[\s\S]*?<\/section>\s*)+/g, group => {
@@ -104,13 +109,17 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
     index.push({ title: p.name, where: 'Plugins', url: `plugins/${p.id}/`, text: `${p.summary} ${p.about}` });
   }
 
+  const comparison = 'EveryTest against other test tools, on the same tests and the same machine: the times, and where we lose.';
+  page('compare/index.html', { title: 'Compare · EveryTest', description: comparison, here: 'compare', kind: 'compare', script: '<link rel="stylesheet" href="{{root}}compare.css"><script type="module" src="{{root}}compare.js"></script>', body: fold(compare(JSON.parse(read('src/compare.json')), read('src/compare.html'), GITHUB)) });
+  index.push({ title: 'Compare', where: 'EveryTest', url: 'compare/', text: `${comparison} Speed, Playwright, Maestro, benchmark.` });
+
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look))) });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
   cpSync(join(here, 'shots'), join(out, 'shots'), { recursive: true, filter: file => !/\.(md|mjs)$/.test(file) });
   cpSync(join(here, '../install.sh'), join(out, 'install.sh'));
   cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
-  await build({ entryPoints: ['home', 'site', 'catalog', 'picture'].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
+  await build({ entryPoints: ['home', 'site', 'catalog', 'picture', 'compare'].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
   console.log(`${pages.length} docs pages, ${catalog.plugins.length} plugins`);
 }
 rmSync(out, { recursive: true, force: true });

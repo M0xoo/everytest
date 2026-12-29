@@ -69,7 +69,7 @@ function createTest(layers) {
   const describe = (settings = {}) => (...args) => {
     const { title, body } = parseArgs(typeof args[0] === 'function' ? ['', ...args] : args);
     const parent = suiteBeingDeclared('test.describe()');
-    const suite = Object.assign(new Suite(title, parent), settings);
+    const suite = Object.assign(new Suite(title, parent), callerLine(), settings);
     parent.children.push(suite);
     declaring.suite = suite;
     try {

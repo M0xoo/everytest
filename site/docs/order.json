@@ -18,8 +18,11 @@
     "command-line",
     "failures",
     "carry-on",
+    "studio",
     "reports",
     "speed",
+    "remote",
+    "server",
     "teams"
   ] },
   { "title": "For agents", "pages": [
@@ -28,6 +31,7 @@
   ] },
   { "title": "Extend", "pages": [
     "write-a-plugin",
+    "write-a-connection",
     "protocol"
   ] }
 ]

@@ -1,7 +1,7 @@
 //! What is on the screen of a simulator and how to touch it, through a helper that runs there.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -9,17 +9,17 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_app_sdk::{Driver, Finger, Lock, Point, Screen};
+use everytest_app_sdk::{Area, Driver, Finger, Lock, Point, Screen};
 use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
-use crate::{keys, screen, simctl};
+use crate::{keys, permissions, screen, simctl};
 
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
@@ -41,6 +41,14 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
+/// What the log calls a link that the system hands to an app.
+const TAKES_A_LINK: &str = "UIOpenURLAction";
+/// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
+const RECEIVED: &str = "Received action(s)";
+/// In the first second of an app a switch feels a quicker finger, and does not turn.
+const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
+/// How long a field may take to show what was typed.
+const SHOWS_WITHIN: Duration = Duration::from_millis(300);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 const STARTS_WITHIN: Duration = Duration::from_secs(20);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
@@ -55,9 +63,13 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, App>>,
     /// Since when the system asks something.
     asked_since: Mutex<Option<Instant>>,
+    /// Which apps may open which links, as far as the system was told.
+    approved: Mutex<HashSet<(String, String)>>,
     film: Mutex<Option<Film>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
+    /// Where the switches were when it was last looked at.
+    switches: std::sync::Mutex<Vec<Area>>,
     _lock: Option<Lock>,
 }
 
@@ -67,6 +79,51 @@ struct Film {
     /// It would fail to say how it goes if nobody listened.
     said: Lines<BufReader<ChildStderr>>,
     path: PathBuf,
+}
+
+/// How far a link came.
+#[derive(Debug, Default, PartialEq)]
+pub enum Way {
+    #[default]
+    Unknown,
+    /// The system opens it with this app.
+    Given(String),
+    Arrived,
+}
+
+impl Way {
+    /// Goes on with a line that the system logged.
+    fn follow(&mut self, line: &str, url: &str) {
+        let Ok(line) = serde_json::from_str::<Value>(line) else { return };
+        let said = line["eventMessage"].as_str().unwrap_or_default();
+        if let Some(app) = said.strip_prefix(&format!("Opening URL ({url}) with ")) {
+            *self = Self::Given(app.to_owned());
+        } else if said.contains(RECEIVED) && said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
+            *self = Self::Arrived;
+        }
+    }
+}
+
+/// Listens to what the system logs about a link.
+pub struct Link<'a> {
+    url: &'a str,
+    pub way: Way,
+    _process: Child,
+    said: Lines<BufReader<ChildStdout>>,
+}
+
+impl Link<'_> {
+    /// Listens for a moment, or until it arrived.
+    pub async fn follow(&mut self) -> Result<()> {
+        let end = Instant::now() + Duration::from_millis(100);
+        while self.way != Way::Arrived {
+            let Ok(line) = timeout_at(end, self.said.next_line()).await else { break };
+            let line = line.map_err(PluginError::internal)?;
+            let line = line.ok_or_else(|| PluginError::internal("the log of the simulator ended"))?;
+            self.way.follow(&line, self.url);
+        }
+        Ok(())
+    }
 }
 
 /// How a question of the system is answered.
@@ -200,8 +257,10 @@ impl Device {
             helper: Mutex::default(),
             installed: Mutex::default(),
             asked_since: Mutex::default(),
+            approved: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
+            switches: std::sync::Mutex::default(),
             _lock: lock,
         };
         if is_ours && let Err(error) = device.ask(json!({ "do": "prefer", "settings": SETTINGS })).await {
@@ -264,31 +323,50 @@ impl Device {
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
-            simctl::run(&["privacy", &self.udid, "grant", "all", &bundle]).await?;
+            permissions::grant_all(&self.udid, &bundle).await?;
         }
         installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, is_untouched: true });
         Ok(bundle)
     }
 
-    /// Answers a question of the system with two buttons, if it asks one within `limit`.
-    pub async fn answer_prompt(&self, answer: Answer, limit: Duration) -> Result<()> {
-        let end = Instant::now() + limit;
-        loop {
-            let seen = self.see().await?;
-            let buttons = screen::buttons_of_alert(&seen["root"]);
-            let button = match answer {
-                Answer::Yes => buttons.last(),
-                Answer::No => buttons.first(),
-            };
-            if let Some(button) = button {
-                self.touch(&Finger::tap(*button)).await?;
-                return Ok(());
-            }
-            if Instant::now() >= end {
-                return Ok(());
-            }
-            sleep(Duration::from_millis(20)).await;
+    /// Answers a question of the system with two buttons. Says whether there was one.
+    pub async fn answer_prompt(&self, answer: Answer) -> Result<bool> {
+        let seen = self.see().await?;
+        let buttons = screen::buttons_of_alert(&seen["root"]);
+        let button = match answer {
+            Answer::Yes => buttons.last(),
+            Answer::No => buttons.first(),
+        };
+        let Some(button) = button else { return Ok(false) };
+        self.touch(&Finger::tap(*button)).await?;
+        Ok(true)
+    }
+
+    /// Lets an app open links like `url` without a question. If that fails, the system asks.
+    pub async fn approve(&self, url: &str, bundle: &str) {
+        let Some((scheme, _)) = url.split_once(':').filter(|(scheme, _)| !scheme.starts_with("http")) else { return };
+        if self.approved.lock().await.insert((scheme.to_owned(), bundle.to_owned())) {
+            let who = format!("com.apple.CoreSimulator.CoreSimulatorBridge-->{scheme}");
+            let domain = "com.apple.launchservices.schemeapproval";
+            let _ = simctl::run(&["spawn", &self.udid, "defaults", "write", domain, &who, bundle]).await;
         }
+    }
+
+    /// Listens to what becomes of a link that is opened next, for at most `limit`.
+    pub async fn follow<'a>(&self, url: &'a str, limit: Duration) -> Result<Link<'a>> {
+        let wanted = format!("eventMessage BEGINSWITH \"Opening URL (\" OR eventMessage CONTAINS \"{TAKES_A_LINK}\"");
+        // It ends by itself, too, as nothing else would end it if this process was killed.
+        let longest = format!("{}s", limit.as_secs() + 5);
+        let stream = ["log", "stream", "--style", "ndjson", "--timeout", &longest, "--predicate", &wanted];
+        let mut command = simctl::command(&["spawn", &self.udid]).await?;
+        let mut process = command.args(stream).stderr(Stdio::null()).spawn().map_err(PluginError::internal)?;
+        let said = process.stdout.take().ok_or_else(|| PluginError::internal("the log of the simulator has no output"))?;
+        let mut said = BufReader::new(said).lines();
+        // It says what it looks for once it listens.
+        let first = timeout(limit, said.next_line()).await;
+        let first = first.map_err(|_| PluginError::timeout("the log of the simulator did not open"))?;
+        first.map_err(PluginError::internal)?.ok_or_else(|| PluginError::internal("the log of the simulator did not open"))?;
+        Ok(Link { url, way: Way::Unknown, _process: process, said })
     }
 
     /// Deletes all that an app stored, by installing it anew.
@@ -341,6 +419,36 @@ impl Device {
         }
         Err(PluginError::timeout(format!("{bundle} did not come to the front; it may have crashed")))
     }
+
+    /// Whether the field shows `text` behind what was in it, instead of in its place.
+    async fn is_added(&self, old: &str, text: &str) -> Result<bool> {
+        let end = Instant::now() + SHOWS_WITHIN;
+        loop {
+            let screen = self.look().await?;
+            let now = written(&screen);
+            if is_behind(old, text, &now) {
+                return Ok(true);
+            }
+            if now == text || Instant::now() >= end {
+                return Ok(false);
+            }
+            self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
+        }
+    }
+}
+
+/// What is in the field that has the focus.
+fn written(screen: &Screen) -> String {
+    screen.elements.iter().find(|element| element.is_focused).map(|element| element.text.clone()).unwrap_or_default()
+}
+
+/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected. Passwords show as dots.
+fn is_behind(old: &str, text: &str, now: &str) -> bool {
+    let [old_length, length, new_length] = [old, text, now].map(|text| text.chars().count());
+    if text.is_empty() {
+        return old_length > 1 && new_length + 1 == old_length && old.starts_with(now);
+    }
+    old_length > 0 && new_length == old_length + length && now.starts_with(old)
 }
 
 async fn bundle_of(app: &Path) -> Result<String> {
@@ -356,7 +464,10 @@ async fn bundle_of(app: &Path) -> Result<String> {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        Ok(screen::screen(&self.see().await?))
+        let screen = screen::screen(&self.see().await?);
+        let switches = screen.elements.iter().filter(|element| element.role == "switch").map(|element| element.area);
+        *self.switches.lock().unwrap_or_else(PoisonError::into_inner) = switches.collect();
+        Ok(screen)
     }
 
     async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
@@ -369,8 +480,11 @@ impl Driver for Device {
         if let Some(since) = asked {
             sleep((since + PROMPT_IS_DEAF_FOR).saturating_duration_since(Instant::now())).await;
         }
+        let is_on_switch = matches!(finger.path[..], [(point, _)]
+            if self.switches.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|switch| switch.has(point)));
+        let held = if is_on_switch { finger.held.max(TURNS_A_SWITCH) } else { finger.held };
         let path: Vec<_> = corners(&finger.path).map(|(point, at)| json!([point.x, point.y, at.as_millis()])).collect();
-        self.ask(json!({ "do": "touch", "path": path, "held": finger.held.as_millis() })).await.map(|_| true)
+        self.ask(json!({ "do": "touch", "path": path, "held": held.as_millis() })).await.map(|_| true)
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
@@ -388,12 +502,28 @@ impl Driver for Device {
     }
 
     async fn set_text(&self, text: &str) -> Result<()> {
-        self.press("Meta+a").await?;
-        if text.is_empty() { self.press("Backspace").await } else { self.type_text(text).await }
+        for _ in 0..3 {
+            let old = written(&self.look().await?);
+            self.press("Meta+a").await?;
+            if text.is_empty() {
+                self.press("Backspace").await?
+            } else {
+                self.type_text(text).await?
+            }
+            // A busy app misses that everything was selected.
+            if !self.is_added(&old, text).await? {
+                return Ok(());
+            }
+        }
+        Err(PluginError::timeout("the field keeps what was in it"))
     }
 
     async fn press(&self, key: &str) -> Result<()> {
         let (key, modifiers) = keys::parse(key)?;
+        // The key itself does nothing on newer versions of iOS, and the character does.
+        if key == "\u{8}" && modifiers == 0 {
+            return self.type_text(&key).await;
+        }
         self.touched();
         self.ask(json!({ "do": "key", "key": key, "modifiers": modifiers })).await.map(drop)
     }
@@ -457,9 +587,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sees_when_nothing_was_selected() {
+        assert!(is_behind("camera", "cam", "cameracam"));
+        assert!(is_behind("•••", "new", "••••••"));
+        assert!(is_behind("cam", "", "ca"));
+        assert!(!is_behind("camera", "cam", "cam"));
+        assert!(!is_behind("", "cam", "cam"));
+        assert!(!is_behind("a", "", ""));
+        assert!(!is_behind("+1 555", "555", "+1 555"));
+    }
+
+    #[test]
     fn sends_only_the_corners_of_a_gesture() {
         let step = |y: f64, at: u64| (Point { x: 5.0, y }, Duration::from_millis(at));
         let path = [step(400.0, 0), step(300.0, 10), step(200.0, 20), step(100.0, 30), step(100.0, 90)];
         assert_eq!(corners(&path).copied().collect::<Vec<_>>(), [path[0], path[3], path[4]]);
+    }
+
+    #[test]
+    fn follows_a_link_to_the_app() {
+        let line = |said: &str| json!({ "eventMessage": said }).to_string();
+        let given = line("Opening URL (shopping://list) with org.everytest.shopping");
+        let sent = line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Sending action(s) in update: UIOpenURLAction");
+        let taken =
+            line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Received action(s) in scene-create: UIOpenURLAction");
+        let way = |url: &str, log: &[&str]| {
+            let mut way = Way::Unknown;
+            log.iter().for_each(|line| way.follow(line, url));
+            way
+        };
+        let list = "shopping://list";
+        assert_eq!(way(list, &["", "Filtering the log data"]), Way::Unknown);
+        assert_eq!(way(list, &[&given]), Way::Given("org.everytest.shopping".to_owned()));
+        assert_eq!(way(list, &[&given, &sent]), Way::Given("org.everytest.shopping".to_owned()));
+        assert_eq!(way(list, &[&given, &sent, &taken]), Way::Arrived);
+        // Those of another link.
+        assert_eq!(way(list, &[&taken]), Way::Unknown);
+        assert_eq!(way("shopping://other", &[&given, &taken]), Way::Unknown);
     }
 }

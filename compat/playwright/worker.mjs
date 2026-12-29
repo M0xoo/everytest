@@ -1,5 +1,6 @@
 // Runs test files. The engine decides what runs here and when.
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
 import { basename, join, relative } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -8,7 +9,8 @@ import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, now, record, trimStack } from './current.mjs';
-import { FixturePool, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
+import { walk } from './files.mjs';
+import { FixturePool, areShared, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
 import { pack } from './values.mjs';
@@ -19,15 +21,6 @@ const files = new Map();
 let workerPool = new FixturePool('worker');
 
 // --- finding tests ---
-
-function* walk(directory) {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name.startsWith('.git')) continue;
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) yield* walk(path);
-    else yield path;
-  }
-}
 
 async function loadFile(path) {
   if (!files.has(path)) {
@@ -58,6 +51,11 @@ function* testsIn(suite) {
 }
 
 const titlesOf = (test) => [...test.suite.path.map((suite) => suite.title), test.title].filter(Boolean);
+/** What `Mask::read_env` in crates/protocol/src/mask.rs hides, for the names of folders. */
+const NAMES_A_SECRET = /(?:^|_)(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)$|(?:API_KEY|ACCESS_KEY|PRIVATE_KEY)$/i;
+const withoutSecrets = (title) => Object.entries(process.env)
+  .filter(([name, value]) => NAMES_A_SECRET.test(name) && value.length >= 8)
+  .reduce((shown, [, value]) => shown.replaceAll(value, ' '), title);
 const inherited = (test, key) => test.suite.path.findLast((suite) => suite[key] !== undefined)?.[key];
 const isOnly = (test) => test.only || test.suite.path.some((suite) => suite.only);
 
@@ -87,13 +85,33 @@ function selects({ file }, path) {
   }
 }
 
-async function collectAll({ projects, filters, grep, grepInvert }) {
+const hash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 20);
+
+/** What Playwright calls a test: the same for as long as its file, its titles and its project are. */
+function idOf(project, path, titles, round) {
+  const file = relative(project.testDir, path).replaceAll('\\', '/');
+  return `${hash(file)}-${hash(`[project=${project.name}]${[file, ...titles].join('\x1e')}${round ? ` (repeat:${round})` : ''}`)}`;
+}
+
+function optionPattern(option, text) {
+  if (!text) return undefined;
+  try {
+    return new RegExp(text);
+  } catch (error) {
+    throw new Error(`${option} "${text}" is not a regular expression: ${error.message.split(': ').at(-1)}`);
+  }
+}
+
+async function collectAll({ projects, filters, ...given }) {
   const { config } = current;
+  const grep = optionPattern('--grep', given.grep);
+  const grepInvert = optionPattern('--grep-invert', given.grepInvert);
   const tests = [];
   const errors = [];
+  const declared = {};
   for (const [projectIndex, project] of config.projects.entries()) {
     if (!projects.includes(projectIndex)) continue;
-    for (const path of [...walk(project.testDir)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
+    for (const path of [...walk(project.testDir, project.respectGitIgnore)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
       if (filters.length && !filters.some((filter) => selects(filter, path))) continue;
@@ -106,18 +124,20 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
       }
       const all = [...testsIn(suite)];
       const count = all.length;
+      declared[path] = count;
       for (const [index, test] of all.entries()) {
         const titles = titlesOf(test);
         const full = [project.name, local, ...titles].join(' ');
         if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === test.line))) continue;
         if (project.grep.length && !matchesAny(project.grep, full)) continue;
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
-        if (grep && !new RegExp(grep).test(full)) continue;
-        if (grepInvert && new RegExp(grepInvert).test(full)) continue;
+        if (grep && !grep.test(full)) continue;
+        if (grepInvert?.test(full)) continue;
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
-            project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
           });
@@ -126,7 +146,7 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
     }
   }
   const chosen = tests.some((test) => test.only) ? tests.filter((test) => test.only) : tests;
-  return { tests: chosen, errors, has_only: chosen !== tests };
+  return { tests: chosen, errors, has_only: chosen !== tests, declared };
 }
 
 // --- errors ---
@@ -181,7 +201,7 @@ class RunningTest {
     this.expired.catch(() => {});
     this.setTimeout(this.limit);
     const running = this;
-    const slug = `${basename(file)}-${titlesOf(test).join('-')}`.replace(/[^\w]+/g, '-').slice(0, 100)
+    const slug = withoutSecrets(`${basename(file)}-${titlesOf(test).join('-')}`).replace(/[^\w]+/g, '-').slice(0, 100)
       + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
       title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,
@@ -283,15 +303,27 @@ class TestRun {
     }
   }
 
+  /** Whether the answer to a condition is the same for all tests of its suite. */
+  isShared({ condition, layers }) {
+    return areShared(this.#tableFor(layers), parameterNames(condition));
+  }
+
+  /** Marks the test if the condition holds, and answers whether it does. */
+  async applies({ type, condition, description, layers }) {
+    const holds = Boolean(await this.#call(condition, layers));
+    if (holds) this.running.annotate(type, description);
+    return holds;
+  }
+
   async setUp(beforeAll) {
     this.ready = await this.#attempt(async () => {
       this.#annotate(this.test);
-      for (const { type, condition, description, layers } of this.suites.flatMap((suite) => suite.conditions)) {
-        if (await this.#call(condition, layers)) this.running.annotate(type, description);
-      }
       await beforeAll();
       await this.pool.setUpAuto(this.table, this.running.info);
-      for (const suite of this.suites) for (const hook of suite.hooks.beforeEach) await this.#call(hook.body, hook.layers);
+      for (const suite of this.suites) {
+        for (const condition of suite.conditions) if (!this.isShared(condition)) await this.applies(condition);
+        for (const hook of suite.hooks.beforeEach) await this.#call(hook.body, hook.layers);
+      }
     });
     this.bodyStart = now() - this.running.startedAt;
   }
@@ -462,14 +494,19 @@ async function runGroup({ project: projectIndex, file, tests, keep }) {
     const path = test.suite.path;
     const shared = open.findIndex(({ suite }, i) => suite !== path[i]);
     await leave(shared < 0 ? Math.min(open.length, path.length) : shared);
-    for (const suite of path.slice(open.length)) open.push({ suite, entered: false });
+    for (const suite of path.slice(open.length)) open.push({ suite, entered: false, marks: [] });
 
     current.connection.send({ begin: { index } });
     const run = new TestRun(test, file, project, attempt, Math.floor(index / all.length));
     await run.setUp(async () => {
+      for (const { type, description } of open.flatMap(({ marks }) => marks)) run.running.annotate(type, description);
       for (const entry of open) {
         if (entry.entered) continue;
         entry.entered = true;
+        for (const condition of entry.suite.conditions.filter((condition) => run.isShared(condition))) {
+          entry.marks.push(condition);
+          if (!(await run.applies(condition))) entry.marks.pop();
+        }
         for (const hook of entry.suite.hooks.beforeAll) await runHook(hook, project, entry.suite.path);
       }
     });

@@ -34,12 +34,12 @@
       "options": { "under": "iosOptions", "list": [["app", "An app built for the simulator, a folder that ends in <code>.app</code>"], ["bundleId", "An app that is there already"], ["device", "A model, such as <code>iPad mini</code>"], ["devices", "How many simulators may run, for as many tests at once"], ["keepData", "Keep what the app stored in the test before"], ["askPermissions", "Have the app ask for permissions instead of having them"], ["waits", "The app does not start until the test calls <code>launch()</code>"], ["udid", "One of your own simulators"]] }
     },
     {
-      "id": "desktop", "picture": "desktop", "name": "Mac apps", "program": "everytest-desktop", "fixture": "desktop", "guide": "desktop", "actions": true, "tags": ["macos", "app", "window", "menu", "native"],
-      "summary": "Windows, menus and buttons, in the background.",
-      "about": "Uses your Mac app through what it tells assistive technology. The mouse, the keyboard and the front window stay yours.",
-      "needs": "macOS",
+      "id": "desktop", "picture": "desktop", "name": "Mac, Windows and Linux apps", "program": "everytest-desktop", "fixture": "desktop", "guide": "desktop", "actions": true, "tags": ["macos", "windows", "linux", "app", "window", "menu", "native"],
+      "summary": "Windows, menus and buttons.",
+      "about": "Uses your app through what it tells assistive technology.",
+      "needs": "macOS, Windows, or Linux with Xvfb",
       "example": ["import { test, expect } from 'everytest';", "", "test.use({ desktopOptions: { app: 'build/Notes.app' } });", "", "test('writes a note', async ({ desktop }) => {", "  await desktop.getByPlaceholder('Title').fill('Buy milk');", "  await desktop.getByRole('button', { name: 'Add' }).click();", "  await expect(desktop.getByText('Buy milk')).toBeVisible();", "});"],
-      "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"]] }
+      "options": { "under": "desktopOptions", "list": [["app", "A folder that ends in <code>.app</code>, or a program"], ["args", "What the program is started with"], ["env", "Added to the environment"], ["shown", "Opens the windows on the screen, which double clicks and drag and drop need"], ["display", "On Linux: <code>x11</code>, or <code>wayland</code>"]] }
     },
     {
       "id": "database", "picture": "database", "name": "Databases", "program": "everytest-database", "fixture": "database", "guide": "database", "actions": true, "tags": ["sqlite", "sql", "db", "storage"],

@@ -35,6 +35,8 @@ everytest check --grep "places an order"
 | `--continue never` | Do not [keep a failed test](/docs/carry-on/) |
 | `--no-session` | Start from scratch and leave nothing running |
 | `-x` | Stop after the first failure |
+| `--record false` | Keep nothing of this run for [Studio](/docs/studio/) |
+| `--record pictures` | Keep a picture of the screen after every step too, which takes longer. Tests that run in Node have none |
 | `--isolate false` | Let tests [share a browser context](/docs/speed/) |
 
 `everytest check --help` lists all of them. `everytest test` is the same command.

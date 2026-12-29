@@ -10,8 +10,8 @@ use std::{
 };
 
 use everytest_protocol::{
-    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, from_json, read_frame, to_json,
-    write_frame,
+    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, Typed, from_json, read_frame,
+    to_json, write_frame,
 };
 use serde::Deserialize;
 use tokio::{
@@ -22,12 +22,61 @@ use tokio::{
     time::timeout,
 };
 
-use crate::worker::{Call, Outbox, ToWorker, WorkerId};
+use crate::{
+    output::Console,
+    worker::{Call, Outbox, ToWorker, WorkerId},
+};
 
 /// Who gets the answer to a request.
 enum Caller {
     Engine,
-    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method },
+    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Typing> },
+}
+
+/// What a worker in Node says about a call that types. Ours take care of that themselves.
+#[derive(Deserialize)]
+struct Typing {
+    title: String,
+    /// The title without what is typed.
+    hidden: String,
+    text: String,
+    /// Whether more of the title is typed after this.
+    #[serde(default)]
+    goes_on: bool,
+    #[serde(skip)]
+    console: Console,
+}
+
+impl Typing {
+    fn of(call: &Call, console: &Console) -> Option<Self> {
+        const TYPING: [&str; 4] = ["fill", "key_up", "press", "types_secret"];
+        #[derive(Deserialize)]
+        struct Params {
+            typing: Option<Typing>,
+        }
+        if !TYPING.contains(&call.action.as_deref()?) {
+            return None;
+        }
+        let Params { typing } = from_json(call.params.as_deref()).ok()?;
+        let typing = Self { console: console.clone(), ..typing? };
+        console.mask().hide(&typing.title, &typing.hidden);
+        if call.action.as_deref() == Some("key_up") {
+            // Nobody is going to say where that was typed.
+            console.mask().know(&typing.title, true);
+        }
+        Some(typing)
+    }
+
+    /// Takes in where it went. It stays hidden when nobody says.
+    fn went(&self, answer: Option<&serde_json::value::RawValue>) {
+        let Ok(Typed { is_secret }) = from_json(answer) else { return };
+        if is_secret {
+            self.console.mask().add(&self.text);
+        } else if self.goes_on {
+            return;
+        }
+        self.console.mask().know(&self.title, is_secret);
+    }
 }
 
 #[derive(Clone)]
@@ -92,9 +141,9 @@ impl Plugins {
         }
     }
 
-    pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call) {
+    pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call, console: Option<&Console>) {
         match self.get(&call.plugin) {
-            Ok(plugin) => plugin.send(call, worker, outbox),
+            Ok(plugin) => plugin.send(call, worker, outbox, console),
             Err(error) => reply(outbox, call.id, Err(error)),
         }
     }
@@ -155,7 +204,8 @@ impl Plugin {
         Ok(plugin)
     }
 
-    fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox) {
+    fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: Option<&Console>) {
+        let typing = console.and_then(|console| Typing::of(&call, console));
         let mut routes = self.routes.lock().unwrap();
         if let Some(failure) = &routes.failure {
             return reply(outbox, call.id, Err(failure.clone()));
@@ -165,7 +215,7 @@ impl Plugin {
         {
             routes.sessions.remove(&session);
         }
-        let caller = Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method };
+        let caller = Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method, typing };
         self.request(&mut routes, caller, call.method, call.session, call.action, call.params);
     }
 
@@ -216,7 +266,11 @@ impl Plugin {
                 (None, result) => Ok(result),
             };
             match routes.callers.remove(&id) {
-                Some(Caller::Worker { worker, outbox, id, method }) => {
+                Some(Caller::Worker { worker, outbox, id, method, typing }) => {
+                    // The test may print it as soon as it has the answer.
+                    if let (Some(typing), Ok(answer)) = (&typing, &outcome) {
+                        typing.went(answer.as_deref());
+                    }
                     if method == Method::Open
                         && let Ok(session) = &outcome
                         && let Ok(session) = from_json(session.as_deref())
@@ -283,7 +337,7 @@ async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>
 
 /// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
 fn find(name: &str) -> PathBuf {
-    let file = format!("everytest-{name}");
+    let file = format!("everytest-{name}{}", env::consts::EXE_SUFFIX);
     let beside = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&file)));
     let on_path = env::var_os("PATH").unwrap_or_default();
     let mut candidates = beside.into_iter().chain(env::split_paths(&on_path).map(|folder| folder.join(&file)));

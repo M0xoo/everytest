@@ -2,10 +2,10 @@
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect, type Page } from 'everytest';
-import { CATALOG, PAGES, ROOT } from './docs';
+import { CATALOG, PAGES, ROOT, read } from './docs';
 
 const FOLDERS = ['.', 'docs', 'plugins'];
-const PATHS = ['', 'docs/', ...PAGES.slice(1).map((page) => `docs/${page}/`), 'plugins/', ...CATALOG.map(({ id }) => `plugins/${id}/`)];
+const PATHS = ['', 'compare/', 'docs/', ...PAGES.slice(1).map((page) => `docs/${page}/`), 'plugins/', ...CATALOG.map(({ id }) => `plugins/${id}/`)];
 
 const test = base.extend<{}, { site: string }>({
   site: [async ({}, use) => {
@@ -64,6 +64,19 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
     expect(stderr).toContain('shots/teams-fix-light.webp is not there');
   } finally {
     rmSync(copy, { recursive: true });
+  }
+});
+
+/** The guides for people who come from another tool answer the same questions, in this order. */
+const GUIDE = ['Change one command', 'What runs unchanged', 'What we compared', 'What does not run yet', 'Go further'];
+
+test('the guides from other tools all have the same parts', () => {
+  const { pages } = JSON.parse(read('site/docs/order.json')).find(({ title }) => title === 'Coming from');
+  for (const page of pages) {
+    const text = read(`site/docs/${page}.md`);
+    expect([...text.matchAll(/^## (.*)$/gm)].map(([, title]) => title), page).toEqual(GUIDE);
+    // "Both passed" proves little, so a table says what was looked at besides the result.
+    expect(text, page).toContain('| What | Same result | Same effect |');
   }
 });
 

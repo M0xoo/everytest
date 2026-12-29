@@ -175,6 +175,7 @@ export function judged(tests) {
 if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
   const [folder, mode] = process.argv.slice(2);
   const { tools, rows, left } = judged(await split(folder));
+  if (!rows.length) throw new Error(`no test in ${folder} passed every time with every tool`);
   const sum = (take) => rows.reduce((all, row) => all + take(row), 0);
   const app = sum((row) => row.app);
   const waits = sum((row) => row.own);

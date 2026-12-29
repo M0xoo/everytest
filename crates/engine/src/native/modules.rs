@@ -674,3 +674,66 @@ fn playwright(world: &World) -> Fields {
     .map(|(name, value)| (Name::from(name), value))
     .collect()
 }
+
+#[cfg(test)]
+mod survey {
+    use super::*;
+
+    fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(folder) else { return };
+        for entry in entries.flatten() {
+            let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if kind.is_dir() && name != "node_modules" && name != ".git" {
+                walk(&path, found);
+            } else if kind.is_file() {
+                let mut parts = name.rsplit('.');
+                let is_code = parts.next().is_some_and(|end| ["ts", "tsx", "js", "jsx", "mjs", "mts", "cjs"].contains(&end));
+                if is_code && parts.next().is_some_and(|kind| ["spec", "test", "e2e", "setup", "pw", "e2e-spec"].contains(&kind))
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+
+    fn look(path: &Path) -> Option<serde_json::Value> {
+        let source = fs::read_to_string(path).ok()?;
+        if ["'vitest'", "\"vitest\"", "@jest/globals", "'bun:test'", "'node:test'"].iter().any(|other| source.contains(other)) {
+            return None;
+        }
+        let modules = Modules::default();
+        let outcome = modules.read(path);
+        let files = modules.files.borrow();
+        let is_for_playwright = files.values().any(|file| file.imports.values().any(|found| matches!(found, Found::Playwright)));
+        let takes_a_page = source.contains("async ({") && source.contains("page");
+        if !is_for_playwright && !takes_a_page {
+            return None;
+        }
+        let gaps = match &outcome {
+            Ok(gaps) => gaps.iter().map(|gap| serde_json::json!([gap.file, gap.obstacle.at.line, gap.obstacle.what])).collect(),
+            Err(_) => Vec::new(),
+        };
+        Some(serde_json::json!({
+            "test": path, "direct": is_for_playwright, "gaps": gaps, "error": outcome.err().map(|stop| stop.message()),
+            "files": files.keys().collect::<Vec<_>>(),
+        }))
+    }
+
+    #[test]
+    #[ignore = "asks for the sources of other projects"]
+    fn what_goes_to_node() {
+        let run = || {
+            let mut found = Vec::new();
+            walk(&PathBuf::from(std::env::var("SURVEY").unwrap()), &mut found);
+            for path in found {
+                match std::panic::catch_unwind(|| look(&path)) {
+                    Ok(Some(said)) => println!("GAPS {said}"),
+                    Ok(None) => {}
+                    Err(_) => println!("GAPS {}", serde_json::json!({ "test": path, "error": "panic", "gaps": [], "files": [] })),
+                }
+            }
+        };
+        std::thread::Builder::new().stack_size(1 << 28).spawn(run).unwrap().join().unwrap();
+    }
+}

@@ -1,0 +1,41 @@
+name: What goes to Node
+on:
+  push:
+    branches: [gaps-trial]
+permissions:
+  contents: read
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo test --release --locked -p everytest-engine --lib --no-run
+      # only text to read: nothing of the projects runs
+      - run: |
+          mkdir -p "$RUNNER_TEMP/survey"
+          fetch() {
+            folder=$RUNNER_TEMP/survey/${1/\//__}
+            git -c core.hooksPath=/dev/null init -q "$folder" && cd "$folder"
+            git config core.symlinks false
+            git config core.hooksPath /dev/null
+            git remote add origin "https://github.com/$1"
+            git config remote.origin.promisor true
+            git config remote.origin.partialclonefilter blob:none
+            printf '%s\n' '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.json' '!node_modules' '!*.min.js' | git sparse-checkout set --no-cone --stdin
+            timeout 900 git fetch -q --depth=1 --filter=blob:none origin "$2" && timeout 900 git checkout -q FETCH_HEAD || echo "$1 failed"
+          }
+          export -f fetch
+          xargs -P 8 -L 1 bash -c 'fetch "$0" "$1"' < trial/projects.txt
+          du -sh "$RUNNER_TEMP/survey"
+        env:
+          GIT_TERMINAL_PROMPT: 0
+          GIT_LFS_SKIP_SMUDGE: 1
+      - run: |
+          SURVEY=$RUNNER_TEMP/survey timeout 1500 cargo test --release --locked -p everytest-engine --lib -- --ignored --nocapture what_goes_to_node > "$RUNNER_TEMP/gaps.txt" || echo "the survey stopped early"
+          python3 trial/count.py "$RUNNER_TEMP/gaps.txt" "$RUNNER_TEMP/survey"

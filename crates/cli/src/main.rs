@@ -404,6 +404,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         live: None,
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
         record: args.record.as_ref().map_or_else(
             || env::var_os("CI").is_none() || env::var_os("EVERYTEST_KEY").is_some_and(|key| !key.is_empty()),

@@ -32,7 +32,7 @@ mod line;
 mod looks;
 mod modules;
 pub use files::is_script;
-pub use modules::resolve;
+pub use modules::{Translated, resolve};
 mod network;
 mod overlays;
 mod plugin;
@@ -57,7 +57,7 @@ mod wires;
 mod workers;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, LazyCell, RefCell},
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -105,6 +105,8 @@ struct World {
     globals: Rc<Scope>,
     environment: Value,
     test_function: Value,
+    /// The known devices, which take long to read and are seldom used.
+    devices: Rc<LazyCell<Value>>,
     depth: Cell<usize>,
     /// A loop lets others go on for a moment, which is no waiting.
     is_looping: Cell<bool>,
@@ -139,7 +141,7 @@ impl World {
         shown
     }
 
-    fn new(directory: PathBuf, console: Console, line: Line) -> Rc<Self> {
+    fn new(directory: PathBuf, console: Console, line: Line, translated: Arc<Translated>) -> Rc<Self> {
         let globals = Scope::of_file(PathBuf::new().into(), None);
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
@@ -153,11 +155,12 @@ impl World {
             selectors: Rc::default(),
             console,
             line,
-            modules: Modules::default(),
+            modules: Modules::new(translated),
             manifests: plugin::Manifests::default(),
             globals,
             environment,
             test_function: TestFunction::value(Rc::new([])),
+            devices: Rc::new(LazyCell::new(config::devices)),
             depth: Cell::default(),
             is_looping: Cell::default(),
             random: Cell::new(RandomState::new().build_hasher().finish() | 1),
@@ -236,6 +239,7 @@ pub fn launch(
     id: WorkerId,
     directory: PathBuf,
     plugins: Arc<Plugins>,
+    translated: Arc<Translated>,
     inbox: Inbox,
     console: Console,
 ) -> std::io::Result<(Outbox, oneshot::Receiver<()>)> {
@@ -255,7 +259,7 @@ pub fn launch(
             holders: RefCell::default(),
         };
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            let world = World::new(directory.clone(), console.clone(), line);
+            let world = World::new(directory.clone(), console.clone(), line, translated);
             let local = LocalSet::new();
             let send =
                 move |message: FromWorker| drop(inbox.send((id, Notice::Message(Box::new(message.with_output(&console))))));

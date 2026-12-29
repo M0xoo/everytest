@@ -20,10 +20,10 @@ jobs:
             exit 1
           fi
           sleep 2; pkill -x Workbench
-      - name: Build with the fix, main, and main before passwords were hidden
+      - name: Build with the fix, main
         run: |
           cargo build --release --locked && mkdir "$RUNNER_TEMP/fixed" && find target/release -maxdepth 1 -type f -perm +111 -exec cp {} "$RUNNER_TEMP/fixed" \;
-          for one in main:$(git merge-base origin/main HEAD) before:ef412e0f^1; do
+          for one in main:$(git merge-base origin/main HEAD); do
             git checkout -q "${one#*:}" -- crates plugins Cargo.toml Cargo.lock
             cargo build --release && mkdir "$RUNNER_TEMP/${one%%:*}" && find target/release -maxdepth 1 -type f -perm +111 -exec cp {} "$RUNNER_TEMP/${one%%:*}" \;
           done

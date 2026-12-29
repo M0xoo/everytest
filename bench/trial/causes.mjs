@@ -16,7 +16,7 @@ for (const copies of [1, 25, 125]) for (const [folder, end] of [['playwright', '
     for (let i = 2; i <= copies; i++) writeFileSync(join(at, file.replace(end, `-${i}${end}`)), readFileSync(join(at, file)));
 }
 const middle = (values) => { const sorted = values.toSorted((a, b) => a - b); return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2; };
-const STEPS = ['next-test', 'per-test'];
+const STEPS = ['costs', 'json', 'info'];
 const ROWS = [['1 test', 1, 0], ['8 tests, 4 at once', 1, 4], ['200 tests, 1 at once', 25, 1], ['200 tests, 4 at once', 25, 4], ['1000 tests, 1 at once', 125, 1], ['1000 tests, 2 at once', 125, 2], ['1000 tests, 4 at once', 125, 4]];
 const cases = ROWS.flatMap(([row, copies, j]) => [
   ...STEPS.map((step) => [step, row, `playwright-${copies}`, join(builds, step, 'everytest'), ['check', '--no-session', ...(j ? ['-j', String(j)] : ['-g', 'answers in JSON'])]]),
@@ -28,8 +28,8 @@ const seen = new Map();
 const asked = {};
 let isBad = false;
 for (let round = 0; round <= ROUNDS; round++) {
-  const start = (round * 7) % cases.length;
-  for (const [tool, j, cwd, program, args] of [...cases.slice(start), ...cases.slice(0, start)]) {
+  const start = (round * 5) % cases.length, turn = [...cases.slice(start), ...cases.slice(0, start)];
+  for (const [tool, j, cwd, program, args] of round % 2 ? turn.reverse() : turn) {
     await fetch('http://127.0.0.1:4311/forget');
     writeFileSync(log, '');
     const began = performance.now();
@@ -43,16 +43,16 @@ for (let round = 0; round <= ROUNDS; round++) {
     if (round) seen.set(`${tool} ${j}`, [...(seen.get(`${tool} ${j}`) ?? []), [wall, user * 1000, system * 1000, waits, memory]]);
   }
 }
-console.log('| | tool | wall ms | fastest | slowest | user ms | system ms | waits | memory KB | of next-test | rounds faster than it | of Hurl | |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+console.log('| | tool | wall ms | fastest | slowest | user ms | system ms | waits | memory KB | of the step before | rounds faster than it | of Hurl | |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|');
 for (const [tool, row] of cases) {
   const runs = seen.get(`${tool} ${row}`), walls = runs.map(([wall]) => wall), theirs = seen.get(`hurl ${row}`).map(([wall]) => wall);
-  const before = tool === 'next-test' ? undefined : seen.get(`next-test ${row}`)?.map(([wall]) => wall);
+  const before = seen.get(`${STEPS[STEPS.indexOf(tool) - 1]} ${row}`)?.map(([wall]) => wall);
   const cells = [middle(walls), Math.min(...walls), Math.max(...walls), ...[1, 2, 3, 4].map((at) => middle(runs.map((run) => run[at])))].map((value, i) => value.toFixed(i < 3 ? 1 : 0));
   const within = (value, all) => value >= Math.min(...all) && value <= Math.max(...all);
-  const verdict = tool === 'hurl' ? '' : within(middle(walls), theirs) || within(middle(theirs), walls) ? 'not clear' : middle(walls) < middle(theirs) ? 'faster' : 'LOSS';
+  const verdict = tool === 'hurl' ? '' : within(middle(walls), theirs) || within(middle(theirs), walls) ? 'not clear' : middle(walls) < middle(theirs) ? Math.max(...walls) < Math.min(...theirs) ? 'faster, apart' : 'faster' : 'LOSS';
   console.log(`| ${row} | ${tool} | ${cells.join(' | ')} | ${before ? (middle(walls) / middle(before)).toFixed(3) : ''} | ${before ? walls.filter((wall, i) => wall < before[i]).length : ''} | ${(middle(walls) / middle(theirs)).toFixed(2)} | ${verdict} |`);
 }
-const [, , cwd, , args] = cases.find(([tool, row]) => tool === 'per-test' && row === '1000 tests, 1 at once');
+const [, , cwd, , args] = cases.find(([tool, row]) => tool === 'info' && row === '1000 tests, 1 at once');
 const program = join(builds, 'frames', 'everytest');
 spawnSync('perf', ['record', '-e', 'cpu-clock', '-F', '4999', '--call-graph', 'fp', '-o', '/tmp/perf', program, ...args], { cwd, env, stdio: 'ignore' });
 spawnSync('strace', ['-f', '-c', '-S', 'calls', '-o', '/tmp/calls', program, ...args], { cwd, env, stdio: 'ignore' });

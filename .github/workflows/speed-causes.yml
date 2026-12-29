@@ -11,9 +11,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: next-test, ref: 6ab17595 }
-          - { name: per-test, ref: origin/per-test }
-          - { name: frames, ref: origin/per-test, flags: -C force-frame-pointers=yes }
+          - { name: costs, ref: f7d94faa }
+          - { name: json, ref: 540f1ad4 }
+          - { name: info, ref: eedb53f3 }
+          - { name: frames, ref: eedb53f3, flags: -C force-frame-pointers=yes }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -43,7 +44,7 @@ jobs:
       matrix:
         machine: [1, 2, 3]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

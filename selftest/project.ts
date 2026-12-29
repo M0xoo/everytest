@@ -1,6 +1,6 @@
 // A project of its own for every test, in which the EveryTest under test runs.
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -77,12 +77,37 @@ export class Project {
   }
 }
 
+/** How long a folder stays in use, and by whom. */
+function remove(directory: string) {
+  const began = performance.now();
+  let error: any, tries = 0, who = '';
+  for (;;) {
+    const took = performance.now() - began;
+    try {
+      rmSync(directory, { recursive: true, force: true });
+      if (tries) appendFileSync(process.env.HELD!, `${took.toFixed(1)} ms, ${tries} tries, ${error.code} ${error.syscall ?? ''}, ${test.info().title}${who}\n`);
+      return;
+    } catch (caught) {
+      error = caught;
+      tries++;
+    }
+    if (took > 300 && !who) {
+      const list = "Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt (Get-Date).AddSeconds(-60) } | ForEach-Object { '{0} < {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, ('' + $_.CommandLine).Substring(0, [Math]::Min(160, ('' + $_.CommandLine).Length)) }";
+      who = '\n' + execFileSync('powershell', ['-NoProfile', '-Command', list]).toString();
+    }
+    if (took > 15_000) {
+      appendFileSync(process.env.HELD!, `NEVER, ${test.info().title}${who}\n`);
+      throw error;
+    }
+  }
+}
+
 export const test = base.extend<{ project: Project }>({
   project: async ({ terminal }, use) => {
     const project = new Project(terminal);
     await use(project);
     await project.run([everytest, 'stop', '--all']);
-    rmSync(project.directory, { recursive: true, force: true });
+    remove(project.directory);
   },
 });
 

@@ -22,7 +22,7 @@ const PAGES = {
   '/': page('Shop', `<h1>Mugs</h1><input aria-label="Search" placeholder="Search">${MUGS.map(([name, color, paint]) => `<div class="row">${mug(paint)}<p>${name}<small>${color}</small></p>${money(PRICE)}</div>`).join('')}
 <script>document.querySelector('input').oninput = ({ target }) => { for (const row of document.querySelectorAll('.row')) row.hidden = !row.textContent.toLowerCase().includes(target.value.toLowerCase()), row.style.display = row.hidden ? 'none' : '' }</script>`),
   '/cart': page('Cart', `<h1>Your cart</h1><div class="row">${mug('#d2503a')}<p>Enamel mug<small>Red</small></p><button aria-label="One less">−</button><b id="count">1</b><button aria-label="One more">+</button></div>
-<dl><dt>Delivery</dt><dd>free</dd><dt class="sum">Total</dt><dd class="sum" id="total">${money(PRICE)}</dd></dl><button id="place">Place order</button>
+<dl><dt>Delivery</dt><dd>free</dd><dt class="sum">Total</dt><dd class="sum" id="total">${money(PRICE)}</dd></dl><button id="place">${process.env.BUTTON ?? 'Place your order'}</button>
 <script>let count = 1; const show = (by) => { count = Math.max(1, count + by); document.querySelector('#count').textContent = count; document.querySelector('#total').textContent = '$' + count * ${PRICE} + '.00' };
 document.querySelector('[aria-label="One less"]').onclick = () => show(-1); document.querySelector('[aria-label="One more"]').onclick = () => show(1);
 document.querySelector('#place').onclick = async () => { await fetch('/api/orders', { method: 'POST', body: JSON.stringify({ count }) }); location.href = '/order' }</script>`),

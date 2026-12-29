@@ -11,8 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: main, commit: cbaf070e206e25576135bd5f8032ab6d4d099115 }
-          - { name: train, commit: 876bdad3a7777ea5528da2b43a2e11c62f831595 }
+          - { name: main, commit: 311632540d6e9bdad2c9c5f181fcdcb8b5c8769e }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +59,7 @@ jobs:
           npx prisma generate --sql
           npm run build
           npx playwright install chromium
-      - run: node repeat.mjs project . 6 1 playwright=playwright main=built/main/everytest train=built/train/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: node repeat.mjs project . 6 1 playwright=playwright main=built/main/everytest | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

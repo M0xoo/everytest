@@ -95,7 +95,7 @@ test.describe('no scripts', () => {
   test('no scripts', async ({ page }) => {
     await page.setContent('<noscript>off</noscript><p>as sent</p><script>document.querySelector("p").textContent = "changed"</script>');
     await expect(page.locator('p')).toHaveText('as sent');
-    await expect(page.locator('noscript')).toHaveText('off');
+    await expect(page.locator('noscript')).toBeVisible();
   });
 });`,
   });

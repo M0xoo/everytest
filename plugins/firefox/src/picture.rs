@@ -43,7 +43,14 @@ impl Page {
         let viewport = *self.viewport.lock().unwrap();
         let window = viewport.map_or(extent.window, |size| (f64::from(size.width), f64::from(size.height)));
         let all = |(width, height)| Area { from: Point::default(), width, height };
-        let (area, origin) = if let Some(area) = of_element {
+        let is_in_sight = |area: &Area| {
+            let (right, bottom) = (area.from.x + area.width, area.from.y + area.height);
+            area.from.x >= 0.0 && area.from.y >= 0.0 && right <= window.0 && bottom <= window.1
+        };
+        let (area, origin) = if let Some(area) = of_element.map(Area::enclosed).filter(is_in_sight) {
+            // The browser takes a document to end where its root does, which may be before what it shows.
+            (area, "viewport")
+        } else if let Some(area) = of_element {
             let from = Point { x: area.from.x + extent.seen.x, y: area.from.y + extent.seen.y };
             (Area { from, ..area }.enclosed(), "document")
         } else if picture.full_page {

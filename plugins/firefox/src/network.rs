@@ -13,8 +13,8 @@ use tokio::time::Instant;
 
 use crate::{page::Page, tab::Tab};
 
-/// How many bytes of bodies the browser keeps for us.
-const KEPT: u64 = 200 << 20;
+/// How many bytes of bodies the browser keeps for us, which is as many as it lets us ask for.
+const KEPT: u64 = 200_000_000;
 
 /// Where requests stop when somebody has to decide about them.
 #[derive(Default)]

@@ -42,8 +42,13 @@ const PREFERENCES: &[(&str, &str)] = &[
     ("browser.startup.homepage_override.mstone", "\"ignore\""),
     ("browser.startup.page", "0"),
     ("datareporting.policy.dataSubmissionEnabled", "false"),
+    ("devtools.jsonview.enabled", "false"),
     ("dom.disable_open_during_load", "false"),
     ("dom.events.testing.asyncClipboard", "true"),
+    // Input goes through the window, or frames of other sites never hear of it.
+    ("remote.events.async.mouse.enabled", "true"),
+    ("remote.events.async.touch.enabled", "true"),
+    ("remote.events.async.wheel.enabled", "true"),
     ("toolkit.telemetry.reportingpolicy.firstRun", "false"),
     ("ui.prefersReducedMotion", "0"),
     ("ui.systemUsesDarkTheme", "0"),

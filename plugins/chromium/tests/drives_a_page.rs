@@ -207,6 +207,47 @@ fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
 }
 
 #[test]
+fn a_click_comes_after_what_the_last_key_made_the_page_do() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<input autofocus><button>Pay</button><p id=o>-</p>")).unwrap();
+    plugin.evaluate(
+        session,
+        "() => { \
+               let left = 40; \
+               const { port1, port2 } = new MessageChannel(); \
+               port1.onmessage = () => { \
+                 const start = performance.now(); \
+                 while (performance.now() - start < 3); \
+                 if (--left) port2.postMessage(0); \
+               }; \
+               document.querySelector('input').onkeydown = () => port2.postMessage(0); \
+               document.querySelector('button').onclick = () => (o.textContent = left); \
+             }",
+    );
+    plugin.call(session, "press", json!({ "key": "Tab" })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0", "the page was still at it");
+}
+
+#[test]
+fn a_click_does_not_wait_long_for_a_page_that_stays_busy() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<button onclick=\"o.textContent='paid'\">Pay</button><p id=o>-</p>")).unwrap();
+    plugin.evaluate(
+        session,
+        "() => { \
+           const { port1, port2 } = new MessageChannel(); \
+           port1.onmessage = () => port2.postMessage(0); \
+           port2.postMessage(0); \
+         }",
+    );
+    plugin.call(session, "click", json!({ "target": role("button", "Pay"), "timeout": 2000 })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "paid");
+}
+
+#[test]
 fn a_click_waits_for_a_frame_that_a_script_moves() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

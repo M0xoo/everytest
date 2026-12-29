@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
 use reqwest::{Client, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     process::{Child, Command},
     sync::mpsc,
@@ -232,8 +232,11 @@ impl WebServer {
 
     /// Whether the server is there: it listens, and its URL answers with something other than an error.
     async fn answers(&self, address: &str) -> bool {
-        if self.by_port || !accepts(address).await {
-            return self.by_port && accepts(address).await;
+        if self.by_port {
+            return serves(address).await;
+        }
+        if !accepts(address).await {
+            return false;
         }
         let Some(Ok(mut url)) = self.url.as_deref().map(Url::parse) else { return false };
         let client =
@@ -306,6 +309,14 @@ fn without_colors(text: &str) -> String {
 
 async fn accepts(address: &str) -> bool {
     matches!(timeout(Duration::from_secs(1), TcpStream::connect(address)).await, Ok(Ok(_)))
+}
+
+/// Whether somebody is behind the port. A program that only looks whether it is free opens it for a moment, too, and
+/// all connections of that moment break. Servers end theirs at once when we end ours; few keep them.
+async fn serves(address: &str) -> bool {
+    let limit = Duration::from_secs(1);
+    let Ok(Ok(mut stream)) = timeout(limit, TcpStream::connect(address)).await else { return false };
+    stream.shutdown().await.is_ok() && !matches!(timeout(limit, stream.read(&mut [0])).await, Ok(Err(_)))
 }
 
 /// `host:port` of a URL.

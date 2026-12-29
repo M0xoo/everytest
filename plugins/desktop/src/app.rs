@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     os::unix::process::ExitStatusExt,
     path::PathBuf,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -18,6 +18,7 @@ use tokio::{
 
 use crate::{
     ax::{self, Known, Mouse, Node},
+    crash,
     keys::Key,
     process::Process,
     seen::{Seen, meet},
@@ -29,8 +30,6 @@ const STARTS_WITHIN: Duration = Duration::from_secs(30);
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
 /// An app that shows a dialog only answers once that is closed.
 const ACTS_WITHIN: Duration = Duration::from_millis(200);
-/// How often to look whether an app is still there while no test asks.
-const LOOKS_AFTER: Duration = Duration::from_millis(100);
 /// How long to wait before looking again.
 const PAUSE: Duration = Duration::from_millis(15);
 /// Deeper than any app goes that has no mistake in what it tells.
@@ -40,7 +39,7 @@ pub struct App {
     pid: i32,
     root: Node,
     log: PathBuf,
-    process: Arc<Process>,
+    process: Process,
     is_shown: bool,
     /// What was copied. That of the computer belongs to whoever sits there.
     pub clipboard: Mutex<String>,
@@ -58,17 +57,21 @@ async fn act<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> Res
     }
 }
 
-/// What follows from the end of an app has to happen even if no test asks for it.
-async fn notice_its_end(process: Weak<Process>) {
-    while process.upgrade().is_some_and(|process| process.ended().is_none()) {
-        sleep(LOOKS_AFTER).await;
+fn name_of(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGILL => " (SIGILL)",
+        libc::SIGTRAP => " (SIGTRAP)",
+        libc::SIGABRT => " (SIGABRT)",
+        libc::SIGFPE => " (SIGFPE)",
+        libc::SIGBUS => " (SIGBUS)",
+        libc::SIGSEGV => " (SIGSEGV)",
+        _ => "",
     }
 }
 
 impl App {
     pub async fn start(start: Start<'_>) -> Result<Self> {
-        let process = Arc::new(Process::start(&start).await?);
-        tokio::spawn(notice_its_end(Arc::downgrade(&process)));
+        let process = Process::start(&start).await?;
         let pid = process.pid;
         let app = Self {
             pid,
@@ -83,9 +86,6 @@ impl App {
         let end = Instant::now() + STARTS_WITHIN;
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
-        }
-        if let Some(name) = app.root.know().map(|known| known.title).filter(|name| !name.is_empty()) {
-            *app.process.name.lock().unwrap() = name;
         }
         // Apps that draw with Chromium only describe their pages to those who ask.
         app.root.turn_on("AXManualAccessibility");
@@ -108,9 +108,14 @@ impl App {
     pub fn farewell(&self) -> Option<String> {
         let status = self.process.ended()?;
         Some(match status.signal() {
-            Some(signal) => format!("The app crashed with signal {signal}"),
+            Some(signal) => format!("The app crashed with signal {signal}{}", name_of(signal)),
             None => format!("The app ended with exit code {}", status.code().unwrap_or_default()),
         })
+    }
+
+    /// What it was doing when it crashed.
+    pub async fn last_calls(&self) -> Vec<String> {
+        crash::told_of(self.pid).await
     }
 
     pub fn logs(&self) -> String {

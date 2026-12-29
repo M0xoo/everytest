@@ -169,7 +169,10 @@ impl App {
     }
 
     /// Has the app do something, without waiting for what it does then. One that opens a dialog is busy until that is closed.
+    /// So one that is still busy with something else has to come to an end first.
     async fn act<T: Send + 'static>(&self, act: impl FnOnce() -> T + Send + 'static) -> Result<Option<T>> {
+        let process = Arc::clone(&self.process);
+        blocking(move || front_of(&process).map_or(Ok(()), Window::listen)).await??;
         let before = windows_of(&self.process);
         let mut end = Instant::now() + ACTS_WITHIN;
         let mut acting = spawn_blocking(act);
@@ -719,40 +722,35 @@ impl Driver for App {
 
     async fn type_text(&self, text: &str) -> Result<()> {
         let (process, text) = (Arc::clone(&self.process), text.to_owned());
-        self.act(move || listener_of(&process)?.write(&text)).await?.unwrap_or(Ok(()))
+        blocking(move || listener_of(&process)?.write(&text)).await?
     }
 
     async fn set_text(&self, text: &str) -> Result<()> {
         let node = self.focused().await?.ok_or_else(|| PluginError::invalid("nothing has the focus"))?;
-        let (process, text) = (Arc::clone(&self.process), text.to_owned());
+        let (typed, text) = (text, text.to_owned());
         let set = move || {
             let known = node.know();
             if known.window.is_kind("TRACKBAR") {
-                return Ok(text.parse().is_ok_and(|number| known.window.slide(number)));
+                return Some(text.parse().is_ok_and(|number| known.window.slide(number)));
             }
             if known.number.is_some() && (role(&known) == "slider" || !known.has_value) {
-                return Ok(text.parse().is_ok_and(|number| node.set_number(number)));
+                return Some(text.parse().is_ok_and(|number| node.set_number(number)));
             }
             if known.is_read_only || !known.is_enabled {
-                return Ok(false);
+                return Some(false);
             }
             if known.window.set_text(&text) || node.set_text(&text) {
-                return Ok(true);
+                return Some(true);
             }
             // Those that take no text as a whole take it as a keyboard gives it.
-            if !(node.select_all() || known.window.select_all()) {
-                return Ok(false);
-            }
-            let listener = listener_of(&process)?;
-            if text.is_empty() {
-                listener.press(&Key::parse("Delete")?)?
-            } else {
-                listener.write(&text)?
-            }
-            Ok(true)
+            (!(node.select_all() || known.window.select_all())).then_some(false)
         };
-        let is_set: Result<bool> = self.act(set).await?.unwrap_or(Ok(true));
-        is_set?.then_some(()).ok_or_else(|| PluginError::invalid("this does not take a text"))
+        match self.act(set).await?.unwrap_or(Some(true)) {
+            Some(true) => Ok(()),
+            Some(false) => Err(PluginError::invalid("this does not take a text")),
+            None if typed.is_empty() => self.press("Delete").await,
+            None => self.type_text(typed).await,
+        }
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
@@ -774,7 +772,7 @@ impl Driver for App {
             }
         }
         let (process, key) = (Arc::clone(&self.process), Key::parse(key)?);
-        self.act(move || listener_of(&process)?.press(&key)).await?.unwrap_or(Ok(()))
+        blocking(move || listener_of(&process)?.press(&key)).await?
     }
 
     async fn picture(&self) -> Result<Vec<u8>> {

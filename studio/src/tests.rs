@@ -392,3 +392,131 @@ fn a_run_can_fail_although_its_tests_passed() {
     assert!(window.state.runs.iter().flatten().all(Past::has_failed));
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A run with two tests in it, of which `events` tells more, opened.
+fn opened(events: &[Value]) -> (Runtime<State>, PathBuf) {
+    let (mut window, root) = open();
+    let list = fs::read_to_string(root.join("list")).unwrap();
+    keep(&root, 1, &(list + &lines(events)), &json!({ "branch": "main" }));
+    list_runs(&mut window);
+    window.update(|state, _| {
+        let past = state.runs.as_ref().unwrap()[0].clone();
+        state.open_run(past);
+        state.wait_for_opened();
+    });
+    window.frame(3.0);
+    (window, root)
+}
+
+fn began(test: &str, attempt: u32) -> Value {
+    json!({ "event": "began", "test": test, "attempt": attempt, "carries_on": false, "at": 5, "worker": 0 })
+}
+
+fn step(test: &str, id: u64, title: &str) -> Value {
+    json!({ "event": "step_began", "test": test, "step": id, "parent": 0, "title": title, "kind": "call", "start": id * 10,
+        "file": "a.spec.ts", "line": 4 })
+}
+
+fn step_ended(test: &str, id: u64, error: Option<&str>) -> Value {
+    json!({ "event": "step_ended", "test": test, "step": id, "duration": 5, "error": error, "kept": false })
+}
+
+fn ended(test: &str, status: &str, is_ok: bool, errors: &[&str]) -> Value {
+    let errors: Vec<_> = errors.iter().map(|message| json!({ "message": message, "file": null, "line": null })).collect();
+    json!({ "event": "ended", "test": test, "status": status, "is_ok": is_ok, "duration": 20, "kept": false, "errors": errors,
+        "page_errors": [] })
+}
+
+fn finished(passed: bool) -> Value {
+    json!({ "event": "finished", "passed": passed, "duration": 30, "problem": null })
+}
+
+/// Whether a text with `said` in it stands in the window.
+fn reads(window: &Runtime<State>, said: &str) -> bool {
+    window.elements().iter().any(|element| element.text.as_ref().is_some_and(|text| text.contains(said)))
+}
+
+#[test]
+fn a_test_that_should_fail_is_right_when_it_does_and_wrong_when_it_passes() {
+    let (window, root) = opened(&[
+        began("saves", 0),
+        step("saves", 1, "expect(1).toBe(2)"),
+        step_ended("saves", 1, Some("not the same")),
+        ended("saves", "failed", true, &["not the same"]),
+        began("opens", 0),
+        ended("opens", "passed", false, &["Expected to fail, but passed"]),
+        finished(false),
+    ]);
+    assert_eq!(says(&window), [("opens failed".into(), "main".into())]);
+    assert!(shows(&window, "option", "saves for later, passed") && shows(&window, "option", "opens, failed"));
+    assert!(reads(&window, "It failed, as the test says it should"));
+    assert!(!shows(&window, "button", "Copy for agent"));
+    let mut window = window;
+    click(&mut window, "option", "opens, failed");
+    assert!(reads(&window, "Expected to fail, but passed"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_test_that_failed_before_it_passed_is_flaky() {
+    let (window, root) = opened(&[
+        began("saves", 0),
+        ended("saves", "failed", false, &["no"]),
+        began("saves", 1),
+        ended("saves", "passed", true, &[]),
+        began("opens", 0),
+        ended("opens", "passed", true, &[]),
+        finished(true),
+    ]);
+    assert_eq!(says(&window), [("1 flaky, 1 passed".into(), "main".into())]);
+    assert!(shows(&window, "option", "saves for later, flaky") && shows(&window, "option", "opens, passed"));
+    assert!(shows(&window, "button", "1 passed, 1 flaky. Earlier runs"));
+    assert!(reads(&window, "It failed once before it passed"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn every_failure_of_a_test_is_explained() {
+    let (window, root) = opened(&[
+        began("saves", 0),
+        step("saves", 1, "expect.soft(one).toBe(1)"),
+        step_ended("saves", 1, Some("one is 2")),
+        step("saves", 2, "expect.soft(two).toBe(2)"),
+        step_ended("saves", 2, Some("two is 3")),
+        ended("saves", "failed", false, &["one is 2", "two is 3", "Error: untidy"]),
+        finished(false),
+    ]);
+    for said in ["one is 2", "two is 3", "Error: untidy"] {
+        assert!(reads(&window, said), "{said}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn what_was_printed_is_there() {
+    let printed = |text: &str, is_error: bool| json!({ "event": "printed", "text": text, "is_error": is_error });
+    let (mut window, root) = opened(&[
+        printed("the cart has ", false),
+        printed("\u{1b}[32m3 mugs\u{1b}[39m\n", false),
+        began("saves", 0),
+        printed("no stock\n", true),
+        ended("saves", "passed", true, &[]),
+        finished(true),
+    ]);
+    click(&mut window, "tab", "Output");
+    assert!(reads(&window, "the cart has 3 mugs\nno stock"));
+    window.update(|state, _| state.back_to_now());
+    window.frame(3.1);
+    assert!(!reads(&window, "3 mugs") && reads(&window, "Nothing was printed"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_run_that_was_stopped_says_in_which_test() {
+    let (mut window, root) = opened(&[began("saves", 0), step("saves", 1, "page.goto('/')")]);
+    assert!(shows(&window, "option", "saves for later, stopped") && shows(&window, "option", "opens, did not run"));
+    assert!(reads(&window, "The run was stopped here"));
+    click(&mut window, "option", "opens, did not run");
+    assert!(reads(&window, "It did not run") && !reads(&window, "Run it to see what it does"));
+    fs::remove_dir_all(root).unwrap();
+}

@@ -1670,13 +1670,20 @@
           if (element.value !== text) throw new Invalid(`"${text}" is not a valid ${element.type}`);
           element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
           element.dispatchEvent(new Event('change', { bubbles: true }));
-          return { value: false };
+          return { value: [false, false] };
         }
         if (element.select) element.select();
         else if (element.isContentEditable) getSelection().selectAllChildren(element);
         else throw new Invalid(`${describe(element)} is not an input, textarea or editable element`);
-        return { value: true };
+        return { value: [true, element.type === 'password'] };
       }, timeout, true),
+
+    /** Whether typing goes where a password goes; `null` if that is up to a frame. */
+    types_secret: () => {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      return { ok: ['IFRAME', 'FRAME'].includes(element?.nodeName) ? null : element?.type === 'password' };
+    },
 
     /** Answers whether the page has yet to hear where the caret is, in a text it takes care of itself. */
     focus: (target, timeout) =>

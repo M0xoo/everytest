@@ -18,6 +18,7 @@ use crate::{
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
+    runtime,
     schedule::{Group, Schedule},
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
@@ -167,21 +168,31 @@ impl Engine {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         console.set_watched(options.watch);
+        console.mask().begin(self.kept.is_some(), &options.env);
         if options.watch {
             let directory = &self.crew.launcher.directory;
             let config = options.config.as_ref().map(|config| directory.join(config));
             let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
             console.begin(event::run(root, &options.env).await);
         }
+        let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        console.connect(None);
+        outcome
+    }
+
+    async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         if let Some(kept) = self.kept.take() {
-            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
+            let goes_on = kept.is_for(&options);
+            if goes_on && carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
-                console.connect(None);
                 return Ok(false);
             }
             self.crew.let_go(kept).await;
+            if !goes_on {
+                self.crew.launcher.console.mask().begin(false, &options.env);
+            }
         }
         self.crew.run = Some(Run {
             config: options.config.clone(),
@@ -196,7 +207,7 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        let passed = match run(&mut self.crew, options).await {
+        match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
                 self.kept = Some(*kept);
                 Ok(false)
@@ -209,9 +220,7 @@ impl Engine {
                 self.crew.stop().await;
                 Err(error)
             }
-        };
-        console.connect(None);
-        passed
+        }
     }
 
     /// The files and folders the last run left for whoever asked for it.
@@ -304,7 +313,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
-    let mut first = crew.hire(if asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
+    let is_cypress = runtime::is_cypress(&directory, options.config.as_deref());
+    let mut first = crew.hire(if is_cypress || asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
     let mut config = crew.ready(first).await?;
     if let Err(reasons) = config {
@@ -1045,7 +1055,9 @@ impl Crew {
     fn launch(&mut self, runtime: Runtime) -> Result<(WorkerId, Worker)> {
         let id = self.next;
         self.next += 1;
-        Ok((id, self.launcher.launch(id, runtime)?))
+        let config = self.run.as_ref().and_then(|run| run.config.as_deref());
+        let is_cypress = runtime::is_cypress(&self.launcher.directory, config);
+        Ok((id, self.launcher.launch(id, runtime, if is_cypress { "cypress/worker.mjs" } else { "worker.mjs" })?))
     }
 
     fn launch_node(&mut self) -> Result<()> {
@@ -1215,6 +1227,7 @@ impl Crew {
             Err(reasons) => return Ok(Err(reasons)),
         };
         if let Some(run) = &mut self.run {
+            self.launcher.console.mask().read_env(&env);
             run.env = env;
         }
         Ok(Ok(()))

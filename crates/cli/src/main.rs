@@ -16,6 +16,7 @@ use everytest_engine::{
     session,
 };
 use everytest_remote as remote;
+use everytest_server as server;
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -26,6 +27,13 @@ use tokio::sync::mpsc;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Args)]
+struct ServerArgs {
+    /// Its address; can be left out if you use only one
+    #[arg(long, value_name = "URL", env = "EVERYTEST_SERVER")]
+    server: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -43,6 +51,25 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Sign in to the server that your team shares, in the browser
+    Login {
+        #[command(flatten)]
+        server: ServerArgs,
+        /// How to sign in, if the server has several ways, such as `github`
+        #[arg(long, value_name = "WAY")]
+        with: Option<String>,
+    },
+    /// Sign out of a server
+    Logout {
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Run a server for a team
+    Server {
+        /// What it uses and where it listens
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+    },
     /// Write plugins, and see whether they do what they have to
     #[command(subcommand)]
     Plugin(PluginCommand),
@@ -63,6 +90,9 @@ enum Command {
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
+    #[command(hide = true)]
+    ForCypress { output: PathBuf, files: Vec<PathBuf> },
 }
 
 #[derive(Subcommand)]
@@ -227,11 +257,18 @@ async fn main() -> ExitCode {
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
+        Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
+        Command::Server { config } => server::serve(&config).await.map(|()| true),
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::ForCypress { output, files } => {
+            let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
+            everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
+        }
     };
     match passed {
         Ok(true) => ExitCode::SUCCESS,

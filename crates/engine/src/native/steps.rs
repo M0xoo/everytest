@@ -7,7 +7,7 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::{Phase, phase};
+use everytest_protocol::{Phase, Typed, phase};
 use tokio::{
     sync::Notify,
     task::JoinHandle,
@@ -25,6 +25,7 @@ use super::{
 };
 use crate::{
     Event,
+    output::Console,
     worker::{Location, Step},
 };
 
@@ -197,6 +198,45 @@ pub fn spawn<F: Future<Output: 'static> + 'static>(work: F) -> JoinHandle<F::Out
     }
 }
 
+/// What a step types, which nobody gets to see before it is known to be no password.
+pub struct Typing {
+    text: String,
+    /// The title of the step without it.
+    title: String,
+    console: Console,
+    /// Unknown until the plugin says where it went.
+    is_secret: Cell<Option<bool>>,
+}
+
+impl Typing {
+    pub fn new(world: &World, text: &str, title: String) -> Self {
+        Self { text: text.to_owned(), title, console: world.console.clone(), is_secret: Cell::default() }
+    }
+
+    /// Hides `title`, which has the text in it. The step may never end, and a report still says it.
+    fn hide(&self, title: &str) {
+        self.console.mask().hide(title, &self.title);
+    }
+
+    /// Settles that once the step has ended. Where the text was to go stays unknown when that failed.
+    fn settle(&self, title: &str, is_done: bool) {
+        if self.is_secret.get().is_none() && is_done {
+            self.went(&self.text, &Typed { is_secret: true });
+        }
+        if let Some(is_secret) = self.is_secret.get() {
+            self.console.mask().know(title, is_secret);
+        }
+    }
+
+    /// Takes in what the plugin said about where `text`, all of it or a part, went.
+    pub fn went(&self, text: &str, typed: &Typed) {
+        if typed.is_secret {
+            self.console.mask().add(text);
+        }
+        self.is_secret.set(Some(typed.is_secret || self.is_secret.get() == Some(true)));
+    }
+}
+
 /// Records `work` in the timeline of the running test, below the step it happens in.
 pub async fn record<T>(
     world: &World,
@@ -204,7 +244,25 @@ pub async fn record<T>(
     kind: &'static str,
     work: impl Future<Output = Flow<T>>,
 ) -> Flow<T> {
-    let Some(test) = world.test() else { return work.await };
+    record_typing(world, title, kind, None, work).await
+}
+
+/// The same for a step that types.
+pub async fn record_typing<T>(
+    world: &World,
+    title: impl FnOnce() -> String,
+    kind: &'static str,
+    typing: Option<&Typing>,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
+    let Some(test) = world.test() else {
+        let Some(typing) = typing else { return work.await };
+        let title = title();
+        typing.hide(&title);
+        let outcome = work.await;
+        typing.settle(&title, outcome.is_ok());
+        return outcome;
+    };
     let call = world.tracers.next_call();
     let place = world.calling.borrow().clone();
     let entry = Rc::new(Entry {
@@ -219,11 +277,14 @@ pub async fn record<T>(
     });
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
+    if let Some(typing) = typing {
+        typing.hide(&entry.title);
+    }
     world.console.happened(|| Event::StepBegan {
         test: test.id.clone(),
         step: call,
         parent: above.call,
-        title: entry.title.clone(),
+        title: typing.map_or(&entry.title, |typing| &typing.title).clone(),
         kind: kind.to_owned(),
         start: entry.start,
         file: place.as_ref().map(|place| place.file.to_path_buf()),
@@ -242,10 +303,15 @@ pub async fn record<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
+    let is_plain = typing.is_some_and(|typing| typing.is_secret.get() == Some(false));
+    if let Some(typing) = typing {
+        typing.settle(&entry.title, outcome.is_ok());
+    }
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),
         step: call,
         duration: entry.duration.get().unwrap_or_default(),
+        title: is_plain.then(|| entry.title.clone()),
         error: entry.error.borrow().clone(),
         kept: entry.is_kept.get(),
     });

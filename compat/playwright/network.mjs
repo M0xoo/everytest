@@ -1,7 +1,7 @@
 // Requests, responses and routes as Playwright's tests see them, built from what the browser plugin tells.
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
-import { strictApi } from './current.mjs';
+import { current, strictApi } from './current.mjs';
 
 const lowerCase = (headers) => Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
 const listed = (headers) => Object.entries(headers).flatMap(([name, value]) => String(value).split('\n').map((one) => ({ name, value: one })));
@@ -101,12 +101,16 @@ export class Request extends Headed {
 
 export class Response extends Headed {
   #raw;
+  _isOfNavigation = false;
   constructor(request, raw) {
     super(raw.headers);
     this.#raw = raw;
     this._request = request;
     request._response = this;
-    this._api = strictApi(this, 'response');
+    this._api = strictApi(this, 'response', () => {
+      // The page is loaded again before the test goes on, and may come with another answer then.
+      if (this._isOfNavigation && current.journal) current.journal.cannotRepeat = true;
+    });
   }
   _complete() {
     return this._request._ended.promise;
@@ -153,9 +157,21 @@ export class Traffic {
   #page;
   #emit;
   #requests = new Map();
+  /** The last request for a document of the main frame. */
+  #document = null;
   constructor(page, emit) {
     this.#page = page;
     this.#emit = emit;
+  }
+
+  forgetDocument() {
+    this.#document = null;
+  }
+  /** The answer that brought the document, or null if none was asked for since it was forgotten. */
+  async document() {
+    const response = (await this.#document?.response()) ?? null;
+    if (response) this.#document._response._isOfNavigation = true;
+    return response;
   }
 
   hear(event, data) {
@@ -169,6 +185,7 @@ export class Traffic {
         request._to = next;
       }
       this.#requests.set(data.id, next);
+      if (data.navigation && !data.frame) this.#document = next;
       this.#emit('request', next._api);
     } else if (!request) {
       // It began before anyone listened.

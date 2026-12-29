@@ -118,10 +118,11 @@ for (const file of FILES) {
 }
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
-  const help = (await shop.check('--help')).said + (await shop.run(['everytest', 'stop', '--help'])).said;
+  let help = '';
+  for (const command of [[], ['check'], ['stop']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = ['--ui', '--debug'];
-  const OTHERS = ['--release', '--with-deps'];
+  const OTHERS = ['--release', '--with-deps', '--no-install'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));

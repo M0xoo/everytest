@@ -5,7 +5,7 @@ import { test as base, expect } from 'everytest';
 import { CATALOG, PAGES, ROOT, read } from './docs';
 
 const FOLDERS = ['.', 'docs', 'plugins'];
-const PATHS = ['', 'docs/', ...PAGES.slice(1).map((page) => `docs/${page}/`), 'plugins/', ...CATALOG.map(({ id }) => `plugins/${id}/`)];
+const PATHS = ['', 'compare/', 'docs/', ...PAGES.slice(1).map((page) => `docs/${page}/`), 'plugins/', ...CATALOG.map(({ id }) => `plugins/${id}/`)];
 
 const test = base.extend<{}, { site: string }>({
   site: [async ({}, use) => {

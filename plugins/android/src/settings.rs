@@ -51,13 +51,15 @@ mkdir -p /data/local/tmp/everytest-settings && cd /data/local/tmp/everytest-sett
 "#;
 
 /// Sets where the device is, until the last session puts back what is written to `before`.
+/// An app may listen to either of the two.
 pub fn place(latitude: f64, longitude: f64) -> String {
-    let gps = "cmd location providers";
-    let set = format!("{gps} set-test-provider-location gps --location {latitude},{longitude} --accuracy 1");
+    let both = |command: &str| ["gps", "network"].map(|name| format!("cmd location providers {}", command.replace('$', name)));
+    let at = format!("set-test-provider-location $ --location {latitude},{longitude} --accuracy 1");
+    let set = both(&at).join(" && ");
     let allow = "appops set com.android.shell android:mock_location";
-    let undo = format!("{gps} remove-test-provider gps; {allow} default");
-    let add = format!("{gps} add-test-provider gps && {gps} set-test-provider-enabled gps true");
-    format!("{allow} allow; {set} || {{ echo '{undo}' >> /data/local/tmp/everytest-settings/before; {add} && {set}; }}")
+    let undo = format!("{}; {allow} default", both("remove-test-provider $").join("; "));
+    let add = [both("add-test-provider $"), both("set-test-provider-enabled $ true")].concat().join(" && ");
+    format!("{allow} allow; {{ {set}; }} || {{ echo '{undo}' >> /data/local/tmp/everytest-settings/before; {add} && {set}; }}")
 }
 
 /// The shell protocol's way to say that there is no more input.

@@ -57,3 +57,16 @@ test('a field is not named after what it holds', async ({ page }) => {
   await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveAccessibleName('Name');
   await expect(page.getByRole('textbox', { name: 'Age', exact: true })).toHaveValue('36');
 });
+
+test('a page is closed with its context', async ({ browser }) => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  let closed = 0;
+  page.on('close', () => closed++);
+  await context.close();
+  expect(page.isClosed()).toBe(true);
+  expect(closed).toBe(1);
+  await page.close();
+  await context.close();
+  expect(closed).toBe(1);
+});

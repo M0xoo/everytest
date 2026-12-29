@@ -68,6 +68,8 @@ impl Plugin for Sandbox {
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
         let Target { options, .. } = from_json(config)?;
         let options = Options::read(&options).map_err(PluginError::invalid)?;
+        // Said at once, so that whoever asks can go on without it.
+        options.from.as_deref().map_or(Ok(()), machine::find_kept).map_err(PluginError::invalid)?;
         Ok(Session {
             events,
             options: Held::new(Some(options)),

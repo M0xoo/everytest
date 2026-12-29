@@ -16,7 +16,7 @@ mod wire;
 use std::fmt::Write;
 
 pub use agent::act;
-pub use client::{Ending, Variables, attach, check, check_here};
+pub use client::{Ending, Variables, attach, check, check_here, check_in};
 pub use kit::{create, examine};
 pub use machines::names;
 use sha2::{Digest, Sha256};

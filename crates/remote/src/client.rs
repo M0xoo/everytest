@@ -13,9 +13,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Output, Result, cache, changed_since, session::Reply};
+use everytest_engine::{Error, Ground, Options, Output, Result, Step, cache, changed_since, session::Reply};
 use everytest_protocol::connection::KIND;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     signal,
@@ -32,7 +33,7 @@ use crate::{
     machines::{self, Connection, Machine},
     paths::Folders,
     plugin::{Plugin, content, is_ours, locate},
-    stream::{Ends, Way, target},
+    stream::{Ends, SANDBOX, Way, target},
     trust::{self, Named},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, receive},
 };
@@ -173,6 +174,7 @@ pub async fn check_here(directory: &Path, options: Options, given: Variables, sh
     show(Output::Err("  Sandbox: a folder of its own on this computer. Tests can still read your other files.\n".to_owned()));
     let mut run = Run::new(NAME, NAME, directory, new_name(), show)?;
     let _place = take_place(&mut run.project)?;
+    run.is_apart = true;
     run.project.is_bound = true;
     // Windows does not care how the name of a variable is written.
     let is_needed = |name: &str| {
@@ -186,6 +188,85 @@ pub async fn check_here(directory: &Path, options: Options, given: Variables, sh
     run.options = Some(options);
     run.given = given;
     run.finish().await
+}
+
+/// Runs tests in a sandbox that `plugin` starts for them alone, as `file` asks for. How it is after the setup is kept, so that
+/// the next run goes on from there.
+pub async fn check_in(
+    plugin: String,
+    sandbox: Map<String, Value>,
+    file: &Path,
+    directory: &Path,
+    options: Options,
+    given: Variables,
+    show: &(dyn Fn(Output) + Sync),
+) -> Result<Ending> {
+    const NAME: &str = "the sandbox";
+    show(Output::Err(format!("  Sandbox: {plugin}, started for this run alone\n")));
+    let mut run = Run::new(NAME, NAME, directory, new_name(), show)?;
+    let kept = name_of_setup(&plugin, &sandbox, &run.project, &options.ground)?;
+    let machine = |from: Option<&str>| {
+        let from = from.map(|name| ("from".to_owned(), name.into()));
+        let options = sandbox.clone().into_iter().chain(from).collect();
+        Machine { name: NAME.to_owned(), connection: Connection::Plugin { plugin: plugin.clone(), options }, is_windows: false }
+    };
+    run.is_apart = true;
+    run.file = Some(file.to_owned());
+    // It ends with the run, so there is nothing to carry on with.
+    run.options = Some(Options { keep_after: None, ..options });
+    run.given = given;
+    let ready = async {
+        match run.connect(machine(Some(&kept))).await {
+            Ok(()) => return Ok(()),
+            // Nothing was kept yet.
+            Err(Trouble::Refused(_)) => {}
+            Err(trouble) => eprintln!("  ! What was kept of the last setup cannot be used, so it is done again: {trouble}"),
+        }
+        let failed = |trouble: Trouble| {
+            Error::Setup(format!(
+                "cannot run tests in the sandbox `{plugin}` that {} asks for: {trouble}\n  Without `machine` there, they run in a \
+                 folder of their own, which keeps nothing on this computer from them",
+                file.display()
+            ))
+        };
+        run.connect(machine(None)).await.map_err(failed)?;
+        if !run.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+            return Err(Error::Setup(format!("the plugin {plugin} is no sandbox: its `kinds` do not have \"{SANDBOX}\"")));
+        }
+        let gone = |trouble: Trouble| match trouble {
+            Trouble::Lost(why) => Error::Setup(format!("the setup did not end, as its sandbox is gone: {why}")),
+            Trouble::Final(error) | Trouble::Refused(error) => error,
+        };
+        run.set_up().await.map_err(gone)?;
+        let is_kept = run.link().map_err(gone)?.ends.keep(&kept).await;
+        if is_kept.map_err(|error| Error::Setup(format!("the sandbox cannot be kept for the next runs: {error}")))? {
+            run.link = None;
+            run.connect(machine(Some(&kept))).await.map_err(failed)?;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        ready = ready => ready?,
+        _ = signal::ctrl_c() => return Ok(Ending::Stopped),
+    }
+    run.finish().await
+}
+
+/// Without the steps at the end that every run does anyway.
+fn steps_to_keep(ground: &Ground) -> &[Step] {
+    let count = ground.steps.iter().rposition(|step| step.when.is_some()).map_or(0, |last| last + 1);
+    &ground.steps[..count]
+}
+
+/// Names what the setup of a project makes from the files it has now. A wrong one would only cost time, as each step looks at its
+/// files again.
+fn name_of_setup(plugin: &str, sandbox: &Map<String, Value>, project: &Project, ground: &Ground) -> Result<String> {
+    let steps = steps_to_keep(ground).iter().map(|step| {
+        let files = step.when.iter().flatten().map(|file| hash(&fs::read(ground.folder.join(file)).unwrap_or_default()));
+        json!([step.run, step.when, files.collect::<Vec<_>>()])
+    });
+    let all = json!([launch::build()?, plugin, sandbox, project.key, steps.collect::<Vec<_>>()]);
+    Ok(hash(all.to_string().as_bytes())[..32].to_owned())
 }
 
 /// Gives the project a number that no other run on this computer has, the lowest one, so that a test that waits is found again.
@@ -275,6 +356,8 @@ struct Run<'s> {
     root: PathBuf,
     directory: PathBuf,
     project: Project,
+    /// Whether `everytest.yml` says where it is, and no `--on`.
+    is_apart: bool,
     /// The file that names the machine.
     file: Option<PathBuf>,
     machine: Option<Machine>,
@@ -314,6 +397,7 @@ impl<'s> Run<'s> {
             root,
             directory,
             project,
+            is_apart: false,
             file: None,
             machine: None,
             link: None,
@@ -329,8 +413,28 @@ impl<'s> Run<'s> {
         })
     }
 
-    fn is_here(&self) -> bool {
-        self.machine.as_ref().is_some_and(|machine| matches!(machine.connection, Connection::Here(_)))
+    async fn connect(&mut self, machine: Machine) -> Attempt<()> {
+        self.link = Some(Link::open(&machine, self.file.as_deref(), &self.project, &self.root).await?);
+        self.machine = Some(machine);
+        Ok(())
+    }
+
+    /// Does only the setup, as a run of its own.
+    async fn set_up(&mut self) -> Attempt<()> {
+        let options = self.options.clone();
+        if let Some(options) = &mut self.options {
+            options.ground.steps = steps_to_keep(&options.ground).to_vec();
+            options.only_set_up = true;
+        }
+        self.send_files().await?;
+        self.order().await?;
+        self.listen().await?;
+        self.options = options;
+        (self.name, self.is_ordered, self.seen) = (new_name(), false, 0);
+        match self.finished.take() {
+            Some(Err(problem)) => Err(Error::Setup(self.link()?.folders.home(&problem)).into()),
+            _ => Ok(()),
+        }
     }
 
     fn machine_name(&self) -> &str {
@@ -342,7 +446,8 @@ impl<'s> Run<'s> {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,
         };
-        if interrupted && self.is_ordered && self.finished.is_none() {
+        let is_sandbox = self.link.as_ref().is_some_and(|link| link.ends.is_sandbox());
+        if interrupted && !is_sandbox && self.is_ordered && self.finished.is_none() {
             let stopped = tokio::select! {
                 stopped = timeout(Duration::from_secs(15), self.stop()) => matches!(stopped, Ok(Ok(()))),
                 _ = signal::ctrl_c() => false,
@@ -367,7 +472,11 @@ impl<'s> Run<'s> {
                 Err(Trouble::Final(error) | Trouble::Refused(error)) => return Err(error),
                 Err(Trouble::Lost(why)) => why,
             };
-            let was_connected = self.link.take().is_some();
+            let link = self.link.take();
+            if link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+                return Err(Error::Setup(format!("the run did not end, as its sandbox is gone: {why}")));
+            }
+            let was_connected = link.is_some();
             let name = self.machine_name().to_owned();
             if was_connected {
                 let goes_on = if self.is_ordered { "The run goes on there" } else { "Nothing runs there yet" };
@@ -491,7 +600,7 @@ impl<'s> Run<'s> {
         let mut options = self.options.clone().unwrap_or_default();
         options.env.retain(|name, _| is_told(name));
         options.env.extend(self.given.clone());
-        if !self.is_here() {
+        if !self.is_apart {
             options.env.insert("EVERYTEST_ON".to_owned(), self.on.clone());
         }
         if let Some(reference) = &options.only_changed {
@@ -503,7 +612,7 @@ impl<'s> Run<'s> {
         link.folders.value_away(&mut value);
         let options = Box::new(serde_json::from_value(value).map_err(bad)?);
         let begun = Begun { on: self.address.clone(), machine: self.machine_name().to_owned(), run: self.name.clone() };
-        if let Some(file) = begun_file(&self.directory) {
+        if let Some(file) = begun_file(&self.directory).filter(|_| !self.is_apart) {
             let _ = file.parent().map(fs::create_dir_all);
             let _ = serde_json::to_vec(&begun).map(|text| fs::write(file, text));
         }
@@ -637,7 +746,7 @@ impl<'s> Run<'s> {
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
-            if self.is_here() {
+            if self.is_apart {
                 eprintln!(
                     "  ! Packages are not copied into the sandbox; `setup` in everytest.yml can install them, like `run: npm ci`"
                 );
@@ -650,7 +759,7 @@ impl<'s> Run<'s> {
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");
-            if self.is_here() {
+            if self.is_apart {
                 eprintln!(
                     "  ! The project reads {missing}, which the sandbox does not have. `secrets` in everytest.yml lets it in"
                 );

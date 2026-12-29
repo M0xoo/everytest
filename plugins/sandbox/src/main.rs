@@ -7,6 +7,8 @@ mod files;
 mod guest;
 #[cfg(any(target_os = "linux", test))]
 mod image;
+#[cfg(any(target_os = "linux", test))]
+mod kept;
 #[cfg_attr(not(target_os = "linux"), path = "elsewhere.rs")]
 #[cfg_attr(target_os = "linux", path = "firecracker.rs")]
 mod machine;

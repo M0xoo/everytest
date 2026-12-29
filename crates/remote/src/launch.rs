@@ -165,7 +165,7 @@ exit $LASTEXITCODE"#
 }
 
 /// Tells one build of EveryTest from another by its content, with what it has for other systems.
-fn build() -> Result<String> {
+pub fn build() -> Result<String> {
     let folder = beside().ok_or_else(|| Error::Setup("cannot tell where EveryTest is".into()))?;
     let mut parts = String::new();
     let mut folders = vec![folder.clone()];

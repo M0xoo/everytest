@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
 use everytest_sandbox as sandbox;
 use flows::FlowArgs;
@@ -259,13 +259,31 @@ async fn stop(all: bool) -> Result<()> {
     Ok(())
 }
 
-/// Puts what `everytest.yml` asks for into `options`, and answers the variables it lets in. None without such a file.
-fn prepare(directory: &Path, options: &mut Options) -> Result<Option<remote::Variables>> {
+/// Where `everytest.yml` wants the tests to run.
+struct Sandbox {
+    /// The variables it lets in.
+    given: remote::Variables,
+    machine: Option<sandbox::Machine>,
+    file: PathBuf,
+}
+
+impl Sandbox {
+    async fn check(self, directory: &Path, options: Options, show: &(dyn Fn(Output) + Sync)) -> Result<remote::Ending> {
+        let Some(sandbox::Machine { plugin, options: sandbox }) = self.machine else {
+            return remote::check_here(directory, options, self.given, show).await;
+        };
+        remote::check_in(plugin, sandbox, &self.file, directory, options, self.given, show).await
+    }
+}
+
+/// Puts what `everytest.yml` asks for into `options`, and answers where. None without such a file.
+fn prepare(directory: &Path, options: &mut Options) -> Result<Option<Sandbox>> {
     // Looking for tests starts nothing.
     let recipe = if options.list { None } else { sandbox::find(directory)?.filter(|recipe| !recipe.is_empty()) };
     let Some(recipe) = recipe else { return Ok(None) };
     options.ground = recipe.ground()?;
-    recipe.secrets(&options.env).map(Some)
+    let given = recipe.secrets(&options.env)?;
+    Ok(Some(Sandbox { given, file: recipe.folder.join(sandbox::FILE), machine: recipe.machine }))
 }
 
 async fn check(args: CheckArgs) -> Result<bool> {
@@ -273,17 +291,24 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let mut options = options(args, &directory);
-    let given = prepare(&directory, &mut options)?;
+    let sandbox = prepare(&directory, &mut options)?;
     if let Some(on) = on {
+        if let Some(Sandbox { machine: Some(machine), .. }) = &sandbox {
+            return Err(Error::Setup(format!(
+                "{} asks for the sandbox `{}`, which EveryTest cannot start on another machine yet. Without `machine` there, the \
+                 tests run on {on} itself",
+                sandbox::FILE,
+                machine.plugin
+            )));
+        }
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(
-            remote::check(&on, &on, &directory, options, given.unwrap_or_default(), &|output| output.print()).await,
-        );
+        let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
+        return shown_afar(remote::check(&on, &on, &directory, options, given, &|output| output.print()).await);
     }
-    if let Some(given) = given {
+    if let Some(sandbox) = sandbox {
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(remote::check_here(&directory, options, given, &|output| output.print()).await);
+        return shown_afar(sandbox.check(&directory, options, &|output| output.print()).await);
     }
     if use_session {
         // A run there can also leave a failed test there to carry on with.
@@ -367,6 +392,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         live: None,
         env: text_environment(),
         ground: Default::default(),
+        only_set_up: false,
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
         watch: args.watch,
     };

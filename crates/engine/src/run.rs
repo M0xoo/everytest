@@ -82,6 +82,9 @@ pub struct Options {
     /// What has to be there before them.
     #[serde(default)]
     pub ground: Ground,
+    /// Whether the steps of `ground` are all there is to do.
+    #[serde(default)]
+    pub only_set_up: bool,
     pub color: bool,
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
@@ -215,6 +218,7 @@ impl Engine {
             leaves: Vec::new(),
         });
         let outcome = match options.ground.set_up(&options.env, &console).await {
+            Ok(()) if options.only_set_up => Ok(Outcome::Finished(true)),
             Ok(()) => run(&mut self.crew, options).await,
             Err(error) => Err(error),
         };

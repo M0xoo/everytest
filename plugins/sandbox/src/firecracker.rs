@@ -32,6 +32,7 @@ use crate::{
     files::{FIRECRACKER, KERNEL, MODULES, SYSTEM, cache, hash, write_whole},
     guest,
     image::{Files, package_data, unpack_kernel, unpack_zstd},
+    kept::{self, ABOUT, remove_unused, use_now},
     network::{Network, OnLimit},
     options::Options,
     talk::{DISK_MADE, DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, PROCESSES, RUN, ended, next_piece, send_piece},
@@ -66,6 +67,12 @@ pub fn check() -> Result<()> {
         }
         _ => format!("cannot use /dev/kvm: {error}"),
     })
+}
+
+/// Fails if no sandbox was kept under this name.
+pub fn find_kept(name: &str) -> Result<()> {
+    let is_there = cache().is_some_and(|machines| machines.join("kept").join(name).join(ABOUT).is_file());
+    if is_there { Ok(()) } else { Err(format!("there is no kept sandbox \"{name}\"")) }
 }
 
 /// A folder that is removed with whoever uses it. If that one is killed, the next machine removes it.
@@ -144,7 +151,8 @@ impl Machine {
         let network = Arc::new(Network::new(options.network, options.may_leave * 1024 * 1024, on_limit));
         let Some(name) = options.from else { return Self::start(&machines, &base, size, Vec::new(), network).await };
         let kept = machines.join("kept").join(&name);
-        let about = fs::read(kept.join("about.json")).map_err(|_| format!("there is no kept sandbox \"{name}\""))?;
+        use_now(&kept.join(ABOUT));
+        let about = fs::read(kept.join(ABOUT)).map_err(|_| format!("there is no kept sandbox \"{name}\""))?;
         let about: Value = serde_json::from_slice(&about).map_err(|error| format!("{} is damaged: {error}", kept.display()))?;
         if about["base"] != json!(base) {
             return Err(format!("the kept sandbox \"{name}\" is of another version"));
@@ -204,7 +212,7 @@ impl Machine {
         let words =
             format!("{CONSOLE} root=/dev/vda ro init=/{FIRST} {LAYERS}{} {PROCESSES}{}", machine.layers.len(), size.processes);
         machine.make_disk("own.ext4", size.disk)?;
-        machine.configure(&base.join("vmlinux"), None, &words).await?;
+        machine.configure(&base.join(kept::KERNEL), None, &words).await?;
         machine.add_disk("shared", &base.join("disk.ext4"), true).await?;
         for (number, layer) in machine.layers.iter().enumerate() {
             machine.add_disk(&format!("layer{number}"), layer, true).await?;
@@ -353,7 +361,7 @@ impl Machine {
         fs::rename(next.place.path.join("own.ext4"), draft.join("own.ext4")).map_err(failed)?;
         fs::hard_link(base.join("firecracker"), draft.join("firecracker")).map_err(failed)?;
         let about = json!({ "base": base, "layers": layers, "size": self.size.about() });
-        fs::write(draft.join("about.json"), about.to_string()).map_err(failed)?;
+        fs::write(draft.join(ABOUT), about.to_string()).map_err(failed)?;
         let _ = fs::remove_dir_all(kept);
         fs::rename(draft, kept).map_err(failed)?;
         remove_unused(machines);
@@ -423,28 +431,13 @@ fn copy_disk(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the disks that no kept sandbox needs any more. Machines that run have theirs open, so they do not notice.
-fn remove_unused(machines: &Path) {
-    /// Younger ones may be about to be used by a machine that starts, or by a sandbox that is being kept.
-    const AGE: Duration = Duration::from_secs(60 * 60);
-    let items = |name: &str| fs::read_dir(machines.join(name)).into_iter().flatten().flatten().map(|item| item.path());
-    let needed: Vec<_> = items("kept").filter_map(|kept| fs::read_to_string(kept.join("about.json")).ok()).collect();
-    for layer in items("layers") {
-        let name = layer.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let is_old =
-            fs::metadata(&layer).and_then(|about| about.modified()).is_ok_and(|made| made.elapsed().is_ok_and(|age| age > AGE));
-        if is_old && !needed.iter().any(|about| about.contains(&name)) {
-            let _ = fs::remove_file(layer);
-        }
-    }
-}
-
 /// The folder with the kernel, Firecracker and the disk that all machines share, made if this version has none yet.
 async fn base(machines: &Path, say: Say<'_>) -> Result<PathBuf> {
     let failed = |error: io::Error| format!("cannot make a machine: {error}");
     let program = env::current_exe().and_then(fs::read).map_err(failed)?;
     let base = machines.join(format!("base-{}", &hash(&program)[..16]));
     if base.is_dir() {
+        use_now(&base.join(kept::KERNEL));
         return Ok(base);
     }
     fs::create_dir_all(machines).map_err(failed)?;
@@ -467,7 +460,7 @@ async fn base(machines: &Path, say: Say<'_>) -> Result<PathBuf> {
     fs::create_dir(&draft).map_err(failed)?;
     let folder = draft.clone();
     let unpacked = tokio::task::spawn_blocking(move || -> io::Result<()> {
-        write_whole(&folder.join("vmlinux"), &unpack_kernel(&kernel)?)?;
+        write_whole(&folder.join(kept::KERNEL), &unpack_kernel(&kernel)?)?;
         let programs = file_of(tar::Archive::new(GzDecoder::new(&firecracker[..])), &["firecracker-v1.19.0-x86_64"])?;
         write_whole(&folder.join("firecracker"), &programs[0])?;
         fs::set_permissions(folder.join("firecracker"), std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
@@ -496,7 +489,7 @@ async fn make_shared_disk(machines: &Path, draft: &Path) -> Result<()> {
     let mut machine = Machine::new(machines, Some(draft), size, Vec::new(), network).await?;
     machine.make_disk("disk.ext4", SHARED)?;
     let words = format!("{CONSOLE} rdinit=/{FIRST} {MAKE_DISK}");
-    machine.configure(&draft.join("vmlinux"), Some(&draft.join("files")), &words).await?;
+    machine.configure(&draft.join(kept::KERNEL), Some(&draft.join("files")), &words).await?;
     machine.add_disk("shared", Path::new("disk.ext4"), false).await?;
     machine.ask("PUT", "/actions", json!({ "action_type": "InstanceStart" })).await?;
     let ended = timeout(COPIES, machine.process.wait()).await;

@@ -14,6 +14,7 @@ use everytest_protocol::{
     connection::{DATA, Data, ENDED, Ended, SAID, START, Said, Start, Target, WRITE},
     from_json,
 };
+use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream},
     process::{Child, Command},
@@ -26,6 +27,10 @@ use crate::{
     plugin::{Event, Plugin},
 };
 
+/// What a plugin for sandboxes has among its `kinds`.
+pub const SANDBOX: &str = "sandbox";
+/// Later sandboxes with the name it gets as their option `from` begin as this one is now.
+const KEEP: &str = "keep";
 /// How much is on its way inside of this process.
 const ROOM: usize = 64 * 1024;
 /// How much of what a connection says is worth keeping.
@@ -68,6 +73,21 @@ pub enum Ends {
 }
 
 impl Ends {
+    /// Whether the machine was started for this connection, and ends with it.
+    pub fn is_sandbox(&self) -> bool {
+        matches!(self, Self::Session { plugin, .. } if plugin.manifest.kinds.iter().any(|kind| kind == SANDBOX))
+    }
+
+    /// Keeps the sandbox under a name, which ends it. Answers whether its plugin can do that.
+    pub async fn keep(&self, name: &str) -> Result<bool> {
+        let Self::Session { plugin, session } = self else { return Ok(false) };
+        match plugin.ask(Method::Call, Some(*session), Some(KEEP), &json!({ "name": name })).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.code == ErrorCode::Unsupported => Ok(false),
+            Err(error) => Err(Error::Setup(error.message)),
+        }
+    }
+
     /// Breaks the connection the way a crash does.
     pub fn sever(&self) {
         if let Self::Session { plugin, .. } = self {

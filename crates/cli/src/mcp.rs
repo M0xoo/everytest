@@ -200,8 +200,8 @@ impl Server {
         };
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
-            if let Some(given) = prepare(&directory, &mut options)? {
-                let ending = remote::check_here(&directory, options, given, &show).await?;
+            if let Some(sandbox) = prepare(&directory, &mut options)? {
+                let ending = sandbox.check(&directory, options, &show).await?;
                 return Ok(ending == remote::Ending::Passed);
             }
             if env::var_os("CI").is_none() {

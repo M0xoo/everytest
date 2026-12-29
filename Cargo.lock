@@ -660,6 +660,7 @@ version = "0.0.1"
 dependencies = [
  "everytest-engine",
  "everytest-maestro",
+ "serde_json",
 ]
 
 [[package]]

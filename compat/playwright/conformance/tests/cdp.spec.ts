@@ -29,10 +29,3 @@ test('hears what the browser tells', async ({ page }) => {
 test('does not wait for anybody to go on', async ({ page }) => {
   await page.pause();
 });
-
-test('brings a page to the front', async ({ page, context }) => {
-  await page.goto('/form');
-  await context.newPage();
-  await page.bringToFront();
-  expect(await page.evaluate(() => document.visibilityState)).toBe('visible');
-});

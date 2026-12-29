@@ -32,6 +32,8 @@ const PRELUDE: &str = include_str!("electron.js");
 const NODE: &str = "";
 /// How many of its last lines an app is quoted with when it does not start.
 const QUOTED: usize = 8;
+/// How long Node may take to pause before it is let go once more.
+const PAUSE_TIMEOUT: Duration = Duration::from_millis(20);
 
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,29 +92,17 @@ impl Electron {
         let node = Arc::default();
         let (say, mut said) = watch::channel(Said::default());
         tokio::spawn(listen(errors, say, Arc::clone(&node)));
-        let step = Mutex::new("waits for the address of Node");
-        let at = |name| *step.lock().unwrap() = name;
-        let held = Arc::clone(&node);
         let starting = async {
             let address = heard(&mut said, |said| said.node.as_ref()).await?;
-            at("connects to Node");
             let main = Main(Remote::at(address, self.timeout).connect().await?);
             *node.lock().unwrap() = Some(Arc::clone(&main.0));
-            at("prepares");
             main.prepare(!launch.headed).await?;
-            at("waits for the address of the browser");
             let address = heard(&mut said, |said| said.browser.as_ref()).await?;
-            at("connects to the browser");
             Ok((Remote::at(address, self.timeout).connect().await?, main))
         };
         let started = timeout(Duration::from_millis(self.timeout), starting).await;
         let (cdp, main) = started.map_err(|_| {
             let heard = quote(&said.borrow().last);
-            let step = *step.lock().unwrap();
-            if let Some(node) = &*held.lock().unwrap() {
-                node.dump(step);
-            }
-            let heard = format!(" STEP {step} {heard}");
             PluginError::timeout(format!("the app did not say within {} ms where it can be reached{heard}", self.timeout))
         })??;
         Ok((cdp, main, child))
@@ -139,9 +129,6 @@ async fn listen(errors: ChildStderr, say: watch::Sender<Said>, node: Arc<Mutex<O
             node.hang_up();
         }
         say.send_modify(|said| {
-            if line.contains("listening on") && !line.starts_with("De") {
-                said.last.push_back(format!("ODD {line}"));
-            }
             if let Some(address) = line.strip_prefix("Debugger listening on ") {
                 said.node.get_or_insert_with(|| address.to_owned());
             } else if let Some(address) = line.strip_prefix("DevTools listening on ") {
@@ -175,7 +162,12 @@ impl Main {
         let sent = ["Debugger.enable", LET_GO].map(|method| node.send(Some(NODE), method, json!({})));
         let gone = || PluginError::closed("the app ended before it could be tested");
         let paused = loop {
-            let event = events.recv().await.ok_or_else(gone)?;
+            let Ok(event) = timeout(PAUSE_TIMEOUT, events.recv()).await else {
+                // Node listens before it waits, and forgets that it was let go in between.
+                drop(node.send(Some(NODE), LET_GO, json!({})));
+                continue;
+            };
+            let event = event.ok_or_else(gone)?;
             if event.method == "Debugger.paused" {
                 break event.parse::<Paused>()?;
             }

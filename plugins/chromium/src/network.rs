@@ -257,13 +257,10 @@ impl Page {
             return Ok(());
         }
         match topic {
-            // Bodies up to this size come along with the request.
-            Topic::Network | Topic::Sockets => {
-                self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
-            }
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
+            Topic::Network | Topic::Sockets => self.tab.follow_requests().await,
             Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
         }
     }
@@ -280,7 +277,7 @@ impl Page {
     }
 
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
-        // They only last while the network is watched.
+        // Takes them back at the end.
         self.watch(Topic::Network).await?;
         self.tab.send_to_all("Network.setExtraHTTPHeaders", json!({ "headers": headers })).await.map(drop)
     }
@@ -356,9 +353,7 @@ impl Page {
     pub async fn stop_watching(&self) -> Result<()> {
         let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
-        if topics.contains(&Topic::Network) || topics.contains(&Topic::Sockets) {
-            self.send("Network.disable", json!({})).await?;
-        }
+        self.tab.leave_requests().await?;
         if topics.contains(&Topic::FileChooser) {
             self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false })).await?;
         }

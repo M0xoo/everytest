@@ -201,7 +201,7 @@ fn only_one(screen: &Screen, usage: &Usage) -> Result<Outcome<usize>> {
 
 enum Found {
     At(Point, usize),
-    OutOfSight,
+    OutOfSight(Option<Screen>),
     UnderKeyboard,
 }
 
@@ -212,8 +212,9 @@ async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Fin
         Some(Point { x: position["x"].as_f64()?, y: position["y"].as_f64()? })
     });
     let mut before = None;
+    let mut seen: Option<Screen> = None;
     loop {
-        let found = until(driver, end, |screen| {
+        let find = |screen: &Screen| {
             let index = match only_one(screen, usage)? {
                 Ok(index) => index,
                 Err(reason) => return Ok(Err(reason)),
@@ -227,24 +228,27 @@ async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Fin
                 None => element.area.middle(),
             };
             if !element.is_visible || element.area.is_empty() {
-                return Ok(Ok(Found::OutOfSight));
+                return Ok(Ok(Found::OutOfSight(keep::<D>(screen))));
             }
             Ok(match screen.covering(index, point) {
                 None => Ok(Found::At(point, index)),
                 window if window == screen.keyboard => Ok(Found::UnderKeyboard),
                 _ => Err(format!("{} is covered by another window", screen.describe(index))),
             })
-        })
-        .await?;
+        };
+        let found = match seen.take().map(|screen| find(&screen)).transpose()? {
+            Some(Ok(found)) => found,
+            _ => until(driver, end, find).await?,
+        };
         match found {
             Found::At(point, element) if before.replace(point) == Some(point) || (!D::TOUCHES_PLACES && position.is_none()) => {
                 return Ok(Finger { on: position.is_none().then_some(element), ..Finger::tap(point) });
             }
             Found::At(..) => sleep(STILL_FOR).await,
-            Found::OutOfSight => scroll_to(driver, usage, None, end).await?,
+            Found::OutOfSight(screen) => seen = scroll_to(driver, usage, None, end, screen).await?,
             Found::UnderKeyboard => {
                 if !driver.hide_keyboard().await? {
-                    scroll_to(driver, usage, None, end).await?;
+                    scroll_to(driver, usage, None, end, None).await?;
                     continue;
                 }
                 let is_gone = |screen: &Screen| match screen.keyboard {
@@ -284,12 +288,26 @@ async fn refused(end: Instant) -> Result<()> {
     Ok(())
 }
 
-/// Swipes until what was selected can be seen, or nothing moves any more.
-async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direction>, end: Instant) -> Result<()> {
+/// Where scrolling is over at once, what was seen last is still what there is to see.
+fn keep<D: Driver>(screen: &Screen) -> Option<Screen> {
+    (!D::TOUCHES_PLACES).then(|| screen.clone())
+}
+
+/// Swipes until what was selected can be seen, or nothing moves any more. `seen` is what there is to see, and so is the answer, if known.
+async fn scroll_to<D: Driver>(
+    driver: &D,
+    usage: &Usage,
+    direction: Option<Direction>,
+    end: Instant,
+    mut seen: Option<Screen>,
+) -> Result<Option<Screen>> {
     let mut in_vain = 0;
     let mut is_new = true;
     loop {
-        let screen = driver.look().await?;
+        let screen = match seen.take() {
+            Some(screen) => screen,
+            None => driver.look().await?,
+        };
         let found = find(&screen, &usage.target)?;
         let is_in_sight = |element: &usize| {
             let Element { is_visible, area, .. } = &screen.elements[*element];
@@ -297,16 +315,22 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
             *is_visible && !area.is_empty() && (front.is_none() || front != screen.keyboard)
         };
         if found.iter().any(is_in_sight) {
-            return Ok(());
+            return Ok(keep::<D>(&screen));
         }
         let soon = end.min(Instant::now() + SCROLLS_WITHIN);
         if std::mem::take(&mut is_new)
             && let Some(element) = found.first()
             && driver.show(*element).await?
         {
-            let moved = |now: &Screen| Ok(if now.elements == screen.elements { Err("nothing moved".to_owned()) } else { Ok(()) });
+            let moved = |now: &Screen| {
+                Ok(if now.elements == screen.elements { Err("nothing moved".to_owned()) } else { Ok(keep::<D>(now)) })
+            };
             match until(driver, soon, moved).await {
-                Err(PluginError { code: ErrorCode::Timeout, .. }) | Ok(()) => continue,
+                Ok(now) => {
+                    seen = now;
+                    continue;
+                }
+                Err(PluginError { code: ErrorCode::Timeout, .. }) => continue,
                 Err(error) => return Err(error),
             }
         }
@@ -330,15 +354,15 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
         let towards = found.first().map(|element| Direction::towards(&area, &screen.elements[*element].area));
         // What is further down comes up when the finger moves up.
         let finger = direction.or(towards).unwrap_or(Direction::Down).opposite();
-        touch(driver, &stroke(&area, finger, 0.6), end).await?;
+        touch(driver, &stroke(&area, finger, if D::TOUCHES_PLACES { 0.6 } else { 0.9 }), end).await?;
         // An app that is busy moves later, and one swipe can be lost to a keyboard that just came up.
         let soon = end.min(Instant::now() + SCROLLS_WITHIN);
         let moved = until(driver, soon, |now| {
             let is_same = now.elements == screen.elements && now.above_keyboard(area) == area;
-            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(()) })
+            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(keep::<D>(now)) })
         });
         match moved.await {
-            Ok(()) => in_vain = 0,
+            Ok(now) => (in_vain, seen) = (0, now),
             Err(PluginError { code: ErrorCode::Timeout, .. }) => in_vain += 1,
             Err(error) => return Err(error),
         }
@@ -483,7 +507,7 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
         }
         "scrollIntoView" => {
             let direction = first["direction"].as_str().map(Direction::parse).transpose()?;
-            scroll_to(driver, usage, direction, end).await?;
+            scroll_to(driver, usage, direction, end, None).await?;
         }
         "fill" | "clear" | "type" => {
             let text = if action == "clear" { "" } else { text()? };

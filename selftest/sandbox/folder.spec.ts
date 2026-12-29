@@ -151,8 +151,12 @@ test('two runs at once do not see each other', async ({ shop }) => {
     expect(said).toContain('1 passed');
     expect(exitCode).toBe(0);
   }
-  const folders = readdirSync(shop.seen).filter((name) => name.startsWith('folder-'));
-  expect(new Set(folders.map((name) => readFileSync(join(shop.seen, name), 'utf8'))).size).toBe(2);
+  // Two folders of the same project, told apart by their numbers.
+  const files = readdirSync(shop.seen).filter((name) => name.startsWith('folder-'));
+  const folders = files.map((name) => readFileSync(join(shop.seen, name), 'utf8')).sort();
+  expect(folders).toHaveLength(2);
+  expect(folders[1]).toBe(folders[0].replace(/-1(\/[^/]+)$/, '-2$1'));
+  expect(folders[1]).not.toBe(folders[0]);
   expect(new Set(shop.servers().map(({ port }) => port)).size).toBe(2);
   expect(shop.setups()).toBe(2);
   await expect.poll(() => shop.left()).toEqual([]);

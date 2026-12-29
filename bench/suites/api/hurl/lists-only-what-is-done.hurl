@@ -14,5 +14,5 @@ GET http://127.0.0.1:4311/todos?done=true
 Authorization: Bearer test-token
 HTTP 200
 [Asserts]
-jsonpath "$[*].id" contains {{id}}
+jsonpath "$[?(@.id == {{id}})].title" == "Water the plants"
 jsonpath "$[?(@.done == false)]" not exists

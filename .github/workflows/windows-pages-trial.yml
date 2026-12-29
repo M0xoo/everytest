@@ -46,15 +46,42 @@ jobs:
       - id: build
         if: ${{ !cancelled() }}
         run: cargo build --release --locked -p everytest -p everytest-chromium
+      - name: Edge, the reset alone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: for round in 1 2 3 4 5; do cargo test --locked -p everytest-chromium a_page_cannot_refuse || true; done
+        env:
+          EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+      - name: What Chrome leaves in the folder for temporary files
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          mkdir "$RUNNER_TEMP/left" "$RUNNER_TEMP/one" && cd "$RUNNER_TEMP/one"
+          echo "import { test, expect } from 'everytest'; test('shows', async ({ page }) => { await page.goto('data:text/html,<h1>Hi</h1>'); await expect(page.locator('h1')).toHaveText('Hi'); });" > page.spec.ts
+          TMP="$(cygpath -w "$RUNNER_TEMP/left")" TEMP="$(cygpath -w "$RUNNER_TEMP/left")" EVERYTEST_CHROMIUM='C:\Program Files\Google\Chrome\Application\chrome.exe' "$GITHUB_WORKSPACE/target/release/everytest.exe" check page.spec.ts
+          find "$RUNNER_TEMP/left" -maxdepth 2 | head -30; du -sh "$RUNNER_TEMP/left"
+      - name: The suite with Playwright alone
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        working-directory: compat/playwright/conformance
+        run: bash "$GITHUB_WORKSPACE/.github/watched.sh" 360 node node_modules/@playwright/test/cli.js test || true
+      - name: The suite with EveryTest alone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 7
+        working-directory: compat/playwright/conformance
+        run: bash "$GITHUB_WORKSPACE/.github/watched.sh" 360 "$GITHUB_WORKSPACE/target/release/everytest.exe" check
       - name: Verdicts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 12
         working-directory: compat/playwright/conformance
         run: node compare.mjs "$(cygpath -m "$GITHUB_WORKSPACE")/target/release/everytest.exe"
       - name: Features
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 8
         working-directory: compat/playwright/conformance
         run: node features.mjs "$(cygpath -m "$GITHUB_WORKSPACE")/target/release/everytest.exe"
       - name: What a refused browser is told
+        timeout-minutes: 6
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           everytest="$GITHUB_WORKSPACE/target/release/everytest.exe"
@@ -77,6 +104,7 @@ jobs:
           exit $failed
       # what the new tests are worth: each has to fail without what it is there for
       - name: Without the turn, without the job
+        timeout-minutes: 10
         if: ${{ !cancelled() }}
         run: |
           file=plugins/chromium/src/process.rs

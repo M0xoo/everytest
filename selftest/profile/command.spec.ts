@@ -72,8 +72,8 @@ test('writes a trace that viewers open', async ({ project }) => {
   for (const one of bars) {
     for (const other of bars) {
       if (one === other || one.tid !== other.tid || other.ts < one.ts) continue;
-      const isApart = other.ts >= one.ts + one.dur - 200;
-      expect(isApart || other.ts + other.dur <= one.ts + one.dur + 200, JSON.stringify([one, other])).toBe(true);
+      const isApart = other.ts >= one.ts + one.dur;
+      expect(isApart || other.ts + other.dur <= one.ts + one.dur, JSON.stringify([one, other])).toBe(true);
     }
   }
   expect(project.read('trace.json')).not.toContain(project.directory);

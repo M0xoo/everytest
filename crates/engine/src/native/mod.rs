@@ -31,6 +31,7 @@ mod launched;
 mod line;
 mod looks;
 mod modules;
+pub use files::is_script;
 pub use modules::{Translated, resolve};
 mod network;
 mod overlays;
@@ -108,6 +109,8 @@ struct World {
     /// The known devices, which take long to read and are seldom used.
     devices: Rc<LazyCell<Value>>,
     depth: Cell<usize>,
+    /// A loop lets others go on for a moment, which is no waiting.
+    is_looping: Cell<bool>,
     random: Cell<u64>,
     /// Where the test's code last called something.
     calling: RefCell<Option<Place>>,
@@ -160,6 +163,7 @@ impl World {
             test_function: TestFunction::value(Rc::new([])),
             devices: Rc::new(LazyCell::new(config::devices)),
             depth: Cell::default(),
+            is_looping: Cell::default(),
             random: Cell::new(RandomState::new().build_hasher().finish() | 1),
             calling: RefCell::default(),
             tracers: Tracers::default(),

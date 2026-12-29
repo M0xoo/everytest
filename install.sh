@@ -8,7 +8,8 @@
 #   EVERYTEST_VERSION         the version to install, such as 0.1.0; the newest if not set
 #   EVERYTEST_INSTALL         where to: the programs go into its folder `bin`; ~/.everytest if not set
 #   EVERYTEST_NO_MODIFY_PATH  set to 1 to leave the files of your shell alone
-#   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own
+#   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own: an address, or a folder that begins with /
+#   EVERYTEST_SYSTEM          for another computer than this one, such as linux-arm64
 #
 # To uninstall: delete ~/.everytest, and the line with `# everytest` that this added to the file of your shell.
 set -eu
@@ -23,6 +24,7 @@ fail() {
 has() { command -v "$1" >/dev/null 2>&1; }
 
 system() {
+  [ -z "${EVERYTEST_SYSTEM:-}" ] || { say "$EVERYTEST_SYSTEM"; return; }
   processor=$(uname -m)
   case $(uname -s) in
     Darwin)
@@ -41,6 +43,7 @@ system() {
 }
 
 download() {
+  case $1 in /*) cp "$1" "$2" || fail "cannot copy $1"; return ;; esac
   if has curl; then
     curl -fsSL --retry 3 -o "$2" "$1"
   elif has wget; then
@@ -48,6 +51,14 @@ download() {
   else
     fail "it needs curl or wget"
   fi || fail "cannot download $1"
+}
+
+# How big a download is, if that can be told before.
+size() {
+  case $1 in
+    /*) [ ! -f "$1" ] || wc -c <"$1" ;;
+    *) ! has curl || curl -fsSLI "$1" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { size = $2 } END { print size }' ;;
+  esac | awk '$1 > 0 { printf " (%.1f MB)", $1 / 1000000 }'
 }
 
 checksum() {
@@ -118,20 +129,25 @@ main() {
   trap 'rm -rf "$draft"' EXIT
   trap 'exit 1' HUP INT TERM
 
-  say "Downloading $name from $from"
+  say "Downloading $name$(size "$from/$name.tar.gz") from $from"
   download "$from/SHA256SUMS" "$draft/SHA256SUMS"
   download "$from/$name.tar.gz" "$draft/$name.tar.gz"
   expected=$(awk -v file="$name.tar.gz" '$2 == file { print $1 }' "$draft/SHA256SUMS")
   [ -n "$expected" ] || fail "$from/SHA256SUMS does not list $name.tar.gz"
   [ "$(checksum "$draft/$name.tar.gz")" = "$expected" ] || fail "the download of $name.tar.gz is damaged; try again"
   tar -xzf "$draft/$name.tar.gz" -C "$draft" || fail "cannot unpack $name.tar.gz"
-  version=$("$draft/$name/everytest" --version) || fail "it does not run on this computer"
+  if [ -n "${EVERYTEST_SYSTEM:-}" ]; then
+    version="everytest for $EVERYTEST_SYSTEM"
+  else
+    version=$("$draft/$name/everytest" --version) || fail "it does not run on this computer"
+  fi
 
   # `everytest` comes last: once it is new, so are its plugins.
   for file in "$draft/$name"/everytest-* "$draft/$name/everytest"; do
     mv -f "$file" "$bin/"
   done
   say "Installed $version in $bin"
+  [ -z "${EVERYTEST_SYSTEM:-}" ] || return 0
   put_on_path
   say
   say "Then, in your project: everytest check"

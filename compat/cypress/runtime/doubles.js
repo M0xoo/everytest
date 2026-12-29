@@ -47,14 +47,18 @@ const time = {
     this.enter(page.window);
     return this.given;
   },
-  /** Stops the clock of a page, at the time where it stood in the one before. */
+  /** Stops the clock of a page. In each it begins at the time that the test gave. */
   enter(win) {
     if (!this.options) return;
-    const now = this.clock ? this.clock.now : this.options.now;
-    const { functions } = this.options;
+    const { now = 0, functions } = this.options;
     this.leave();
+    const { cancelIdleCallback } = win;
     this.clock = sinon.useFakeTimers({ now, global: win, ...(functions && { toFake: functions }) });
     this.clock.uninstall ??= this.clock.restore;
+    if (!functions && isVersion(15)) {
+      this.clock.performance.timeOrigin = now;
+      if (!isVersion(16)) win.cancelIdleCallback = cancelIdleCallback;
+    }
     this.document = win.document;
     this.window = win;
   },

@@ -271,7 +271,9 @@ impl Ran {
                     _ => segments.push(Segment { from: before, to: at, kind, owner, detail }),
                 }
             }
-            over.into_iter().for_each(|index| drop(open.remove(&rank(index))));
+            for index in over {
+                open.remove(&rank(index));
+            }
             open.extend(begin.into_iter().map(rank));
             before = at;
         }
@@ -514,7 +516,7 @@ mod tests {
             test("b", 1, 100, 900, set_up),
             test("c", 0, 600, 2400, json!([])),
         ])));
-        let end = profile.end.unwrap();
+        let end = profile.end.as_ref().unwrap();
         assert_eq!((end.title.as_str(), end.alone_ms), ("c", 2000.0));
         let [Repeated { what, times: 2, ms: 800.0 }] = &profile.again_and_again[..] else { panic!("{profile:?}") };
         assert_eq!(what, "fixture \"account\"");

@@ -79,6 +79,12 @@ test('writes a trace that viewers open', async ({ project }) => {
   expect(project.read('trace.json')).not.toContain(project.directory);
 });
 
+test('does not leave out an option without a word', async ({ project }) => {
+  const { exitCode, stderr } = await profile(project, '--trace', 'trace.json', '--json');
+  expect(exitCode).toBe(2);
+  expect(stderr).toContain("'--json'");
+});
+
 test('says that there is no run', async ({ project }) => {
   const { stderr, exitCode } = await profile(project);
   expect(stderr).toContain('everytest check leaves one');

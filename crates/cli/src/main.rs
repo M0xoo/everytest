@@ -145,7 +145,7 @@ struct ProfileArgs {
     #[arg(long, value_name = "FILE")]
     compare: Option<PathBuf>,
     /// Write the run as a trace that Perfetto and Chrome open
-    #[arg(long, value_name = "FILE", conflicts_with = "compare")]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["compare", "json"])]
     trace: Option<PathBuf>,
 }
 

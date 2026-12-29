@@ -116,9 +116,8 @@ fn pauses(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
         while let Some(at) = rest.iter().position(is_pause) {
             rest = &rest[at..];
             // The way to the plugin and back lies in the middle of a pause.
-            let is_part = |segment: &&Segment| {
-                segment.kind == phase::SLEEP || (segment.kind == phase::ENGINE && segment.to - segment.from < 300)
-            };
+            let is_part =
+                |segment: &&Segment| is_pause(segment) || (segment.kind == phase::ENGINE && segment.to - segment.from < 300);
             let mut parts = rest.iter().take_while(is_part).count();
             while rest[parts - 1].kind != phase::SLEEP {
                 parts -= 1;
@@ -158,18 +157,23 @@ fn pauses(run: &Run, seen: &[Seen], side_by_side: f64) -> Vec<Finding> {
         }
     }
     let finding = |(place, Pause { times, long, needless, is_seen }): (String, Pause)| {
-        let again = if times > 1 { format!(", {times} times") } else { String::new() };
-        let ready = if is_seen {
-            format!("the page did not change any more after {}", seconds(ms(long - needless)))
+        let what = if times > 1 {
+            format!("{times} fixed pauses, {} in all", seconds(ms(long)))
         } else {
-            "the step after it had nothing to wait for".to_owned()
+            format!("a fixed pause of {}", seconds(ms(long)))
+        };
+        let ready = match (is_seen, times) {
+            (true, 1) => format!("the page did not change any more after {}", seconds(ms(long - needless))),
+            (true, _) => format!("the page did not change any more for {} of that", seconds(ms(needless))),
+            (false, 1) => "the step after it had nothing to wait for".to_owned(),
+            (false, _) => "the steps after them had nothing to wait for".to_owned(),
         };
         Finding {
             cause: Cause::FixedPause,
             place: Some(place),
             saves_ms: ms(needless) / side_by_side,
             is_at_most: !is_seen,
-            evidence: format!("a fixed pause of {}{again}: {ready}", seconds(ms(long))),
+            evidence: format!("{what}: {ready}"),
             change: "wait for what the next step needs instead, such as expect(…).toBeVisible(): it goes on at once".to_owned(),
         }
     };
@@ -208,7 +212,8 @@ fn sign_in<'a>(run: &Run, seen: &[Seen<'a>], side_by_side: f64) -> (Option<Findi
     let finding = Finding {
         cause: Cause::SameSignIn,
         place: tests[0].0.actions.iter().find(is_password).and_then(|step| run.place(step)),
-        saves_ms: ms(total - longest) / side_by_side,
+        // Nothing else runs while the one that is left signs in.
+        saves_ms: ms(total) / side_by_side - ms(longest),
         is_at_most: false,
         evidence: format!("{} tests sign in with the same steps, {} in all", tests.len(), seconds(ms(total))),
         change: "sign in once, save it with context.storageState({ path }), and start the tests with use: { storageState }"
@@ -358,4 +363,60 @@ fn workers(run: &Run) -> Option<Finding> {
         evidence: format!("{several} busy all the time, and the computer has {} processors", run.processors),
         change: format!("run with --workers {possible}, if the tests do not share data"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::profile::tests::{run, test};
+
+    fn step(title: &str, line: u32, start: u64, duration: u64, phases: &Value) -> Value {
+        json!({ "title": title, "kind": "call", "start": start, "duration": duration, "phases": phases,
+            "location": { "file": "a.spec.ts", "line": line } })
+    }
+
+    fn found(cause: Cause, tests: Value) -> Finding {
+        advise(&run(tests)).into_iter().find(|finding| finding.cause == cause).unwrap()
+    }
+
+    fn paused(title: &str) -> Value {
+        let mut ran = test(title, 0, 0, 1700, json!([{ "kind": "sleep", "at": 1100, "ms": 500, "detail": "slowMo" }]));
+        ran["verdict"] = json!("passed");
+        ran["steps"] = json!([
+            step("page.waitForTimeout(1000)", 3, 100, 1000, &json!([{ "kind": "sleep", "at": 100, "ms": 1000 }])),
+            step("page.getByRole('button').click()", 4, 1600, 100, &json!([{ "kind": "input", "at": 1600, "ms": 100 }])),
+        ]);
+        ran
+    }
+
+    #[test]
+    fn slow_motion_is_no_part_of_the_pause_before_it() {
+        let finding = found(Cause::FixedPause, json!([paused("a")]));
+        assert_eq!((finding.saves_ms, finding.place.as_deref()), (1000.0, Some("a.spec.ts:3")));
+        assert_eq!(finding.evidence, "a fixed pause of 1.0 s: the step after it had nothing to wait for");
+    }
+
+    #[test]
+    fn says_when_a_time_is_that_of_several_pauses() {
+        let finding = found(Cause::FixedPause, json!([paused("a"), paused("b"), paused("c")]));
+        assert_eq!(finding.evidence, "3 fixed pauses, 3.0 s in all: the steps after them had nothing to wait for");
+    }
+
+    #[test]
+    fn the_one_sign_in_that_is_left_holds_up_every_worker() {
+        let signs_in = |(title, worker, began)| {
+            let mut ran = test(title, worker, began, 1000, json!([]));
+            ran["verdict"] = json!("passed");
+            ran["steps"] = json!([
+                step("page.goto('/sign-in')", 3, 0, 500, &json!([])),
+                step("page.getByLabel('Password').fill('secret')", 4, 500, 100, &json!([])),
+                step("page.getByRole('button').click()", 5, 600, 400, &json!([])),
+            ]);
+            ran
+        };
+        let tests = [("a", 0, 0), ("b", 1, 0), ("c", 0, 1000), ("d", 1, 1000)].map(signs_in);
+        assert_eq!(found(Cause::SameSignIn, json!(tests)).saves_ms, 1000.0);
+    }
 }

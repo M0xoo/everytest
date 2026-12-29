@@ -212,8 +212,13 @@ impl Run {
             }
             _ => Error::io(format!("cannot read {}", path.display()))(error),
         })?;
-        let run: Self = serde_json::from_slice(&content)
+        let mut run: Self = serde_json::from_slice(&content)
             .map_err(|error| Error::Setup(format!("{} is not the file of a run: {error}", path.display())))?;
+        // Here, so that no way of showing a run can forget it.
+        for test in &mut run.tests {
+            test.title = without_secrets(&test.title);
+            clean(&mut test.phases, &mut test.steps);
+        }
         Ok(Self { root: directory.to_owned(), ..run })
     }
 
@@ -229,8 +234,11 @@ impl Run {
     /// The file and the line of a step. One from another computer only has the file's name.
     fn place(&self, step: &Step) -> Option<String> {
         let Location { file, line } = step.location.as_ref()?;
-        let known = file.strip_prefix(&self.root).ok().or_else(|| file.file_name().map(Path::new))?;
-        Some(format!("{}:{line}", known.display()))
+        let known = file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy();
+        let is_ours = file.starts_with(&self.root);
+        // It may come from a system that writes paths in another way.
+        let known = if is_ours { &*known } else { known.rsplit(['/', '\\']).next()? };
+        Some(format!("{known}:{line}"))
     }
 }
 
@@ -331,28 +339,98 @@ fn actions<'a>(steps: &'a [Step], into: &mut Vec<&'a Step>) {
     }
 }
 
-/// A title without what may be a secret: what a test typed, and what an address asks for.
+/// A title without what a test typed.
 fn shown(title: &str) -> String {
     const TYPING: [&str; 8] =
         [".fill(", ".type(", ".pressSequentially(", ".insertText(", ".submit(", ".paste(", ".setInputFiles(", ".press("];
     let typed = TYPING.iter().filter_map(|call| title.find(call).map(|at| at + call.len())).min();
-    let title = typed.map_or_else(|| title.to_owned(), |at| format!("{}…)", &title[..at]));
+    typed.map_or_else(|| title.to_owned(), |at| format!("{}…)", &title[..at]))
+}
+
+/// Takes what may be a secret out of all that is shown of a test.
+fn clean(phases: &mut [Phase], steps: &mut [Step]) {
+    for detail in phases.iter_mut().filter_map(|phase| phase.detail.as_mut()) {
+        *detail = without_secrets(detail);
+    }
+    for step in steps {
+        step.title = without_secrets(&step.title);
+        clean(&mut step.phases, &mut step.steps);
+    }
+}
+
+/// A text without what the addresses in it ask for, and without who signs in with them.
+fn without_secrets(text: &str) -> String {
     let mut shown = String::new();
-    let mut is_query = false;
-    let mut is_address = false;
-    for (at, character) in title.char_indices() {
-        is_address |= title[at..].starts_with("://") || title[at..].starts_with("'/");
-        if matches!(character, '\'' | '"' | '`' | ' ' | ')') && !title[at..].starts_with("'/") {
-            (is_query, is_address) = (false, false);
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        // In a word such as "user's" it quotes nothing.
+        let is_quote = matches!(first, '\'' | '"' | '`') && !shown.ends_with(char::is_alphanumeric);
+        if let Some(end) = is_quote.then(|| closing(&rest[1..], first)).flatten() {
+            let (inside, _) = bare(&rest[1..=end]);
+            shown = format!("{shown}{first}{inside}{first}");
+            rest = &rest[end + 2..];
+            continue;
         }
-        if character == '?' && is_address && !is_query {
-            is_query = true;
-            shown += "?…";
-        } else if !is_query {
-            shown.push(character);
+        let is_between = |letter: char| letter.is_whitespace() || "'\"`()[]{},".contains(letter);
+        let end = rest.find(is_between).unwrap_or(rest.len()).max(first.len_utf8());
+        let (word, is_cut) = bare(&rest[..end]);
+        shown += &word;
+        if is_cut {
+            // Without quotes nobody knows where the address ends.
+            break;
         }
+        rest = &rest[end..];
     }
     shown
+}
+
+/// Where the quote that has begun is over.
+fn closing(text: &str, quote: char) -> Option<usize> {
+    let mut is_escaped = false;
+    text.find(|letter| {
+        let is_end = letter == quote && !is_escaped;
+        is_escaped = letter == '\\' && !is_escaped;
+        is_end
+    })
+}
+
+/// Addresses without what is secret in them, and whether the end of the text is gone.
+fn bare(text: &str) -> (String, bool) {
+    let asks = |(at, letter): (usize, char)| {
+        if !matches!(letter, '?' | '#') {
+            return false;
+        }
+        let (before, after) = (&text[..at], &text[at + 1..]);
+        let is_address =
+            before.contains("//") || before.split_whitespace().next_back().is_some_and(|word| word.starts_with(['/', '*', '.']));
+        if letter == '?' { is_address || after.contains('=') } else { is_address && after.contains('=') }
+    };
+    let asked = text.char_indices().find(|one| asks(*one)).map(|(at, _)| at);
+    let mut rest = &text[..asked.unwrap_or(text.len())];
+    let mut shown = String::new();
+    while let Some(at) = rest.find("//") {
+        let (before, after) = rest.split_at(at + 2);
+        shown += before;
+        let end = after.find(|letter: char| letter == '/' || letter.is_whitespace()).unwrap_or(after.len());
+        let mut host = &after[..end];
+        if let Some((_, name)) = host.rsplit_once('@') {
+            shown += "…@";
+            host = name;
+        }
+        let port = host.rsplit_once(']').map_or(host, |(_, port)| port).split_once(':').map_or("", |(_, port)| port);
+        if !port.chars().all(|digit| digit.is_ascii_digit()) {
+            // No port, so it is a password that has a letter which ends a host.
+            return (shown + "…", true);
+        }
+        shown += host;
+        rest = &after[end..];
+    }
+    shown += rest;
+    if let Some(at) = asked {
+        shown += &text[at..=at];
+        shown.push('…');
+    }
+    (shown, asked.is_some())
 }
 
 impl Profile {
@@ -546,9 +624,61 @@ mod tests {
             ("page.getByLabel('Password').fill('hunter2')", "page.getByLabel('Password').fill(…)"),
             ("page.goto('https://a.test/b?key=1#x')", "page.goto('https://a.test/b?…')"),
             ("page.goto('/b?key=1')", "page.goto('/b?…')"),
-            ("page.getByText('Really?').click()", "page.getByText('Really?').click()"),
+            ("page.goto('https://a.test/b?q=a b&token=secret')", "page.goto('https://a.test/b?…')"),
+            ("page.goto(\"/b?q=it's&token=secret\")", "page.goto(\"/b?…\")"),
+            ("page.goto(`/b?q=a (b) 'c'&token=secret`)", "page.goto(`/b?…`)"),
+            ("page.goto('/b?q=it\\'s&token=secret', { timeout: 5 })", "page.goto('/b?…', { timeout: 5 })"),
+            ("page.goto('orders?token=secret')", "page.goto('orders?…')"),
+            ("page.goto('/b#token=secret')", "page.goto('/b#…')"),
+            ("page.locator('a[href=\"/b?token=secret\"]').click()", "page.locator('a[href=\"/b?…').click()"),
+            ("page.goto('https://user:secret@a.test:3000/b')", "page.goto('https://…@a.test:3000/b')"),
+            ("page.goto('https://user:se@cret@a.test/b?c')", "page.goto('https://…@a.test/b?…')"),
+            ("page.goto('https://user:sec/ret@a.test')", "page.goto('https://…')"),
+            ("page.goto('https://user:sec?ret@a.test')", "page.goto('https://…')"),
+            ("page.goto('https://user:sec ret@a.test')", "page.goto('https://…')"),
+            ("opens /b?q=a b&token=secret", "opens /b?…"),
+            ("the user's page: '/b?token=secret' opens", "the user's page: '/b?…' opens"),
+            ("expect(page).toHaveURL(/orders\\?token=se cret/)", "expect(page).toHaveURL(/orders\\?…"),
         ] {
-            assert_eq!(shown(title), expected);
+            assert_eq!(shown(&without_secrets(title)), expected);
         }
+    }
+
+    #[test]
+    fn titles_without_an_address_stay_as_they_are() {
+        for title in [
+            "page.getByText('Really?').click()",
+            "expect(page.getByText('it\\'s 5 > 3')).toBeVisible()",
+            "page.goto('http://[::1]:3000/b')",
+            "page.goto('http://localhost:3000')",
+            "page.locator('#a').click()",
+            "fixture \"account\"",
+            "is the user's page there? it's fine",
+            "shows „Größe“ – ünï",
+        ] {
+            assert_eq!(without_secrets(title), title);
+        }
+    }
+
+    #[test]
+    fn a_run_is_read_without_secrets_and_from_any_system() {
+        let folder = std::env::temp_dir().join(format!("everytest-profile-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let url = "'https://user:secret1@a.test/b?q=a b&token=secret2'";
+        let mut ran = test(&format!("opens {url}"), 0, 0, 900, json!([{ "kind": "code", "at": 0, "ms": 400, "detail": url }]));
+        ran["steps"] = json!([{ "title": format!("page.goto({url})"), "kind": "call", "start": 400, "duration": 500,
+            "location": { "file": "C:\\Users\\somebody\\a.spec.ts", "line": 3, "column": 1 },
+            "phases": [{ "kind": "request", "at": 400, "ms": 500, "detail": url }] }]);
+        let file = json!({ "duration_ms": 900, "workers": 1, "processors": 1, "tests": [ran.clone(), ran] });
+        fs::write(folder.join("run.json"), file.to_string()).unwrap();
+        let run = Run::read(&folder, Some(Path::new("run.json"))).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let profile = Profile::of(&run);
+        let all =
+            [json!(profile).to_string(), profile.to_string(), trace(&run).to_string(), json!(compare(&run, &run)).to_string()];
+        for said in &all {
+            assert!(!said.contains("secret") && !said.contains("somebody"), "{said}");
+        }
+        assert_eq!(profile.slowest_actions[0].place, "a.spec.ts:3");
     }
 }

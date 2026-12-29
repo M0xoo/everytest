@@ -482,7 +482,7 @@ impl Modules {
             Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, from).await,
             Some(Found::Remote) => remote(world, path, from).await,
             Some(Found::File(path) | Found::Script(path)) => self.exports(world, path).await,
-            _ => Ok(Exports::of(playwright(world))),
+            _ => Ok(Exports::of(playwright(world, &**from != OURS))),
         }
     }
 
@@ -648,8 +648,8 @@ fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
     Ok(File { source, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
-/// What `@playwright/test` exports.
-fn playwright(world: &World) -> Fields {
+/// What `@playwright/test` exports, and `everytest` too, whose `expect` does not pause as Playwright's.
+fn playwright(world: &World, is_playwrights: bool) -> Fields {
     let config = Value::pure("defineConfig", |arguments| match arguments {
         [config] => Ok(config.clone()),
         _ => Err(Stop::gap("defineConfig() with several configs")),
@@ -660,7 +660,7 @@ fn playwright(world: &World) -> Fields {
     [
         ("default", world.test_function.clone()),
         ("test", world.test_function.clone()),
-        ("expect", Expect::base()),
+        ("expect", Expect::base(is_playwrights)),
         ("devices", super::config::devices()),
         ("errors", Value::object([(Name::from("TimeoutError"), timeout)].into_iter().collect())),
         ("selectors", Value::Host(Rc::clone(&world.selectors) as _)),

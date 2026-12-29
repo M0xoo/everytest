@@ -32,6 +32,7 @@ mod modules;
 pub use modules::resolve;
 mod network;
 mod overlays;
+mod pauses;
 mod plugin;
 mod process;
 mod promises;

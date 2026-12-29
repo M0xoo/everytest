@@ -11,6 +11,7 @@ use super::{
     browser::{Check, Locator, Page, check},
     builtins,
     interpret::{call, call_and_wait, wait},
+    pauses::{self, POLL},
     plugin::Subject,
     request::ApiResponse,
     snapshots,
@@ -364,6 +365,8 @@ struct Settings {
     soft: bool,
     timeout: Option<f64>,
     message: Option<String>,
+    /// Whether it looks again when Playwright would.
+    is_playwrights: bool,
 }
 
 impl Settings {
@@ -402,12 +405,13 @@ thread_local! {
 }
 
 impl Expect {
-    pub fn base() -> Value {
-        Self::with(BASE.with(Rc::clone))
+    pub fn base(is_playwrights: bool) -> Value {
+        Self::with(BASE.with(Rc::clone), is_playwrights)
     }
 
-    fn with(matchers: Matchers) -> Value {
-        Value::Host(Rc::new(Self { settings: Settings::default(), matchers, not: false }))
+    fn with(matchers: Matchers, is_playwrights: bool) -> Value {
+        let settings = Settings { is_playwrights, ..Settings::default() };
+        Value::Host(Rc::new(Self { settings, matchers, not: false }))
     }
 
     /// `expect.extend({ … })`. What is new is there for every `expect` that this one came from, too.
@@ -429,12 +433,13 @@ impl Expect {
 
 /// `mergeExpects(…)`
 pub fn merge(expects: &[Value]) -> Flow<Value> {
-    let mut matchers = Fields::new();
+    let (mut matchers, mut is_playwrights) = (Fields::new(), false);
     for expect in expects {
         let Some(expect) = expect.as_host::<Expect>() else { return Err(Stop::type_error("mergeExpects() needs expects")) };
+        is_playwrights |= expect.settings.is_playwrights;
         matchers.extend(expect.matchers.borrow().iter().map(|(name, matcher)| (Arc::clone(name), matcher.clone())));
     }
-    Ok(Expect::with(Rc::new(RefCell::new(matchers))))
+    Ok(Expect::with(Rc::new(RefCell::new(matchers)), is_playwrights))
 }
 
 impl Host for Expect {
@@ -542,9 +547,20 @@ impl Host for Expectation {
     }
 }
 
+/// How long our own `expect` pauses, in milliseconds.
+const OFTEN: [f64; 6] = [0.0, 20.0, 50.0, 100.0, 100.0, 250.0];
+
 impl Expectation {
+    /// The pauses that a suite written for Playwright counts on.
+    fn between_looks(&self, world: &World, timeout: Option<f64>) -> Option<Vec<u64>> {
+        let project = world.project.borrow();
+        let root = project.as_ref().filter(|_| self.settings.is_playwrights)?.root.clone();
+        Some(pauses::of_page(&root, timeout.unwrap_or(0.0)))
+    }
+
     async fn poll(&self, world: &Rc<World>, method: &Name, arguments: &[Value], intervals: &Value) -> Flow<()> {
-        let given = pauses(intervals, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
+        let usual: &[f64] = if self.settings.is_playwrights { &POLL } else { &OFTEN };
+        let given = given_pauses(intervals, usual);
         let timeout = world.time_left(self.settings.timeout.or_else(|| world.expect_timeout()));
         retry(timeout, &given, async || {
             let received = call_and_wait(world, &self.received, Vec::new()).await?;
@@ -626,7 +642,9 @@ impl Expectation {
                 )
             };
             let work = async {
-                let Err(mismatch) = check(world, &received, asked, timeout).await? else { return Ok(()) };
+                let Err(mismatch) = check(world, &received, asked, timeout, self.between_looks(world, timeout)).await? else {
+                    return Ok(());
+                };
                 let mut lines = vec![format!("{} failed", mismatch.title), String::new()];
                 if let Some(expected) = &mismatch.expected {
                     lines.push(format!("Expected: {}{}", if self.not { "not " } else { "" }, expected.show()));
@@ -700,7 +718,10 @@ impl Expectation {
         let timeout = argument(arguments, 2).field("timeout").as_number().or(self.settings.timeout);
         let timeout = timeout.or_else(|| world.expect_timeout());
         let (name, expected) = (argument(arguments, 0), argument(arguments, 1));
-        let pauses = pauses(&Value::Undefined, &[0.0, 20.0, 50.0, 100.0, 100.0, 250.0]);
+        let pauses = match self.between_looks(world, timeout) {
+            Some(pauses) => pauses.into_iter().map(Duration::from_millis).collect(),
+            None => given_pauses(&Value::Undefined, &OFTEN),
+        };
         let work = retry(world.time_left(timeout), &pauses, async || {
             let left = Some(timeout.unwrap_or(0.0));
             let received = locator.run_script(world, READ, name.clone(), left).await?;
@@ -767,7 +788,7 @@ impl Expectation {
     async fn pass(&self, world: &Rc<World>, arguments: &[Value]) -> Flow<()> {
         let given = argument(arguments, 0);
         let timeout = world.time_left(given.field("timeout").as_number().or(self.settings.timeout));
-        let pauses = pauses(&given.field("intervals"), &[100.0, 250.0, 500.0, 1000.0]);
+        let pauses = given_pauses(&given.field("intervals"), &POLL);
         retry(timeout, &pauses, async || match (call_and_wait(world, &self.received, Vec::new()).await, self.not) {
             (Ok(_), true) => Err(Stop::error("expected the function to throw, but it passed")),
             (Err(Stop::Thrown(_)), true) => Ok(()),
@@ -849,7 +870,7 @@ fn utilities() -> Value {
     ]))
 }
 
-fn pauses(given: &Value, usual: &[f64]) -> Vec<Duration> {
+fn given_pauses(given: &Value, usual: &[f64]) -> Vec<Duration> {
     let given = match given {
         Value::List(list) if !list.borrow().is_empty() => list.borrow().iter().map(Value::to_number).collect(),
         _ => usual.to_vec(),

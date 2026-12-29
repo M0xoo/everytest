@@ -8,6 +8,7 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const API = new URL('./index.mjs', import.meta.url).href;
+const OURS = new URL('./ours.mjs', import.meta.url).href;
 const PROVIDED = new Set(['everytest', '@playwright/test', 'playwright/test', '@playwright/test/reporter']);
 /** What our own compiler imports for elements. */
 const ELEMENTS = 'everytest/jsx-runtime';
@@ -145,7 +146,7 @@ function findRuntime(directory) {
 function resolve(specifier, context, next) {
   if (specifier === DECORATORS) return { url: new URL('./decorators.mjs', import.meta.url).href, format: 'module', shortCircuit: true };
   if (specifier === ELEMENTS) return next(elementRuntime(dirname(fileURLToPath(context.parentURL))).href, context);
-  if (PROVIDED.has(specifier)) return { url: API, format: 'module', shortCircuit: true };
+  if (PROVIDED.has(specifier)) return { url: specifier === 'everytest' ? OURS : API, format: 'module', shortCircuit: true };
   const importer = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : null;
   if (importer && !importer.includes('/node_modules/') && !specifier.startsWith('node:')) {
     const directory = dirname(importer);

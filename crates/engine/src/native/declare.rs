@@ -285,7 +285,7 @@ impl Host for TestFunction {
 
     fn get(&self, name: &str) -> Option<Value> {
         if name == "expect" {
-            return Some(super::expect::Expect::base());
+            return Some(super::expect::Expect::base(true));
         }
         let path = if self.path.is_empty() { name.to_owned() } else { format!("{}.{name}", self.path) };
         Some(Value::Host(Rc::new(Self { layers: Rc::clone(&self.layers), path })))

@@ -144,7 +144,7 @@ final class Shelf: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         return scrolling(table)
     }
 
-    @objc private func lend() { say("Lent out \(tools[max(table.clickedRow, 0)].0)") }
+    @objc private func lend() { say("Lent out \(table.clickedRow < 0 ? "nothing" : tools[table.clickedRow].0)") }
     @objc private func opened() { say("Opened \(tools[table.clickedRow].0)") }
 
     func numberOfRows(in _: NSTableView) -> Int { tools.count }
@@ -209,6 +209,7 @@ final class Card: NSTextField, NSDraggingSource {
 /// Where to drop it.
 final class Tray: NSBox {
     private let say: (String) -> Void
+    private var drops = 0
 
     init(say: @escaping (String) -> Void) {
         self.say = say
@@ -222,7 +223,8 @@ final class Tray: NSBox {
 
     override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
         let file = NSURL(from: info.draggingPasteboard)?.lastPathComponent
-        say("Dropped \(file ?? info.draggingPasteboard.string(forType: .string) ?? "nothing")")
+        drops += 1
+        say("Dropped \(file ?? info.draggingPasteboard.string(forType: .string) ?? "nothing")\(drops > 1 ? ", \(drops) drops" : "")")
         return true
     }
 }

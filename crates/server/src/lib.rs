@@ -5,6 +5,9 @@ mod api;
 mod client;
 mod config;
 mod http;
+mod jobs;
+mod limits;
+mod machines;
 mod projects;
 mod runs;
 mod secret;
@@ -13,6 +16,6 @@ mod store;
 mod story;
 mod teams;
 
-pub use client::{login, logout};
+pub use client::{allow, login, logout};
 pub use http::serve;
-pub use send::Sender;
+pub use send::{Proof, Sender};

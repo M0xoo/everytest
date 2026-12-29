@@ -63,6 +63,9 @@ enum Command {
         #[command(flatten)]
         server: ServerArgs,
     },
+    /// Change what the server that your team shares allows
+    #[command(subcommand)]
+    Cloud(CloudCommand),
     /// Run a server for a team
     Server {
         /// What it uses and where it listens
@@ -90,6 +93,23 @@ enum Command {
     /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
     #[command(hide = true)]
     ForCypress { output: PathBuf, files: Vec<PathBuf> },
+}
+
+#[derive(Subcommand)]
+enum CloudCommand {
+    /// Let the CI jobs of a repository send runs, without a key
+    Allow {
+        /// Such as `acme/shop`
+        repository: String,
+        /// The account that gets the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        /// Where the repository is, if the server knows several services
+        #[arg(long, value_name = "SERVICE")]
+        at: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -211,7 +231,7 @@ struct CheckArgs {
     watch: bool,
     /// Whether to keep the run in `.everytest/runs`, for EveryTest Studio to open later. `pictures` keeps the screen after
     /// every step too, and not only of a failure, which takes longer. The default is `false` when `CI` is set, and
-    /// `EVERYTEST_KEY` is not
+    /// neither `EVERYTEST_KEY` nor `EVERYTEST_PROJECT` is
     #[arg(long, value_name = "WHICH", value_parser = ["true", "false", "pictures"])]
     record: Option<String>,
     #[command(flatten)]
@@ -246,6 +266,9 @@ async fn main() -> ExitCode {
         Command::Sandbox => show_sandbox(&directory),
         Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
+        Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
+            server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
+        }
         Command::Server { config } => server::serve(&config).await.map(|()| true),
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
@@ -318,13 +341,13 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
-    let key = env::var("EVERYTEST_KEY").ok().filter(|key| !key.is_empty());
+    let proof = server::Proof::from_env();
     let mut options = options(args, &directory);
     let given = prepare(&directory, &mut options)?;
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
-        if key.is_some() {
+        if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
         return shown_afar(
@@ -338,10 +361,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
         options.keep_after = options.keep_after.filter(|_| use_session);
         return shown_afar(remote::check_here(&directory, options, given, &|output| output.print()).await);
     }
-    let sender = key.filter(|_| options.record && !options.list).map(|key| {
-        let server = env::var("EVERYTEST_SERVER").ok().filter(|server| !server.is_empty());
-        server::Sender::new(server, key)
-    });
+    let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
     let take = sender.as_ref().map(server::Sender::folder);
     let show = move |output| match (output, &take) {
@@ -448,10 +468,10 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
-        record: args.record.as_ref().map_or_else(
-            || env::var_os("CI").is_none() || env::var_os("EVERYTEST_KEY").is_some_and(|key| !key.is_empty()),
-            |record| record != "false",
-        ),
+        record: args
+            .record
+            .as_ref()
+            .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
         pictures: args.record.as_deref() == Some("pictures"),
         tells_where: false,
     };

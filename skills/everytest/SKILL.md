@@ -49,7 +49,7 @@ Most options of `playwright test` are there, with the same names; `everytest che
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
 - It drives Chromium, Chrome, Edge and Firefox. Projects for WebKit are left out, and the run says so. Traces, videos and `page.pdf()` do not work in Firefox yet.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
-- There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.
+- `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. `blob` is for `playwright merge-reports`.
 - A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
 ## Try steps
@@ -112,7 +112,7 @@ export default defineConfig({
 | `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
 | `database` (SQLite) | `insert` `run` `runFile`; `rows` `row` `value` `count` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
-| `desktop` (Mac and Windows apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `setClipboard` `launch` `stop`; `clipboard` `logs` | as for phones | as for phones |
+| `desktop` (Mac, Windows and Linux apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `setClipboard` `launch` `stop`; `clipboard` `logs` | as for phones | as for phones |
 
 All of them have `first`, `last`, `nth` and `count`, and the opposite of a check with `.not`.
 

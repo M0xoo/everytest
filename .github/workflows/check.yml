@@ -176,6 +176,7 @@ jobs:
             ${{ runner.temp }}/cypress.json
             ${{ runner.temp }}/everytest.*
             ${{ runner.temp }}/planted.*
+            ${{ runner.temp }}/unopened-*
             ${{ runner.temp }}/differences.json
           retention-days: 5
   # EveryTest, tested with EveryTest: a build that is known to work judges this one

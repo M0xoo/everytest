@@ -33,9 +33,9 @@ jobs:
           npx playwright test features/har-more.spec.ts > "$RUNNER_TEMP/pw.txt" 2>&1; echo "RESULT Playwright: $(count "$RUNNER_TEMP/pw.txt")"
           for round in 1 2; do for build in before fixed; do
             log=$RUNNER_TEMP/$build$round.txt
-            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts -g 'ends while' --repeat-each=50 > "$log" 2>&1
+            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts --grep 'ends while' --repeat-each=50 > "$log" 2>&1
             echo "RESULT $build, ends while the context closes: $(count "$log")"
-            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts -g 'plays back a' --workers=8 --repeat-each=300 > "$log" 2>&1
+            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts --grep 'plays back a' --workers=8 --repeat-each=300 > "$log" 2>&1
             echo "RESULT $build, records and plays back: $(count "$log")"; grep -a 'Received:' "$log" | sort | uniq -c | head -5
           done; done
           log=$RUNNER_TEMP/all.txt; "$RUNNER_TEMP/fixed/everytest" check --no-session features > "$log" 2>&1; echo "RESULT fixed, all features: $(count "$log")"; grep -a '✘' "$log" | head

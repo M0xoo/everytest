@@ -16,10 +16,12 @@ use std::{
 
 use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
-use everytest_playwright::{Obstacle, Translation, translate};
+use everytest_playwright::{GLOBAL, Obstacle, Translation, translate};
 
 use super::{
-    STACK, World, artifacts, bridge, browser, builtins, clock,
+    STACK, World,
+    aliases::Aliases,
+    artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
     expect::{self, Expect},
     history,
@@ -32,6 +34,9 @@ use super::{
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows, workers,
 };
+
+/// The name under which a file that is no ES module, or JSON, exports all it is.
+const REQUIRED: &str = "module.exports";
 
 /// What a file exports. Its names lead to where the values are, as those can still change, and are not there yet
 /// while two files import each other.
@@ -55,8 +60,17 @@ impl Exports {
 
     pub fn get(&self, what: &Imported) -> Option<Value> {
         match what {
-            Imported::Name(name) => self.find(name),
+            Imported::Name(name) => self.find(name).or_else(|| self.member(name)),
             Imported::Everything => Some(Value::object(self.all())),
+            Imported::Required => self.find(&REQUIRED.into()).or_else(|| self.get(&Imported::Everything)),
+        }
+    }
+
+    /// What was set on the class that `module.exports` is.
+    fn member(&self, name: &Name) -> Option<Value> {
+        match self.values.borrow().get(REQUIRED)? {
+            Value::Class(class) => class.statics.fields.borrow().get(name).cloned(),
+            _ => None,
         }
     }
 
@@ -90,6 +104,7 @@ impl Exports {
             names.extend(passed_on.into_iter().filter(|name| &**name != "default"));
             self.is_searched.set(false);
         }
+        names.remove(REQUIRED);
         names
     }
 
@@ -117,6 +132,8 @@ struct File {
     obstacles: Vec<Obstacle>,
     /// Global names that lead to Node.
     borrowed: HashSet<Name>,
+    /// Whether it exports with `module.exports` or `exports`.
+    is_common: bool,
 }
 
 impl File {
@@ -132,7 +149,7 @@ impl File {
             .chain(passed_on)
             .map(|what| match what {
                 Some(Imported::Name(name)) => Some(Arc::clone(name)),
-                Some(Imported::Everything) | None => None,
+                Some(Imported::Everything | Imported::Required) | None => None,
             })
             .collect()
     }
@@ -171,8 +188,9 @@ impl Translated {
         }
         let next = AtomicUsize::new(0);
         let work = || {
+            let aliases = Aliases::default();
             while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
-                if let Ok(file) = self.read(path, false) {
+                if let Ok(file) = self.read(path, false, &aliases) {
                     self.ahead.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), file);
                 }
             }
@@ -191,7 +209,7 @@ impl Translated {
         self.ahead.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
-    fn read(&self, path: &Path, is_script: bool) -> Flow<Arc<File>> {
+    fn read(&self, path: &Path, is_script: bool, aliases: &Aliases) -> Flow<Arc<File>> {
         if !is_script && let Some(file) = self.ahead.lock().unwrap_or_else(PoisonError::into_inner).remove(path) {
             return Ok(file);
         }
@@ -202,7 +220,7 @@ impl Translated {
         if let Some(file) = files().get(&key).filter(|file| file.source == source) {
             return Ok(Arc::clone(file));
         }
-        let file = Arc::new(self::translated(path, source, is_script)?);
+        let file = Arc::new(self::translated(path, source, is_script, aliases)?);
         files().insert(key, Arc::clone(&file));
         Ok(file)
     }
@@ -215,6 +233,7 @@ pub struct Modules {
     /// What `@playwright/test` exports, the same for every file.
     playwright: OnceCell<Rc<Exports>>,
     files: RefCell<HashMap<PathBuf, Arc<File>>>,
+    aliases: Aliases,
     evaluated: RefCell<HashMap<PathBuf, State>>,
     suites: RefCell<HashMap<PathBuf, Rc<Suite>>>,
     /// The time and random values that test files used while they loaded.
@@ -383,12 +402,20 @@ pub fn find(path: &Path) -> PathBuf {
     complete(path.to_owned()).unwrap_or_else(|| path.to_owned())
 }
 
-fn complete(path: PathBuf) -> Option<PathBuf> {
-    let ending = |ending: &str| PathBuf::from(format!("{}{ending}", path.display()));
+pub fn complete(path: PathBuf) -> Option<PathBuf> {
+    const ENDINGS: [&str; 9] = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".json"];
+    let ending = |ending: String| PathBuf::from(format!("{}{ending}", path.display()));
     // TypeScript files may be imported by the name of the JavaScript they would become.
-    let source = path.extension().filter(|extension| *extension == "js").map(|_| path.with_extension("ts"));
-    let candidates = [path.clone()].into_iter().chain(source);
-    let candidates = candidates.chain([".ts", ".tsx", ".js", ".mjs", ".json", "/index.ts", "/index.js"].map(ending));
+    let sources: &[&str] = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("js") => &["ts", "tsx"],
+        Some("jsx") => &["tsx"],
+        Some("mjs") => &["mts"],
+        Some("cjs") => &["cts"],
+        _ => &[],
+    };
+    let candidates = [path.clone()].into_iter().chain(sources.iter().map(|source| path.with_extension(source)));
+    let candidates = candidates.chain(ENDINGS.map(|name| ending(name.to_owned())));
+    let candidates = candidates.chain(ENDINGS.map(|name| ending(format!("/index{name}"))));
     let found = candidates.into_iter().find(|candidate| candidate.is_file())?;
     // The same file must not be loaded twice under different names.
     fs::canonicalize(found).ok()
@@ -422,7 +449,7 @@ impl Modules {
             let known = self.files.borrow().get(&path).cloned();
             let file = match known {
                 Some(file) => file,
-                None => self.translated.read(&path, scripts.contains(&path))?,
+                None => self.translated.read(&path, scripts.contains(&path), &self.aliases)?,
             };
             scripts.extend(file.imports.values().filter_map(|found| match found {
                 Found::Script(path) => Some(path.clone()),
@@ -579,7 +606,8 @@ impl Modules {
             if let Value::Object(object) = &value {
                 exports.values.borrow_mut().extend(object.fields.borrow().clone());
             }
-            exports.values.borrow_mut().insert("default".into(), value);
+            exports.values.borrow_mut().insert("default".into(), value.clone());
+            exports.values.borrow_mut().insert(REQUIRED.into(), value);
             return Ok(());
         }
         let scope = Scope::of_file(path.into(), Some(Rc::clone(&world.globals)));
@@ -596,7 +624,7 @@ impl Modules {
             );
         }
         for name in &file.borrowed {
-            scope.declare(name, world.bridge.global(world, name).await?);
+            scope.declare(name, world.bridge.global(world, name.strip_prefix(GLOBAL).unwrap_or(name)).await?);
         }
         // A file that this one imports may import this one, and gets to its functions right away.
         hoist(&file.module.body, &scope);
@@ -622,8 +650,25 @@ impl Modules {
                 }
             }
         }
+        let module = file.is_common.then(|| {
+            let all = Value::object(Fields::new());
+            exports.values.borrow_mut().insert(REQUIRED.into(), all.clone());
+            let module = Value::object(Fields::from_iter([("exports".into(), all.clone())]));
+            scope.declare(&"module".into(), module.clone());
+            scope.declare(&"exports".into(), all);
+            module
+        });
         for one in &file.module.body {
             statement(world, one, &scope).await?;
+        }
+        if let Some(module) = module {
+            let all = module.field("exports");
+            let mut values = exports.values.borrow_mut();
+            values.insert("default".into(), all.clone());
+            if let Value::Object(object) = &all {
+                values.extend(object.fields.borrow().clone());
+            }
+            values.insert(REQUIRED.into(), all);
         }
         Ok(())
     }
@@ -636,11 +681,15 @@ async fn remote(world: &Rc<World>, path: &Path, file: &File, from: &Name) -> Flo
     }
 }
 
-fn translated(path: &Path, source: String, is_script: bool) -> Flow<File> {
+fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -> Flow<File> {
     if path.extension().is_some_and(|extension| extension == "json") {
         let json =
             serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
         return Ok(File { json: Some(json), source, ..File::default() });
+    }
+    // Styles are for the page, and nothing for the test.
+    if path.extension().is_some_and(|extension| ["css", "less", "scss"].iter().any(|style| extension == *style)) {
+        return Ok(File { source, ..File::default() });
     }
     let is_known = |name: &str| KNOWN.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
     let translated = match () {
@@ -653,11 +702,21 @@ fn translated(path: &Path, source: String, is_script: bool) -> Flow<File> {
     let Translation { module, mut obstacles, globals, methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
     let mut borrowed = HashSet::new();
+    let is_common = module.exports.is_empty() && globals.iter().any(|(name, _)| matches!(&**name, "module" | "exports"));
     for (name, at) in globals.iter().filter(|(name, _)| !KNOWN.contains(&**name)) {
-        if bridge::GLOBALS.contains(&&**name) {
+        if is_common && matches!(&**name, "module" | "exports") {
+            continue;
+        }
+        let member = name.strip_prefix(GLOBAL);
+        if member.is_some_and(|member| KNOWN.contains(member) && !member.starts_with("__")) {
+            continue;
+        }
+        if bridge::GLOBALS.contains(&member.unwrap_or(&**name)) {
             borrowed.insert(Arc::clone(name));
         } else if OF_NODE.contains(&&**name) {
             gap(*at, format!("`{name}`"));
+        } else if member.is_some() {
+            gap(*at, "`globalThis`".to_owned());
         }
     }
     let top = Position { line: 1, column: 1 };
@@ -687,17 +746,21 @@ fn translated(path: &Path, source: String, is_script: bool) -> Flow<File> {
         } else if from.starts_with('.') {
             match resolve(path, from) {
                 Some(found) => drop(imports.insert(Arc::clone(from), Found::File(found))),
+                // It may be asked for only if it is there.
+                None if matches!(what, Some(Imported::Required)) => gap(top, format!("`require('{from}')`, which is not there")),
                 None => {
                     return Err(
                         Stop::error(format!("Cannot find module '{from}'")).at(|| Place { file: path.into(), position: top })
                     );
                 }
             }
+        } else if let Some(found) = aliases.find(path, from) {
+            imports.insert(Arc::clone(from), Found::File(found));
         } else {
             imports.insert(Arc::clone(from), Found::Remote);
         }
     }
-    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, json: None })
+    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
 /// What `@playwright/test` exports.

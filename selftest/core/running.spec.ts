@@ -197,6 +197,24 @@ createServer((_, response) => response.end()).listen(${port});`,
     });
   }
 
+  for (const runtime of ['native', 'node']) {
+    test(`with colors, unless somebody wants none: ${runtime}`, async ({ project }) => {
+      const port = await freePort();
+      project.write({
+        'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port} } };`,
+        'server.mjs': `import { createServer } from 'node:http';
+const { FORCE_COLOR, DEBUG_COLORS } = process.env;
+console.error('colors', FORCE_COLOR, DEBUG_COLORS);
+createServer((_, response) => response.end()).listen(${port});`,
+        'a.spec.ts': `import { test } from '@playwright/test'; test('passes', () => {});`,
+      });
+      project.env.EVERYTEST_RUNTIME = runtime;
+      expect((await project.check()).stderr).toContain('[WebServer] colors undefined undefined');
+      project.env.NO_COLOR = null;
+      expect((await project.check()).stderr).toContain('[WebServer] colors 1 1');
+    });
+  }
+
   for (const given of ['--quiet', '--reporter=json']) {
     test(`none of it: ${given}`, async ({ project }) => {
       expect(await heard(project, `stdout: 'pipe'`, given)).toEqual([[], []]);
@@ -259,4 +277,17 @@ test('many files are read ahead by several workers, and each stays itself', asyn
   project.edit('30.spec.ts', 'is 30.spec.ts', 'is changed');
   const changed = passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout);
   expect(changed).toEqual(all.with(20, '30.spec.ts changed'));
+});
+
+test('a session sees where a name of the tsconfig leads now', async ({ project }) => {
+  const paths = (to: string) => JSON.stringify({ compilerOptions: { paths: { '@/who': [`./${to}.ts`] } } });
+  project.write({
+    'one.ts': "export const who = 'one';",
+    'two.ts': "export const who = 'two';",
+    'tsconfig.json': paths('one'),
+    'a.spec.ts': "import { test } from 'everytest';\nimport { who } from '@/who';\ntest(`is ${who}`, () => {});",
+  });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is one');
+  project.write({ 'tsconfig.json': paths('two') });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is two');
 });

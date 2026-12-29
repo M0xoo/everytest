@@ -47,6 +47,8 @@ const TAKES_A_LINK: &str = "UIOpenURLAction";
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
 const SHOWS_WITHIN: Duration = Duration::from_millis(300);
+/// How long an app may take to erase a text.
+const ERASES_WITHIN: Duration = Duration::from_secs(1);
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
@@ -427,6 +429,21 @@ impl Device {
         Err(PluginError::timeout(format!("{bundle} did not come to the front within {} s", STARTS_WITHIN.as_secs())))
     }
 
+    /// Whether the screen is soon as `is_so` says.
+    async fn shows(&self, limit: Duration, is_so: impl Fn(&Screen) -> bool) -> Result<bool> {
+        let end = Instant::now() + limit;
+        loop {
+            let screen = self.look().await?;
+            if is_so(&screen) {
+                return Ok(true);
+            }
+            if Instant::now() >= end {
+                return Ok(false);
+            }
+            self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
+        }
+    }
+
     /// Whether the field shows `text` behind what was in it, instead of in its place.
     async fn is_added(&self, old: &str, text: &str) -> Result<bool> {
         let end = Instant::now() + SHOWS_WITHIN;
@@ -497,6 +514,21 @@ impl Driver for Device {
     async fn hide_keyboard(&self) -> Result<bool> {
         // There is no key for it.
         Ok(false)
+    }
+
+    async fn erase(&self, count: usize) -> Result<bool> {
+        let length = |screen: &Screen| written(screen).chars().count();
+        let left = length(&self.look().await?).saturating_sub(count);
+        let mut more = count;
+        for _ in 0..3 {
+            self.type_text(&"\u{8}".repeat(more)).await?;
+            if self.shows(ERASES_WITHIN, |screen| length(screen) <= left).await? {
+                return Ok(true);
+            }
+            // A busy app misses keys.
+            more = length(&self.look().await?).saturating_sub(left);
+        }
+        Err(PluginError::timeout("the field keeps what was in it"))
     }
 
     fn idle(&self) -> Duration {

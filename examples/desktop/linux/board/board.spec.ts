@@ -1,0 +1,24 @@
+import { test, expect } from 'everytest';
+
+test('fills a page in a web view', async ({ desktop }) => {
+  await desktop.getByRole('textbox', { name: 'Name' }).fill('Ada');
+  await desktop.getByRole('combobox', { name: 'Team' }).click();
+  await desktop.getByRole('option', { name: 'Research' }).click();
+  await desktop.getByRole('slider', { name: 'Size' }).fill('7');
+  await desktop.getByRole('checkbox', { name: 'News' }).click();
+  await expect(desktop.getByRole('checkbox', { name: 'News' })).toBeChecked();
+  await desktop.getByRole('button', { name: 'Join' }).click();
+  await expect(desktop.getByText('Welcome to the board, Ada: Research, 7, with news')).toBeVisible();
+});
+
+test('scrolls a list of the page', async ({ desktop }) => {
+  await desktop.getByText('Topic 30', { exact: true }).click();
+  await expect(desktop.getByText('Reading topic 30')).toBeVisible();
+});
+
+test('answers a dialog of the page', async ({ desktop }) => {
+  await desktop.getByRole('button', { name: 'Leave' }).click();
+  await desktop.getByRole('dialog').getByRole('button', { name: 'Leave now' }).click();
+  await expect(desktop.getByText('You left')).toBeVisible();
+  expect(await desktop.logs()).toContain('Board is ready');
+});

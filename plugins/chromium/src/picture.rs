@@ -1,88 +1,15 @@
 //! Pictures of a page or of one of its elements.
 
 use everytest_plugin_sdk::{Json, PluginError, Result, to_json};
-use serde::{Deserialize, Serialize};
+use everytest_web::{
+    params::Point,
+    picture::{Area, Extent, Format, Picture},
+};
+use serde::Serialize;
 use serde_json::{json, value::RawValue};
 use tokio::time::Instant;
 
-use crate::{input::Point, page::Page};
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-pub struct Area {
-    #[serde(flatten)]
-    from: Point,
-    width: f64,
-    height: f64,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Picture {
-    /// The element to show, instead of the page.
-    target: Option<Box<RawValue>>,
-    r#type: Format,
-    /// From 0 to 100, for formats that lose some.
-    quality: Option<u8>,
-    full_page: bool,
-    clip: Option<Area>,
-    omit_background: bool,
-    /// One dot for each pixel, however many the screen has.
-    css_scale: bool,
-    mask: Vec<Box<RawValue>>,
-    mask_color: Option<String>,
-    #[serde(flatten)]
-    still: Still,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Format {
-    #[default]
-    Png,
-    Jpeg,
-    Webp,
-}
-
-/// What must not differ from one picture to the next.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Still {
-    /// How many milliseconds to let the page draw first.
-    settle: Option<u32>,
-    style: Option<String>,
-    hides_caret: bool,
-    stops_animations: bool,
-}
-
-/// Sizes of the page in pixels.
-#[derive(Deserialize)]
-struct Extent {
-    /// The part that shows: where it begins, and how much it is enlarged.
-    seen: Point,
-    scale: f64,
-    window: (f64, f64),
-    page: (f64, f64),
-}
-
-impl Area {
-    fn within(self, (width, height): (f64, f64)) -> Result<Self> {
-        let left = self.from.x.clamp(0.0, width);
-        let top = self.from.y.clamp(0.0, height);
-        let right = (self.from.x + self.width).clamp(0.0, width);
-        let bottom = (self.from.y + self.height).clamp(0.0, height);
-        if right <= left || bottom <= top {
-            return Err(PluginError::invalid("Clipped area is either empty or outside the resulting image"));
-        }
-        Ok(Self { from: Point { x: left, y: top }, width: right - left, height: bottom - top })
-    }
-
-    /// The whole pixels that hold it.
-    fn enclosed(self) -> Self {
-        let whole = |from: f64, size: f64| ((from + 1e-3).floor(), (from + size - 1e-3).ceil());
-        let ((left, right), (top, bottom)) = (whole(self.from.x, self.width), whole(self.from.y, self.height));
-        Self { from: Point { x: left, y: top }, width: right - left, height: bottom - top }
-    }
-}
+use crate::page::Page;
 
 impl Page {
     pub async fn take_picture(&self, picture: &Picture, deadline: Instant) -> Result<Json> {
@@ -162,7 +89,8 @@ impl Page {
         if let Some(quality) = quality {
             asked["quality"] = quality.into();
         }
-        let taken = self.send("Page.captureScreenshot", asked);
+        let taken = self.send("Page.captureScreenshot", asked).await;
+        // Not before, as the picture is only drawn a while after it was asked for.
         if is_clear {
             drop(self.send(background, json!({})));
         }
@@ -170,6 +98,6 @@ impl Page {
             // Taking a picture of more than the window forgets this.
             drop(self.send("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
         }
-        taken.await
+        taken
     }
 }

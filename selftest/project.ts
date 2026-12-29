@@ -13,7 +13,6 @@ if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error(
 type Environment = Record<string, string | null>;
 
 export class Project {
-  /** Sockets of sessions are in the cache, and their paths have to be short. */
   directory = realpathSync(mkdtempSync('/tmp/everytest-'));
   env: Environment = { NO_COLOR: '1', CI: null, FORCE_COLOR: null, EVERYTEST_RUNTIME: null, XDG_CACHE_HOME: this.at('cache') };
 
@@ -77,16 +76,26 @@ export const test = base.extend<{ project: Project }>({
   project: async ({ terminal }, use) => {
     const project = new Project(terminal);
     await use(project);
-    await project.stop();
+    await project.run([everytest, 'stop', '--all']);
     rmSync(project.directory, { recursive: true, force: true });
   },
 });
 
-/** A port that nothing listens on. */
+/**
+ * A port that nothing listens on, and that no test beside this one gets. One from the system may go to a neighbour as well,
+ * who then answers in the place of a server that is still starting. The system gives none below 32768.
+ */
 export async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  await new Promise((resolve) => server.close(resolve));
-  return port;
+  const first = 12_000 + (Number(process.env.TEST_PARALLEL_INDEX ?? 0) % 20) * 1000;
+  while (true) {
+    const port = first + Math.floor(Math.random() * 1000);
+    const server = createServer();
+    const isFree = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (!isFree) continue;
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
 }

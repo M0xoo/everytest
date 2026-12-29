@@ -1,0 +1,226 @@
+//! What the command asks a server.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use everytest_engine::{Error, Result};
+use everytest_remote::settings;
+use reqwest::{Client, Method, RequestBuilder};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+    process::Command,
+    time::timeout,
+};
+use url::Url;
+
+use crate::{
+    api::{ABOUT, About, Claim, Refusal, SIGN_IN, TOKENS, Token},
+    config::is_safe,
+    secret::{hash, random},
+};
+
+/// How long somebody may take to sign in.
+const SIGNING_IN: Duration = Duration::from_secs(10 * 60);
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Where this user is signed in, by the address of the server.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Known(BTreeMap<String, Entry>);
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    name: String,
+    token: String,
+}
+
+pub struct Server {
+    http: Client,
+    pub address: String,
+}
+
+impl Server {
+    pub fn at(address: &str) -> Result<Self> {
+        let wrong = |problem: &str| Error::Setup(format!("{address} {problem}"));
+        let url = Url::parse(address).map_err(|_| wrong("is not the address of a server, such as https://tests.acme.com"))?;
+        if !is_safe(&url) {
+            return Err(wrong("has to begin with https://, as your token is sent there"));
+        }
+        // A token does not follow to another address.
+        let http = Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
+        let http = http.map_err(|error| Error::Setup(error.to_string()))?;
+        Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned() })
+    }
+
+    pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.http.request(method, format!("{}{path}", self.address))
+    }
+
+    async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T> {
+        let failed = |error: reqwest::Error| {
+            let mut reason: &dyn std::error::Error = &error;
+            while let Some(source) = reason.source() {
+                reason = source;
+            }
+            Error::Setup(format!("cannot reach {}: {reason}", self.address))
+        };
+        let answer = request.send().await.map_err(failed)?;
+        let status = answer.status();
+        let body = answer.bytes().await.map_err(failed)?;
+        if !status.is_success() {
+            let refusal =
+                serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
+            return Err(Error::Setup(format!("{}: {refusal}", self.address)));
+        }
+        let odd = |error| Error::Setup(format!("{} does not answer like a server of EveryTest: {error}", self.address));
+        serde_json::from_slice(&body).map_err(odd)
+    }
+}
+
+/// The server that is meant when only one is known.
+pub fn chosen(server: Option<&str>, known: &Known) -> Result<String> {
+    match (server, known.0.keys().collect::<Vec<_>>().as_slice()) {
+        (Some(server), _) => Ok(server.to_owned()),
+        (None, [only]) => Ok((*only).clone()),
+        (None, []) => Err(Error::Setup(
+            "say which server with --server or EVERYTEST_SERVER, such as --server https://tests.acme.com".into(),
+        )),
+        (None, several) => {
+            let several: Vec<_> = several.iter().map(|server| server.as_str()).collect();
+            Err(Error::Setup(format!("say which server with --server: {}", several.join(", "))))
+        }
+    }
+}
+
+/// Signs in through the browser, and keeps the token for this user.
+pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
+    let file = file()?;
+    let server = Server::at(&chosen(server, &read(&file)?)?)?;
+    let about: About = server.ask(server.request(Method::GET, ABOUT)).await?;
+    let offered: Vec<_> = about.sign_in.into_iter().map(|way| way.id).collect();
+    let ways = offered.join(", ");
+    let way = match (with, offered.as_slice()) {
+        (Some(with), ways) if ways.iter().any(|way| way == with) => with,
+        (Some(with), _) => return Err(Error::Setup(format!("{} has no {with} to sign in with, only {ways}", server.address))),
+        (None, [only]) => only,
+        (None, _) => return Err(Error::Setup(format!("say how to sign in: --with and one of {ways}"))),
+    };
+
+    let listening = |source| Error::Io { context: "cannot listen for the browser".into(), source };
+    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(listening)?;
+    let port = listener.local_addr().map_err(listening)?.port();
+    let secret = random()?;
+    let page = format!("{}{SIGN_IN}{way}?port={port}&challenge={}", server.address, hash(&secret));
+    println!("  Sign in here, if your browser does not open by itself:\n\n    {page}\n");
+    show(&page);
+    let late = |_| Error::Setup("nobody signed in within 10 minutes".into());
+    let code = timeout(SIGNING_IN, wait(&listener)).await.map_err(late)??;
+
+    let claim = serde_json::to_vec(&Claim { code, secret }).map_err(|error| Error::Setup(error.to_string()))?;
+    let request = server.request(Method::POST, TOKENS).header("content-type", "application/json").body(claim);
+    let Token { token, name } = server.ask(request).await?;
+    let mut known = read(&file)?;
+    known.0.insert(server.address.clone(), Entry { name: name.clone(), token });
+    write(&file, &known)?;
+    println!("  signed in to {} as {name}", server.address);
+    Ok(())
+}
+
+/// Forgets the token, here and on the server.
+pub async fn logout(server: Option<&str>) -> Result<()> {
+    let file = file()?;
+    let mut known = read(&file)?;
+    let server = Server::at(&chosen(server, &known)?)?;
+    let Some(entry) = known.0.remove(&server.address) else {
+        println!("  you are not signed in to {}", server.address);
+        return Ok(());
+    };
+    write(&file, &known)?;
+    let ended: Result<()> = server.ask(server.request(Method::DELETE, TOKENS).bearer_auth(entry.token)).await;
+    ended.map_err(|error| Error::Setup(format!("signed out on this computer only, as the server did not hear it: {error}")))?;
+    println!("  signed out of {}", server.address);
+    Ok(())
+}
+
+/// Opens a page in the browser. If that fails, the address is on the screen.
+fn show(page: &str) {
+    let mut command = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut command = Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        Command::new("xdg-open")
+    };
+    let _ = command.arg(page).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// Waits for the browser to bring a code.
+async fn wait(listener: &TcpListener) -> Result<String> {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else { continue };
+        // Browsers also open connections that they do not use.
+        if let Ok(Some(brought)) = timeout(Duration::from_secs(5), hear(stream)).await {
+            return brought.map_err(|reason| Error::Setup(format!("you are not signed in: {reason}")));
+        }
+    }
+}
+
+async fn hear(mut stream: TcpStream) -> Option<std::result::Result<String, String>> {
+    let mut line = String::new();
+    BufReader::new((&mut stream).take(8 * 1024)).read_line(&mut line).await.ok()?;
+    let path = line.strip_prefix("GET ")?.split(' ').next()?;
+    let url = Url::parse("http://127.0.0.1").ok()?.join(path).ok()?;
+    let brought = url.query_pairs().find_map(|(name, value)| match &*name {
+        "code" => Some(Ok(value.into_owned())),
+        "error" => Some(Err(value.into_owned())),
+        _ => None,
+    });
+    let (status, text) = match brought {
+        Some(Ok(_)) => ("200 OK", "You can close this page and go back to your terminal."),
+        Some(Err(_)) => ("200 OK", "You are not signed in. Your terminal says why."),
+        None => ("404 Not Found", ""),
+    };
+    let length = text.len();
+    let head = "Content-Type: text/plain; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nConnection: close";
+    let answer = format!("HTTP/1.1 {status}\r\n{head}\r\nContent-Length: {length}\r\n\r\n{text}");
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+    brought
+}
+
+pub fn file() -> Result<PathBuf> {
+    let settings = settings().ok_or_else(|| Error::Setup("there is no home directory to keep your sign-in in".into()))?;
+    Ok(settings.join("servers.json"))
+}
+
+pub fn read(file: &Path) -> Result<Known> {
+    let text = match fs::read(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Known::default()),
+        Err(source) => return Err(Error::Io { context: format!("cannot read {}", file.display()), source }),
+    };
+    serde_json::from_slice(&text).map_err(|error| Error::Setup(format!("{}: {error}", file.display())))
+}
+
+/// Writes a file that only this user can read, and never half of it.
+fn write(file: &Path, known: &Known) -> Result<()> {
+    let draft = file.with_extension(std::process::id().to_string());
+    let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&draft)?.write_all(&serde_json::to_vec_pretty(known)?)?;
+        fs::rename(&draft, file)
+    });
+    written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })
+}

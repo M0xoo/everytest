@@ -10,9 +10,13 @@ description = "iPhone and iPad apps in simulators, for EveryTest"
 base64.workspace = true
 everytest-app-sdk.workspace = true
 everytest-plugin-sdk.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.everytest]
+systems = ["macos"]

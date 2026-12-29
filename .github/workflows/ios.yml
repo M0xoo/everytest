@@ -2,15 +2,17 @@ name: iOS
 # Macs are expensive: only for what can break it
 on:
   pull_request:
-    paths: [plugins/ios/**, crates/app-sdk/**, examples/ios/**, selftest/ios/**, .github/workflows/ios.yml]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: [plugins/ios/**, crates/app-sdk/**, examples/ios/**, .github/workflows/ios.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   ios:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -20,32 +22,11 @@ jobs:
       - run: cargo build --release --locked
       - run: app/build.sh
         working-directory: examples/ios
-      - run: ../../target/release/everytest check
+      # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
+      - run: ../../target/release/everytest check --timeout 120000
         working-directory: examples/ios
-  # what a real iPhone gets, on a simulator that stands in for one
-  phone:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/selftest
-          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
-      - run: plugins/ios/device/build.sh && examples/ios/app/build.sh
-      - name: Start a simulator
-        run: |
-          phone=$(xcrun simctl create stand-in "iPhone 16")
-          xcrun simctl bootstatus "$phone" -b > /dev/null
-          echo "EVERYTEST_IOS_SIMULATOR=$phone" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked -p everytest -p everytest-ios
-      - run: node selftest/run.mjs ios
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: helper
-          path: plugins/ios/device/helper
+      - run: ../../../../target/release/everytest check busy.spec.ts
+        working-directory: plugins/ios/tests/busy
+      # each run boots the simulator again, and only the first start after that can be starved
+      - run: for _ in 1 2; do ../../../../target/release/everytest check --no-session start.spec.ts || exit 1; done
+        working-directory: plugins/ios/tests/busy

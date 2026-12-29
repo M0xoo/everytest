@@ -2,30 +2,34 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
     os::unix::process::ExitStatusExt,
-    path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
-    sync::Mutex,
+    path::PathBuf,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use everytest_app_sdk::{Area, Driver, Element, Finger, Point, Screen};
 use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
-    process::{Child, Command},
+    process::Command,
     task::spawn_blocking,
     time::{Instant, sleep, timeout},
 };
 
 use crate::{
-    ax::{self, Known, Node},
+    ax::{self, Known, Mouse, Node},
+    crash,
     keys::Key,
+    process::Process,
+    seen::{Seen, meet},
+    start::Start,
 };
 
 /// How long an app may take until it shows a window.
 const STARTS_WITHIN: Duration = Duration::from_secs(30);
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
+/// An app that shows a dialog only answers once that is closed.
+const ACTS_WITHIN: Duration = Duration::from_millis(200);
 /// How long to wait before looking again.
 const PAUSE: Duration = Duration::from_millis(15);
 /// Deeper than any app goes that has no mistake in what it tells.
@@ -35,40 +39,50 @@ pub struct App {
     pid: i32,
     root: Node,
     log: PathBuf,
-    child: Mutex<Child>,
-    /// What the last look found, in the order of its elements.
-    seen: Mutex<Vec<Node>>,
+    process: Process,
+    is_shown: bool,
+    /// What was copied. That of the computer belongs to whoever sits there.
+    pub clipboard: Mutex<String>,
+    /// What the last look found, and what stands for each of its elements.
+    seen: Mutex<Seen<Node>>,
     /// What was used last, if it is something that takes a value but never the focus.
     used: Mutex<Option<Node>>,
 }
 
-pub struct Start<'a> {
-    pub program: &'a Path,
-    pub args: &'a [String],
-    pub env: &'a HashMap<String, String>,
-    pub directory: &'a Path,
-    pub log: PathBuf,
+/// Has an app do something, without waiting for what it does then.
+async fn act<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> Result<Option<T>> {
+    match timeout(ACTS_WITHIN, spawn_blocking(act)).await {
+        Ok(done) => done.map(Some).map_err(PluginError::internal),
+        Err(_) => Ok(None),
+    }
+}
+
+fn name_of(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGILL => " (SIGILL)",
+        libc::SIGTRAP => " (SIGTRAP)",
+        libc::SIGABRT => " (SIGABRT)",
+        libc::SIGFPE => " (SIGFPE)",
+        libc::SIGBUS => " (SIGBUS)",
+        libc::SIGSEGV => " (SIGSEGV)",
+        _ => "",
+    }
 }
 
 impl App {
     pub async fn start(start: Start<'_>) -> Result<Self> {
-        let Start { program, args, env, directory, log } = start;
-        let told = |error| PluginError::invalid(format!("cannot start {}: {error}", program.display()));
-        let out = File::create(&log).map_err(told)?;
-        let child = Command::new(program)
-            .args(args)
-            .envs(env)
-            .current_dir(directory)
-            .stdin(Stdio::null())
-            .stdout(out.try_clone().map_err(told)?)
-            .stderr(out)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(told)?;
-        let pid =
-            child.id().and_then(|pid| i32::try_from(pid).ok()).ok_or_else(|| PluginError::closed("the app ended at once"))?;
-        let (seen, used) = (Mutex::default(), Mutex::default());
-        let app = Self { pid, root: Node::app(pid), log, child: Mutex::new(child), seen, used };
+        let process = Process::start(&start).await?;
+        let pid = process.pid;
+        let app = Self {
+            pid,
+            root: Node::app(pid),
+            log: start.log.to_owned(),
+            process,
+            is_shown: start.shown || !start.app.is_dir(),
+            clipboard: Mutex::default(),
+            seen: Mutex::default(),
+            used: Mutex::default(),
+        };
         let end = Instant::now() + STARTS_WITHIN;
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
@@ -79,29 +93,29 @@ impl App {
     }
 
     pub async fn stop(&self) {
-        // SAFETY: only asks a process to end; that it is still ours is what `child` stands for.
-        unsafe { libc::kill(self.pid, libc::SIGTERM) };
+        self.process.signal(libc::SIGTERM);
         let gone = async {
-            while self.ended().is_none() {
+            while self.process.ended().is_none() {
                 sleep(PAUSE).await;
             }
         };
         if timeout(ENDS_WITHIN, gone).await.is_err() {
-            let _ = self.child.lock().unwrap().start_kill();
+            self.process.signal(libc::SIGKILL);
         }
-    }
-
-    fn ended(&self) -> Option<ExitStatus> {
-        self.child.lock().unwrap().try_wait().ok().flatten()
     }
 
     /// Why the app is not there any more, if it is not.
     pub fn farewell(&self) -> Option<String> {
-        let status = self.ended()?;
+        let status = self.process.ended()?;
         Some(match status.signal() {
-            Some(signal) => format!("The app crashed with signal {signal}"),
+            Some(signal) => format!("The app crashed with signal {signal}{}", name_of(signal)),
             None => format!("The app ended with exit code {}", status.code().unwrap_or_default()),
         })
+    }
+
+    /// What it was doing when it crashed.
+    pub async fn last_calls(&self) -> Vec<String> {
+        crash::told_of(self.pid).await
     }
 
     pub fn logs(&self) -> String {
@@ -117,9 +131,25 @@ impl App {
     }
 
     /// Chooses something in the menu bar.
-    pub async fn choose(&self, path: Vec<String>) -> Result<()> {
+    pub async fn choose(&self, path: Vec<String>, end: Instant) -> Result<()> {
+        // An app that is still starting has only the menu of the system.
+        while !self.has_menus().await? && Instant::now() < end && self.farewell().is_none() {
+            sleep(PAUSE).await;
+        }
+        let item = self.menu_item(path).await?;
+        let is_taken = act(move || item.perform("AXPress")).await?.unwrap_or(true);
+        is_taken.then_some(()).ok_or_else(|| PluginError::internal("the app did not take it"))
+    }
+
+    async fn has_menus(&self) -> Result<bool> {
         let root = self.root.clone();
-        let choose = move || {
+        let count = move || root.child("AXMenuBar").and_then(|bar| bar.know()).map_or(0, |bar| bar.children.len());
+        Ok(spawn_blocking(count).await.map_err(PluginError::internal)? > 1)
+    }
+
+    async fn menu_item(&self, path: Vec<String>) -> Result<Node> {
+        let root = self.root.clone();
+        let find = move || {
             let mut at = root.child("AXMenuBar").ok_or_else(|| PluginError::invalid("the app has no menu bar"))?;
             for name in path {
                 let mut children = at.know().map(|known| known.children).unwrap_or_default();
@@ -141,90 +171,122 @@ impl App {
             if at.know().is_some_and(|known| known.is_enabled == Some(false)) {
                 return Err(PluginError::invalid("this menu item is disabled"));
             }
-            at.perform("AXPress").then_some(()).ok_or_else(|| PluginError::internal("the app did not take it"))
+            Ok(at)
         };
-        spawn_blocking(choose).await.map_err(PluginError::internal)?
+        spawn_blocking(find).await.map_err(PluginError::internal)?
     }
 
-    /// What is at a point, from the inside out.
-    fn at(&self, screen: &Screen, point: Point) -> Vec<Node> {
-        let seen = self.seen.lock().unwrap();
-        let has_point = |element: &&usize| screen.elements[**element].is_visible && screen.elements[**element].area.has(point);
-        let elements: Vec<_> = (0..screen.elements.len()).collect();
-        let is_in_menu = |element: &&usize| screen.around(**element).any(|outer| screen.elements[outer].role == "menu");
-        // An open menu is in front of what comes after it.
-        let found = || elements.iter().rev().filter(has_point);
-        let Some(inner) = found().find(is_in_menu).or_else(|| found().next()) else { return Vec::new() };
-        std::iter::once(*inner).chain(screen.around(*inner)).filter_map(|element| seen.get(element).cloned()).collect()
+    fn last_seen(&self) -> Seen<Node> {
+        self.seen.lock().unwrap().clone()
     }
 
-    pub async fn open_menu(&self, point: Point) -> Result<()> {
-        self.use_first(point, &["AXShowMenu"]).await?.map(drop).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
+    pub async fn open_menu(&self, element: usize) -> Result<()> {
+        let seen = self.last_seen();
+        let area = seen.screen.elements.get(element).map(|element| element.area).unwrap_or_default();
+        self.use_first(seen.at(area.middle(), Some(element)), "AXShowMenu").await
     }
 
-    /// Does the first of `actions` that something at the point can do.
-    async fn use_first(&self, point: Point, actions: &'static [&'static str]) -> Result<Option<Node>> {
-        let nodes = self.at(&self.look().await?, point);
-        let act = move || {
-            nodes.into_iter().find(|node| {
-                let known = node.actions();
-                actions.iter().any(|action| known.iter().any(|name| name == action) && node.perform(action))
-            })
-        };
-        spawn_blocking(act).await.map_err(PluginError::internal)
+    /// The first of the nodes that can do it does it.
+    async fn use_first(&self, nodes: Vec<Node>, action: &'static str) -> Result<()> {
+        let used = act(move || nodes.iter().any(|node| node.can(action) && node.perform(action))).await?;
+        used.unwrap_or(true).then_some(()).ok_or_else(|| PluginError::invalid("nothing there has a menu"))
     }
 
     async fn focused(&self) -> Result<Option<Node>> {
         let screen = self.look().await?;
         let focused = screen.elements.iter().position(|element| element.is_focused);
-        Ok(focused.and_then(|element| self.seen.lock().unwrap().get(element).cloned()))
+        Ok(focused.and_then(|element| self.last_seen().nodes.get(element).cloned()))
+    }
+
+    /// The mouse for what is at a point.
+    fn mouse(&self, nodes: &[Node]) -> Result<Mouse> {
+        if !self.is_shown {
+            return Err(PluginError::invalid(
+                "this takes a mouse, and a hidden app has none; desktopOptions: { shown: true } puts it on the screen",
+            ));
+        }
+        let window = nodes.iter().find_map(Node::window_number).unwrap_or_default();
+        let corner = nodes.last().and_then(Node::know).map(|window| Point { x: window.area.left, y: window.area.top });
+        Ok(Mouse { pid: self.pid, window, corner: corner.unwrap_or_default() })
+    }
+
+    /// Copies, cuts and pastes text. Answers false where that is up to the app.
+    async fn use_clipboard(&self, key: &str) -> Result<bool> {
+        let Some(focused) = self.focused().await? else { return Ok(false) };
+        let copied = self.clipboard.lock().unwrap().clone();
+        let key = key.to_owned();
+        let edit = move || {
+            let selected = focused.selected_text()?;
+            let is_done = match &*key {
+                "c" => true,
+                "x" => focused.replace_selected(""),
+                _ => focused.replace_selected(&copied),
+            };
+            is_done.then_some(if key == "v" { copied } else { selected })
+        };
+        let edited = spawn_blocking(edit).await.map_err(PluginError::internal)?;
+        let is_done = edited.is_some();
+        // Nothing selected leaves what was copied before.
+        if let Some(text) = edited.filter(|text| !text.is_empty()) {
+            *self.clipboard.lock().unwrap() = text;
+        }
+        Ok(is_done)
+    }
+
+    /// The process that keys are for: that of a file panel is not that of the app.
+    async fn listener(&self) -> Result<i32> {
+        self.look().await?;
+        let Seen { screen, nodes } = self.last_seen();
+        let is_in_dialog = |element: &usize| screen.around(*element).any(|outer| screen.elements[outer].role == "dialog");
+        let focused = screen.elements.iter().position(|element| element.is_focused);
+        let front = || (0..nodes.len()).find(|element| is_in_dialog(element) && nodes[*element].pid() != Some(self.pid));
+        let element = focused.filter(|element| nodes[*element].pid() != Some(self.pid)).or_else(front);
+        Ok(element.and_then(|element| nodes[element].pid()).unwrap_or(self.pid))
     }
 
     async fn scroll(&self, from: Point, to: Point) -> Result<()> {
-        let nodes = self.at(&self.look().await?, from);
+        self.look().await?;
+        let nodes = self.last_seen().at(from, None);
         let (across, down) = (from.x - to.x, from.y - to.y);
-        let is_across = across.abs() > down.abs();
-        let distance = if is_across { across } else { down };
         let scroll = move || {
-            for area in nodes {
-                let Some(known) = area.know().filter(|known| known.role == "AXScrollArea") else { continue };
-                let bar = area.child(if is_across { "AXHorizontalScrollBar" } else { "AXVerticalScrollBar" });
-                let place = bar.as_ref().and_then(|bar| bar.know()?.number);
-                let areas = || known.children.iter().filter_map(Node::know).map(|child| child.area);
-                let (shown, whole) = if is_across {
-                    (
-                        known.area.right - known.area.left,
-                        areas().map(|area| area.right).fold(f64::MIN, f64::max)
-                            - areas().map(|area| area.left).fold(f64::MAX, f64::min),
-                    )
-                } else {
-                    (
-                        known.area.bottom - known.area.top,
-                        areas().map(|area| area.bottom).fold(f64::MIN, f64::max)
-                            - areas().map(|area| area.top).fold(f64::MAX, f64::min),
-                    )
-                };
-                if let (Some(bar), Some(place)) = (bar, place)
-                    && whole > shown
-                    && bar.set_number((place + distance / (whole - shown)).clamp(0.0, 1.0))
-                {
-                    return true;
-                }
-                let action = match (is_across, distance > 0.0) {
-                    (true, true) => "AXScrollRightByPage",
-                    (true, false) => "AXScrollLeftByPage",
-                    (false, true) => "AXScrollDownByPage",
-                    (false, false) => "AXScrollUpByPage",
-                };
-                if area.perform(action) {
-                    return true;
-                }
-            }
-            false
+            nodes.iter().any(|area| {
+                let known = area.know().filter(|known| known.role == "AXScrollArea");
+                known.is_some_and(|known| {
+                    let is_across = across.abs() > down.abs();
+                    let moves = if is_across { scroll_by(area, &known, across, 0.0) } else { scroll_by(area, &known, 0.0, down) };
+                    moves
+                        || area.perform(match (is_across, across > 0.0, down > 0.0) {
+                            (true, true, _) => "AXScrollRightByPage",
+                            (true, false, _) => "AXScrollLeftByPage",
+                            (false, _, true) => "AXScrollDownByPage",
+                            (false, _, false) => "AXScrollUpByPage",
+                        })
+                })
+            })
         };
         let scrolled = spawn_blocking(scroll).await.map_err(PluginError::internal)?;
         scrolled.then_some(()).ok_or_else(|| PluginError::invalid("nothing there can be scrolled"))
     }
+}
+
+/// Moves what is in an area by so much, as far as it goes, with its scroll bars.
+fn scroll_by(area: &Node, known: &Known, across: f64, down: f64) -> bool {
+    let inner: Vec<_> = known.children.iter().filter_map(Node::know).filter(|child| child.role != "AXScrollBar").collect();
+    let whole = |low: fn(&Area) -> f64, high: fn(&Area) -> f64| {
+        inner.iter().map(|child| high(&child.area)).fold(f64::MIN, f64::max)
+            - inner.iter().map(|child| low(&child.area)).fold(f64::MAX, f64::min)
+    };
+    let scroll = |bar, distance: f64, hidden: f64| {
+        let bar = area.child(bar);
+        let place = bar.as_ref().and_then(|bar| bar.know()?.number);
+        bar.zip(place).is_some_and(|(bar, place)| {
+            let goal = (place + distance / hidden).clamp(0.0, 1.0);
+            distance != 0.0 && hidden > 0.0 && goal != place && bar.set_number(goal)
+        })
+    };
+    let (width, height) = (known.area.right - known.area.left, known.area.bottom - known.area.top);
+    let is_across = scroll("AXHorizontalScrollBar", across, whole(|area| area.left, |area| area.right) - width);
+    scroll("AXVerticalScrollBar", down, whole(|area| area.top, |area| area.bottom) - height) || is_across
 }
 
 /// By the names of ARIA; empty for what only holds others.
@@ -245,6 +307,7 @@ fn role(known: &Known) -> &'static str {
         ("AXHeading", _) => "heading",
         ("AXLink", _) => "link",
         ("AXImage", _) => "img",
+        ("AXDisclosureTriangle", _) => "button",
         ("AXSlider", _) => "slider",
         ("AXIncrementor", _) => "spinbutton",
         ("AXProgressIndicator" | "AXBusyIndicator", _) => "progressbar",
@@ -262,29 +325,33 @@ fn role(known: &Known) -> &'static str {
     }
 }
 
-fn meet(one: &Area, other: &Area) -> Area {
-    Area {
-        left: one.left.max(other.left),
-        top: one.top.max(other.top),
-        right: one.right.min(other.right),
-        bottom: one.bottom.min(other.bottom),
-    }
-}
-
+#[derive(Default)]
 struct Look {
+    known: HashMap<Node, Known>,
     screen: Screen,
     seen: Vec<Node>,
     used: Option<Node>,
+    /// The dialogs that have to be closed first.
+    modal: Vec<usize>,
 }
 
 impl Look {
     /// `clip` is what can be seen of whatever is around it.
     fn take_in(&mut self, node: Node, parent: Option<usize>, clip: Option<Area>, depth: usize) {
-        let Some(known) = node.know().filter(|known| known.role != "AXScrollBar") else { return };
-        let role = role(&known);
+        // What another process draws has to be asked for on its own.
+        let known = self.known.remove(&node).or_else(|| {
+            self.known.extend(node.know_all());
+            self.known.remove(&node)
+        });
+        let Some(mut known) = known.filter(|known| known.role != "AXScrollBar") else { return };
+        // The system calls every window a dialog while the app is hidden.
+        let role = match role(&known) {
+            "dialog" if known.can_shrink(&self.known) => "window",
+            role => role,
+        };
         let is_menu = role == "menu";
-        // A menu goes beyond the window it belongs to.
-        let clip = clip.filter(|_| !is_menu).unwrap_or(known.area);
+        // Menus and sheets go beyond the window they belong to.
+        let clip = clip.filter(|_| !is_menu && known.role != "AXSheet").unwrap_or(known.area);
         let area = meet(&known.area, &clip);
         let is_text = role == "text" || known.role == "AXTextArea";
         let is_editable = matches!(role, "textbox" | "searchbox") || known.role == "AXComboBox";
@@ -294,17 +361,21 @@ impl Look {
             "AXCloseButton" => "Close".into(),
             "AXMinimizeButton" => "Minimize".into(),
             "AXFullScreenButton" | "AXZoomButton" => "Zoom".into(),
+            _ if known.role == "AXDisclosureTriangle" => if known.number == Some(0.0) { "Expand" } else { "Collapse" }.into(),
             _ => String::new(),
         });
-        let text = match known.number.filter(|_| !is_checkable) {
+        let text = match known.number.filter(|_| !is_checkable && role != "button") {
             Some(number) => number.to_string(),
             None if is_text && known.value.is_empty() => known.title,
             None => known.value,
         };
-        // A window says so whenever something in it has the focus.
-        let has_focus = known.is_focused && known.role != "AXWindow";
+        // Windows and rows say so whenever something around or in them has the focus.
+        let has_focus = known.is_focused && !matches!(&*known.role, "AXWindow" | "AXCell" | "AXRow");
         let is_focused = self.used.as_ref().map_or(has_focus, |used| *used == node);
         let index = self.screen.elements.len();
+        if known.role == "AXSheet" || known.is_modal {
+            self.modal.push(index);
+        }
         self.screen.elements.push(Element {
             parent,
             window: 0,
@@ -320,30 +391,72 @@ impl Look {
             is_selected: known.is_selected,
             is_focused,
             is_editable,
+            is_secret: known.subrole == "AXSecureTextField",
             is_scrollable: known.role == "AXScrollArea",
         });
-        self.seen.push(node);
-        let narrows = matches!(&*known.role, "AXScrollArea" | "AXWindow") || is_menu;
+        // Web pages say so as well as the field in them, once the app is in front.
+        let mut around = parent.filter(|_| is_focused);
+        while let Some(outer) = around {
+            self.screen.elements[outer].is_focused = false;
+            around = self.screen.elements[outer].parent;
+        }
+        let narrows = matches!(&*known.role, "AXScrollArea" | "AXWindow" | "AXSheet") || is_menu;
         let clip = if narrows { area } else { clip };
+        if known.children.len() >= ax::MOST_CHILDREN
+            && let Some(rows) = node.visible_rows()
+        {
+            known.children = rows.into_iter().chain(node.child("AXHeader")).collect();
+        }
+        self.seen.push(node);
         if depth < DEEPEST {
             known.children.into_iter().for_each(|child| self.take_in(child, Some(index), Some(clip), depth + 1));
         }
     }
+
+    /// Whoever uses the app cannot get at what is behind a dialog, and neither can tests.
+    fn cover(&mut self) {
+        const EVERYWHERE: Area = Area { left: f64::MIN, top: f64::MIN, right: f64::MAX, bottom: f64::MAX };
+        let screen = &self.screen;
+        let window_of = |element: usize| screen.around(element).last().unwrap_or(element);
+        let is_behind = |element: usize, dialog: usize| {
+            let is_in_it = element == dialog || screen.around(element).any(|outer| outer == dialog);
+            // A sheet belongs to one window, and the others still work.
+            !is_in_it && (window_of(dialog) == dialog || window_of(element) == window_of(dialog))
+        };
+        // The one in front is not behind those it came after.
+        let is_covered = |element: usize| {
+            let mut dialogs = self.modal.iter().filter(|dialog| window_of(**dialog) == **dialog).take(1);
+            let mut sheets = self.modal.iter().filter(|dialog| window_of(**dialog) != **dialog);
+            dialogs.any(|dialog| is_behind(element, *dialog)) || sheets.any(|sheet| is_behind(element, *sheet))
+        };
+        let covered: Vec<_> = (0..screen.elements.len()).filter(|element| is_covered(*element)).collect();
+        if !covered.is_empty() {
+            self.screen.windows.push(EVERYWHERE);
+        }
+        covered.into_iter().for_each(|element| self.screen.elements[element].window = 1);
+    }
 }
 
 impl Driver for App {
+    const TOUCHES_PLACES: bool = false;
+
     async fn look(&self) -> Result<Screen> {
-        let windows = self.windows().await?;
-        let used = self.used.lock().unwrap().clone();
-        let look = move || {
-            let mut look = Look { screen: Screen::default(), seen: Vec::new(), used };
-            windows.into_iter().for_each(|window| look.take_in(window, None, None, 0));
-            look
+        let Look { mut screen, seen, .. } = loop {
+            let (windows, used, root) = (self.windows().await?, self.used.lock().unwrap().clone(), self.root.clone());
+            let look = move || {
+                let mut look = Look { used, ..Look::default() };
+                windows.into_iter().for_each(|window| look.take_in(window, None, None, 0));
+                look.cover();
+                // An app that ends meanwhile answers nothing more, which looks as if all had gone.
+                root.windows().map(|_| look)
+            };
+            if let Some(look) = spawn_blocking(look).await.map_err(PluginError::internal)? {
+                break look;
+            }
+            sleep(PAUSE).await;
         };
-        let Look { mut screen, seen, .. } = spawn_blocking(look).await.map_err(PluginError::internal)?;
         screen.title = screen.elements.first().map(|window| window.label.clone()).unwrap_or_default();
-        screen.windows.extend(screen.elements.first().map(|window| window.area));
-        *self.seen.lock().unwrap() = seen;
+        *self.seen.lock().unwrap() = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
         Ok(screen)
     }
 
@@ -352,45 +465,103 @@ impl Driver for App {
         Ok(())
     }
 
-    async fn touch(&self, finger: &Finger) -> Result<()> {
-        let [(from, _), rest @ ..] = &*finger.path else { return Ok(()) };
+    async fn show(&self, element: usize) -> Result<bool> {
+        let Seen { screen, nodes } = self.last_seen();
+        let show = move || {
+            let around = || std::iter::once(element).chain(screen.around(element)).filter_map(|element| nodes.get(element));
+            if around().any(|node| node.can("AXScrollToVisible") && node.perform("AXScrollToVisible")) {
+                return true;
+            }
+            let Some(wanted) = around().next().and_then(Node::know) else { return false };
+            around().skip(1).any(|area| {
+                area.know().is_some_and(|known| {
+                    let (from, to) = (known.area.middle(), wanted.area.middle());
+                    known.role == "AXScrollArea" && scroll_by(area, &known, to.x - from.x, to.y - from.y)
+                })
+            })
+        };
+        spawn_blocking(show).await.map_err(PluginError::internal)
+    }
+
+    async fn touch(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), rest @ ..] = &*finger.path else { return Ok(true) };
         if let Some((to, _)) = rest.last() {
-            return self.scroll(*from, *to).await;
+            return self.scroll(*from, *to).await.map(|()| true);
         }
         if !finger.held.is_zero() {
             return Err(PluginError::invalid("a mouse does not press long; openMenu() opens the menu of something"));
         }
-        let screen = self.look().await?;
-        let nodes = self.at(&screen, *from);
+        if finger.on.is_none() {
+            self.look().await?;
+        }
+        let nodes = self.last_seen().at(*from, finger.on);
         let is_slider = nodes.iter().position(|node| node.know().is_some_and(|known| known.role == "AXSlider"));
         *self.used.lock().unwrap() = is_slider.map(|at| nodes[at].clone());
         if is_slider.is_some() {
-            return Ok(());
+            return Ok(true);
         }
-        let (pid, point) = (self.pid, *from);
-        let act = move || {
-            for node in nodes {
+        let mouse = self.mouse(&nodes);
+        let point = *from;
+        let touch = move || {
+            let is = |node: &Node, role| node.know().is_some_and(|known| known.role == role);
+            // The names in the columns of a file panel are fields, but a click chooses the file.
+            if nodes.iter().any(|node| is(node, "AXBrowser"))
+                && let Some(steps) = nodes.windows(2).find(|steps| is(&steps[1], "AXList"))
+                && steps[1].choose(&steps[0])
+            {
+                return Ok(None);
+            }
+            for node in &nodes {
                 let Some(known) = node.know() else { continue };
                 let takes_text = matches!(&*known.role, "AXTextField" | "AXTextArea" | "AXComboBox");
                 let is_row = matches!(&*known.role, "AXRow" | "AXCell");
-                let is_done = if takes_text {
-                    node.turn_on("AXFocused")
-                } else {
-                    node.actions().iter().any(|action| action == "AXPress") && node.perform("AXPress")
-                };
-                if is_done || (is_row && node.turn_on("AXSelected")) {
-                    return;
+                if takes_text {
+                    // Some can be written to without ever having the focus.
+                    let has_focus = node.turn_on("AXFocused") && node.know().is_some_and(|known| known.is_focused);
+                    return Ok((!has_focus).then(|| node.clone()));
+                }
+                if (node.can("AXPress") && node.perform("AXPress")) || (is_row && node.turn_on("AXSelected")) {
+                    return Ok(None);
                 }
             }
-            ax::click_at(pid, point);
+            mouse?.click(point, 1);
+            Ok(None)
         };
-        spawn_blocking(act).await.map_err(PluginError::internal)
+        if let Some(used) = act(touch).await? {
+            *self.used.lock().unwrap() = used?;
+        }
+        Ok(true)
+    }
+
+    async fn double_touch(&self, finger: &Finger) -> Result<bool> {
+        let [(point, _), ..] = &*finger.path else { return Ok(true) };
+        let nodes = self.last_seen().at(*point, finger.on);
+        self.mouse(&nodes)?.click(*point, 2).then_some(true).ok_or_else(|| {
+            PluginError::internal("this version of macOS has no way to double click in an app that is not in front")
+        })
+    }
+
+    async fn drag(&self, finger: &Finger) -> Result<bool> {
+        let [(from, _), ..] = &*finger.path else { return Ok(true) };
+        self.look().await?;
+        let mouse = self.mouse(&self.last_seen().at(*from, finger.on))?;
+        let path = finger.path.clone();
+        let root = self.root.clone();
+        let drag = move || {
+            mouse.drag(&path);
+            root.windows().is_some()
+        };
+        // An app that hands something to other apps waits for the pointer, which is not ours to move.
+        spawn_blocking(drag).await.map_err(PluginError::internal)?.then_some(true).ok_or_else(|| {
+            PluginError::invalid("the app began to drag something that other apps can take, which only the real pointer can drop")
+        })
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {
+        let listener = self.listener().await?;
         for letter in text.chars() {
             let Key { code, flags, text } = Key::typed(letter);
-            ax::press_key(self.pid, code, flags, &text);
+            ax::press_key(listener, code, flags, &text);
         }
         Ok(())
     }
@@ -398,12 +569,22 @@ impl Driver for App {
     async fn set_text(&self, text: &str) -> Result<()> {
         let node = self.focused().await?.ok_or_else(|| PluginError::invalid("nothing has the focus"))?;
         let text = text.to_owned();
-        let set = move || match node.know().and_then(|known| known.number) {
-            Some(_) => text.parse().is_ok_and(|number| node.set_number(number)),
-            None => node.set_text(&text),
+        let set = move || {
+            let refused = || PluginError::invalid("this does not take a text");
+            if node.know().and_then(|known| known.number).is_none() {
+                return node.set_text(&text).then_some(()).ok_or_else(refused);
+            }
+            let goal = text.parse().ok().filter(|goal: &f64| goal.is_finite()).ok_or_else(refused)?;
+            if node.set_number(goal) {
+                return Ok(());
+            }
+            match node.step_to(goal) {
+                Some(end) if (end - goal).abs() < 1e-9 => Ok(()),
+                Some(end) => Err(PluginError::invalid(format!("this moves in steps, and came to {end} instead of {goal}"))),
+                None => Err(refused()),
+            }
         };
-        let is_set = spawn_blocking(set).await.map_err(PluginError::internal)?;
-        is_set.then_some(()).ok_or_else(|| PluginError::invalid("this does not take a text"))
+        spawn_blocking(set).await.map_err(PluginError::internal)?
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {
@@ -418,8 +599,13 @@ impl Driver for App {
         {
             return Ok(());
         }
+        if let Some(key @ ("c" | "x" | "v")) = key.strip_prefix("Meta+").or_else(|| key.strip_prefix("ControlOrMeta+"))
+            && self.use_clipboard(key).await?
+        {
+            return Ok(());
+        }
         let Key { code, flags, text } = Key::parse(key)?;
-        ax::press_key(self.pid, code, flags, &text);
+        ax::press_key(self.listener().await?, code, flags, &text);
         Ok(())
     }
 

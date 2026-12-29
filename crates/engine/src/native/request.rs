@@ -10,6 +10,7 @@ use std::{
 };
 
 use everytest_language::Name;
+use everytest_protocol::phase;
 use reqwest::{Client, Method, NoProxy, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,7 +22,7 @@ use super::{
     bridge::only_local,
     browser::Context,
     journal::perform,
-    steps::record,
+    steps::{record, spend},
     value::{Fields, Flow, Host, Local, Stop, Value},
     web::{self, Bytes, Query},
 };
@@ -171,18 +172,23 @@ impl Jar {
 /// The connections of a worker, which its requests share.
 #[derive(Default)]
 pub struct Clients {
-    known: RefCell<HashMap<(bool, String), Client>>,
+    known: RefCell<HashMap<(bool, bool, String), Client>>,
 }
 
 impl Clients {
-    fn get(&self, is_trusting: bool, proxy: &Value) -> Flow<Client> {
+    fn get(&self, url: &Url, is_trusting: bool, proxy: &Value) -> Flow<Client> {
         let failed = |error: reqwest::Error| Stop::error(format!("cannot send requests: {error}"));
-        let key = (is_trusting, proxy.show());
+        // The certificates of the system are many files, which nobody asks for on the way to a plain address.
+        let is_plain = url.scheme() == "http" && proxy.is_nothing();
+        let key = (is_plain, is_trusting, proxy.show());
         if let Some(client) = self.known.borrow().get(&key) {
             return Ok(client.clone());
         }
         let mut client =
             Client::builder().redirect(Policy::none()).no_proxy().http1_only().tls_danger_accept_invalid_certs(is_trusting);
+        if is_plain {
+            client = client.tls_certs_only([]);
+        }
         if !proxy.is_nothing() {
             let [server, bypass, username, password] =
                 ["server", "bypass", "username", "password"].map(|name| proxy.field(name).as_text().cloned());
@@ -438,10 +444,10 @@ impl Requests {
         }
 
         let allowed = super::builtins::index(&self.option(options, "maxRedirects")).unwrap_or(20);
-        let client = &world
-            .clients
-            .get(self.option(options, "ignoreHTTPSErrors").is_true(), &super::settings::proxy(&self.option(options, "proxy")))?;
+        let is_trusting = self.option(options, "ignoreHTTPSErrors").is_true();
+        let proxy = super::settings::proxy(&self.option(options, "proxy"));
         for redirects in 0.. {
+            let client = &world.clients.get(&url, is_trusting, &proxy)?;
             let mut answer = self.ask(world, client, &url, &method, &headers, &body, None).await?;
             if answer.status == 401
                 && headers.get("authorization").is_none()
@@ -585,7 +591,8 @@ impl Host for Requests {
             let limit = Some(self.option(&options, "timeout").as_number().unwrap_or(30_000.0));
             let send = async {
                 let limit = world.time_left(limit);
-                match timeout(Duration::from_millis(limit), self.send(&world, &address, verb.clone(), &options)).await {
+                let send = timeout(Duration::from_millis(limit), self.send(&world, &address, verb.clone(), &options));
+                match spend(&world, phase::REQUEST, None, send).await {
                     Ok(Err(stop)) => Err(stop.reword(|message| format!("{title}: {message}"))),
                     Ok(answer) => answer,
                     Err(_) => Err(Stop::named("TimeoutError", format!("{title}: no complete answer within {limit}ms"))),

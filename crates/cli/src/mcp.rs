@@ -5,10 +5,9 @@ use std::{
     path::{Path, PathBuf},
     process,
     sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
 };
 
-use everytest_engine::{Error, Filter, Options, Output, session};
+use everytest_engine::{Error, Filter, KEEP_AFTER, Options, Output, session};
 use everytest_protocol::{Action, VIEW};
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -21,23 +20,22 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::{
-    sync::{Mutex, mpsc},
-    time::{Instant, sleep},
-};
+use tokio::sync::{Mutex, mpsc};
 
-use crate::{run_here, text_environment};
+use crate::{BUSY, run_here, text_environment};
 
 type Outcome<T> = everytest_engine::Result<T>;
 
 const INSTRUCTIONS: &str = "\
-EveryTest runs Playwright suites unchanged, and tests terminal programs, Android and iPhone apps with the same API.
+EveryTest runs Playwright test files, and tests terminal programs, Android and iPhone apps too.
 
 - To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
 - Import from 'everytest' in new tests, or from '@playwright/test' where the project does.
-- Read the whole failure before running anything again: it has the step, the closest matches and the page as text. A test \
-run alone that took a second or more to get to the failing step waits there, and the same call carries on from it.
+- Read the whole failure before running anything again: it has the step, the closest matches and the page as text. If \
+only one test ran, and took a second or more to get to the failing step, it waits there and the same call carries on \
+from it. Once the rest passes, that call also runs the whole test from the start: only such a run proves a fix. \
+`from_start` skips the carrying on.
 - Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
 - What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
 
@@ -60,11 +58,15 @@ const PAGES: &[(&str, &str)] = pages![
     "command-line",
     "failures",
     "carry-on",
+    "studio",
     "reports",
     "speed",
+    "remote",
+    "server",
     "skill",
     "mcp",
     "write-a-plugin",
+    "write-a-connection",
     "protocol",
 ];
 
@@ -94,6 +96,9 @@ struct RunTests {
     /// Write the snapshots that differ or are missing.
     #[serde(default)]
     update_snapshots: bool,
+    /// Run everything from the start, also a test that waits where it stopped: `--continue never` on the command line.
+    #[serde(default)]
+    from_start: bool,
     /// The folder of the config, if it is not the one the server runs in.
     directory: Option<PathBuf>,
 }
@@ -146,11 +151,15 @@ struct ReadDocs {
     /// - command-line
     /// - failures
     /// - carry-on
+    /// - studio
     /// - reports
     /// - speed
+    /// - remote
+    /// - server
     /// - skill
     /// - mcp
     /// - write-a-plugin
+    /// - write-a-connection
     /// - protocol
     page: String,
 }
@@ -192,16 +201,19 @@ impl Server {
             last_failed: asked.last_failed,
             only_changed: asked.only_changed,
             overrides,
-            keep_after: Some(1000),
+            keep_after: (!asked.from_start).then_some(KEEP_AFTER),
             env: text_environment(),
+            record: env::var_os("CI").is_none(),
             ..Options::default()
         };
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
-            if env::var_os("CI").is_none()
-                && let Some(outcome) = in_session(&directory, &options, &show).await
-            {
-                return outcome;
+            if env::var_os("CI").is_none() {
+                match session::run(&directory, &options, &show).await {
+                    Ok(Some(outcome)) => return outcome,
+                    Ok(None) => show(Output::Err(format!("{BUSY}\n"))),
+                    Err(error) => show(Output::Err(format!("  ! {error}\n"))),
+                }
             }
             run_here(directory, Options { keep_after: None, ..options }, show).await
         })
@@ -251,8 +263,8 @@ impl Server {
                 ..Options::default()
             };
             let _file = Draft::write(next.file, &source)?;
-            in_session(&next.directory, &options, show)
-                .await
+            session::run(&next.directory, &options, show)
+                .await?
                 .unwrap_or_else(|| Err(Error::Setup("another run is going on in this folder; try again once it is over".into())))
         })
         .await
@@ -352,20 +364,6 @@ fn folder(asked: Option<PathBuf>) -> Outcome<PathBuf> {
 
 fn filters(tests: &[String]) -> Vec<Filter> {
     tests.iter().map(|test| Filter::from(test.as_str())).collect()
-}
-
-/// Runs in the session of `directory`; `None` when somebody else is using it. One whose call was cancelled is about to end,
-/// and the next one takes its place.
-async fn in_session(directory: &Path, options: &Options, show: impl Fn(Output)) -> Option<Outcome<bool>> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        session::ensure(directory).await;
-        let outcome = session::run(directory, options, &show).await;
-        if outcome.is_some() || Instant::now() > deadline {
-            return outcome;
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
 }
 
 /// Does `work` and answers with what it printed, unless the client does not want to know any more.

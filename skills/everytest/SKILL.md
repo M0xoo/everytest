@@ -1,24 +1,32 @@
 ---
 name: everytest
-description: Set up EveryTest and use it to run, write and fix tests for web pages, terminal programs, Android and iPhone apps. Use when a project has Playwright tests to run faster, an `everytest.config.*` file or tests that import `everytest`, or when asked to test something with EveryTest or to write a plugin for it.
+description: Set up EveryTest and use it to run, write and fix tests for web pages, terminal programs, Android and iPhone apps. Use when a project has Playwright tests to run with EveryTest, an `everytest.config.*` file or tests that import `everytest`, or when asked to test something with EveryTest or to write a plugin for it.
 ---
 
 # EveryTest
 
-Runs Playwright suites unchanged, without starting Node, and tests terminal programs and phone apps with the same API.
+Runs Playwright test files, and starts Node only for files that still need it. Tests terminal programs and phone apps too, with locators and checks like those for pages.
 
 ## Set up
 
-There is no release yet, so it is built from source and needs Rust (`cargo`). Ask before you install Rust. Clone it outside the project you test:
+If `everytest --version` or `npx --no-install everytest --version` works, it is there.
+
+Otherwise see whether https://github.com/M0xoo/everytest/releases has a release. If it has none, build it from source, as below, and install nothing called `everytest` from npm: it is not from this project. If it has one, in a project with a `package.json`:
 
 ```sh
-git clone https://github.com/M0xoo/everytest
-cd everytest && cargo build --release
+npm i -D everytest        # or pnpm, yarn, bun; then call it with `npx everytest`
 ```
 
-`everytest` and its plugins are then in `target/release`. Keep them together. Call it by its full path, or put that folder on the `PATH`. There is no npm package: do not add `everytest` to `package.json`.
+Everywhere else, on macOS or Linux. This also adds a line to the file of the user's shell:
 
-- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. `EVERYTEST_CHROMIUM=/path` names another one.
+```sh
+curl -fsSL https://everytest.dev/install.sh | sh
+~/.everytest/bin/everytest --version
+```
+
+To build it from source: `git clone https://github.com/M0xoo/everytest`, outside the project you test, and `cargo build --release` in it. Ask before you install Rust. `everytest` and its plugins are then in `target/release`. Keep them together.
+
+- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`, on Linux with `--with-deps`, which uses `sudo`. `EVERYTEST_CHROMIUM=/path` names another one.
 - **Android:** needs the Android SDK and a virtual device.
 - **iPhone, iPad:** needs a Mac with Xcode, and an app built for the simulator.
 
@@ -36,13 +44,13 @@ everytest check --only-changed
 everytest check --list                # what there is, without running it
 ```
 
-`everytest check` takes the options of `playwright test`. It exits with 1 when a test fails or none is found.
+Most options of `playwright test` are there, with the same names; `everytest check --help` lists them. It exits with 1 when a test fails or none is found.
 
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
 - It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
-- There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.
-- A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends all of them, those of other projects too.
+- `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. `blob` is for `playwright merge-reports`.
+- A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
 ## Try steps
 
@@ -57,7 +65,7 @@ claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
 1. Read the whole failure before you run anything again. It has the step, the closest matches, errors in the page, and the page as text.
 2. If the page was shortened, all of it is in `.everytest/last-run.json`.
 3. Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
-4. Fix it, then run the command after `Run it again:`. A test that is run alone, and took a second or more to get to the failing step, waits there and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts.
+4. Fix it, then run the command after `Run it again:`. A test that is run alone, and took a second or more to get to the failing step, waits there and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts. A failure of a test that was carried on can come from the old page, or from steps done twice: add `--continue never` before you change anything because of it.
 5. Run the whole suite at the end.
 
 ## Write a test
@@ -83,7 +91,7 @@ test('asks for a name', async ({ terminal }) => {
 - Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
 - `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
 - See a new test fail once, for the right reason, before you trust it.
-- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `android` and `ios`, and land in `test-results`.
+- For pictures and videos of failures, set `use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }`. They work for `page`, `terminal`, `android` and `ios`, and land in `test-results`.
 
 Options go in `use`, in the config or with `test.use`:
 
@@ -104,7 +112,7 @@ export default defineConfig({
 | `terminal` | `run` `submit` `type` `press` `paste` `click` `resize` `kill` `waitForExit` `exec` | `getByText` `row` | `toBeVisible` `toContainText` `toHaveText` `toHaveStyle` `toHaveTitle` `toHaveExitCode` |
 | `database` (SQLite) | `insert` `run` `runFile`; `rows` `row` `value` `count` read | `table` `query` | `toHaveCount` `toBeEmpty` `toHaveRows` `toContainRow` `toHaveValue` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
-| `desktop` (Mac apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `launch` `stop`; `logs` | as for phones | as for phones |
+| `desktop` (Mac, Windows and Linux apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `setClipboard` `launch` `stop`; `clipboard` `logs` | as for phones | as for phones |
 
 All of them have `first`, `last`, `nth` and `count`, and the opposite of a check with `.not`.
 

@@ -11,6 +11,7 @@ use std::{
 };
 
 use everytest_language::{Imported, Name};
+use everytest_protocol::phase;
 use sha1::{Digest, Sha1};
 use tokio::{
     sync::mpsc,
@@ -23,10 +24,11 @@ use super::{
     declare::{Condition, Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
     files,
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
+    glance,
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
-    steps::{LastCall, RunningTest, record, tenths},
+    steps::{LastCall, RunningTest, record, spend, tenths},
     value::{self, Fields, Flow, Local, Stop, Value},
     values::unpack,
     web::{Bytes, to_base64},
@@ -456,14 +458,14 @@ impl Worker {
                 }
             };
             self.world.console.began(&attempt.running.id, turn.attempt, false, self.place.1);
-            let set_up = attempt.guard(attempt.set_up(&project, &mut open)).await;
+            let set_up = attempt.guard(spend(&self.world, phase::ENGINE, None, attempt.set_up(&project, &mut open))).await;
             attempt.is_ready = attempt.note(set_up);
             attempt.body_start = attempt.running.elapsed();
             if attempt.is_ready {
                 let journal = (keep && !is_live).then(|| Journal::new(attempt.running.started));
                 attempt.run_body(journal).await;
             }
-            attempt.examine().await;
+            spend(&self.world, phase::EVIDENCE, None, attempt.examine()).await;
             let is_kept = attempt.is_worth_keeping() && value::has_missed_nothing();
             if is_kept {
                 attempt.leave_so_far().await;
@@ -531,7 +533,8 @@ impl Worker {
         let info = own.unwrap_or_else(|| Value::object(self.common_info(project)));
         let pool = Pool::new(Life::Hook, Some(Rc::clone(&self.pool)));
         let before = self.world.table.replace(Some(Rc::clone(&table)));
-        let outcome = record(&self.world, || title.to_owned(), "hook", pool.call(&self.world, &hook.body, &table, &info)).await;
+        let work = spend(&self.world, phase::CODE, Some(title), pool.call(&self.world, &hook.body, &table, &info));
+        let outcome = record(&self.world, || title.to_owned(), "hook", work).await;
         let errors = pool.tear_down(&self.world).await;
         *self.world.table.borrow_mut() = before;
         outcome?;
@@ -680,11 +683,13 @@ fn result(index: TestIndex, status: Status, duration: Duration) -> TestResult {
         duration: tenths(duration),
         errors: Vec::new(),
         steps: Vec::new(),
+        phases: Vec::new(),
         page_errors: Vec::new(),
         page: None,
         views: Vec::new(),
         annotations: Vec::new(),
         attachments: Vec::new(),
+        video_starts: Vec::new(),
         said: Vec::new(),
         timeout: None,
         expected: "passed".to_owned(),
@@ -829,7 +834,7 @@ impl Attempt<'_> {
 
     async fn set_up(&self, project: &Project, open: &mut [Open]) -> Flow<()> {
         self.annotate()?;
-        artifacts::begin_trace(self.world(), &self.running).await?;
+        spend(self.world(), phase::EVIDENCE, None, artifacts::begin_trace(self.world(), &self.running)).await?;
         let info = &self.running.info;
         for reason in open.iter().flat_map(|open| &open.marks) {
             apply(reason, &self.running)?;
@@ -859,7 +864,7 @@ impl Attempt<'_> {
             }
             let hooks = suite.hooks.before_each.borrow().clone();
             for hook in hooks {
-                self.call(&hook, project).await?;
+                self.call(&hook, "beforeEach hook", project).await?;
             }
         }
         Ok(())
@@ -879,12 +884,14 @@ impl Attempt<'_> {
 
     async fn holds(&self, condition: &Condition, project: &Project) -> Flow<bool> {
         let table = self.worker.table(&condition.layers, &self.test.suites, project)?;
-        Ok(self.pool.call(self.world(), &condition.holds, &table, &self.running.info).await?.is_true())
+        let work = self.pool.call(self.world(), &condition.holds, &table, &self.running.info);
+        Ok(spend(self.world(), phase::CODE, None, work).await?.is_true())
     }
 
-    async fn call(&self, hook: &Hook, project: &Project) -> Flow<()> {
+    async fn call(&self, hook: &Hook, title: &str, project: &Project) -> Flow<()> {
         let table = self.worker.table(&hook.layers, &self.test.suites, project)?;
-        self.pool.call(self.world(), &hook.body, &table, &self.running.info).await.map(drop)
+        let work = self.pool.call(self.world(), &hook.body, &table, &self.running.info);
+        spend(self.world(), phase::CODE, Some(title), work).await.map(drop)
     }
 
     fn has_failed(&self) -> bool {
@@ -898,10 +905,13 @@ impl Attempt<'_> {
         let work = async {
             // Fixtures stay as they are when the test runs again, so what they do is not part of the journal.
             let body = &self.test.body;
-            let values = self.pool.values(self.world(), &wanted_fixtures(body)?, &self.table, &self.running.info).await?;
+            let wanted = wanted_fixtures(body)?;
+            let values = self.pool.values(self.world(), &wanted, &self.table, &self.running.info);
+            let values = spend(self.world(), phase::ENGINE, None, values).await?;
             let _held = journal.is_some().then(|| self.chance.hold());
             *self.world().journal.borrow_mut() = journal;
-            let outcome = call_and_wait(self.world(), body, vec![values, self.running.info.clone()]).await;
+            let work = call_and_wait(self.world(), body, vec![values, self.running.info.clone()]);
+            let outcome = spend(self.world(), phase::CODE, None, work).await;
             settled.set(true);
             outcome.map(drop)
         };
@@ -914,9 +924,12 @@ impl Attempt<'_> {
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
         let console = &self.worker.world.console;
-        let is_shown = console.is_watched() || self.worker.live.is_some();
+        let is_shown = console.is_pictured() || self.worker.live.is_some();
         if self.is_skipped || !self.has_failed() && !is_shown {
             return;
+        }
+        if console.is_followed() {
+            glance::take_last(self.world(), &self.running).await;
         }
         let connections = self.running.connections.borrow().clone();
         for connection in connections {
@@ -1099,7 +1112,7 @@ impl Attempt<'_> {
         let file = &*self.test.place.file;
         let changed = modules.changed();
         if let Some(other) = changed.iter().find(|path| *path != file) {
-            return Err(format!("{} changed too", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
+            return Err(format!("{} changed", other.strip_prefix(&self.worker.directory).unwrap_or(other).display()));
         }
         if changed.is_empty() {
             return Ok((Rc::clone(&self.test), false));
@@ -1122,7 +1135,10 @@ impl Attempt<'_> {
         let test = position.and_then(|position| tests.get(position));
         match test.filter(|test| before.is_some() && around(test, modules.source(file)) == before) {
             Some(test) => Ok((Rc::clone(test), true)),
-            None => Err("more than the test itself changed".to_owned()),
+            None => Err(format!(
+                "{} changed outside of this test",
+                file.strip_prefix(&self.worker.directory).unwrap_or(file).display()
+            )),
         }
     }
 
@@ -1149,11 +1165,13 @@ impl Attempt<'_> {
         TestResult {
             errors: self.errors.iter().map(failure).collect(),
             steps: self.running.timeline.steps(),
+            phases: self.running.timeline.phases(),
             page_errors: if is_shown { self.page_errors.clone() } else { Vec::new() },
             page: self.page.clone().filter(|_| is_shown),
             views: if is_shown { self.views.clone() } else { Vec::new() },
             annotations: self.told("annotations"),
             attachments: self.attachments(),
+            video_starts: super::artifacts::video_starts(&self.running),
             timeout: self.running.info.field("timeout").as_number().map(|limit| limit as u64),
             expected: self.running.info.field("expectedStatus").to_text(),
             is_final: self.running.is_final.get(),
@@ -1190,23 +1208,27 @@ impl Attempt<'_> {
         self.tell_outcome();
         // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
         self.running.allow_clean_up(project.timeout);
-        artifacts::take_pictures(self.world(), &self.running).await;
+        spend(self.world(), phase::EVIDENCE, None, artifacts::take_pictures(self.world(), &self.running)).await;
         if !self.is_skipped || self.is_ready {
             let suites = self.test.suites.iter().rev();
             let hooks: Vec<_> = suites.flat_map(|suite| suite.hooks.after_each.borrow().clone()).collect();
             for hook in hooks {
-                let outcome = self.call(&hook, project).await;
+                let had_failed = self.has_failed();
+                let outcome = self.call(&hook, "afterEach hook", project).await;
                 self.note(outcome);
+                if !had_failed && self.has_failed() && self.worker.world.console.is_followed() {
+                    spend(self.world(), phase::EVIDENCE, None, glance::take_last(self.world(), &self.running)).await;
+                }
             }
         }
         self.take_page_errors();
         self.tell_outcome();
-        let torn_down = self.pool.tear_down(self.world()).await;
+        let torn_down = spend(self.world(), phase::ENGINE, None, self.pool.tear_down(self.world())).await;
         self.errors.extend(torn_down);
         self.tell_outcome();
-        artifacts::take_pictures(self.world(), &self.running).await;
+        spend(self.world(), phase::EVIDENCE, None, artifacts::take_pictures(self.world(), &self.running)).await;
         artifacts::settle_pictures(self.world(), &self.running);
-        artifacts::settle_trace(self.world(), &self.running).await;
+        spend(self.world(), phase::EVIDENCE, None, artifacts::settle_trace(self.world(), &self.running)).await;
         self.errors.extend(self.running.soft_errors.take());
 
         let has_failed = !self.errors.is_empty();

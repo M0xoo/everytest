@@ -716,6 +716,25 @@
     return false;
   }
 
+  /** Something changed in one of the last two pictures that can move elements. */
+  let isRestless = false;
+  let stillPictures = 0;
+  function stir() {
+    stillPictures = 0;
+    if (isRestless) return;
+    isRestless = true;
+    const look = () => beforeDrawing(() => (++stillPictures === 2 ? (isRestless = false) : look()));
+    look();
+  }
+  stir();
+  new MutationObserver(stir).observe(document, { attributes: true, characterData: true, childList: true, subtree: true });
+  for (const name of ['load', 'resize', 'scroll', 'transitionrun', 'animationstart']) addEventListener(name, stir, true);
+
+  /** Nothing has begun to move `element` of late, as far as the page tells. Styles and shadow roots can change without a word. */
+  function isAtRest(element) {
+    return !isRestless && element.getRootNode() === document && !document.getAnimations().some(moves);
+  }
+
   function placeOf(element) {
     const { x, y, width, height } = element.getBoundingClientRect();
     return `${x} ${y} ${width} ${height}`;
@@ -727,6 +746,7 @@
   /**
    * Whether an element was in the same place in two pictures, one after the other: what has just begun to move is still where it
    * was in the first. Scripts and neighbors move elements too, and nothing tells. What waits looks again once it is known.
+   * In a page at rest, where it is now counts as the first picture.
    */
   function stoodStill(element) {
     const known = looks.get(element);
@@ -746,7 +766,7 @@
           looks.delete(element);
         }
       });
-    compare();
+    compare(isAtRest(element) ? placeOf(element) : undefined);
     return false;
   }
 

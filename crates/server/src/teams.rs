@@ -14,7 +14,7 @@ use crate::{
     secret::{hash, random},
     store::{Found, changed, new, removed},
 };
-use everytest_protocol::{PluginError, store::Change};
+use everytest_protocol::{PluginError, storage::Change};
 
 /// How long an invitation is good for, in seconds.
 const INVITED_FOR: u64 = 7 * 24 * 60 * 60;
@@ -154,12 +154,14 @@ impl Accounts {
 
     /// The account and what `me` is in it, if they are at least `needed`.
     pub async fn enter(&self, me: &str, account: &str, needed: Role) -> Result<Found<Account>, Refused> {
+        // Read before the member: who writes this version of it knows that nobody was taken out since.
+        let found = self.store.read(account_key(account)).await?.ok_or_else(|| unknown(account))?;
         let member = self.store.read::<Membership>(member_key(account, me)).await?.ok_or_else(|| unknown(account))?;
         if member.value.role < needed {
             let needed = if needed == Role::Owner { "an owner" } else { "a member" };
             return Err(Refused::forbidden(format!("only {needed} of {account} can do this")));
         }
-        self.store.read(account_key(account)).await?.ok_or_else(|| unknown(account))
+        Ok(found)
     }
 
     /// The same for what only makes sense in a team.
@@ -204,29 +206,31 @@ impl Accounts {
     pub async fn end_team(&self, me: &str, account: &str) -> Result<(), Refused> {
         loop {
             let found = self.enter_team(me, account).await?;
-            let mut changes = vec![removed(account_key(account), found.version)];
+            let mut last = vec![removed(account_key(account), found.version)];
+            let mut others = Vec::new();
             for (person, member) in self.store.list::<Membership>(&member_key(account, "")).await? {
+                let changes = if person == me { &mut last } else { &mut others };
                 changes.push(removed(member_key(account, &person), member.version));
                 if let Some(is_in) = self.store.read::<In>(in_key(&person, account)).await? {
                     changes.push(removed(in_key(&person, account), is_in.version));
                 }
             }
             for (id, invitation) in self.store.list::<Invitee>(&invitation_key(account, "")).await? {
-                changes.push(removed(invitation_key(account, &id), invitation.version));
+                others.push(removed(invitation_key(account, &id), invitation.version));
             }
-            changes.extend(self.without_projects(account).await?);
-            changes.extend(self.without_repositories(account).await?);
+            others.extend(self.without_projects(account).await?);
+            others.extend(self.without_repositories(account).await?);
             // Before the team, as another one may get its name. A run that begins now makes the write fail.
             self.forget_runs(account, None).await?;
-            changes.extend(self.without_count(account).await?);
-            changes.extend(self.without_names(&purse(&found.value)).await?);
+            last.extend(self.without_count(account).await?);
+            last.extend(self.without_names(&purse(&found.value)).await?);
             // Whoever made it can make another one.
             let maker = format!("person/{}", found.value.by);
             if let Some(Found { value: mut somebody, version }) = self.store.read::<Somebody>(maker.clone()).await? {
                 somebody.made = None;
-                changes.push(changed(maker, version, &somebody));
+                last.push(changed(maker, version, &somebody));
             }
-            if self.store.write(changes).await? {
+            if self.store.remove(others, last).await? {
                 return Ok(());
             }
         }
@@ -265,11 +269,10 @@ impl Accounts {
             entry.owners = entry.owners + usize::from(role == Role::Owner) - usize::from(member.value.role == Role::Owner);
             has_owner(&entry, account)?;
             let becomes = Membership { role, ..member.value };
-            let mut changes = vec![changed(key, member.version, &becomes), changed(account_key(account), version, &entry)];
-            if role < Role::Member {
-                changes.extend(self.without_keys(account, |key| key.by == person).await?);
-            }
-            if self.store.write(changes).await? {
+            let last = vec![changed(key, member.version, &becomes), changed(account_key(account), version, &entry)];
+            let is_out = role < Role::Member;
+            let keys = self.without_keys(account, |key| is_out && key.by == person).await?;
+            if self.store.remove(keys, last).await? {
                 return Ok(());
             }
         }
@@ -285,13 +288,13 @@ impl Accounts {
             entry.people -= 1;
             entry.owners -= usize::from(member.value.role == Role::Owner);
             has_owner(&entry, account)?;
-            let mut changes =
+            let mut last =
                 vec![removed(member_key(account, person), member.version), changed(account_key(account), version, &entry)];
             if let Some(is_in) = self.store.read::<In>(in_key(person, account)).await? {
-                changes.push(removed(in_key(person, account), is_in.version));
+                last.push(removed(in_key(person, account), is_in.version));
             }
-            changes.extend(self.without_keys(account, |key| key.by == person).await?);
-            if self.store.write(changes).await? {
+            let keys = self.without_keys(account, |key| key.by == person).await?;
+            if self.store.remove(keys, last).await? {
                 return Ok(());
             }
         }

@@ -19,7 +19,7 @@ test('writes a note', async ({ desktop }) => {
 });
 ```
 
-Apps stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can use many apps at once. On a Mac, a menu that a button opens is still on the screen for a moment.
+EveryTest starts your app hidden, and uses it through what it tells assistive technology. On a Mac, a menu that a button opens is still on the screen for a moment.
 
 ## Menus and shortcuts
 
@@ -37,8 +37,6 @@ macOS keeps double clicks, dragging, context menus and file panels from apps tha
 ```ts
 test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 ```
-
-They open behind the window in front, which stays there.
 
 An Electron app is only started with `shown: true`, because it shows its windows by itself and may take the focus.
 

@@ -63,8 +63,8 @@ pub fn keep_failed(tests: &mut Vec<Test>, failed: &HashSet<String>, projects: &[
     tests.retain(|test| failed.contains(&identity(test, projects, root)) || failed.contains(&test.id));
 }
 
-/// Leaves the tests whose file changed since `reference`, or something that it imports.
-pub fn keep_changed(tests: &mut Vec<Test>, reference: &str, root: &Path) -> Result<()> {
+/// The files under `root` that changed since `reference`.
+pub fn changed_since(reference: &str, root: &Path) -> Result<Vec<PathBuf>> {
     let git = |arguments: &[&str]| {
         let output = Command::new("git").arg("-C").arg(root).args(arguments).output().map_err(Error::io("cannot run git"))?;
         if !output.status.success() {
@@ -76,16 +76,19 @@ pub fn keep_changed(tests: &mut Vec<Test>, reference: &str, root: &Path) -> Resu
     let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.trim_end());
     let changed = git(&["diff", "--name-only", "-z", reference, "--"])?;
     let new = git(&["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])?;
+    Ok(changed.split('\0').chain(new.split('\0')).filter(|name| !name.is_empty()).map(|name| top.join(name)).collect())
+}
+
+/// Leaves the tests whose file is one of `changed`, or imports one.
+pub fn keep_changed(tests: &mut Vec<Test>, changed: &[PathBuf]) {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let changed: HashSet<_> =
-        changed.split('\0').chain(new.split('\0')).filter(|name| !name.is_empty()).map(|name| real(&top.join(name))).collect();
+    let changed: HashSet<_> = changed.iter().map(|path| real(path)).collect();
     let mut known = HashMap::new();
     tests.retain(|test| {
         *known
             .entry(test.file.clone())
             .or_insert_with(|| for_node::with_imports(&test.file).iter().any(|file| changed.contains(&real(file))))
     });
-    Ok(())
 }
 
 /// Splits what is only together to share its hooks between the workers.

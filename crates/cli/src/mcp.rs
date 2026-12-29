@@ -59,9 +59,11 @@ const PAGES: &[(&str, &str)] = pages![
     "studio",
     "reports",
     "speed",
+    "remote",
     "skill",
     "mcp",
     "write-a-plugin",
+    "write-a-connection",
     "protocol",
 ];
 
@@ -146,9 +148,11 @@ struct ReadDocs {
     /// - studio
     /// - reports
     /// - speed
+    /// - remote
     /// - skill
     /// - mcp
     /// - write-a-plugin
+    /// - write-a-connection
     /// - protocol
     page: String,
 }

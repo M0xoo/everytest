@@ -1,0 +1,101 @@
+---
+title: Another machine
+description: Run tests on a machine you have, with the output, results and reports of a local run.
+---
+
+> This is not in a release yet.
+
+Name the machine in `machines.yml`, next to your project:
+
+```yaml machines.yml
+office:
+  machines:
+    linux: { ssh: build-box }
+```
+
+Then run your tests there:
+
+```sh
+everytest check --on office
+```
+
+All of EveryTest runs on that machine, with its browsers, terminals and servers. You see the same output, get the same exit code, and find reports, traces and pictures in the same folders as after a local run.
+
+Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
+
+`linux`, `mac` and `windows` say what the machine is. You can leave `machines` out if the `connection` says enough.
+
+## What the machine needs
+
+- An SSH key that lets you in. EveryTest asks for no passwords. Run `ssh build-box` once first, so that your computer knows the machine.
+- What your tests need: a browser, and Node if they import packages or Node's own modules, like `node:fs`.
+
+EveryTest copies itself over the first time, and again when you have another version. Versions do not get in each other's way.
+
+## What travels
+
+| | |
+|---|---|
+| Files of the project | Those that are new or changed since the last run. What you delete goes there too |
+| What Git ignores | Stays on your computer, `node_modules` included |
+| `.env`, keys and certificates that are not in Git | Stay on your computer |
+| Environment variables | Stay on your computer, except `CI`, `TZ`, `NO_COLOR` and `FORCE_COLOR` |
+
+If a test fails and asked for something that stayed, the end of the output says so.
+
+Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. A project that has not run there for 30 days is removed. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
+
+Reports, traces, pictures and new snapshots come back. A file that you changed in the meantime is not overwritten.
+
+## When the connection breaks
+
+The run goes on. EveryTest connects again, for up to 10 minutes, and shows the output from where it stopped. If you closed the laptop or the terminal:
+
+```sh
+everytest attach
+```
+
+It shows the last run in this folder from its beginning, goes on with it if it is not over, and fetches its reports.
+
+`Ctrl-C` stops the run on the machine too.
+
+## Fix and carry on
+
+A test that fails waits where it stopped, for 15 minutes. Fix it and run the same command again, as [on your own computer](/docs/carry-on/).
+
+## Several machines
+
+Give a list, and a run goes to the first machine that answers:
+
+```yaml machines.yml
+office:
+  machines:
+    linux: [{ ssh: build-box }, { ssh: old-box }]
+```
+
+## Other ways to connect
+
+Any command that takes a line for the shell of the machine as its last argument is a connection. `{name}` is the name of the machine:
+
+```yaml machines.yml
+office:
+  machines: { linux: build-box }
+  connection: { command: "tailscale ssh ci@{name}" }
+```
+
+For more than a command can do, [write a connection](/docs/write-a-connection/):
+
+```yaml machines.yml
+office:
+  machines: { linux: build-box }
+  connection: { plugin: ./tools/our-tunnel.mjs, host: "{name}.our-net" }
+```
+
+A command or plugin that `machines.yml` names runs on your computer with your rights. EveryTest asks you once before it runs one, and again when the command or the file of the plugin has changed. Everyone in the team is asked on their own computer: what somebody else agreed to does not count for you.
+
+## In CI
+
+Nobody can be asked in CI. There, EveryTest runs only commands and plugins whose checksum is in `everytest.lock`. It writes that file when you agree. Commit it.
+
+- **Review changes to `everytest.lock` like changes to code.** A pull request that changes it decides what runs in your CI, with the rights of that job.
+- **Pull requests from forks get no machines of the team.** Do not give their jobs an SSH key or another way in: a test is a program, and whoever opens the pull request wrote it. GitHub gives such jobs no secrets, unless you use `pull_request_target` or turn that on.

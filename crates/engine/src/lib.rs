@@ -1,5 +1,6 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
+mod door;
 mod event;
 pub mod for_node;
 mod native;
@@ -11,6 +12,7 @@ mod runtime;
 mod schedule;
 mod selection;
 pub mod session;
+mod socket;
 mod web_server;
 mod worker;
 mod zip;
@@ -20,6 +22,8 @@ use everytest_protocol::mask::Mask;
 pub use event::Event;
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
+pub use runtime::cache;
+pub use selection::changed_since;
 pub use worker::Shard;
 
 #[derive(Debug, thiserror::Error)]

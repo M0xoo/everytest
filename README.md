@@ -150,8 +150,9 @@ terminal, the phones, Mac apps and the database are [plugins](plugins) too.
 
 - Start: [getting started](site/docs/getting-started.md), [Playwright suites](site/docs/playwright.md)
 - Run and fix: [command line](site/docs/command-line.md), [failures](site/docs/failures.md), [reports](site/docs/reports.md),
-  [speed, and how to measure it](site/docs/speed.md)
-- Extend: [write a plugin](site/docs/write-a-plugin.md), [the plugin protocol](site/docs/protocol.md)
+  [speed, and how to measure it](site/docs/speed.md), [runs on another machine](site/docs/remote.md)
+- Extend: [write a plugin](site/docs/write-a-plugin.md), [write a connection](site/docs/write-a-connection.md),
+  [the plugin protocol](site/docs/protocol.md)
 
 ## Status
 

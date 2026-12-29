@@ -417,7 +417,7 @@ class TestRun {
 
   #describe(errors, status) {
     return {
-      status, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
+      status, expected: this.running.expected, duration: now() - this.running.startedAt, errors: errors.map((error) => describeError(trimStack(error), this.file)),
       steps: this.running.steps, page: status === 'failed' ? this.page : null, page_errors: status === 'failed' ? this.running.errorSources.flatMap((read) => read()) : [],
     };
   }
@@ -443,8 +443,7 @@ class TestRun {
     let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
     if (running.expected === 'failed' && status !== 'skipped') {
       status = failed ? 'passed' : 'failed';
-      if (failed) errors.length = 0;
-      else errors.push(new Error('Expected to fail, but passed'));
+      if (!failed) errors.push(new Error('Expected to fail, but passed'));
     }
     return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
   }

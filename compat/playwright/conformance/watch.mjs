@@ -165,10 +165,11 @@ try {
   assert.deepEqual(results.map(({ test, status, is_ok, errors }) => [named.get(test), status, is_ok, errors.length]), [
     ['fails as it should', 'failed', true, 1],
     ['passes though it should not', 'passed', false, 1],
-    ['passes though it should not', 'passed', false, 1],
     ['passes at last', 'failed', false, 1],
-    ['passes at last', 'passed', true, 0],
     ['is left out', 'skipped', true, 0],
+    // Second tries come after all others.
+    ['passes though it should not', 'passed', false, 1],
+    ['passes at last', 'passed', true, 0],
   ]);
   rmSync(at('c.spec.ts'));
   for (const name of kept().slice(2)) rmSync(join(runs, name), { recursive: true });

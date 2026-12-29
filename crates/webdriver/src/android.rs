@@ -52,6 +52,28 @@ const FLAGS: &[(&str, char)] = &[
     ("selected", 's'),
 ];
 
+/// The attributes that the helper tells by their names, and what else they are called.
+const MORE: &[(&str, &str)] = &[
+    ("a11y-focused", "accessibilityFocused"),
+    ("container-title", "containerTitle"),
+    ("content-invalid", "contentInvalid"),
+    ("context-clickable", "contextClickable"),
+    ("dismissable", "dismissable"),
+    ("drawing-order", "drawingOrder"),
+    ("input-type", "inputType"),
+    ("is-collection", "isCollection"),
+    ("is-collection-item", "isCollectionItem"),
+    ("live-region", "liveRegion"),
+    ("max-text-length", "maxTextLength"),
+    ("multiline", "multiLine"),
+    ("screen-reader-focusable", "screenReaderFocusable"),
+    ("selection-end", "selectionEnd"),
+    ("selection-start", "selectionStart"),
+    ("text-entry-key", "textEntryKey"),
+    ("text-has-clickable-span", "textHasClickableSpan"),
+    ("tooltip-text", "tooltipText"),
+];
+
 fn add(told: &Value, place: (usize, usize), clip: Area, nodes: &mut Vec<Node>) {
     let (parent, position) = place;
     let index = nodes.len();
@@ -64,7 +86,7 @@ fn add(told: &Value, place: (usize, usize), clip: Area, nodes: &mut Vec<Node>) {
         ("index", position.to_string()),
         ("package", told["package"].as_str().unwrap_or_default().to_owned()),
         ("class", class.to_owned()),
-        ("text", told["text"].as_str().unwrap_or_default().to_owned()),
+        ("text", told["more"]["range"].as_str().or(told["text"].as_str()).unwrap_or_default().to_owned()),
     ];
     let mut say = |name: &'static str, from: &str| {
         if let Some(value) = told[from].as_str() {
@@ -76,20 +98,21 @@ fn add(told: &Value, place: (usize, usize), clip: Area, nodes: &mut Vec<Node>) {
     say("hint", "hint");
     say("error", "error");
     say("pane-title", "pane");
-    attributes.extend(FLAGS.iter().map(|(name, flag)| (*name, is_told(is(*flag)))));
+    // What cannot be checked or have the focus never is, whatever the app says.
+    let holds = |flag: char| is(flag) && (flag != 'K' || is('k')) && (flag != 'f' || is('F'));
+    attributes.extend(FLAGS.iter().map(|(name, flag)| (*name, is_told(holds(*flag)))));
     attributes.push(("bounds", format!("[{},{}][{},{}]", shown.left, shown.top, shown.right, shown.bottom)));
     attributes.push(("displayed", is_told(is('v'))));
     attributes.push(("a11y-important", is_told(is('i'))));
     attributes.push(("showing-hint", is_told(is('h'))));
     attributes.push(("heading", is_told(is('H'))));
-    nodes.push(Node {
-        parent: Some(parent),
-        name: tag(class),
-        attributes,
-        key: told["key"].as_str().unwrap_or_default().to_owned(),
-        area,
-        ..Node::default()
-    });
+    let key = told["key"].as_str().unwrap_or_default();
+    if let Some((window, _)) = key.split_once(':') {
+        attributes.push(("window-id", window.to_owned()));
+    }
+    let more = MORE.iter().filter_map(|(name, _)| Some((*name, told["more"][*name].as_str()?.to_owned())));
+    attributes.extend(more);
+    nodes.push(Node { parent: Some(parent), name: tag(class), attributes, key: key.to_owned(), area, ..Node::default() });
     let clip = if is('r') { shown } else { clip };
     for (position, child) in told["children"].as_array().into_iter().flatten().enumerate() {
         add(child, (index, position), clip, nodes);
@@ -103,14 +126,16 @@ impl Seen {
         let side = |index: usize| told["display"][index].as_f64().unwrap_or_default();
         let display = Area { left: 0.0, top: 0.0, right: side(0), bottom: side(1) };
         let rotation = told["display"][2].as_u64().unwrap_or_default();
+        // The source tells the size without the bars of the system.
+        let free = |index: usize| told["display"][index + 3].as_f64().unwrap_or(side(index)).to_string();
         let mut nodes = vec![Node {
             name: "hierarchy".to_owned(),
             attributes: vec![
                 ("index", "0".to_owned()),
                 ("class", "hierarchy".to_owned()),
                 ("rotation", rotation.to_string()),
-                ("width", display.right.to_string()),
-                ("height", display.bottom.to_string()),
+                ("width", free(0)),
+                ("height", free(1)),
             ],
             area: display,
             ..Node::default()
@@ -171,10 +196,7 @@ impl Seen {
         let is_left_out = self.only_important && parent.is_some() && !node.is("a11y-important");
         let inner = if is_left_out { parent } else { Some(told.nodes.len()) };
         if !is_left_out {
-            let mut node = Node { parent, ..node.clone() };
-            // It is there for those who ask for it, but not in the source.
-            node.attributes.retain(|(name, _)| *name != "hint");
-            told.nodes.push(node);
+            told.nodes.push(Node { parent, ..node.clone() });
         }
         let first_window = usize::from(!self.all_windows);
         let children = self.whole.children(index).take(if index == 0 && first_window == 1 { 1 } else { usize::MAX });
@@ -190,11 +212,12 @@ impl Seen {
 
     fn matching(&self, around: Option<usize>, fits: impl Fn(&Node) -> bool) -> Vec<usize> {
         let nodes = &self.whole.nodes;
-        let range = around.map_or(1..nodes.len(), |outer| outer + 1..nodes[outer].end);
+        // An element is among those that are looked for in it.
+        let range = around.map_or(1..nodes.len(), |outer| outer..nodes[outer].end);
         range.filter(|index| self.is_shown[*index] && fits(&nodes[*index])).collect()
     }
 
-    fn from_told(&self, told: &Tree, found: Vec<usize>) -> Vec<usize> {
+    fn known_again(&self, told: &Tree, found: Vec<usize>) -> Vec<usize> {
         found
             .into_iter()
             .filter(|node| !told.nodes[*node].key.is_empty())
@@ -217,7 +240,7 @@ impl Seen {
             "xpath" => {
                 let told = self.told(around.unwrap_or(0));
                 let found = xpath::find(&told, value, None)?;
-                self.from_told(&told, found)
+                self.known_again(&told, found)
             }
             "-android uiautomator" => {
                 let told = self.told(around.unwrap_or(0));
@@ -247,7 +270,7 @@ impl Seen {
                         }
                     }
                 }
-                self.from_told(&told, found)
+                self.known_again(&told, found)
             }
             other => return Err(Failure::selector(format!("the locator strategy `{other}` is not supported for Android"))),
         })
@@ -263,8 +286,7 @@ pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
     let node = &seen.whole.nodes[node];
     let known = match name {
         "name" => "text",
-        // Appium says this as a text, and tests compare with it.
-        "contentDescription" | "content-desc" => return Ok(node.get("content-desc").unwrap_or("null").into()),
+        "contentDescription" | "content-desc" => "content-desc",
         "resourceId" => "resource-id",
         "className" => "class",
         "longClickable" => "long-clickable",
@@ -272,11 +294,25 @@ pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
         "errorText" => "error",
         known @ ("text" | "resource-id" | "class" | "package" | "hint" | "error" | "bounds" | "displayed" | "a11y-important"
         | "showing-hint" | "heading" | "pane-title") => known,
-        other => FLAGS.iter().map(|(name, _)| *name).find(|known| *known == other).ok_or_else(|| {
-            Failure::new(Kind::UnknownCommand, format!("the attribute `{other}` is not known for elements of Android"))
-        })?,
+        "accessibilityFocused" => "a11y-focused",
+        "paneTitle" => "pane-title",
+        "showingHintText" => "showing-hint",
+        "windowId" | "window-id" => "window-id",
+        other => {
+            let more = MORE.iter().find(|(name, alias)| *name == other || *alias == other).map(|(name, _)| *name);
+            more.or_else(|| FLAGS.iter().map(|(name, _)| *name).find(|known| *known == other)).ok_or_else(|| {
+                Failure::new(Kind::UnknownCommand, format!("the attribute `{other}` is not known for elements of Android"))
+            })?
+        }
     };
-    Ok(node.get(known).into())
+    // The source leaves these out where they say nothing. Appium says the others as a text, and tests compare with it.
+    let nothing = match known {
+        "is-collection" | "is-collection-item" | "multiline" => "false",
+        "input-type" => "0",
+        "max-text-length" => "-1",
+        _ => "null",
+    };
+    Ok(node.get(known).unwrap_or(nothing).into())
 }
 
 /// Whether a setting is known. Those that only say how long Appium waits for itself have nothing to change here.
@@ -842,8 +878,8 @@ impl Session {
                     STANDARD.decode(data).map_err(|error| Failure::argument(format!("the file is not in base64: {error}")))?;
                 let path = quoted(path);
                 self.shell(&format!("mkdir -p \"$(dirname {path})\" && : > {path}")).await?;
-                // A command cannot be longer than what the system takes.
-                for part in content.chunks(60_000) {
+                // The adb server takes no command of 64 KiB, and base64 makes four bytes of three.
+                for part in content.chunks(45_000) {
                     self.shell(&format!("echo {} | base64 -d >> {path}", STANDARD.encode(part))).await?;
                 }
             }

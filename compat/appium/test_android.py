@@ -24,6 +24,12 @@ def status(driver):
     return by_id(driver, "status").text
 
 
+def comes(driver, name, text):
+    """Waits as tests do, for a screen that is still on its way."""
+    waiting = WebDriverWait(driver, 20, ignored_exceptions=[WebDriverException])
+    waiting.until(lambda driver: by_id(driver, name).text == text)
+
+
 def finger(driver, *fingers):
     """Each finger is a list of (x, y, milliseconds to get there); it comes down at the first."""
     sources = []
@@ -72,7 +78,6 @@ XPATHS = [
     "/hierarchy/android.widget.FrameLayout",
     "//*[contains(@content-desc, 'pad')]",
     "//*[text()='Add']",
-    "//*[normalize-space(text())='Add']",
     "//*[@hint='What do you need?']",
     "//android.widget.TextView[@index=1]",
     "//*[@text='Add'] | //*[@text='Slow']",
@@ -123,11 +128,13 @@ def test_finds_in_an_element(driver, tell):
         (AppiumBy.XPATH, "//android.widget.Button"),
         (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().textContains("Item")'),
         (AppiumBy.CLASS_NAME, "android.widget.ListView"),
+        (AppiumBy.ID, f"{SHOP}:id/list"),
+        (AppiumBy.XPATH, "//android.widget.ListView"),
     ]
     tell(found=[[element.text for element in list.find_elements(*way)] for way in ways])
 
 
-@pytest.mark.parametrize("way", [(AppiumBy.XPATH, "//*[@text='a'"), (AppiumBy.XPATH, "//*[contains(text(), 'Add')]"), (AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().nothing()"), ("no strategy", "a")])
+@pytest.mark.parametrize("way", [(AppiumBy.XPATH, "//*[@text='a'"), (AppiumBy.XPATH, "//*[contains(text(), 'Add')]"), (AppiumBy.XPATH, "//*[normalize-space(text())='Add']"), (AppiumBy.XPATH, "//*[string-length(text())=3]"), (AppiumBy.XPATH, "//*[lower-case(text())='add']"), (AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().nothing()"), ("no strategy", "a")])
 def test_says_that_a_locator_is_wrong(driver, tell, way):
     with pytest.raises(WebDriverException) as raised:
         driver.find_element(*way)
@@ -152,6 +159,9 @@ def test_waits_implicitly(driver):
 ATTRIBUTES = [
     "text", "content-desc", "contentDescription", "resource-id", "resourceId", "class", "className", "package", "name", "checkable", "checked",
     "clickable", "enabled", "focusable", "focused", "long-clickable", "longClickable", "password", "scrollable", "selected", "displayed", "bounds", "hint",
+    "a11y-focused", "a11y-important", "content-invalid", "context-clickable", "dismissable", "drawing-order", "error", "heading", "input-type", "is-collection",
+    "is-collection-item", "live-region", "max-text-length", "multiline", "pane-title", "screen-reader-focusable", "selection-end", "selection-start",
+    "showing-hint", "text-entry-key", "text-has-clickable-span", "tooltip-text",
 ]
 
 
@@ -172,6 +182,10 @@ def test_page_source(driver, tell):
     source = driver.page_source
     nodes = re.findall(r"<([\w.]+) ([^>]*?)/?>", source)
     nodes = [(name, dict(re.findall(r'([\w-]+)="([^"]*)"', rest))) for name, rest in nodes if name != "xml"]
+    for _, attributes in nodes:
+        # Another one with every start of the app.
+        if "window-id" in attributes:
+            attributes["window-id"] = "a number"
     tell(names=sorted({key for _, attributes in nodes for key in attributes}), nodes=[[name, *sorted(attributes.items())] for name, attributes in nodes])
 
 
@@ -254,10 +268,13 @@ def test_reads_what_comes_a_little_later(driver, tell):
 
 def test_the_same_button_on_every_page(driver, tell):
     by_id(driver, "next").click()
-    for _ in range(4):
+    for number in range(1, 5):
+        comes(driver, "title", f"Page {number}")
         by_id(driver, "next").click()
+    comes(driver, "title", "Page 5")
     tell(title=by_id(driver, "title").text)
     driver.back()
+    comes(driver, "title", "Page 4")
     tell(back=by_id(driver, "title").text)
 
 
@@ -274,6 +291,7 @@ def test_an_element_of_a_page_that_is_gone(driver, tell):
 def test_finds_an_element_again(driver, tell):
     title = by_id(driver, "title")
     by_id(driver, "next").click()
+    comes(driver, "title", "Page 1")
     tell(title=title.text)
 
 
@@ -283,16 +301,19 @@ def test_long_press(driver, tell):
     tell(status=status(driver))
 
 
-def test_pointer_actions(driver, tell):
+POINTERS = {
+    "tap": [[(0, 0)]],
+    "hold": [[(0, 0), (0, 0, 900)]],
+    "move": [[(0, 40), (0, -40, 300)]],
+    "two fingers": [[(-60, 0)], [(60, 0)]],
+}
+
+
+@pytest.mark.parametrize("name", POINTERS)
+def test_pointer_actions(driver, tell, name):
     x, y = center(by_id(driver, "pad"))
-    finger(driver, [(x, y)])
-    tell(tap=status(driver))
-    finger(driver, [(x, y), (x, y, 900)])
-    tell(hold=status(driver))
-    finger(driver, [(x, y + 40), (x, y - 40, 300)])
-    tell(move=status(driver))
-    finger(driver, [(x - 60, y)], [(x + 60, y)])
-    tell(two=status(driver))
+    finger(driver, *([(x + right, y + down, *takes) for right, down, *takes in moves] for moves in POINTERS[name]))
+    tell(status=status(driver))
 
 
 def test_taps_at_a_place(driver, tell):
@@ -329,14 +350,17 @@ def test_scrolls_until_the_end(driver, tell):
 
 def test_a_dialog(driver, tell):
     by_id(driver, "ask").click()
+    WebDriverWait(driver, 20).until(expected.presence_of_element_located((AppiumBy.ID, "android:id/alertTitle")))
     tell(title=driver.find_element(AppiumBy.ID, "android:id/alertTitle").text, behind=len(driver.find_elements(AppiumBy.XPATH, "//*[@text='Shopping']")))
     driver.find_element(AppiumBy.ID, "android:id/button1")
     tell(text=driver.switch_to.alert.text)
     driver.find_element(AppiumBy.ID, "android:id/button2").click()
+    comes(driver, "title", "Shopping")
     tell(kept=status(driver))
     by_id(driver, "ask").click()
-    driver.find_element(AppiumBy.ID, "android:id/button1")
+    WebDriverWait(driver, 20).until(expected.alert_is_present())
     driver.switch_to.alert.accept()
+    comes(driver, "title", "Shopping")
     tell(emptied=status(driver))
 
 
@@ -352,9 +376,11 @@ def test_stops_and_starts_the_app(driver, tell):
     time.sleep(1)
     tell(behind=driver.query_app_state(SHOP))
     driver.activate_app(SHOP)
+    comes(driver, "title", "Shopping")
     tell(again=driver.query_app_state(SHOP), status=status(driver))
     tell(stopped=driver.terminate_app(SHOP), state=driver.query_app_state(SHOP))
     driver.activate_app(SHOP)
+    comes(driver, "title", "Shopping")
     tell(started=status(driver), other=driver.is_app_installed("org.example.nothing"), shop=driver.is_app_installed(SHOP))
 
 

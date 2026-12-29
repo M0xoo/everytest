@@ -26,6 +26,9 @@ struct Event {
     when: f64,
 }
 
+/// Where a finger comes down, and where it goes.
+type Way = ((f64, f64), (f64, f64));
+
 /// How often a finger that moves says where it is.
 const STEP: f64 = 10.0;
 
@@ -61,7 +64,7 @@ impl Gesture {
     }
 
     /// Moves fingers from one place to another, all at once. One that `rests` at the end flings nothing.
-    pub fn slide(fingers: &[((f64, f64), (f64, f64))], held: f64, takes: f64, rests: f64) -> Self {
+    pub fn slide(fingers: &[Way], held: f64, takes: f64, rests: f64) -> Self {
         let mut gesture = Self::default();
         for (finger, (from, to)) in fingers.iter().enumerate() {
             gesture.add(finger, Kind::Down, *from, 0.0);
@@ -91,7 +94,7 @@ impl Gesture {
 }
 
 /// Moves over a part of an area. `direction` is where the finger goes.
-pub fn across(area: &Area, direction: &str, part: f64) -> Result<((f64, f64), (f64, f64))> {
+pub fn across(area: &Area, direction: &str, part: f64) -> Result<Way> {
     let (x, y) = area.middle();
     let (width, height) = ((area.right - area.left) * part / 2.0, (area.bottom - area.top) * part / 2.0);
     Ok(match direction.to_lowercase().as_str() {

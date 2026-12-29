@@ -45,7 +45,7 @@ class Outside:
     """What happened to the app and the device, seen from outside of the tool that is tested."""
 
     def __init__(self):
-        self.mark = ""
+        self.begin()
 
     def begin(self):
         self.mark = uuid.uuid4().hex

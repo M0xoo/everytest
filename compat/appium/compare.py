@@ -13,6 +13,7 @@ import http.client
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -101,7 +102,7 @@ def run(name, options, folder, tests, swallows=False):
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", *tests]
     server = start(name, options, folder)
     try:
-        done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, text=True, timeout=2400)
+        done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, text=True, timeout=3600)
     finally:
         server.terminate()
         server.wait(30)
@@ -111,9 +112,10 @@ def run(name, options, folder, tests, swallows=False):
     found = {}
     for case in xml.parse(report).getroot().iter("testcase"):
         failure = next((child for child in case if child.tag in ("failure", "error")), None)
+        lines = re.findall(r"^\w+\.py:\d+", "" if failure is None else failure.text or "", re.MULTILINE)
         found[case.get("name")] = {
             "ends": "passes" if failure is None else "fails",
-            "why": "" if failure is None else failure.get("message", "").split("\n")[0][:300],
+            "why": "" if failure is None else f"{lines[-1] if lines else ''} " + failure.get("message", "").split("\n")[0][:300],
             "seconds": float(case.get("time")),
             "said": answers.get(case.get("name"), {}),
         }
@@ -124,7 +126,7 @@ def parts(key, appium, everytest):
     """Where two answers part, as the beginning of a page source says nothing."""
     told = [json.dumps(answer, ensure_ascii=False) for answer in (appium, everytest)]
     same = len(os.path.commonprefix(told))
-    return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + 300]}" for name, text in zip(PORTS, told))
+    return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + 1200]}" for name, text in zip(PORTS, told))
 
 
 def is_nothing(said, time):

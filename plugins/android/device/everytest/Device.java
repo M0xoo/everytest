@@ -14,6 +14,8 @@ import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Spanned;
+import android.text.style.ClickableSpan;
 import android.util.Base64;
 import android.view.Display;
 import android.view.InputDevice;
@@ -214,7 +216,9 @@ public final class Device {
             Display display = (Display) displays.getMethod("getRealDisplay", int.class).invoke(manager, Display.DEFAULT_DISPLAY);
             Point size = new Point();
             display.getRealSize(size);
-            told.put("display", new JSONArray().put(size.x).put(size.y).put(display.getRotation()));
+            Point free = new Point();
+            display.getSize(free);
+            told.put("display", new JSONArray().put(size.x).put(size.y).put(display.getRotation()).put(free.x).put(free.y));
         }
         lookedAt = SystemClock.uptimeMillis();
         return told;
@@ -269,6 +273,7 @@ public final class Device {
             String key = node.getWindowId() + ":" + Long.toHexString((Long) SOURCE.invoke(node));
             known.put(key, node);
             told.put("key", key);
+            told.put("more", more(node));
         }
         told.put("is", is.toString());
         JSONArray children = new JSONArray();
@@ -278,6 +283,42 @@ public final class Device {
             else children.put(describe(child, depth + 1));
         }
         if (children.length() > 0) told.put("children", children);
+        return told;
+    }
+
+    /** What only tests written for Appium ask for, under the names that they use. */
+    private static JSONObject more(AccessibilityNodeInfo node) throws Exception {
+        JSONObject told = new JSONObject();
+        told.put("a11y-focused", String.valueOf(node.isAccessibilityFocused()));
+        told.put("content-invalid", String.valueOf(node.isContentInvalid()));
+        told.put("context-clickable", String.valueOf(node.isContextClickable()));
+        told.put("dismissable", String.valueOf(node.isDismissable()));
+        told.put("drawing-order", String.valueOf(node.getDrawingOrder()));
+        told.put("live-region", String.valueOf(node.getLiveRegion()));
+        if (node.getInputType() != 0) told.put("input-type", String.valueOf(node.getInputType()));
+        if (node.getCollectionInfo() != null) told.put("is-collection", "true");
+        if (node.getCollectionItemInfo() != null) told.put("is-collection-item", "true");
+        if (node.getMaxTextLength() != -1) {
+            told.put("max-text-length", String.valueOf(node.getMaxTextLength()));
+            told.put("multiline", String.valueOf(node.isMultiLine()));
+        }
+        int start = node.getTextSelectionStart();
+        int end = node.getTextSelectionEnd();
+        if (start >= 0 && end >= 0 && start != end) {
+            told.put("selection-start", String.valueOf(start));
+            told.put("selection-end", String.valueOf(end));
+        }
+        if (node.getText() instanceof Spanned) {
+            Spanned text = (Spanned) node.getText();
+            told.put("text-has-clickable-span", String.valueOf(text.getSpans(0, text.length(), ClickableSpan.class).length > 0));
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            told.put("screen-reader-focusable", String.valueOf(node.isScreenReaderFocusable()));
+            put(told, "tooltip-text", node.getTooltipText());
+        }
+        if (Build.VERSION.SDK_INT >= 29) told.put("text-entry-key", String.valueOf(node.isTextEntryKey()));
+        if (Build.VERSION.SDK_INT >= 34) put(told, "container-title", node.getContainerTitle());
+        if (node.getRangeInfo() != null) told.put("range", String.valueOf(node.getRangeInfo().getCurrent()));
         return told;
     }
 

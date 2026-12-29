@@ -550,7 +550,23 @@ impl Search<'_> {
             Expression::Path { steps, .. } => steps.last().is_some_and(|step| step.test == Test::Nothing),
             _ => false,
         };
-        if matches!(name, "contains" | "starts-with" | "ends-with" | "matches") && arguments.iter().any(is_text) {
+        let takes_texts = matches!(
+            name,
+            "contains"
+                | "starts-with"
+                | "ends-with"
+                | "matches"
+                | "replace"
+                | "lower-case"
+                | "upper-case"
+                | "string-length"
+                | "normalize-space"
+                | "substring"
+                | "substring-before"
+                | "substring-after"
+                | "translate"
+        );
+        if takes_texts && arguments.iter().any(is_text) {
             return Err(wrong(self.path, &format!("`{name}()` cannot use `text()`; the text is in `@text`")));
         }
         let given = arguments.iter().map(|argument| self.evaluate(argument, here)).collect::<Result<Vec<_>>>()?;
@@ -727,6 +743,7 @@ mod tests {
     fn says_what_is_wrong() {
         for path in [
             "//*[contains(text(), 'Milk')]",
+            "//*[normalize-space(text())='Milk']",
             "//*[@text='a]",
             "//*[",
             "//*[@text=='a']",

@@ -131,8 +131,10 @@ pub fn tag(class: &str) -> String {
 pub mod tests {
     use super::*;
 
-    /// A tree from `(depth, name, attributes)`.
-    pub fn tree(told: &[(usize, &str, &[(&'static str, &str)])]) -> Tree {
+    /// The depth, the name and the attributes.
+    type Told<'a> = (usize, &'a str, &'a [(&'static str, &'a str)]);
+
+    pub fn tree(told: &[Told]) -> Tree {
         let mut nodes: Vec<Node> = Vec::new();
         let mut open: Vec<usize> = Vec::new();
         for (index, (depth, name, attributes)) in told.iter().enumerate() {

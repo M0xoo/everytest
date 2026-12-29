@@ -187,7 +187,7 @@ mod tests {
     fn finds_the_data_of_a_package() {
         let part = |name: &str, content: &str| {
             let size = content.len();
-            let padding = if size % 2 == 0 { "" } else { "\n" };
+            let padding = if size.is_multiple_of(2) { "" } else { "\n" };
             format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n{content}{padding}", 0, 0, 0, 100_644)
         };
         let package =

@@ -130,7 +130,7 @@ test('a sandbox that would need a machine inside of that machine is refused', as
   const { exitCode, stdout, stderr } = await shop.check(await keyFor(rosa, 'shop'));
   expect(stderr).toContain('which cannot start on everytest: each run has a machine of its own there');
   expect(stdout).not.toContain('passed');
-  expect(exitCode).toBe(2);
+  expect(exitCode).toBe(1);
   expect(log(cloud)).toEqual([]);
 });
 

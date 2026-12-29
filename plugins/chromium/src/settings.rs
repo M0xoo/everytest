@@ -84,10 +84,8 @@ impl Settings {
             sent.push(page.tab.send_to_all("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
         }
         if self.user_agent.is_some() || self.locale.is_some() {
-            let agent = match &self.user_agent {
-                Some(agent) => agent.clone(),
-                None => page.user_agent().await?,
-            };
+            // An empty one leaves the browser its own.
+            let agent = self.user_agent.as_deref().unwrap_or_default();
             let details = self.user_agent.as_deref().map(|agent| describe_agent(agent, self.is_mobile));
             let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale, "userAgentMetadata": details });
             sent.push(page.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));

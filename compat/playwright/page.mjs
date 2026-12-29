@@ -669,6 +669,8 @@ export class BrowserContext extends Emitter(Object) {
   #pages = [];
   #closed = false;
   #request;
+  /** How the browser introduces itself, once a request has asked. */
+  #agent;
   #initScripts = [];
   /** Settings changed since it was opened. */
   #changes = [];
@@ -788,6 +790,7 @@ export class BrowserContext extends Emitter(Object) {
       // A browser drops a cookie it does not accept without a word.
       write: (cookie) => this._request('call', 'add_cookie', { cookie }).catch(() => {}),
       storageState: (options) => this.storageState(options),
+      userAgent: () => (this.#agent ??= this._request('call', 'user_agent', {})),
     });
     return this.#request;
   }

@@ -141,6 +141,7 @@ fn built_in() -> Table {
         let value = match *name {
             "isolate" => true.into(),
             "browserName" | "defaultBrowserType" => "chromium".into(),
+            "locale" => "en-US".into(),
             "viewport" => Value::from_json(&serde_json::json!({ "width": 1280, "height": 720 })),
             _ => Value::Undefined,
         };

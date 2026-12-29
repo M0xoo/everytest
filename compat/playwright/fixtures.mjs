@@ -11,19 +11,25 @@ const BUILT_IN = {
   ...Object.fromEntries(
     [
       'acceptDownloads', 'baseURL', 'bypassCSP', 'clientCertificates', 'colorScheme', 'deviceScaleFactor', 'extraHTTPHeaders', 'geolocation',
+<<<<<<< HEAD
       'hasTouch', 'httpCredentials', 'ignoreHTTPSErrors', 'isMobile', 'javaScriptEnabled', 'locale', 'offline', 'permissions', 'proxy',
       'serviceWorkers', 'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
+=======
+      'hasTouch', 'httpCredentials', 'ignoreHTTPSErrors', 'isMobile', 'javaScriptEnabled', 'offline', 'permissions', 'proxy',
+      'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
+>>>>>>> c2058a5ed9b37aa9df00a7f4d56e88457d36c6dd
       // Recording is always on in our own timeline, so these change nothing a test can see.
       'trace', 'video', 'screenshot', 'launchOptions', 'headless', 'channel',
     ].map((name) => [name, option(undefined)]),
   ),
   // Ours: `false` lets tests share a browser context that is reset in between.
   isolate: option(true),
+  locale: option('en-US'),
   viewport: option({ width: 1280, height: 720 }),
   browserName: option('chromium'),
   defaultBrowserType: option('chromium'),
 
-  browser: [async ({}, use) => use(new Browser({ viewport: { width: 1280, height: 720 }, ...current.project.use })), { scope: 'worker' }],
+  browser: [async ({}, use) => use(new Browser({ locale: 'en-US', viewport: { width: 1280, height: 720 }, ...current.project.use })), { scope: 'worker' }],
   context: async ({ browser, contextOptions, ...options }, use) => {
     const context = await browser.newContext({ ...options, ...contextOptions });
     current.test.errorSources.push(() => context.errors);

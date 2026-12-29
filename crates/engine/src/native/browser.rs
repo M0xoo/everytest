@@ -12,7 +12,10 @@ use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed,
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::{sync::Notify, time::sleep};
+use tokio::{
+    sync::{Notify, OnceCell},
+    time::sleep,
+};
 use url::Url;
 
 use super::{
@@ -93,6 +96,7 @@ pub struct Context {
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
     downloads: RefCell<Vec<Rc<Download>>>,
+    agent: OnceCell<String>,
     /// The service workers, each with the page that stands for it.
     services: RefCell<Vec<(Rc<Page>, Rc<Worker>)>>,
     /// What stands for the main process of an app made with Electron.
@@ -163,6 +167,7 @@ impl Context {
             changes: RefCell::default(),
             granted: RefCell::default(),
             downloads: RefCell::default(),
+            agent: OnceCell::new(),
             services: RefCell::default(),
             main: RefCell::default(),
             filming,
@@ -381,6 +386,15 @@ impl Context {
     }
 
     /// For requests that share the cookies of the pages.
+    /// How the browser introduces itself. It is asked once.
+    pub async fn user_agent(&self, world: &World) -> Flow<String> {
+        let ask = async || {
+            let agent = self.ask(world, "user_agent", &json!({})).await;
+            agent.and_then(|agent| parsed(agent.as_ref())).map_err(|error| failed("reading the user agent", &error))
+        };
+        self.agent.get_or_try_init(ask).await.cloned()
+    }
+
     pub async fn read_cookies(&self, world: &World) -> Flow<Vec<Cookie>> {
         let cookies = self.ask(world, "cookies", &json!({})).await;
         cookies.and_then(|cookies| parsed(cookies.as_ref())).map_err(|error| failed("reading the cookies", &error))

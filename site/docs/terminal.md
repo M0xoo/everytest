@@ -62,5 +62,6 @@ await terminal.run(['powershell', '-NoProfile', '-Command', 'Get-Date']);
 - `cmd.exe` takes a single line. Join commands with `&&`.
 - Scripts that end in `.cmd` or `.bat`, such as `npm`, need the shell: write `run('npm test')`, not a list.
 - Windows has no signals. `kill()` ends the program and all that it started, with exit code 143. `press('Control+c')` interrupts it.
+- PowerShell forgets what is typed between `Control+c` and its next prompt. Wait for the prompt first.
 
 > Everything a terminal can do is on the [plugin page](/plugins/terminal/).

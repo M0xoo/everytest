@@ -4,12 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "17 5 * * 1"
 permissions:
   contents: read
+concurrency:
+  group: repository-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+# Of a draft, only the secrets: those are public from the first push.
 jobs:
   dependencies:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -20,6 +26,7 @@ jobs:
       - run: cargo-deny --locked check bans licenses sources
   # Not required to merge: a hole that became known today is no fault of a pull request.
   advisories:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -39,6 +46,7 @@ jobs:
       - run: .github/install-tool.sh gitleaks
       - run: gitleaks git --no-banner --redact --verbose
   links:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

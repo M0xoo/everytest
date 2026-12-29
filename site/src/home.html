@@ -36,19 +36,19 @@ cd ../your-project
 
   await expect(redis).<b data-b="2">toHaveKey</b>(<span class="st">'order:1042'</span>);
 });</pre></div></div>
-<div class="foot"><p>Plugins speak JSON over stdin and stdout. The web, terminal, Android and iPhone support is built the same way, so yours can do what ours can.</p><p>You need no change in EveryTest and nobody's permission. <a href="{{root}}docs/write-a-plugin/">Write your first plugin</a> or <a href="{{root}}plugins/">browse the catalog</a>.</p></div>
+<div class="foot"><p>Plugins speak JSON over stdin and stdout. Our web, terminal, Android and iPhone support are plugins too.</p><p>You need no change in EveryTest and nobody's permission. <a href="{{root}}docs/write-a-plugin/">Write your first plugin</a> or <a href="{{root}}plugins/">browse the catalog</a>.</p></div>
 </div></section>
 
-<section id="playwright"><div class="wrap split"><div class="txt"><h2>Your Playwright suite already runs</h2><p>Point EveryTest at your project and keep every file as it is. Your TypeScript tests run in Rust, without starting Node.</p><p>If a file still needs Node, it runs there, and you are told which line and why. Browsers are Chromium, Chrome and Edge for now.</p></div>
+<section id="playwright"><div class="wrap split"><div class="txt"><h2>Run the Playwright suite you have</h2><p>You change the command, not the tests. All 251 tests of our own suite end as they do with Playwright 1.66.1. <a href="{{root}}docs/playwright/">What runs, and what does not yet</a></p><p>TypeScript tests run in Rust. If a file still needs Node, it runs there, and you are told which line and why. Browsers are Chromium, Chrome and Edge for now.</p></div>
 <pre class="out"><span class="dim">$</span> <b>everytest check</b>
 
-  <span class="ok">✓</span> checkout.spec.ts:3 › places an order <span class="dim">31ms</span>
-  <span class="ok">✓</span> search.spec.ts:3 › finds by colour <span class="dim">36ms</span>
-  <span class="ok">✓</span> cart.spec.ts:3 › adds a mug <span class="dim">47ms</span>
-  <span class="ok">✓</span> login.spec.ts:3 › keeps the session <span class="dim">49ms</span>
-  <span class="ok">✓</span> cart.spec.ts:9 › changes the quantity <span class="dim">101ms</span>
+  <span class="ok">✓</span> checkout.spec.ts:3 › places an order
+  <span class="ok">✓</span> search.spec.ts:3 › finds by colour
+  <span class="ok">✓</span> cart.spec.ts:3 › adds a mug
+  <span class="ok">✓</span> login.spec.ts:3 › keeps the session
+  <span class="ok">✓</span> cart.spec.ts:9 › changes the quantity
 
-  <span class="ok">5 passed</span> <span class="dim">(0.31s)</span></pre></div></section>
+  <span class="ok">5 passed</span></pre></div></section>
 
 <section id="speed"><div class="wrap"><div class="head"><h2>One test, done in a tenth of a second</h2><p>Quick enough to run after every edit, by you or by an agent.</p></div>
 <div class="bars"><div class="bar"><span>Playwright</span><div><i style="--n:1.42"></i><b>1.42 s</b></div></div><div class="bar us"><span>EveryTest, first run</span><div><i style="--n:.33"></i><b>0.33 s</b></div></div><div class="bar us"><span>EveryTest, after that</span><div><i style="--n:.09"></i><b>0.09 s</b></div></div></div>
@@ -65,7 +65,7 @@ Nothing on the page matches. The closest:
 The page then: http://127.0.0.1:4391/cart "Tinmug"
   heading "Your cart"
   text "Enamel mug"
-  button "Place order"</pre><div class="txt"><h2>Failures say how to fix them</h2><p>You see the closest match, every step so far and the page as text. An agent can fix the test from that alone, without a screenshot or a second run.</p><p>Every plugin can show what there was to see, yours too.</p></div></div></section>
+  button "Place order"</pre><div class="txt"><h2>Failures show what was there instead</h2><p>You see the closest match, every step so far and the page as text. An agent can read that without a screenshot.</p><p>Every plugin can show what there was to see, yours too.</p></div></div></section>
 
 <section><div class="wrap split"><div class="txt"><h2>Fix it, then carry on from that step</h2><p>Run one test. If it fails late, it waits where it stopped, with its page and servers open. Run it again and it goes on from there.</p><p>Once it passes, the whole test runs once from the start to make sure.</p></div>
 <div class="legs"><div><p>Step 6 fails</p><div><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span class="stop">6</span><span class="rest">7</span><span class="rest">8</span></div></div><div><p>After your fix, only the rest runs</p><div><span class="kept">1</span><span class="kept">2</span><span class="kept">3</span><span class="kept">4</span><span class="kept">5</span><span class="go">6</span><span class="go">7</span><span class="go">8</span></div></div></div></div></section>

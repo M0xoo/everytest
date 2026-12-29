@@ -447,15 +447,20 @@ impl Driver for App {
     const TOUCHES_PLACES: bool = false;
 
     async fn look(&self) -> Result<Screen> {
-        let windows = self.windows().await?;
-        let used = self.used.lock().unwrap().clone();
-        let look = move || {
-            let mut look = Look { used, ..Look::default() };
-            windows.into_iter().for_each(|window| look.take_in(window, None, None, 0));
-            look.cover();
-            look
+        let Look { mut screen, seen, .. } = loop {
+            let (windows, used, root) = (self.windows().await?, self.used.lock().unwrap().clone(), self.root.clone());
+            let look = move || {
+                let mut look = Look { used, ..Look::default() };
+                windows.into_iter().for_each(|window| look.take_in(window, None, None, 0));
+                look.cover();
+                // An app that ends meanwhile answers nothing more, which looks as if all had gone.
+                root.windows().map(|_| look)
+            };
+            if let Some(look) = spawn_blocking(look).await.map_err(PluginError::internal)? {
+                break look;
+            }
+            sleep(PAUSE).await;
         };
-        let Look { mut screen, seen, .. } = spawn_blocking(look).await.map_err(PluginError::internal)?;
         screen.title = screen.elements.first().map(|window| window.label.clone()).unwrap_or_default();
         *self.seen.lock().unwrap() = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
         Ok(screen)
@@ -537,8 +542,9 @@ impl Driver for App {
     async fn double_touch(&self, finger: &Finger) -> Result<bool> {
         let [(point, _), ..] = &*finger.path else { return Ok(true) };
         let nodes = self.last_seen().at(*point, finger.on);
-        self.mouse(&nodes)?.click(*point, 2);
-        Ok(true)
+        self.mouse(&nodes)?.click(*point, 2).then_some(true).ok_or_else(|| {
+            PluginError::internal("this version of macOS has no way to double click in an app that is not in front")
+        })
     }
 
     async fn drag(&self, finger: &Finger) -> Result<bool> {

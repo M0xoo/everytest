@@ -183,6 +183,7 @@ mod tests {
 
     use super::{WebServer, accepts, address_of};
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn waits_for_what_the_shell_started() {
         // The shell ends at once; the server takes its time.
@@ -205,6 +206,27 @@ while True: listener.accept()";
             shows_stderr: false,
         };
         server.start(Console::default(), false).await.unwrap().unwrap().stop().await;
+        assert!(!accepts("127.0.0.1:47319").await);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ends_what_the_shell_started() {
+        let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
+        let server = WebServer {
+            command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
+            cwd: std::env::temp_dir(),
+            url: Some("http://127.0.0.1:47319".to_owned()),
+            reuse: false,
+            timeout: 20_000,
+            env: HashMap::new(),
+            name: "WebServer".to_owned(),
+            shows_stdout: false,
+            shows_stderr: false,
+        };
+        let running = server.start(Console::default(), false).await.unwrap().unwrap();
+        assert!(accepts("127.0.0.1:47319").await);
+        running.stop().await;
         assert!(!accepts("127.0.0.1:47319").await);
     }
 

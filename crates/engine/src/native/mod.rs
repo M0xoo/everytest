@@ -272,8 +272,8 @@ async fn work(
                     journal.loaded();
                 }
             }
+            Some(ToWorker::Abort {}) | None => return,
             Some(message) => drop(jobs.send(message)),
-            None => return,
         }
     }
 }

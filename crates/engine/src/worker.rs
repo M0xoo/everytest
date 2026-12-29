@@ -118,6 +118,8 @@ pub enum ToWorker {
         stage: Stage,
     },
     Stop {},
+    /// Ends the worker in the middle of a test. One in Node is killed instead.
+    Abort {},
 }
 
 /// What turns a waiting process into a worker of this run.
@@ -224,6 +226,9 @@ pub struct Collected {
     /// Files this worker cannot run.
     #[serde(skip)]
     pub left: Vec<LeftOver>,
+    /// How many tests Node found in each file it read, wanted or not.
+    #[serde(default)]
+    pub declared: HashMap<PathBuf, usize>,
 }
 
 impl Collected {
@@ -327,6 +332,8 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    /// The run was over before it was.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -488,7 +495,7 @@ enum Body {
     /// Tells when the thread is done.
     Thread(oneshot::Receiver<()>),
     Process {
-        process: Child,
+        process: Box<Child>,
         printing: JoinSet<()>,
     },
 }
@@ -536,7 +543,7 @@ impl Launcher {
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
         });
-        Ok(Worker { outbox, body: Body::Process { process, printing } })
+        Ok(Worker { outbox, body: Body::Process { process: Box::new(process), printing } })
     }
 }
 

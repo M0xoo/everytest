@@ -3,7 +3,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::PoisonError,
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -13,7 +16,7 @@ use everytest_plugin_sdk::{PluginError, Result, Shot};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     process::Child,
     sync::Mutex,
@@ -22,8 +25,8 @@ use tokio::{
 };
 
 use crate::{
-    adb::{self, Adb},
-    keys,
+    adb::{self, Adb, Said},
+    keys, quoted,
     settings::Hold,
 };
 
@@ -33,6 +36,10 @@ const HELPER: &[u8] = include_bytes!("../device/device.dex");
 pub struct Device {
     pub adb: Adb,
     helper: Mutex<Option<Helper>>,
+    /// How often a test took it, to know whether one did since.
+    uses: Mutex<u64>,
+    /// Whether another run kept it for longer than anyone waits.
+    is_held: AtomicBool,
     /// The packages of the apps it has, by their file and what was in it.
     installed: Mutex<HashMap<PathBuf, (String, String)>>,
     /// What keeps it set up for tests.
@@ -61,6 +68,12 @@ const KEYBOARD_COMES_WITHIN: Duration = Duration::from_secs(1);
 const KEYBOARD_OPENS_WITHIN: Duration = Duration::from_secs(10);
 const KEYBOARD_GOES_WITHIN: Duration = Duration::from_secs(2);
 
+/// Android lets one program at a time look at the screen and touch it. A session that has nothing to do for this long lets
+/// others do so.
+const LETS_GO_AFTER: Duration = Duration::from_secs(2);
+/// Another session has let go by then, unless it is in use.
+const COMES_FREE_WITHIN: Duration = Duration::from_secs(5);
+
 /// One that was started here.
 pub struct Emulator {
     pub _process: Child,
@@ -82,21 +95,38 @@ impl Helper {
         let path = format!("/data/local/tmp/everytest-{}.dex", &hash(HELPER)[..12]);
         adb.push(HELPER, &path).await?;
         let name = format!("everytest-{}", std::process::id());
-        let command = format!("shell,v2,raw:CLASSPATH={path} exec app_process / everytest.Device {name} 2>&1");
+        // The folder is there for others to read.
+        let folder = std::env::current_dir().unwrap_or_default();
+        let folder = quoted(&folder.display().to_string());
+        let command = format!("shell,v2,raw:CLASSPATH={path} exec app_process / everytest.Device {name} {folder} 2>&1");
         let mut shell = adb.open(&command).await?;
-        let mut said = Vec::new();
-        while !String::from_utf8_lossy(&said).contains("ready") {
-            let mut part = [0; 1024];
-            match shell.read(&mut part).await {
-                Ok(size) if size > 0 => said.extend_from_slice(&part[..size]),
-                _ => {
-                    let said = String::from_utf8_lossy(&said).into_owned();
-                    return Err(PluginError::internal(format!("the helper did not start on {}: {said}", adb.serial)));
+        let mut told = Vec::new();
+        while !String::from_utf8_lossy(&told).contains("ready") {
+            match adb::said(&mut shell).await? {
+                Said::Output(data) | Said::Error(data) => told.extend(data),
+                Said::End(code) => {
+                    let told = String::from_utf8_lossy(&told);
+                    let told = if told.trim().is_empty() {
+                        "another tool may be using its UI automation, which only one can at a time"
+                    } else {
+                        told.trim()
+                    };
+                    let serial = &adb.serial;
+                    return Err(PluginError::internal(format!(
+                        "the helper did not start on {serial} (exit code {code}): {told}"
+                    )));
                 }
             }
         }
         let stream = adb.open(&format!("localabstract:{name}")).await?;
         Ok(Self { lines: BufReader::new(stream), _shell: shell })
+    }
+
+    /// The folder of the run whose helper is on the device, if there is one.
+    async fn other(adb: &Adb) -> Result<Option<String>> {
+        let running = adb.run("ps -A -o ARGS").await?.stdout;
+        let other = running.lines().find_map(|line| line.split_once("everytest.Device everytest-"));
+        Ok(other.map(|(_, name)| name.split_once(' ').map_or("another folder", |(_, folder)| folder.trim()).to_owned()))
     }
 
     async fn ask(&mut self, message: &Value) -> std::io::Result<Value> {
@@ -114,6 +144,8 @@ impl Device {
         Self {
             adb: Adb { serial },
             helper: Mutex::default(),
+            uses: Mutex::default(),
+            is_held: AtomicBool::default(),
             installed: Mutex::default(),
             hold: Mutex::default(),
             film: Mutex::default(),
@@ -127,7 +159,7 @@ impl Device {
         let mut helper = self.helper.lock().await;
         let mut running = match helper.take() {
             Some(running) => running,
-            None => Helper::start(&self.adb).await?,
+            None => self.start().await?,
         };
         // One that was given up on in the middle of an answer is not put back.
         let answer = running.ask(&message).await;
@@ -137,6 +169,55 @@ impl Device {
             Some(error) => Err(PluginError::internal(error)),
             None => Ok(answer["ok"].take()),
         }
+    }
+
+    /// Starts the helper, once another run that has nothing to do has let go of the device.
+    async fn start(&self) -> Result<Helper> {
+        let end = Instant::now() + COMES_FREE_WITHIN;
+        let mut is_free = false;
+        loop {
+            let error = match Helper::start(&self.adb).await {
+                Ok(helper) => {
+                    self.is_held.store(false, Ordering::Relaxed);
+                    return Ok(helper);
+                }
+                Err(error) => error,
+            };
+            let Some(folder) = Helper::other(&self.adb).await? else {
+                // It may have let go just now.
+                if std::mem::replace(&mut is_free, true) {
+                    return Err(error);
+                }
+                continue;
+            };
+            // Only the first test waits.
+            if self.is_held.load(Ordering::Relaxed) || Instant::now() >= end {
+                self.is_held.store(true, Ordering::Relaxed);
+                return Err(PluginError::internal(format!(
+                    "{} is in use by the EveryTest session or run of {folder}; `everytest stop` in that folder ends a session",
+                    self.adb.serial
+                )));
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Notes that a test has it.
+    pub async fn is_taken(&self) {
+        *self.uses.lock().await += 1;
+    }
+
+    /// Stops the helper unless another test takes the device soon.
+    pub async fn let_go(self: &Arc<Self>) {
+        let device = Arc::clone(self);
+        let before = *device.uses.lock().await;
+        tokio::spawn(async move {
+            sleep(LETS_GO_AFTER).await;
+            let uses = device.uses.lock().await;
+            if *uses == before {
+                device.helper.lock().await.take();
+            }
+        });
     }
 
     /// Sets it up for tests, until [`restore`](Self::restore).

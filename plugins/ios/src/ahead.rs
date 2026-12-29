@@ -24,7 +24,7 @@ struct Lifted {
 }
 
 /// Does `start` in a simulator, and has macOS give time to the apps that iOS starts before. Answers which these were. They
-/// get their own role back afterwards.
+/// do not keep that role afterwards.
 pub async fn make_way<T>(udid: &str, start: impl Future<Output = T>) -> (T, Vec<String>) {
     let mut start = pin!(start);
     let mut lifted: Vec<Lifted> = Vec::new();
@@ -44,7 +44,8 @@ pub async fn make_way<T>(udid: &str, start: impl Future<Output = T>) -> (T, Vec<
             }
         }
     };
-    for app in &lifted {
+    // Most have another role from iOS by now, which stays.
+    for app in lifted.iter().filter(|app| role(app.pid) == SEEN) {
         set_role(app.pid, app.role);
     }
     (done, lifted.into_iter().map(|app| app.name).collect())

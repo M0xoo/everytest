@@ -443,6 +443,7 @@ while True: listener.accept()";
             command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
             cwd: std::env::temp_dir(),
             url: Some("http://127.0.0.1:47319".to_owned()),
+            by_port: true,
             timeout: 20_000,
             env: std::env::vars().collect(),
             ..WebServer::default()

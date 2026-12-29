@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn knows_whether_a_name_fits() {
-        let here = std::fs::canonicalize(file!().rsplit('/').next().map(|name| format!("src/native/{name}")).unwrap()).unwrap();
+        let here = std::fs::canonicalize("src/native/aliases.rs").unwrap();
         let folder = here.parent().unwrap();
         let alias = Alias::new("@/*.source", vec![folder.join("nowhere/*"), folder.join("*.rs")]);
         assert_eq!(alias.find("@/aliases.source"), Some(here.clone()));

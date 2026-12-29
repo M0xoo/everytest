@@ -24,6 +24,7 @@ use super::{
     declare::{Condition, Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
     files,
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
+    glance,
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
@@ -899,9 +900,12 @@ impl Attempt<'_> {
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
         let console = &self.worker.world.console;
-        let is_shown = console.is_watched() || self.worker.live.is_some();
+        let is_shown = console.is_pictured() || self.worker.live.is_some();
         if self.is_skipped || !self.has_failed() && !is_shown {
             return;
+        }
+        if console.is_followed() {
+            glance::take_last(self.world(), &self.running).await;
         }
         let connections = self.running.connections.borrow().clone();
         for connection in connections {
@@ -1182,8 +1186,12 @@ impl Attempt<'_> {
             let suites = self.test.suites.iter().rev();
             let hooks: Vec<_> = suites.flat_map(|suite| suite.hooks.after_each.borrow().clone()).collect();
             for hook in hooks {
+                let had_failed = self.has_failed();
                 let outcome = self.call(&hook, "afterEach hook", project).await;
                 self.note(outcome);
+                if !had_failed && self.has_failed() && self.worker.world.console.is_followed() {
+                    spend(self.world(), phase::EVIDENCE, None, glance::take_last(self.world(), &self.running)).await;
+                }
             }
         }
         self.take_page_errors();

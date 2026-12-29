@@ -155,12 +155,6 @@
   reads: [on the screen]
   proves: [scroll]
   commands: [launchApp, assertVisible: "Network & internet", scroll]
-- name: scroll-settings-at-once
-  app: com.android.settings
-  platforms: [android]
-  reads: [on the screen]
-  proves: [scroll]
-  commands: [launchApp, scroll]
 - {name: link, platforms: [android, ios], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
 - name: link-of-the-app
   platforms: [android]

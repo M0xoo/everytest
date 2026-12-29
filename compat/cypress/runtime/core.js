@@ -292,7 +292,7 @@ const MIXED = (name, value) =>
 const handedOn = (value) => (isElement(value) || (Array.isArray(value) && isElement(value[0])) ? $(value) : value);
 
 /** `its`, `invoke` and assertions behind `wrap` hand on the element itself, and most commands fail on it in Cypress too. */
-const TAKES_BARE = ['within', 'scrollTo', 'screenshot', 'selectFile'];
+const TAKES_BARE = ['within', 'scrollTo', 'screenshot'];
 const refuseBare = (name) =>
   stop(`\`cy.${name}()\` failed because it was given an element itself, and not one in jQuery, as \`cy.its()\`, \`cy.invoke()\` and the assertions behind \`cy.wrap()\` hand it on. Cypress fails here too.\n\nWrap it before:\n\n  > \`.then((element) => cy.wrap(element)).${name}()\``, { isFinal: true });
 

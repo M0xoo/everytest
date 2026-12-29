@@ -56,8 +56,8 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `wrap`, `then`, a command of the project and `cy.now` hand on an element as jQuery, also a list of elements and what a promise
   gives; the first of a list decides. `its` and `invoke` hand on the element itself, and so does `wrap` to the assertions right
   behind it and to what follows those.
-- Such an element itself is enough for `find`, `parent`, `first`, `within` and commands of the project. `click`, `type`, `clear`,
-  `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView` and `contains` fail on it, as does `scrollTo` before 16.
+- Such an element itself is enough for `find`, `parent`, `first`, `within`, `screenshot` and commands of the project. `click`, `type`, `clear`,
+  `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView`, `selectFile` and `contains` fail on it, as does `scrollTo` before 16.
 - `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
 - `{enter}` presses a button that has the focus before `keyup`, a space after it, each once.
 - A press on a `label` reaches its field as a second click with `detail` 0.

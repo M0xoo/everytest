@@ -7,7 +7,10 @@ use everytest_web::{
 };
 use serde_json::{Value, json};
 
-use crate::{cdp::ContextId, page::Page};
+use crate::{
+    cdp::{ContextId, Pending},
+    page::Page,
+};
 
 impl Page {
     pub async fn apply(&self, settings: &Settings, context: &ContextId) -> Result<()> {
@@ -62,6 +65,9 @@ impl Page {
             let unlimited = json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
             sent.push(self.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
         }
+        if let Some(names) = &settings.permissions {
+            sent.push(self.grant(names, settings.origin.as_deref(), context)?);
+        }
         if let Some((timezone, reply)) = timezone {
             reply.await.map_err(|_| PluginError::invalid(format!("unknown time zone `{timezone}`")))?;
         }
@@ -75,18 +81,15 @@ impl Page {
         for reply in sent {
             reply.await?;
         }
-        if let Some(names) = &settings.permissions {
-            self.grant(names, settings.origin.as_deref(), context).await?;
-        }
         if let Some(credentials) = &settings.http_credentials {
             self.sign_in_with(credentials.clone()).await?;
         }
         Ok(())
     }
 
-    async fn grant(&self, names: &[String], origin: Option<&str>, context: &ContextId) -> Result<()> {
+    fn grant(&self, names: &[String], origin: Option<&str>, context: &ContextId) -> Result<Pending> {
         if names.is_empty() {
-            return self.browser("Browser.resetPermissions", context.of(json!({}))).await;
+            return Ok(self.tab.cdp.send(None, "Browser.resetPermissions", context.of(json!({}))));
         }
         let known = |name: &String| {
             PERMISSIONS
@@ -97,7 +100,7 @@ impl Page {
         };
         let permissions = names.iter().map(known).collect::<Result<Vec<_>>>()?;
         let grant = context.of(json!({ "permissions": permissions, "origin": origin }));
-        self.browser("Browser.grantPermissions", without_nulls(grant)).await
+        Ok(self.tab.cdp.send(None, "Browser.grantPermissions", without_nulls(grant)))
     }
 }
 

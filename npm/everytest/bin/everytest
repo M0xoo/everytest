@@ -9,7 +9,7 @@
 // It is installed as a program for Node, because npm on Windows can start no other. Elsewhere its first start makes it one for
 // sh, by its first line.
 const { spawnSync } = require('node:child_process');
-const { chmodSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { chmodSync, chownSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { constants } = require('node:os');
 
 const { platform, arch } = process;
@@ -29,10 +29,13 @@ function leaveNodeOut() {
   const draft = `${__filename}.${process.pid}`;
   try {
     const text = readFileSync(__filename, 'utf8');
-    if (text.startsWith('#!/bin/sh')) return;
+    const { gid, mode, nlink, uid } = statSync(__filename);
+    // With more than one link it may belong to a store that projects share.
+    if (nlink > 1 || text.startsWith('#!/bin/sh')) return;
     writeFileSync(draft, text.replace(/^#!.*/, '#!/bin/sh'));
-    chmodSync(draft, statSync(__filename).mode);
-    // A new file in its place: pnpm shares the old one between projects.
+    chownSync(draft, uid, gid);
+    chmodSync(draft, mode);
+    // In one step, for others may start at the same time.
     renameSync(draft, __filename);
   } catch {
     // Who may not write here goes on with Node.

@@ -104,12 +104,6 @@ impl Window {
         area_of(&RECT { left, top, right: left + width, bottom: top + height })
     }
 
-    /// Whether it is in no other window.
-    pub fn is_root(self) -> bool {
-        // SAFETY: only asks.
-        self.exists() && Self::from(unsafe { GetAncestor(self.handle(), GA_ROOT) }) == self
-    }
-
     /// Whether its app takes messages right now.
     pub fn answers(self) -> bool {
         self.ask(WM_NULL, 0, LPARAM(0)).is_some()
@@ -188,6 +182,11 @@ impl Window {
     /// Windows Forms does what it is asked for before it answers, and nobody else can ask until then. Messages do not wait.
     pub fn is_from_forms(self) -> bool {
         self.class().starts_with("WindowsForms")
+    }
+
+    /// WPF draws all controls of a window itself.
+    pub fn is_from_wpf(self) -> bool {
+        self.class().starts_with("HwndWrapper")
     }
 
     /// Whether it has bars to scroll with, down or across.

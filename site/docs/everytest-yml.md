@@ -60,6 +60,47 @@ The values of secrets show as `***` in the output, in reports, traces and names 
 
 > A folder of its own keeps runs apart. It is no wall: tests run with your rights and can read your other files. Do not run code there that you do not trust.
 
+## A machine for each run
+
+```yaml everytest.yml
+sandbox:
+  machine: vm
+  setup:
+    - run: apt-get update && apt-get install -y curl ca-certificates
+      when: [.nvmrc]
+    - run: curl -fsSL https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz | tar xz -C /usr/local --strip-components=1
+      when: [.nvmrc]
+    - run: npm ci
+      when: [package-lock.json]
+```
+
+With `machine: vm`, every run gets a small Linux machine of its own, and nothing of it stays when the run ends. It works on Linux with an x86_64 processor and virtualization, which means that you may use `/dev/kvm`. Anywhere else the run stops and says why. It never goes on in a mere folder instead.
+
+The machine is a bare Ubuntu 24.04, so `setup` installs what you need, Node and browsers too. EveryTest does that once and keeps the result, until a file under `when` changes. The next runs start from there.
+
+Tests in it do not see your files, your variables, other runs, or what listens on your computer and in your network. They reach the internet over TCP; other UDP than for names, and IPv6, do not work.
+
+Say more about it like this:
+
+```yaml
+sandbox:
+  machine: { plugin: vm, memory: 4096, network: [registry.npmjs.org] }
+```
+
+| | |
+|---|---|
+| `processors`, `memory`, `disk` | 2 processors, 2048 MB and 16384 MB if you do not say |
+| `processes` | How many programs and threads at once: 4096 |
+| `minutes` | How long it may run: 60. The setup, when there is one, counts for itself |
+| `network` | `off`, or the only names it may reach, which counts for the setup too |
+| `may-leave` | How many MB it may send: 1024 |
+
+A run that reaches a limit says which one. When `minutes` are over, the run ends without a result, and no test counts as failed for it.
+
+What the setup writes to its disk stays on your computer with it, a key too if a command saves one there. What no run has used for 7 days is removed, and no more than 10 are kept.
+
+`plugin` can also be the path of a plugin of your own, which starts machines in another way. It is [a connection](write-a-connection.md) that also has `sandbox` among its `kinds`.
+
 ## With a Playwright config
 
 `webServer` works as before, with this file or without it.

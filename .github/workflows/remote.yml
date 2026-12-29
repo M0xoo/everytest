@@ -1,12 +1,17 @@
 name: Remote
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [crates/**, plugins/**, selftest/remote/**, Cargo.lock, .github/workflows/remote.yml]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: remote-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   over-ssh:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +29,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+          # on Linux it is the cache that `build` in check.yml saves on main
+          shared-key: build
+          save-if: ${{ runner.os != 'Linux' }}
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
         working-directory: compat/playwright/conformance
       - run: npx playwright install --with-deps --only-shell chromium
@@ -79,6 +87,7 @@ jobs:
         if: always()
   # from x86 to a machine with another processor, which gets the programs built for it
   another-processor:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -115,6 +124,7 @@ jobs:
           "$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/release/everytest" check --on far 2>&1 | tee /tmp/said || true
           grep 'there is no browser yet' /tmp/said
   windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

@@ -1,0 +1,25 @@
+name: How long closing takes
+on: { push: { branches: [har-close-times] } }
+permissions: { contents: read }
+concurrency: { group: har-close-times, cancel-in-progress: true }
+jobs:
+  often:
+    strategy: { fail-fast: false, matrix: { part: [1, 2] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: 24 }
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          for build in before fixed; do
+            git checkout -q HEAD -- crates plugins
+            [ $build = fixed ] || git checkout -q origin/main -- crates plugins
+            cargo build --release --locked
+            mkdir "$RUNNER_TEMP/$build"
+            find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$RUNNER_TEMP/$build/" \;
+          done
+      - run: bash trial/close.sh

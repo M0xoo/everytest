@@ -12,7 +12,25 @@ pub fn scripts(directory: &Path, leaves_out_ignored: bool) -> Vec<PathBuf> {
     search.found
 }
 
-fn is_script(path: &Path) -> bool {
+/// Whether `scripts` would answer this path if there was a file.
+pub fn would_take(directory: &Path, leaves_out_ignored: bool, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(directory) else { return false };
+    let mut search = Search { leaves_out_ignored, rules: Vec::new(), found: Vec::new() };
+    let mut status = Status::Taken;
+    let mut at = directory.to_owned();
+    let mut names = below.iter().peekable();
+    while let Some(name) = names.next() {
+        search.read_rules(&at);
+        at.push(name);
+        status = search.status(status, &at, names.peek().is_some());
+        if status == Status::Ignored {
+            return false;
+        }
+    }
+    status == Status::Taken && is_script(path)
+}
+
+pub fn is_script(path: &Path) -> bool {
     let extension = path.extension().and_then(OsStr::to_str);
     matches!(
         extension,
@@ -38,18 +56,15 @@ struct Search {
 impl Search {
     fn visit(&mut self, directory: &Path, status: Status) {
         let above = self.rules.len();
-        if self.leaves_out_ignored {
-            let text = fs::read_to_string(directory.join(".gitignore")).unwrap_or_default();
-            self.rules.extend(text.lines().filter_map(|line| Rule::read(line.trim(), directory)));
-        }
+        self.read_rules(directory);
         for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
             let name = entry.file_name();
-            if name == "node_modules" || name.to_string_lossy().starts_with(".git") {
+            if name == "node_modules" || name == ".everytest" || name.to_string_lossy().starts_with(".git") {
                 continue;
             }
             let path = entry.path();
             let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            let status = self.rules.iter().fold(status, |status, rule| rule.apply(status, &path, is_folder));
+            let status = self.status(status, &path, is_folder);
             if is_folder && status != Status::Ignored {
                 self.visit(&path, status);
             } else if !is_folder && status == Status::Taken && is_script(&path) {
@@ -57,6 +72,17 @@ impl Search {
             }
         }
         self.rules.truncate(above);
+    }
+
+    fn read_rules(&mut self, directory: &Path) {
+        if self.leaves_out_ignored {
+            let text = fs::read_to_string(directory.join(".gitignore")).unwrap_or_default();
+            self.rules.extend(text.lines().filter_map(|line| Rule::read(line.trim(), directory)));
+        }
+    }
+
+    fn status(&self, above: Status, path: &Path, is_folder: bool) -> Status {
+        self.rules.iter().fold(above, |status, rule| rule.apply(status, path, is_folder))
     }
 }
 

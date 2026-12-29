@@ -11,7 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: after, commit: 54b2f0407655d0504426b89a0ba71731e16ee149 }
+          - { name: before, commit: 5c11d231db4a3ffd7fc68f1016c45707dd11e694 }
+          - { name: nobox, commit: 15ce92365dd8de1186b1de9ebb81246df4f29209 }
+          - { name: innertext, commit: 509fb0aded7b32462bd7cc29875568c1af8029e7 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,39 +33,6 @@ jobs:
           name: built-${{ matrix.name }}
           path: built-${{ matrix.name }}.tar
           retention-days: 3
-  actual:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    name: actual ${{ matrix.part }}
-    env:
-      SHARD: ${{ matrix.part }}/4
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: trial
-          path: ours
-      - run: mv ours/trial . && rm -rf ours
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-      - run: node trial/rounds.mjs trial/projects/actual.json 1 playwright=playwright after=built/after/everytest | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: actual-${{ matrix.part }}
-          path: results
-          retention-days: 14
   spec:
     needs: build
     runs-on: ubuntu-24.04
@@ -72,7 +41,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 54b2f0407655d0504426b89a0ba71731e16ee149
+          ref: 509fb0aded7b32462bd7cc29875568c1af8029e7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 15ce92365dd8de1186b1de9ebb81246df4f29209
+          path: other
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: trial
+          path: ours
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: built-*
@@ -84,8 +63,12 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: |
-          # every file, also those the comparison leaves out for Node
-          sed -i "s/? \[.*\.map((name) => .*)$/? []/" compare.mjs
-          grep -n -A3 "const onlyNative" compare.mjs
-          EVERYTEST_RUNTIME=node node compare.mjs ../../../built/after/everytest || true
+          cp ../../../other/compat/playwright/conformance/tests/no-box.spec.ts tests/
+          cp ../../../ours/trial/nobox.spec.ts tests/probe.spec.ts
+          ARGS="--retries=0 --workers=1 --reporter=list"
+          echo "##### Playwright"; npx playwright test no-box probe tests/text.spec.ts $ARGS || true
+          for build in before nobox innertext; do for runtime in native node; do
+            echo "##### $build $runtime"
+            EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check no-box probe tests/text.spec.ts $ARGS || true
+          done; done
         working-directory: compat/playwright/conformance

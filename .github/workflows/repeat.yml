@@ -12,7 +12,7 @@ jobs:
       matrix:
         include:
           - { name: before, commit: eb6593515ca7efe76c77a9723699e8af5aad6e08 }
-          - { name: after, commit: 895e7686b8704d0d48fe149b24944fd97d97d95b }
+          - { name: after, commit: 72e4259909a3cf63faf22d8801e2e0e38003541e }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 895e7686b8704d0d48fe149b24944fd97d97d95b
+          ref: 72e4259909a3cf63faf22d8801e2e0e38003541e
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

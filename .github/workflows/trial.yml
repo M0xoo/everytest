@@ -1,0 +1,30 @@
+name: Windows covered trial
+on: { push: { branches: [desktop-windows-covered] } }
+permissions: { contents: read }
+concurrency: { group: desktop-windows-covered, cancel-in-progress: true }
+jobs:
+  covered:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { save-if: false }
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - run: ./build.ps1
+        working-directory: examples/desktop/windows
+      - working-directory: examples/desktop/windows
+        shell: bash
+        run: |
+          try() {
+            ../../../target/release/everytest check --no-session --reporter=list --repeat-each=100 --workers=$1 --grep 'double clicks and opens' notes.spec.ts > "$RUNNER_TEMP/said" 2>&1 || true
+            echo "=== $2, $1 at once: $(tail -5 "$RUNNER_TEMP/said" | grep -E 'passed|failed' | tail -1)"
+            grep -E 'Expected:|Received:' "$RUNNER_TEMP/said" | sort | uniq -c
+          }
+          export COVERED=1
+          try 1 'as it is'
+          try 4 'as it is'
+          unset COVERED
+          try 1 'brought to the front'
+          try 4 'brought to the front'

@@ -3,6 +3,7 @@
 use std::{
     ffi::c_void,
     mem::size_of,
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -27,12 +28,12 @@ use windows::{
                 CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_STYLE,
                 GetAncestor, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMenu, GetMenuItemCount, GetMenuItemID,
                 GetMenuState, GetMenuStringW, GetSubMenu, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-                GetWindowThreadProcessId, HMENU, IsWindowVisible, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, MSG,
+                GetWindowThreadProcessId, HMENU, HWND_TOP, IsWindowVisible, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, MSG,
                 PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PeekMessageW, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WINDOW_STYLE, WM_CHAR, WM_CLOSE,
-                WM_COMMAND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-                WS_HSCROLL, WS_VSCROLL,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_INITMENUPOPUP,
+                WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_HSCROLL, WS_VSCROLL,
             },
         },
     },
@@ -355,6 +356,22 @@ impl Window {
 
     // --- the mouse ---
 
+    /// Puts it in front of the windows of all apps, for as long as nobody else does. Many controls look whether they are what
+    /// is under the mouse, and otherwise take a click for one that ended elsewhere.
+    fn uncover(self) -> Option<MutexGuard<'static, ()>> {
+        static MOUSE: Mutex<()> = Mutex::new(());
+        if std::env::var_os("COVERED").is_some() {
+            return None;
+        }
+        let mouse = MOUSE.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: only changes the order of windows, on a desktop that nobody sees.
+        let _ = unsafe {
+            let root = GetAncestor(self.handle(), GA_ROOT);
+            SetWindowPos(root, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+        };
+        Some(mouse)
+    }
+
     /// The innermost window at a point of the screen. What else is in front there is of no matter to messages.
     fn at(self, point: Point) -> Self {
         // SAFETY: only asks.
@@ -390,6 +407,7 @@ impl Window {
     /// Clicks this window and not what is in it.
     pub fn click_inside(self, point: Point, times: usize) -> Result<()> {
         const LEFT: usize = 1;
+        let _alone = self.uncover();
         let place = self.point(point);
         self.post(WM_MOUSEMOVE, 0, place)?;
         for time in 0..times {
@@ -423,6 +441,7 @@ impl Window {
                 return Ok(false);
             }
         }
+        let _alone = window.uncover();
         window.post(WM_LBUTTONUP, 0, window.point(*last))?;
         window.settle();
         Ok(true)
@@ -446,6 +465,7 @@ impl Window {
     /// Clicks with the right button. What that chooses and opens is up to the app.
     pub fn ask_for_menu(self, point: Point) -> Result<()> {
         const RIGHT: usize = 2;
+        let _alone = self.uncover();
         let place = self.point(point);
         self.post(WM_MOUSEMOVE, 0, place)?;
         self.post(WM_RBUTTONDOWN, RIGHT, place)?;

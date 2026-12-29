@@ -274,3 +274,29 @@ impl RunningTest {
         self.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::time::sleep;
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(200);
+
+    #[tokio::test]
+    async fn openings_that_overlap_are_left_out_of_the_time_of_a_test_once() {
+        let test = RunningTest::new(Value::default(), LIMIT);
+        tokio::join!(test.uncounted(sleep(LIMIT * 2)), test.uncounted(sleep(LIMIT * 3)));
+        let left = test.left().unwrap();
+        assert!(left > LIMIT / 2 && left <= LIMIT, "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_test_ends_at_its_limit_after_an_opening_that_was_given_up() {
+        let test = RunningTest::new(Value::default(), LIMIT);
+        assert!(tokio::time::timeout(LIMIT * 2, test.uncounted(test.over())).await.is_err());
+        let began = Instant::now();
+        assert_eq!(test.over().await.message(), "Test timeout of 200ms exceeded.");
+        assert!(began.elapsed() < LIMIT * 10);
+    }
+}

@@ -5,7 +5,10 @@ use std::{
     ffi::c_void,
     hash::{Hash, Hasher},
     ptr,
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -560,11 +563,11 @@ impl Mouse {
         self.send(RIGHT_UP, point, 1);
     }
 
-    /// Along points, each a while after the first. `keeps_up` waits for the app.
+    /// Along points, each a while after the first.
     ///
     /// What an app hands over with a picture under the pointer, macOS drops at once wherever that is, as no button is
     /// really held. So such a drag begins over at the end of the way, and nothing on the way gets it.
-    pub fn drag(&self, path: &[(Point, Duration)], keeps_up: impl Fn()) {
+    pub fn drag(&self, path: &[(Point, Duration)]) {
         let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return };
         self.wake();
         self.send(LEFT_DOWN, *from, 1);
@@ -572,18 +575,31 @@ impl Mouse {
         for (point, at) in &path[1..] {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
             self.send(LEFT_DRAGGED, *point, 1);
-            keeps_up();
-            if self.hands_over() {
+            if self.begins_to_hand_over() {
                 self.wait_for_drop();
                 if point != to {
                     self.send(LEFT_DRAGGED, *to, 1);
-                    keeps_up();
+                    self.begins_to_hand_over();
                     self.wait_for_drop();
                 }
                 break;
             }
         }
         self.send(LEFT_UP, *to, 1);
+    }
+
+    /// Waits until the app has taken in what was sent. While it hands something over it answers nothing.
+    fn begins_to_hand_over(&self) -> bool {
+        let (answers, answered) = mpsc::channel();
+        let app = Node::app(self.pid);
+        // It has taken in what was sent before the first answer by the time of the second.
+        thread::spawn(move || answers.send(app.windows().and_then(|_| app.windows()).is_some()));
+        while !self.hands_over() {
+            if answered.recv_timeout(Duration::from_millis(5)) != Err(RecvTimeoutError::Timeout) {
+                return self.hands_over();
+            }
+        }
+        true
     }
 
     fn hands_over(&self) -> bool {

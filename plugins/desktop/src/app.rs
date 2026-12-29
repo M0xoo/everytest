@@ -558,8 +558,7 @@ impl Driver for App {
         let path = finger.path.clone();
         let root = self.root.clone();
         let drag = move || {
-            // It takes in what was sent before the first answer by the time of the second.
-            mouse.drag(&path, || drop(root.windows().and_then(|_| root.windows())));
+            mouse.drag(&path);
             root.windows().is_some()
         };
         // An app that hands something to other apps waits for the pointer, which is not ours to move.

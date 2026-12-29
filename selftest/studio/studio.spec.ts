@@ -49,6 +49,7 @@ const check = (project: string, home: string, file: string) => {
 };
 
 const run = (desktop) => desktop.getByRole('button', { name: 'Run', exact: true });
+const earlier = (desktop) => desktop.getByRole('list', { name: 'Earlier runs' });
 
 test('shows a run while it goes on', async ({ desktop, project }) => {
   await desktop.getByText('goes on when told').click();
@@ -120,7 +121,7 @@ test('opens a run from the command line, as the files were then', async ({ deskt
   const file = path.join(project, 'article.spec.ts');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace("'Safe'", "'Save'"));
   await desktop.getByRole('button', { name: 'No results. Earlier runs' }).click();
-  await desktop.getByRole('option', { name: 'is kept failed' }).click();
+  await earlier(desktop).getByText('is kept failed').click();
   await desktop.getByText('is kept, failed').click();
   await expect(desktop.getByText('No button is called “Safe”. The closest is the button “Save”.')).toBeVisible();
   await expect(desktop.getByRole('button', { name: 'Use “Save”' })).toBeHidden();
@@ -140,7 +141,7 @@ test('steps through an earlier run', async ({ desktop }) => {
   await run(desktop).click();
   await expect(desktop.getByText('has a title, passed')).toBeVisible();
   await desktop.getByRole('button', { name: 'Earlier runs' }).click();
-  await desktop.getByRole('option', { name: '1 passed' }).last().click();
+  await earlier(desktop).getByText('1 passed').last().click();
   await expect(desktop.getByRole('button', { name: 'Back to now' })).toBeVisible();
   await expect(desktop.getByText('Hello Ada', { exact: true })).toBeVisible();
   await desktop.getByRole('button', { name: 'See “Name?”' }).click();
@@ -156,5 +157,5 @@ test('says which earlier runs are damaged', async ({ desktop, project, home }) =
   const [damaged] = fs.readdirSync(runs).filter((name) => /^\d/.test(name));
   fs.writeFileSync(path.join(runs, damaged, 'events.jsonl'), 'no events\n');
   await desktop.getByRole('button', { name: 'Earlier runs' }).click();
-  await expect(desktop.getByRole('option', { name: 'Cannot be opened, Its file is damaged' })).toBeVisible();
+  await expect(earlier(desktop).getByText('Cannot be opened, Its file is damaged')).toBeVisible();
 });

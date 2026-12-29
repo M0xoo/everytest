@@ -219,9 +219,13 @@ const hold = (assertions, subject, command) => {
   return subject;
 };
 
-/** Whether the test itself says something about how many there are, or whether there is one, or about what every list has. */
+/** Whether the test itself says something about how many there are, or whether there is one. */
 const asksForExistence = (assertions) =>
-  assertions.some(({ args: [chainer] }) => typeof chainer === 'string' && /(^|\.)(exist|length|lengthOf|undefined|null|property)(\.|$)|^be\.(undefined|null)$/.test(chainer));
+  assertions.some(({ args: [chainer] }) => typeof chainer === 'string' && /(^|\.)(exist|length|lengthOf|undefined|null)(\.|$)|^be\.(undefined|null)$/.test(chainer));
+
+/** What is said of an element wants one to be there. All else is said of an empty list as well. */
+const OF_ELEMENTS = /(^|\.)(attr|prop|css|text|html|value|data|class|id|descendants|visible|hidden|selected|checked|enabled|disabled|focus|focused|match|contains?|includes?)(\.|$)/;
+const wantsElement = (assertions) => !assertions.length || assertions.some(({ args: [chainer] }) => typeof chainer !== 'string' || OF_ELEMENTS.test(chainer));
 
 const runQuery = async (command, list, at) => {
   const chain = chainOf(command.chain);
@@ -248,9 +252,14 @@ const runQuery = async (command, list, at) => {
   const result = await retry(
     () => {
       base = subjectOf(chain);
-      if (!mayBeNothing) checkExistence(command, base, chain);
+      if (!mayBeNothing && wantsElement(assertions)) checkExistence(command, base, chain);
       if (assertions.length && !asksForExistence(assertions)) checkAttached(assertions[0], base);
-      return [hold(assertions, base, command)];
+      try {
+        return [hold(assertions, base, command)];
+      } catch (error) {
+        if (!mayBeNothing) checkExistence(command, base, chain);
+        throw error;
+      }
     },
     command.timeout,
     { onFail: (error) => command.extra.onFail?.(error) ?? error },

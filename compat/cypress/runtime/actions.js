@@ -236,37 +236,44 @@ const focusableFrom = (element) => {
   return element.ownerDocument.body;
 };
 
-/** One press and release. `button` 2 asks for the menu. */
-const press = (element, point, { button = 0, detail = 1, keys = {}, onFocus } = {}) => {
+/** One press and release. `button` 2 asks for the menu. What opens under the pointer meanwhile gets the rest, unless the press is forced. */
+const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = false, onFocus } = {}) => {
   const buttons = button === 2 ? 2 : 1;
   const init = mouseInit(point, { button, detail, ...keys });
-  const at = () => elementAt(element, point) ?? element;
+  const follow = () => {
+    const under = isForced && isAttached(element) ? element : (elementAt(element, point) ?? element);
+    if (under !== mouse.over) moveTo(under, point, keys);
+    return under;
+  };
   const disabled = isDisabled(element);
   const pointerDown = send(element, 'PointerEvent', 'pointerdown', { ...init, ...POINTER, buttons, pressure: 0.5, detail: 0 });
   let hasFocus = false;
   if (!pointerDown.isPrevented) {
-    const target = isAttached(element) ? element : at();
     // What is disabled hears nothing of the mouse, but the focus still moves.
-    const isPrevented = !disabled && send(target, 'MouseEvent', 'mousedown', { ...init, buttons }).isPrevented;
-    if (!isPrevented) {
-      const focusable = focusableFrom(target);
+    const isPrevented = !disabled && send(element, 'MouseEvent', 'mousedown', { ...init, buttons }).isPrevented;
+    if (!isPrevented && isAttached(element)) {
+      const focusable = focusableFrom(element);
       const { activeElement } = focusable.ownerDocument;
       if (['body', 'html'].includes(nameOf(focusable))) {
         leave(activeElement);
         activeElement?.blur?.();
       } else focusOn(focusable);
       hasFocus = true;
-      placeCaret(target, activeElement);
+      placeCaret(element, activeElement);
     }
   }
   onFocus?.(hasFocus);
-  if (button === 2) send(isAttached(element) ? element : at(), 'MouseEvent', 'contextmenu', { ...init, buttons, detail: 0 });
+  if (button === 2) send(element, 'MouseEvent', 'contextmenu', { ...init, buttons, detail: 0 });
   const still = button === 2 && !isVersion(16) ? buttons : 0;
-  const release = isAttached(element) ? element : at();
+  const release = follow();
   send(release, 'PointerEvent', 'pointerup', { ...init, ...POINTER, buttons: still, detail: 0 });
   if (!pointerDown.isPrevented && !isDisabled(release)) send(release, 'MouseEvent', 'mouseup', { ...init, buttons: still });
-  if (!isAttached(release) || button === 2) return;
-  send(release, 'PointerEvent', 'click', { ...init, buttons: 0 });
+  follow();
+  if (button === 2 || !isAttached(element) || !isAttached(release)) return;
+  // A click is for what holds both ends of the press.
+  let clicked = element;
+  while (clicked && !isInside(release, clicked)) clicked = parentOf(clicked);
+  if (clicked) send(clicked, 'PointerEvent', 'click', { ...init, buttons: 0 });
 };
 /** A press puts the caret at the end, as nothing says between which letters it was. */
 const placeCaret = (element, before) => {
@@ -330,18 +337,18 @@ const clicking = (name, doIt) =>
       this.ask = one;
       const { target, element, point } = await ready(this, options, place);
       moveTo(options.force ? element : target, point, KEYS_HELD(options));
-      doIt(options.force ? element : (elementAt(element, point) ?? target), point, KEYS_HELD(options));
+      doIt(options.force ? element : (elementAt(element, point) ?? target), point, { keys: KEYS_HELD(options), isForced: Boolean(options.force) });
       await settle();
     });
     this.ask = ask;
   }, { subject: 'element', checksLater: true });
-clicking('click', (element, point, keys) => press(element, point, { keys }));
-clicking('dblclick', (element, point, keys) => {
-  press(element, point, { keys, detail: 1 });
-  press(element, point, { keys, detail: 2 });
-  if (!isDisabled(element)) send(element, 'MouseEvent', 'dblclick', mouseInit(point, { detail: 2, button: 0, buttons: 0, ...keys }));
+clicking('click', press);
+clicking('dblclick', (element, point, how) => {
+  press(element, point, { ...how, detail: 1 });
+  press(element, point, { ...how, detail: 2 });
+  if (!isDisabled(element)) send(element, 'MouseEvent', 'dblclick', mouseInit(point, { detail: 2, button: 0, buttons: 0, ...how.keys }));
 });
-clicking('rightclick', (element, point, keys) => press(element, point, { keys, button: 2 }));
+clicking('rightclick', (element, point, how) => press(element, point, { ...how, button: 2 }));
 
 action('hover', async function (_, ...given) {
   if (!isVersion(16)) stop('`cy.hover()` is not currently supported.\n\nHowever there is usually a workaround.');
@@ -376,7 +383,7 @@ const ticking = (name, isTicked) =>
       const { element: now, point, target } = await ready(this, options, undefined);
       if (now.checked === isTicked) continue;
       moveTo(options.force ? now : target, point);
-      press(options.force ? now : target, point);
+      press(options.force ? now : target, point, { isForced: Boolean(options.force) });
       await settle();
     }
     this.ask = ask;
@@ -408,12 +415,12 @@ action('select', async function (subject, wanted, options = {}) {
     return { element: now, options: chosen, point: at };
   }, options.timeout ?? setting('defaultCommandTimeout'));
   moveTo(element, point);
-  press(element, point);
+  press(element, point, { isForced: true });
   const before = [...element.selectedOptions];
   if (element.multiple) for (const option of element.options) option.selected = found.includes(option);
   else {
     const [option] = found;
-    press(element, point);
+    press(element, point, { isForced: true });
     option.selected = true;
   }
   const isNew = before.length !== element.selectedOptions.length || before.some((option, index) => element.selectedOptions[index] !== option);

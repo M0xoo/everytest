@@ -60,7 +60,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - A field that is typed into says `change` when it is left within the same test. The next test knows nothing of it.
 - A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
   `blur` and `focusout`, and the focus is on `body` then.
-- `not.have.property` holds for an element that is not there.
+- What is said about elements (`have.class`, `be.visible`, `contain` …, also with `not`) wants one to be there. All else is said of
+  an empty list as well: `not.have.property`, `be.an`, `not.equal` and `satisfy` can hold for an element that is not there.
+- After the press and after the release Cypress looks again what is under the pointer, and moves it there with all events. The
+  release goes to what has opened meanwhile, the click to what holds both places. What its own press removes gets no click.
 
 ## Errors and hooks (`errors.cy.js`)
 

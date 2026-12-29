@@ -505,6 +505,28 @@ describe('what is in the way', () => {
     });
   }
 
+  it('opens under a forced press', () => {
+    record(`<button id="b" ${box}><span id="s">open</span></button><div id="over" ${box.replace('style="', 'style="display:none;z-index:1;')}>menu</div>
+      <script>b.addEventListener('mousedown', () => { over.style.display = 'block'; });</script>`);
+    cy.get('#b').click({ force: true });
+    events();
+  });
+
+  for (const act of ['dblclick', 'rightclick']) {
+    it(`opens under a ${act}`, () => {
+      record(`<button id="b" ${box}>open</button><div id="over" ${box.replace('style="', 'style="display:none;z-index:1;')}>menu</div>
+        <script>b.addEventListener('mousedown', () => { over.style.display = 'block'; });</script>`);
+      cy.get('#b')[act]();
+      events();
+    });
+  }
+
+  it('is a child that goes away at the press', () => {
+    record(`<button id="b" ${box}><span id="s">open</span></button><script>b.addEventListener('mousedown', () => { b.innerHTML = '<i id="n">new</i>'; });</script>`);
+    cy.get('#b').click();
+    events();
+  });
+
   it('goes away when it is pressed', () => {
     record(`<button id="b" ${box}>open</button><div id="over" ${box}>menu</div><script>over.addEventListener('pointerdown', () => over.remove());</script>`);
     cy.get('#over').click();

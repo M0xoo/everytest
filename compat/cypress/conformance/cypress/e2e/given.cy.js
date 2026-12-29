@@ -99,6 +99,42 @@ describe('a property', () => {
     cy.get('#none', { timeout: 100 }).should('not.have.a.property', 'hidden');
   });
 
+  it('of nothing, in a callback', () => {
+    show('');
+    const seen = [];
+    cy.on('fail', (error) => { note('failure', [error.message, seen]); });
+    cy.get('#none', { timeout: 100 }).should(($none) => { seen[0] = $none.length; });
+    cy.then(() => { note('passes', seen); });
+  });
+
+  it('of nothing, one of two about an element', () => {
+    show('');
+    cy.on('fail', (error) => { note('failure', error.message); });
+    cy.get('#none', { timeout: 100 }).should('not.equal', 1).and('not.have.class', 'a');
+  });
+
+  it('of nothing, without a command', () => {
+    const says = {};
+    const none = Cypress.$('#none');
+    for (const [chainer, wanted] of [['class', 'a'], ['attr', 'a'], ['text', 'a'], ['id', 'a']]) {
+      try {
+        expect(none).not.to.have[chainer](wanted);
+        says[chainer] = 'holds';
+      } catch (error) {
+        says[chainer] = error.message;
+      }
+    }
+    for (const chainer of ['visible', 'hidden', 'disabled', 'checked']) {
+      try {
+        expect(none).not.to.be[chainer];
+        says[chainer] = 'holds';
+      } catch (error) {
+        says[chainer] = error.message;
+      }
+    }
+    note('says', says);
+  });
+
   const OF_NOTHING = [
     ['have.property', 'length'], ['have.property', 'length', 0], ['have.property', 'nothing'], ['not.have.property', 'nothing'], ['have.prop', 'hidden'], ['not.have.prop', 'hidden'],
     ['be.an', 'object'], ['not.be.an', 'array'], ['be.ok'], ['not.be.ok'], ['equal', 1], ['not.equal', 1], ['not.deep.equal', []], ['not.include', 'x'], ['not.contain', 'x'], ['be.empty'], ['not.be.empty'],

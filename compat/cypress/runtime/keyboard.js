@@ -338,7 +338,7 @@ const typed = async (command, subject, text, options) => {
   if (!isWhole && activeOf(doc) !== first && !(editableHost(first) && editableHost(first).contains(activeOf(doc)))) {
     const { element, target, point } = await ready(command, options, undefined, { mayBeReadonly: false });
     moveTo(options.force ? element : target, point);
-    press(options.force ? element : target, point);
+    press(options.force ? element : target, point, { isForced: Boolean(options.force) });
     if (options.force || !isInside(activeOf(doc), element)) focusOn(element);
     // What is no field itself may give the focus to one inside.
     if (!options.force && !isTypeable(first) && [null, doc.body].includes(activeOf(doc))) {

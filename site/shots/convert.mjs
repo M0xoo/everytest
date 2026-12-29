@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 const LARGEST = 260_000;
 const folder = process.argv[2];
-const files = readdirSync(folder).filter((name) => /^(studio|teams)-[a-z]+(-phone)?-(light|dark)\.png$/.test(name));
+const files = readdirSync(folder).filter((name) => /^(studio|profiler|teams)-[a-z]+(-phone)?-(light|dark)\.png$/.test(name));
 if (!files.length) throw new Error(`${folder} has no picture named like studio-live-light.png`);
 for (const name of files) {
   const from = join(folder, name), to = join(import.meta.dirname, name.replace('.png', '.webp'));

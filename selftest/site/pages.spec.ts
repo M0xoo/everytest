@@ -1,7 +1,7 @@
 // The site as it is built: there is a page for everything, and each fits a phone and a desktop, light and dark.
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test as base, expect } from 'everytest';
+import { test as base, expect, type Page } from 'everytest';
 import { CATALOG, PAGES, ROOT } from './docs';
 
 const FOLDERS = ['.', 'docs', 'plugins'];
@@ -44,15 +44,19 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
   };
   const home = () => readFileSync(join(copy, 'site/dist/index.html'), 'utf8');
   try {
-    const none = { studio: false, 'earlier-runs': false, teams: false };
+    const none = { studio: false, 'earlier-runs': false, profiler: false, teams: false };
     expect((await build(none)).exitCode).toBe(0);
-    expect(home()).not.toMatch(/studio|teams|shots\/|\{\{/i);
+    expect(home()).not.toMatch(/studio|profiler|teams|shots\/|\{\{/i);
+    expect(home()).toContain('carry on from that step');
     expect(existsSync(join(copy, 'site/dist/docs/teams'))).toBe(false);
 
     expect((await build(none, 'studio,teams')).exitCode).toBe(0);
-    expect(home()).toContain('id="studio"');
-    expect(home()).toContain('id="teams"');
-    expect(home()).not.toContain('earlier');
+    expect(home().match(/<button aria-pressed="\w+" data-way="(studio|profiler|teams)">/g)).toHaveLength(2);
+    expect(home()).not.toMatch(/profiler|an older one|carry on from that step/i);
+
+    expect((await build(none, 'teams')).exitCode).toBe(0);
+    expect(home()).toContain('teams-fix, light');
+    expect(home()).not.toContain('Choose what to see');
 
     const { exitCode, stderr } = await build({ ...none, teams: true });
     expect(exitCode).toBe(1);
@@ -64,18 +68,42 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
 
 const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp' };
 
+const serve = (page: Page, site: string) => page.route('**/*', async (route) => {
+  const url = new URL(route.request().url());
+  if (url.hostname !== 'site.test') return route.abort();
+  const file = join(site, url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname);
+  await route.fulfill({ body: readFileSync(file), contentType: TYPES[file.split('.').pop()!] });
+});
+
+for (const width of [390, 1440]) {
+  test(`the names above the large picture change it, and the page keeps its height, ${width} pixels`, async ({ page, terminal }) => {
+    const site = mkdtempSync('/tmp/everytest-dist-');
+    try {
+      await terminal.exec(['node', join(ROOT, 'site/build.mjs')], { env: { SITE_OUT: site, SITE_SHOW: 'studio,earlier-runs,profiler,teams' } });
+      await page.setViewportSize({ width, height: 900 });
+      await serve(page, site);
+      await page.goto('http://site.test/');
+      const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+      const before = await height();
+      for (const name of ['Profiler', 'Teams', 'Studio']) {
+        await page.locator('#look').getByRole('button', { name }).press('Enter');
+        await expect(page.locator('#look .view:visible')).toHaveCount(1);
+        await expect(page.locator('#look').getByRole('link', { name: `${name} guide` })).toBeVisible();
+        expect(await height()).toBe(before);
+      }
+    } finally {
+      rmSync(site, { recursive: true });
+    }
+  });
+}
+
 for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark']] as const) {
   test(`every page fits ${width} pixels, ${theme}`, async ({ site, page }) => {
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(`${page.url()}: ${error.message}`));
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
     await page.setViewportSize({ width, height: 900 });
-    await page.route('**/*', async (route) => {
-      const url = new URL(route.request().url());
-      if (url.hostname !== 'site.test') return route.abort();
-      const file = join(site, url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname);
-      await route.fulfill({ body: readFileSync(file), contentType: TYPES[file.split('.').pop()!] });
-    });
+    await serve(page, site);
     for (const path of PATHS) {
       await page.goto(`http://site.test/${path}`);
       expect(await page.locator('html').getAttribute('data-theme')).toBe(theme);

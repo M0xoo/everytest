@@ -7,7 +7,7 @@ feature: teams
 ## Where it runs
 
 - **On your own server:** `everytest server` is part of EveryTest. All pages here come from it, and your runs stay on it. [Set up a server](/docs/server/)
-- **Hosted by us:** the same pages, without a server of your own. This is not open yet.
+- **Hosted by us:** not open yet.
 
 ## What to fix first
 

@@ -14,21 +14,20 @@ export function shows(name) {
   return features[name] || asked.includes(name);
 }
 
-/** Leaves out what is between {{if feature}} and {{end}} while the feature is not shown, and puts in its pictures. */
+/** Keeps what is between {{if feature}} and {{end}} if the feature is shown, {{if !feature}} if it is not, and puts in the pictures. */
 export function fill(html) {
   return html
-    .replace(/\{\{if ([\w-]+)\}\}([^]*?)\{\{end\}\}/g, (_, name, inner) => (shows(name) ? inner : ''))
+    .replace(/\{\{if (!?)([\w-]+)\}\}([^]*?)\{\{end\}\}/g, (_, not, name, inner) => (shows(name) === !not ? inner : ''))
     .replace(/\{\{shot ([\w-]+) "([^"]+)"\}\}/g, (_, name, alt) => ['light', 'dark'].map((theme) => shot(name, theme, alt)).join(''));
 }
 
 function shot(name, theme, alt) {
-  const there = (size) => existsSync(join(here, 'shots', `${name}${size}-${theme}.webp`));
-  if (!there('')) {
-    if (!asked.length) throw new Error(`shots/${name}-${theme}.webp is not there, and a section that is shown needs it`);
+  const missing = Object.keys(SIZES).map((size) => `shots/${name}${size}-${theme}.webp`).find((file) => !existsSync(join(here, file)));
+  if (missing) {
+    if (!asked.length) throw new Error(`${missing} is not there, and what is shown needs it`);
     return `<span class="shot missing on-${theme}">${name}, ${theme}: ${alt}</span>`;
   }
   const at = (size) => `{{root}}shots/${name}${size}-${theme}.webp`;
   const [width, height] = SIZES[''], [narrow, tall] = SIZES['-phone'];
-  const phone = there('-phone') ? `<source media="(max-width:860px)" srcset="${at('-phone')}" width="${narrow}" height="${tall}">` : '';
-  return `<picture class="shot on-${theme}">${phone}<img src="${at('')}" width="${width}" height="${height}" loading="lazy" alt="${alt}"></picture>`;
+  return `<picture class="shot on-${theme}"><source media="(max-width:860px)" srcset="${at('-phone')}" width="${narrow}" height="${tall}"><img src="${at('')}" width="${width}" height="${height}" loading="lazy" alt="${alt}"></picture>`;
 }

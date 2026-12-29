@@ -4,6 +4,7 @@ import { dirname, extname, join } from 'node:path';
 import { build } from 'esbuild';
 import { Marked } from 'marked';
 import { fill as fillFeatures, shows } from './features.mjs';
+import { look } from './look.mjs';
 
 const here = import.meta.dirname, out = process.env.SITE_OUT ?? join(here, 'dist');
 const read = file => readFileSync(join(here, file), 'utf8');
@@ -45,8 +46,8 @@ const fold = html => html.replace(/(<pre[^>]*>)([\s\S]*?)(<\/pre>)/g, (_, open, 
 
 function page(path, { title, description, body, here: tab, script = '', kind = '' }) {
   const root = '../'.repeat(path.split('/').length - 1) || './';
-  const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', footer: fillFeatures(read('src/footer.html')) };
-  let html = fillFeatures(read('src/frame.html'));
+  const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', footer: read('src/footer.html') };
+  let html = read('src/frame.html');
   for (const name of ['body', ...Object.keys(fill)]) html = html.replaceAll(`{{${name}}}`, () => fill[name]);
   write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB).replaceAll('{{address}}', ADDRESS).replaceAll('{{path}}', path.replace(/index\.html$/, '')));
 }
@@ -103,7 +104,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
     index.push({ title: p.name, where: 'Plugins', url: `plugins/${p.id}/`, text: `${p.summary} ${p.about}` });
   }
 
-  page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace(/\{\{part (\w+)\}\}/g, (_, name) => shows(name) ? read(`src/${name}.html`) : ''))) });
+  page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look))) });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
   cpSync(join(here, 'shots'), join(out, 'shots'), { recursive: true, filter: file => !/\.(md|mjs)$/.test(file) });

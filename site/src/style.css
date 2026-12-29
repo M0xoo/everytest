@@ -82,18 +82,13 @@ footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:96px;color:#aeb5bf}fo
 .on-dark,[data-theme=dark] .on-light{display:none}[data-theme=dark] .on-dark{display:block}
 .missing{aspect-ratio:8/5;place-content:center;padding:24px;border:2px dashed var(--line);border-radius:16px;color:var(--soft);text-align:center}
 .on-light.missing,[data-theme=dark] .on-dark.missing{display:grid}[data-theme=dark] .on-light.missing{display:none}
-.tour{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.9fr);gap:36px;align-items:start}
-.stops{display:grid;gap:8px}.stops button{text-align:left;padding:16px 18px;border-radius:12px;display:grid;gap:4px}
-.stops b{font-weight:600;line-height:1.3}.stops span{color:var(--soft);font-size:1rem;line-height:1.45}
-.stops button:hover,.stops [aria-pressed=true]{background:var(--lift)}.stops [aria-pressed=true]{box-shadow:inset 4px 0 0 var(--plug)}
-.pair{display:grid;grid-template-columns:1fr 1fr;gap:44px 36px;margin-top:44px}
-figcaption b{display:block;color:var(--ink);font-weight:600}.lead figcaption,.pair figcaption{margin-top:14px;color:var(--soft)}
-.where{display:grid;grid-template-columns:1fr 1fr;gap:36px;margin-top:56px}.where div{border-top:1px solid var(--line);padding-top:18px}
-.where dt{font-weight:600;font-size:1.08rem}.where dd{color:var(--soft);max-width:52ch;margin-top:4px}.more{margin-top:32px}
+.look{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto auto;gap:22px 36px;align-items:end}.look .ways{margin:0}
+.view{grid-area:2/1/span 2/-1;display:grid;grid-template-rows:subgrid}.view[hidden]{display:grid!important;visibility:hidden}
+.view p{color:var(--soft);font-size:1.1rem;text-wrap:pretty}.view a{color:var(--ink);white-space:nowrap}
 @media(max-width:1100px){.join,.plug .foot{column-gap:72px}}
 @media(max-width:860px){
- .wrap{width:calc(100% - 40px)}nav.top{gap:16px;height:64px}nav.top .x,nav.top .far{display:none}
- .tour,.pair,.where{grid-template-columns:minmax(0,1fr)}.tour{gap:22px}.where{gap:26px}
+ .wrap{width:calc(100% - 40px)}nav.top{gap:16px;height:64px}nav.top .x{display:none}
+ .look{grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(4,auto)}.look .ways{justify-self:start}.view{grid-row:3/span 2}.missing{aspect-ratio:39/70}
  .open{grid-template-columns:minmax(0,1fr);gap:18px;padding-top:18px}.open p{font-size:1.09rem}.act{margin-top:18px}
  .stage{height:43vw;margin-top:0}
  .bays{display:flex;gap:4px;overflow-x:auto;justify-content:safe center;padding:4px 20px 18px;scrollbar-width:none}

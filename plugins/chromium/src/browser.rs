@@ -305,7 +305,8 @@ impl Launch {
             return Ok(path.into());
         }
         let needs_all = self.headed || self.channel.is_some();
-        let shell = if needs_all { None } else { downloaded("chromium_headless_shell-", &["chrome-headless-shell"]) };
+        let shell =
+            if needs_all { None } else { downloaded("chromium_headless_shell-", &["chrome-headless-shell", "headless_shell"]) };
         let whole = || downloaded("chromium-", &["Google Chrome for Testing", "Chromium", "chrome"]);
         let installed = ["chrome", "chromium"].into_iter().flat_map(|name| places(name).unwrap_or_default());
         let found = shell.or_else(whole).or_else(|| installed.map(PathBuf::from).find(|path| path.is_file()));

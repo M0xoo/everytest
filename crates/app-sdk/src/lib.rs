@@ -810,4 +810,68 @@ mod tests {
         assert_eq!(answer.unwrap_err().code, ErrorCode::Timeout);
         assert_eq!(touches, 0);
     }
+
+    /// A list that is longer than the screen, with a button further down.
+    #[derive(Default)]
+    struct List {
+        scrolled: Mutex<f64>,
+        looks: Mutex<usize>,
+        swipes: Mutex<usize>,
+    }
+
+    impl Driver for List {
+        async fn look(&self) -> Result<Screen> {
+            *self.looks.lock().unwrap() += 1;
+            let area = Area { left: 0.0, top: 0.0, right: 100.0, bottom: 100.0 };
+            let top = 250.0 - *self.scrolled.lock().unwrap();
+            let is_visible = (0.0..=90.0).contains(&top);
+            let list = Element { role: "list".into(), area, is_visible: true, is_scrollable: true, ..Element::default() };
+            let button = Element {
+                role: "button".into(),
+                area: Area { top, bottom: top + 10.0, ..area },
+                is_visible,
+                ..Element::default()
+            };
+            Ok(Screen { windows: vec![area], elements: vec![list, button], ..Screen::default() })
+        }
+
+        async fn wait(&self, _: u64, _: Duration) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn touch(&self, finger: &Finger) -> Result<bool> {
+            *self.swipes.lock().unwrap() += 1;
+            *self.scrolled.lock().unwrap() += finger.path[0].0.y - finger.path[finger.path.len() - 1].0.y;
+            Ok(true)
+        }
+
+        async fn type_text(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn set_text(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn hide_keyboard(&self) -> Result<bool> {
+            unreachable!()
+        }
+
+        async fn press(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn picture(&self) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn looks_once_after_each_swipe() {
+        let list = List::default();
+        let target = vec![Selected { name: "getByRole".into(), args: vec![json!("button")] }];
+        let usage = Usage { target, args: Vec::new(), not: false, timeout: 5000 };
+        answer(&list, "scrollIntoView", &usage, std::path::Path::new(".")).await.unwrap();
+        assert_eq!((*list.swipes.lock().unwrap(), *list.looks.lock().unwrap()), (3, 4));
+    }
 }

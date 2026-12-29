@@ -84,7 +84,7 @@ impl From<Error> for Refused {
     }
 }
 
-type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
+pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 /// Runs the server that the file `config` describes, until it is interrupted.
 pub async fn serve(config: &Path) -> Result<()> {
@@ -292,7 +292,7 @@ fn typed(kind: &'static str, body: UnsyncBoxBody<Bytes, Infallible>) -> Answer {
 }
 
 /// A body that is there already.
-fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+pub fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
     Full::new(bytes.into()).boxed_unsync()
 }
 

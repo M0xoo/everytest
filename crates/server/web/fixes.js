@@ -1,5 +1,5 @@
 // What to fix, and the runs of an account.
-import { $, $$, ask, copy, day, h, header, hour, icon, long, marked, say, show, who } from './page.js';
+import { $, $$, ask, command, copy, day, h, header, hour, icon, long, marked, say, show, who } from './page.js';
 import { failure } from './words.js';
 
 export const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
@@ -7,17 +7,17 @@ export const picture = (run, file) => `/v1/runs/${encodeURIComponent(run)}/pictu
 
 const at = fix => `/runs/${encodeURIComponent(fix.run)}?${new URLSearchParams({ test: fix.test })}`;
 
-function forAgent(fix, on) {
+function forAgent(fix) {
   const place = `${fix.file}:${fix.line}`;
   const said = [`The test "${fix.titles.join(' › ')}" in ${place} fails.`, '', fix.error.trim()];
   if (fix.title) said.push('', `Step ${fix.step}: ${fix.title}`);
   if (fix.similar?.length) said.push('', `The closest: ${fix.similar.join(', ')}`);
   if (fix.tests > 1) said.push('', `${fix.tests} tests fail for this reason.`);
-  said.push('', 'After your fix, run:', `everytest check ${place} --on ${on}`);
+  said.push('', 'After your fix, run:', `everytest check ${place}`);
   return said.join('\n');
 }
 
-function item(fix, on) {
+function item(fix) {
   const reason = failure(fix);
   const shown = fix.picture
     ? h('img', { src: picture(fix.run, fix.picture), alt: 'The screen when the test failed', loading: 'lazy' })
@@ -27,10 +27,10 @@ function item(fix, on) {
     shown ? h('a', { class: 'shown', href: at(fix), tabindex: -1, 'aria-hidden': 'true' }, shown) : h('span', {}),
     h('div', {},
       h('h2', {}, h('a', { href: at(fix) }, marked(reason))),
-      h('p', { class: 'facts' }, h('span', {}, fix.project), h('span', {}, fix.titles.at(-1)), fix.tests > 1 && h('span', {}, `${fix.tests} tests stop here`),
+      h('p', { class: 'facts' }, h('span', {}, fix.project), fix.branch && h('span', {}, fix.branch), h('span', {}, fix.titles.at(-1)), fix.tests > 1 && h('span', {}, `${fix.tests} tests stop here`),
         h('span', {}, `since ${day(fix.since)}, ${hour(fix.since)}`)),
       fix.again && h('p', { class: 'again' }, who(fix.again.by), ` has been running it again since ${hour(fix.again.since)}. `, h('a', { href: `/runs/${encodeURIComponent(fix.again.run)}` }, 'Watch'))),
-    h('button', { class: 'button quiet', onclick: () => copy(forAgent(fix, on), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'));
+    h('button', { class: 'button quiet', onclick: () => copy(forAgent(fix), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'));
 }
 
 function result({ state, tests, done, failed }) {
@@ -81,16 +81,11 @@ async function first(me, account) {
     isMember && h('ol', { class: 'todo' },
       step(1, projects.length > 0, 'Make a project', projects.length ? null : make),
       step(2, keys.length > 0, 'Make a key for it', projects.length && !keys.length ? make : null),
-      step(3, false, 'Run your tests with the key', h('p', {}, 'In the folder with your EveryTest or Playwright tests.'))),
+      step(3, false, 'Run your tests with the key', command(`EVERYTEST_SERVER=${location.origin} EVERYTEST_KEY=everytest_key_… everytest check`),
+        h('p', {}, 'Run it in the folder with your EveryTest or Playwright tests, with your key in place of ', h('code', {}, 'everytest_key_…'), '.'),
+        h('p', {}, 'In a CI system, make both variables of the job, the key as a secret. The command is then ', h('code', {}, 'everytest check'), '.'))),
   ];
 }
-
-/** Nobody gets here without being in the account. So if the server knows nothing about its runs, there are none. */
-const orNone = (asked, none) => asked.catch(error => {
-  if (error.status === 404) return none;
-  throw error;
-});
-const runsOf = (account, query) => orNone(ask(`/accounts/${account.id}/runs?${query}`), { runs: [], more: false });
 
 /** Says when there is something new. What somebody reads stays where it is until they ask for it. */
 function watch(account, newest) {
@@ -119,8 +114,8 @@ function keys() {
 
 export async function fixes(server, me, account) {
   const [{ tests, failing, fixes, projects }, { runs, more }] = await Promise.all([
-    orNone(ask(`/accounts/${account.id}/fixes`), { tests: 0, failing: 0, fixes: [], projects: [] }),
-    runsOf(account, 'limit=20'),
+    ask(`/accounts/${account.id}/fixes`),
+    ask(`/accounts/${account.id}/runs?limit=20`),
   ]);
   const top = header(me, account, 'fixes', fixes.length);
   watch(account, runs[0]);
@@ -133,7 +128,7 @@ export async function fixes(server, me, account) {
   show(title, top, h('main', { id: 'main', class: 'wide' },
     h('section', { class: 'lead' }, h('h1', {}, title),
       h('p', {}, fixes.length ? `${failing} of ${count(tests, 'test')} ${failing === 1 ? 'fails' : 'fail'}${reasons}.` : `${tests === 1 ? 'The one test passes' : `All ${tests} tests pass`}.`)),
-    fixes.length > 0 && h('ol', { class: 'items' }, fixes.map(fix => item(fix, server.on ?? 'everytest'))),
+    fixes.length > 0 && h('ol', { class: 'items' }, fixes.map(item)),
     h('section', { class: 'foot' },
       h('div', {}, newest.all, (more || runs.length > $$('li', newest.all).length) && h('p', { class: 'note' }, h('a', { href: `/${account.id}/runs` }, 'All runs'))),
       h('aside', {},
@@ -146,7 +141,7 @@ export async function fixes(server, me, account) {
 export async function allRuns(server, me, account) {
   const list = days('h2');
   const load = async before => {
-    const { runs, more } = await runsOf(account, `limit=50${before === undefined ? '' : `&before=${before}`}`);
+    const { runs, more } = await ask(`/accounts/${account.id}/runs?limit=50${before === undefined ? '' : `&before=${before}`}`);
     list.add(runs);
     earlier.hidden = !more;
     earlier.onclick = async () => {

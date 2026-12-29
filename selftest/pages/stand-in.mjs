@@ -112,7 +112,7 @@ const RUNS = new Map([
 ].map(run => [run.id, run]));
 const EVENTS = { r_214: recorded('r_214', TESTS), r_213: recorded('r_213', good), r_150: recorded('r_150', good), r_149: recorded('r_149', good, false) };
 
-const reason = (test, more) => ({ project: 'shop-web', run: 'r_214', test: test.id, titles: ['shop', test.title], file: test.file, line: test.line, since: now - 9 * MINUTE, tests: 1, ...more });
+const reason = (test, more) => ({ project: 'shop-web', branch: 'checkout-words', run: 'r_214', test: test.id, titles: ['shop', test.title], file: test.file, line: test.line, since: now - 9 * MINUTE, tests: 1, ...more });
 const FIXES = {
   tests: 24, failing: 5,
   fixes: [
@@ -150,7 +150,7 @@ createServer(async (request, response) => {
   }
   const answer = (value, status = 200) => response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(value));
   const session = /session=([\w-]+)/.exec(request.headers.cookie)?.[1];
-  if (pathname === '/v1') return answer({ version: '0.0.0', on: 'everytest', signIn: [{ id: 'github', name: 'GitHub' }, { id: 'gitlab', name: 'GitLab' }], minutes: { proven: 200, start: 50 } });
+  if (pathname === '/v1') return answer({ version: '0.0.0', signIn: [{ id: 'github', name: 'GitHub' }, { id: 'gitlab', name: 'GitLab' }], minutes: { proven: 200, start: 50 } });
   if (pathname.startsWith('/v1/sign-in/')) {
     if (searchParams.has('port')) return answer({ way: pathname.split('/').at(-1), port: searchParams.get('port'), challenge: searchParams.get('challenge') });
     return response.writeHead(302, { location: searchParams.get('page'), 'set-cookie': `session=${crypto.randomUUID()}; HttpOnly; SameSite=Lax; Path=/` }).end();
@@ -189,11 +189,6 @@ createServer(async (request, response) => {
   }
   if (part === undefined) return answer(run);
   if (part === 'pictures') return response.writeHead(200, { 'content-type': 'image/svg+xml' }).end(screen(file.replace('.svg', '')));
-  if (part === 'stop' && request.method === 'POST') {
-    run.state = 'stopped';
-    for (const listener of mine.listens) listener.end();
-    return answer(null);
-  }
   if (part === 'events') {
     const lines = id === 'r_215' ? mine.live : (EVENTS[id] ?? []);
     response.writeHead(200, { 'content-type': 'application/x-ndjson' });

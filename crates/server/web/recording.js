@@ -71,14 +71,14 @@ export const name = test => test.titles.join(' › ');
 export const place = test => `${test.file}:${test.line}`;
 
 /** All that an agent needs to go on from here. */
-export function forAgent(test, one, on) {
+export function forAgent(test, one) {
   const said = [`The test "${name(test)}" in ${place(test)} fails.`, ''];
   for (const error of one.errors) said.push(error.message.trim(), ...(error.file ? [`at ${error.file}:${error.line}`] : []), '');
   said.push('Steps:', ...one.steps.map(step => `${step.error === undefined ? '✓' : '✗'} ${step.title} ${Math.round(step.duration ?? 0)}ms`));
   if (one.seen) said.push('', `On the screen then: ${[one.seen.title, one.seen.url].filter(Boolean).join(' ')}`, ...one.seen.lines);
   if (one.seen?.similar.length) said.push('', `The closest: ${one.seen.similar.join(', ')}`);
   for (const error of one.pageErrors ?? []) said.push('', `An error in the page: ${error}`);
-  said.push('', 'After your fix, run:', `everytest check ${place(test)} --on ${on}`);
+  said.push('', 'After your fix, run:', `everytest check ${place(test)}`);
   return said.join('\n');
 }
 

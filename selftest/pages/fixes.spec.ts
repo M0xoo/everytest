@@ -30,7 +30,7 @@ test('an agent gets all it needs', async ({ pages, page }) => {
   expect(copied).toContain('The test "shop › places an order" in checkout.spec.ts:14 fails.');
   expect(copied).toContain("Step 5: page.getByRole('button', { name: 'Place order' }).click()");
   expect(copied).toContain('The closest: button "Pay now"');
-  expect(copied).toContain('everytest check checkout.spec.ts:14 --on everytest');
+  expect(copied).toContain('everytest check checkout.spec.ts:14');
 });
 
 test('goes from one to the next with the keys', async ({ pages, page }) => {

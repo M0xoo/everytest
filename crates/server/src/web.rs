@@ -1,11 +1,11 @@
 //! The pages for browsers. They are files in `web/`, and ask for everything they show under `/v1`.
 
-use http_body_util::Full;
 use hyper::{
     Response,
-    body::Bytes,
     header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderName, HeaderValue, X_CONTENT_TYPE_OPTIONS},
 };
+
+use crate::http::{Answer, whole};
 
 /// Where the files are that the pages are made of. Every other address is a page.
 const FILES: &str = "/-/";
@@ -18,7 +18,7 @@ const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const FONT: &str = "font/woff2";
 
 /// What a browser gets that asks for `path`. The page itself finds out what to show there.
-pub fn answer(path: &str) -> Option<Response<Full<Bytes>>> {
+pub fn answer(path: &str) -> Option<Answer> {
     let (kind, content): (_, &'static [u8]) = match path.strip_prefix(FILES) {
         None => ("text/html; charset=utf-8", include_bytes!("../web/page.html")),
         Some("style.css") => ("text/css; charset=utf-8", include_bytes!("../web/style.css")),
@@ -38,7 +38,7 @@ pub fn answer(path: &str) -> Option<Response<Full<Bytes>>> {
         Some("geist-mono.woff2") => (FONT, include_bytes!("../web/fonts/geist-mono.woff2")),
         Some(_) => return None,
     };
-    let mut answer = Response::new(Full::from(content));
+    let mut answer = Response::new(whole(content));
     let mut say = |name: HeaderName, value| answer.headers_mut().insert(name, HeaderValue::from_static(value));
     say(CONTENT_TYPE, kind);
     say(CONTENT_SECURITY_POLICY, POLICY);

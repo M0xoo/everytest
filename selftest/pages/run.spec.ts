@@ -34,7 +34,7 @@ test('says why, and points at what comes closest', async ({ pages, page }) => {
   expect((box.y - screen.y) / screen.height).toBeCloseTo(560 / 1024, 1);
   await expect(page.getByRole('heading', { name: '2 more tests stop for the same reason' })).toBeVisible();
   await expect(page.getByRole('heading', { name: '1 test fails for another reason' })).toBeVisible();
-  await expect(page.locator('.agent')).toContainText('everytest check checkout.spec.ts:14 --on everytest');
+  await expect(page.locator('.agent')).toContainText('everytest check checkout.spec.ts:14');
   await page.locator('.steps button').first().click();
   await expect(page.locator('.screen i')).toBeHidden();
 });
@@ -65,7 +65,7 @@ test('a machine that waits says until when, and how to carry on', async ({ pages
   await pages.open('/runs/r_214');
   await expect(page.getByText(/The machine waits at step 5 until \d\d:\d\d\./)).toBeVisible();
   await page.getByRole('button', { name: 'Carry on from step 5' }).click();
-  await expect(page.getByRole('dialog')).toContainText('everytest check checkout.spec.ts:14 --on everytest');
+  await expect(page.getByRole('dialog')).toContainText('everytest check checkout.spec.ts:14');
   await page.getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
 });
@@ -87,14 +87,6 @@ test('goes on by itself, also when the connection breaks', async ({ pages, page 
   await pages.live('end');
   await expect(headline(page)).toHaveText('All 12 tests pass');
   await expect(page.locator('.lane button')).toHaveCount(12);
-  await expect(page.getByRole('button', { name: 'Stop the run' })).toBeHidden();
-});
-
-test('stops a run', async ({ pages, page }) => {
-  await pages.open('/runs/r_215');
-  await page.getByRole('button', { name: 'Stop the run' }).click();
-  await expect(headline(page)).toHaveText('Run 215 was stopped');
-  await expect(page.getByRole('button', { name: 'Stop the run' })).toBeHidden();
 });
 
 test('a run that did not start says why, and how to go on', async ({ pages, page }) => {

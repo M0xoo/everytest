@@ -1,5 +1,5 @@
 // A run, while it goes on and afterwards: what went when, and any test of it again.
-import { $, $$, ask, command, copy, day, doing, h, header, hour, icon, long, marked, show, who } from './page.js';
+import { $, $$, ask, command, copy, day, h, header, hour, icon, long, marked, show, who } from './page.js';
 import { count } from './fixes.js';
 import { follow, forAgent, name, place, reason, Recording } from './recording.js';
 import { replay, ticks } from './replay.js';
@@ -18,7 +18,6 @@ export async function run(server, me, id) {
   const path = `/runs/${encodeURIComponent(id)}`;
   let about = await ask(path);
   const account = me.accounts.find(account => account.id === about.account);
-  const on = server.on ?? 'everytest';
   const recording = new Recording();
   const asked = new URLSearchParams(location.search).get('test');
   let picked;
@@ -60,7 +59,7 @@ export async function run(server, me, id) {
 
   function top() {
     const held = about.held?.find(held => held.test === picked?.id && held.until > Date.now());
-    const again = picked && `everytest check ${place(picked)} --on ${on}`;
+    const again = picked && `everytest check ${place(picked)}`;
     const at = held && reason(one()).step;
     const from = at ? `step ${at}` : 'where it stopped';
     const dialog = held && h('dialog', { 'aria-labelledby': 'carry-on' }, h('h2', { id: 'carry-on' }, `Carry on from ${from}`),
@@ -76,13 +75,9 @@ export async function run(server, me, id) {
       recording.problem && h('p', { class: 'reason' }, recording.problem),
       about.state === 'refused' && [h('h2', {}, 'Go on with your own computer'), command('everytest check')],
       h('div', { class: 'row' },
-        picked && isBad(picked) && h('button', { class: 'button', onclick: () => copy(forAgent(picked, one(), on), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'),
+        picked && isBad(picked) && h('button', { class: 'button', onclick: () => copy(forAgent(picked, one()), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'),
         held && h('button', { class: 'button quiet', onclick: () => dialog.showModal() }, `Carry on from ${from}`),
-        held && h('span', { class: 'soft' }, icon('clock'), ` The machine waits at ${at ? `step ${at}` : 'the failure'} until ${hour(held.until)}.`),
-        isOn() && account && account.role !== 'viewer' && h('button', { class: 'button quiet', onclick: doing(async () => {
-          await ask(`${path}/stop`, { method: 'POST' });
-          await refresh();
-        }) }, icon('stop'), 'Stop the run')),
+        held && h('span', { class: 'soft' }, icon('clock'), ` The machine waits at ${at ? `step ${at}` : 'the failure'} until ${hour(held.until)}.`)),
       dialog,
     ];
   }
@@ -167,7 +162,7 @@ export async function run(server, me, id) {
         [...files].map(([file, tests]) => h('details', { class: 'file' }, h('summary', {}, h('code', {}, file), h('span', {}, tests.length)),
           h('ul', {}, tests.map(test => h('li', {}, icon('tick'), link(test), h('em', {}, long(test.tries.at(-1).duration))))))),
         skipped > 0 && h('p', { class: 'soft note' }, `${count(skipped, 'test')} skipped.`)),
-      mine && h('div', {}, h('h3', {}, 'What your agent gets'), h('pre', { class: 'agent', tabindex: 0 }, forAgent(picked, one(), on))));
+      mine && h('div', {}, h('h3', {}, 'What your agent gets'), h('pre', { class: 'agent', tabindex: 0 }, forAgent(picked, one()))));
   }
 
   function draw() {
@@ -195,7 +190,7 @@ export async function run(server, me, id) {
   addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || $('dialog[open]')) return;
     if (event.target.closest('input, select, textarea') || (event.key === ' ' && event.target.closest('button, a, summary'))) return;
-    if (event.key === 'c' && picked && isBad(picked)) copy(forAgent(picked, one(), on), 'Copied. Paste it to your agent.');
+    if (event.key === 'c' && picked && isBad(picked)) copy(forAgent(picked, one()), 'Copied. Paste it to your agent.');
     if (!player || ![' ', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
     event.preventDefault();
     player.key(event.key);

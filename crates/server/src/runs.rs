@@ -336,7 +336,10 @@ impl Accounts {
             run.heard = clock();
             run.lines += text.lines().count();
             let mut is_finished = false;
+            // It is carried on with, and finds tests that it had already.
+            let mut is_again = false;
             for event in events(text) {
+                is_again |= run.tests > 0 && matches!(event, Event::Found { .. });
                 is_finished = matches!(event, Event::Finished { .. }) || is_finished && !matches!(event, Event::Began { .. });
                 run.hear(&event);
             }
@@ -345,10 +348,12 @@ impl Accounts {
             if !text.is_empty() {
                 changes.push(new(events_key(id, from), &Lines { text: text.to_owned() }, expires));
             }
-            if is_finished {
+            if is_finished || is_again {
                 let story = self.story(id, text).await?;
                 (run.tests, run.done, run.failed) = (story.tests(), story.done(), story.failed());
-                changes.extend(self.newest(&account, &run, &story).await?);
+                if is_finished {
+                    changes.extend(self.newest(&account, &run, &story).await?);
+                }
             }
             if run.state == State::Waiting {
                 changes.push(self.waits(&run).await?);

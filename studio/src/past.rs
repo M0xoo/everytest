@@ -1,7 +1,7 @@
 //! Runs that are over, and where they are kept.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, Event, PICTURES, RUNS, Run, SOURCE, SOURCES, Shown, VERSION};
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 
-use crate::runner::News;
+use crate::{model::Status, runner::News};
 
 /// A place that keeps runs.
 pub trait Runs: Send + Sync {
@@ -42,10 +42,12 @@ pub struct Past {
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
     Running,
-    /// How many tests there were, how many passed, how many ran, and which failed.
+    /// How many tests there were, how many passed, and which failed.
     Finished {
         all: usize,
         passed: usize,
+        /// How many passed only after they had failed.
+        flaky: usize,
         failed: Vec<String>,
         /// Whether it failed as a whole, and the reason if there is one, such as a clean-up that went wrong.
         problem: Option<String>,
@@ -76,6 +78,9 @@ impl Past {
             End::Finished { passed, problem: Some(problem), .. } => {
                 let why = problem.trim().lines().next().map_or_else(|| format!("{passed} passed"), ToOwned::to_owned);
                 ("The run failed".into(), why)
+            }
+            End::Finished { passed, flaky: flaky @ 1.., .. } => {
+                (if *passed > 0 { format!("{flaky} flaky, {passed} passed") } else { format!("{flaky} flaky") }, from)
             }
             End::Finished { passed: 0, .. } => ("All were skipped".into(), from),
             End::Finished { passed, .. } => (format!("{passed} passed"), from),
@@ -144,7 +149,8 @@ impl Folder {
         let Ok(run) = begins(&first) else { return Some(unreadable(begins(&first).err().unwrap_or(DAMAGED))) };
         let mut titles: HashMap<String, String> = HashMap::new();
         // How each test ended the last time it ran.
-        let mut ended: Vec<(String, String)> = Vec::new();
+        let mut ended: Vec<(String, Status)> = Vec::new();
+        let mut has_failed_before = HashSet::new();
         let mut finished = None;
         while let Some(line) = lines.next() {
             let Ok(event) = serde_json::from_str(&line) else {
@@ -158,25 +164,33 @@ impl Folder {
                 Event::Found { tests } => {
                     titles.extend(tests.into_iter().map(|mut test| (test.id, test.titles.pop().unwrap_or_default())));
                 }
-                Event::Began { test, .. } => {
+                Event::Began { test, attempt, carries_on, .. } => {
+                    if attempt == 0 {
+                        has_failed_before.remove(&test);
+                    } else if !carries_on && ended.contains(&(test.clone(), Status::Failed)) {
+                        has_failed_before.insert(test.clone());
+                    }
                     ended.retain(|(known, _)| *known != test);
                     finished = None;
                 }
-                Event::Ended { test, status, .. } => ended.push((test, status)),
+                Event::Ended { test, status, is_ok, .. } => ended.push((test, Status::of(&status, is_ok))),
                 Event::Finished { passed, problem, .. } => finished = Some((passed, problem)),
                 _ => {}
             }
         }
-        let count = |status: &str| ended.iter().filter(|(_, known)| known == status).count();
-        let (passed, skipped) = (count("passed"), count("skipped"));
-        let failed = ended.iter().filter(|(_, status)| status != "passed" && status != "skipped");
+        let count = |status| ended.iter().filter(|(_, known)| *known == status).count();
+        let (passed, skipped, stopped) = (count(Status::Passed), count(Status::Skipped), count(Status::Stopped));
+        let flaky = ended.iter().filter(|(test, status)| *status == Status::Passed && has_failed_before.contains(test)).count();
+        let failed = ended.iter().filter(|(_, status)| *status == Status::Failed);
         let end = match finished {
             _ if is_running => End::Running,
             Some((_, Some(problem))) if ended.is_empty() => End::Problem(problem),
+            _ if stopped > 0 => End::Stopped { all: titles.len(), ran: ended.len() - stopped },
             None => End::Stopped { all: titles.len(), ran: ended.len() },
             Some((is_ok, problem)) => End::Finished {
                 all: titles.len() - skipped.min(titles.len()),
-                passed,
+                passed: passed - flaky,
+                flaky,
                 failed: failed.map(|(test, _)| titles.get(test).cloned().unwrap_or_default()).collect(),
                 problem: if is_ok { None } else { Some(problem.unwrap_or_default()) },
             },

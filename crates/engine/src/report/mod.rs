@@ -97,12 +97,16 @@ impl Run {
             file: error.location.as_ref().map(|at| at.file.clone()),
             line: error.location.as_ref().map(|at| at.line),
         };
+        let is_ok = matches!(self.result.status, Status::Passed | Status::Skipped);
+        // Whoever hears that it passed though it should not has to hear why that is wrong.
+        let errors = if is_ok { self.errors() } else { &self.result.errors };
         Event::Ended {
             test: test.id.clone(),
             status: self.status().to_owned(),
+            is_ok: Some(is_ok),
             duration: self.result.duration,
             kept: self.result.kept,
-            errors: self.errors().iter().map(problem).collect(),
+            errors: errors.iter().map(problem).collect(),
             page_errors: self.result.page_errors.clone(),
         }
     }

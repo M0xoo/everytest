@@ -380,6 +380,13 @@ pub fn failure(title: &str, message: &str, closest: Option<&str>) -> String {
     }
 }
 
+/// `text` without what tells a terminal about colours and the like.
+pub fn uncoloured(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |said, part| said + part.trim_start_matches(|sign| matches!(sign, '0'..='?')).get(1..).unwrap_or_default())
+}
+
 /// A length of time the way people say it, in milliseconds.
 pub fn time(ms: f64) -> String {
     match ms {

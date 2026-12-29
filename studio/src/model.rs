@@ -15,6 +15,20 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    /// It was running when its run was stopped.
+    Stopped,
+}
+
+impl Status {
+    /// What came of a test that ended as `status`, which older versions said without whether that `is_ok`.
+    pub fn of(status: &str, is_ok: Option<bool>) -> Self {
+        match status {
+            "skipped" => Self::Skipped,
+            "interrupted" => Self::Stopped,
+            _ if is_ok.unwrap_or(status == "passed") => Self::Passed,
+            _ => Self::Failed,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -61,6 +75,8 @@ pub struct Test {
     pub errors: Vec<Problem>,
     pub page_errors: Vec<String>,
     pub duration: f64,
+    /// How often it failed before this try.
+    pub failures: u32,
     /// Whether it waits where it stopped.
     pub is_kept: bool,
     /// How far the clock of an attempt that carries on is behind.
@@ -99,6 +115,7 @@ impl Test {
             errors: Vec::new(),
             page_errors: Vec::new(),
             duration: 0.0,
+            failures: 0,
             is_kept: false,
             lead: 0.0,
             heard: None,
@@ -108,6 +125,10 @@ impl Test {
 
     pub fn title(&self) -> &str {
         self.listed.titles.last().map_or("", String::as_str)
+    }
+
+    pub fn is_flaky(&self) -> bool {
+        self.status == Status::Passed && self.failures > 0
     }
 
     pub fn failed_step(&self) -> Option<&Step> {
@@ -149,7 +170,12 @@ impl Test {
         self.listed.plugins.iter().any(|name| name == plugin)
     }
 
-    fn begin(&mut self, carries_on: bool) {
+    fn begin(&mut self, attempt: u32, carries_on: bool) {
+        if attempt == 0 {
+            self.failures = 0;
+        } else if !carries_on && self.status == Status::Failed {
+            self.failures += 1;
+        }
         let stopped = self.steps.iter().rfind(|step| step.parent == 0 && step.error.is_some()).map(|step| step.start);
         self.before.clear();
         self.lead = 0.0;
@@ -176,7 +202,7 @@ impl Test {
     /// Takes in what `event` says about this test.
     pub fn hear(&mut self, event: Event) {
         match event {
-            Event::Began { carries_on, .. } => self.begin(carries_on),
+            Event::Began { attempt, carries_on, .. } => self.begin(attempt, carries_on),
             Event::StepBegan { step, parent, title, start, file, line, .. } => {
                 let start = start + self.lead;
                 let line = line.filter(|_| file.as_ref() == Some(&self.listed.file));
@@ -223,12 +249,8 @@ impl Test {
                 });
             }
             Event::Seen { view, .. } => self.seen = Some(view),
-            Event::Ended { status, duration, kept, errors, page_errors, .. } => {
-                self.status = match &*status {
-                    "passed" => Status::Passed,
-                    "skipped" => Status::Skipped,
-                    _ => Status::Failed,
-                };
+            Event::Ended { status, is_ok, duration, kept, errors, page_errors, .. } => {
+                self.status = Status::of(&status, is_ok);
                 self.duration = self.duration.max(duration + self.lead);
                 (self.is_kept, self.errors, self.page_errors) = (kept, errors, page_errors);
             }

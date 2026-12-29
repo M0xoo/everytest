@@ -93,6 +93,9 @@ pub enum Event {
         test: String,
         /// As Playwright says it: `passed`, `failed`, `timedOut` or `skipped`.
         status: String,
+        /// Whether that is as it should be: a test that is to fail is wrong when it passes. Left out by older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_ok: Option<bool>,
         duration: f64,
         /// Whether it waits where it stopped.
         kept: bool,

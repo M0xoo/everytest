@@ -40,6 +40,17 @@ pub enum Goal {
     All,
 }
 
+/// How much of what is printed is kept.
+const MOST_OUTPUT: usize = 1 << 20;
+
+/// What stands beside the screen.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Panel {
+    Steps,
+    Code,
+    Output,
+}
+
 /// What is shown of a run; the rest of the window is the same whatever run that is.
 #[derive(Default)]
 struct Shows {
@@ -51,6 +62,7 @@ struct Shows {
     took: Option<f64>,
     problem: Option<String>,
     last_error: String,
+    output: String,
     has_failed: bool,
 }
 
@@ -101,6 +113,8 @@ pub struct State {
     pub took: Option<f64>,
     pub problem: Option<String>,
     last_error: String,
+    /// What was printed, without the colours.
+    pub output: String,
     over: SystemTime,
     /// What this window wrote itself.
     wrote: Option<(PathBuf, SystemTime)>,
@@ -112,7 +126,7 @@ pub struct State {
     pub find: TextEdit,
     pub closed: HashSet<PathBuf>,
     pub hides_side: bool,
-    pub shows_code: bool,
+    pub panel: Panel,
     pub widths: [f32; 2],
     pub reruns: bool,
     pub picks: bool,
@@ -153,6 +167,7 @@ impl Default for State {
             took: None,
             problem: None,
             last_error: String::new(),
+            output: String::new(),
             over: SystemTime::UNIX_EPOCH,
             wrote: None,
             is_stale: false,
@@ -161,7 +176,7 @@ impl Default for State {
             find: TextEdit::new(""),
             closed: HashSet::new(),
             hides_side: false,
-            shows_code: false,
+            panel: Panel::Steps,
             widths: [404.0, 620.0],
             reruns: false,
             picks: false,
@@ -295,6 +310,7 @@ impl State {
         swap(&mut self.took, &mut shows.took);
         swap(&mut self.problem, &mut shows.problem);
         swap(&mut self.last_error, &mut shows.last_error);
+        swap(&mut self.output, &mut shows.output);
         swap(&mut self.has_failed, &mut shows.has_failed);
     }
 
@@ -401,6 +417,7 @@ impl State {
         self.number += 1;
         self.problem = None;
         self.last_error.clear();
+        self.output.clear();
         (self.then_runs, self.has_failed) = (false, false);
         self.began = Instant::now();
         let Some(root) = self.root.clone() else { return };
@@ -494,9 +511,11 @@ impl State {
 
     fn settle_tests(&mut self) {
         for test in &mut self.tests {
-            if matches!(test.status, Status::Waiting | Status::Running) {
-                test.status = Status::New;
-            }
+            test.status = match test.status {
+                Status::Waiting => Status::New,
+                Status::Running => Status::Stopped,
+                other => other,
+            };
         }
     }
 
@@ -605,12 +624,20 @@ impl State {
                 self.choose_something();
             }
             Event::Printed { text, is_error } => {
+                self.output += &words::uncoloured(&text);
+                if self.output.len() > MOST_OUTPUT {
+                    let half = self.output.len() - MOST_OUTPUT / 2;
+                    let rest =
+                        self.output.as_bytes()[half..].iter().position(|byte| *byte == b'\n').map_or(half, |at| half + at + 1);
+                    self.output = self.output.get(rest..).unwrap_or_default().to_owned();
+                }
                 if is_error {
                     self.last_error += &text;
                 }
             }
             event => {
-                self.has_failed |= matches!(&event, Event::Ended { status, .. } if status != "passed" && status != "skipped");
+                self.has_failed |=
+                    matches!(&event, Event::Ended { status, is_ok, .. } if Status::of(status, *is_ok) == Status::Failed);
                 let is_new = matches!(event, Event::Began { .. } | Event::Seen { .. });
                 if is_new && about(&event) == self.selected.as_deref() {
                     (self.pointed, self.picked, self.picks) = (None, None, false);

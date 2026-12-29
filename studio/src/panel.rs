@@ -7,7 +7,7 @@ use rune::{Cursor, El, ScrollSpec, Span, col, el, rich, row, text};
 use crate::{
     code::Part,
     model::{Status, Step, Test},
-    state::State,
+    state::{Panel, State},
     ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, label, press},
     words,
 };
@@ -15,17 +15,17 @@ use crate::{
 const TABS: f32 = 36.0;
 
 pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> El {
-    let which = usize::from(state.shows_code);
-    let tab = |key: &str, name: &str, is_on: bool, code: bool| {
+    let which = usize::from(state.panel == Panel::Code);
+    let tab = |key: &str, name: &str, panel: Panel| {
+        let is_on = state.panel == panel;
         press(key, name, move |state, tx| {
-            state.shows_code = code;
-            if code {
+            state.panel = panel;
+            if panel == Panel::Code {
                 tx.scroll_into_view("code-here");
             }
         })
         .role("tab")
         .checked(is_on)
-        .help("⌘E")
         .h(24.0)
         .px(8.0)
         .center()
@@ -41,9 +41,14 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
         .px(10.0)
         .gap(2.0)
         .center_y()
-        .child(tab("tab-steps", "Steps", !state.shows_code, false))
-        .child(tab("tab-code", "Code", state.shows_code, true));
-    let inside = if state.shows_code { code(state, paint, test, wide - 1.0) } else { steps(state, paint, test) };
+        .child(tab("tab-steps", "Steps", Panel::Steps).help("⌘E"))
+        .child(tab("tab-code", "Code", Panel::Code).help("⌘E"))
+        .child(tab("tab-output", "Output", Panel::Output));
+    let (name, inside) = match state.panel {
+        Panel::Steps => ("steps", steps(state, paint, test)),
+        Panel::Code => ("code", code(state, paint, test, wide - 1.0)),
+        Panel::Output => ("output", output(state, paint)),
+    };
     let edge = el().key("panel-edge").size(9.0, high).absolute(-4.0, 0.0).cursor(Cursor::ResizeEw).on_drag(
         move |state: &mut State, drag, _| {
             if matches!(drag.phase, rune::Phase::Down) {
@@ -57,9 +62,9 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
         .size(wide, high)
         .shrink()
         .child(el().size(1.0, high).shrink().fill(paint.line))
-        .child(col().size(wide - 1.0, high).child(tabs).child(
-            inside.key(if state.shows_code { "code" } else { "steps" }).grow(1.0).min_h(0.0).scroll(ScrollSpec::default()),
-        ))
+        .child(
+            col().size(wide - 1.0, high).child(tabs).child(inside.key(name).grow(1.0).min_h(0.0).scroll(ScrollSpec::default())),
+        )
         .child(edge)
 }
 
@@ -102,6 +107,44 @@ fn sentence(state: &State, test: &Test) -> String {
     }
 }
 
+/// What all tests of the run printed. It does not say which of them did.
+fn output(state: &State, paint: Paint) -> El {
+    // Drawing more takes too long.
+    const MOST: usize = 2000;
+    let lines = state.output.lines().count();
+    let mut inside = col().w_full().padding(16.0).gap(8.0);
+    if lines == 0 {
+        return inside.child(label("Nothing was printed", BODY, paint.faint));
+    }
+    if lines > MOST {
+        inside = inside.child(label(format!("The last {MOST} lines"), SMALL, paint.faint));
+    }
+    let last = state.output.lines().skip(lines.saturating_sub(MOST)).collect::<Vec<_>>().join("\n");
+    inside.child(text(last).font(MONO.lh(18.0)).color(paint.ink).w_full().wrap().selectable(true))
+}
+
+/// What the steps alone do not say about how the test ended.
+fn note(state: &State, test: &Test) -> Option<String> {
+    Some(match test.status {
+        Status::Passed if test.failures == 1 => "It failed once before it passed".to_owned(),
+        Status::Passed if test.is_flaky() => format!("It failed {} times before it passed", test.failures),
+        Status::Passed if !test.errors.is_empty() => "It failed, as the test says it should".to_owned(),
+        Status::Stopped => "The run was stopped here".to_owned(),
+        Status::New if state.opened.is_some() => "It did not run".to_owned(),
+        _ => return None,
+    })
+}
+
+/// The failures that no step tells of, without the one that `sentence` says.
+fn others<'a>(test: &'a Test, failed: Option<&Step>) -> impl Iterator<Item = &'a str> {
+    let is_told = |message: &str| {
+        let of_step = test.steps.iter().filter_map(|step| step.error.as_deref()).any(|error| message.contains(error));
+        of_step || failed.is_some_and(|step| message.contains(&step.title))
+    };
+    let rest: Vec<_> = test.errors.iter().map(|error| &*error.message).filter(|message| !is_told(message)).collect();
+    rest.into_iter().skip(usize::from(failed.is_none()))
+}
+
 fn steps(state: &State, paint: Paint, test: &Test) -> El {
     let mut list = col().w_full().pb(12.0);
     let now = state.now(test);
@@ -127,7 +170,27 @@ fn steps(state: &State, paint: Paint, test: &Test) -> El {
                 .child(advice(state, paint, test)),
         );
     }
-    if matches!(test.status, Status::Failed | Status::New) {
+    if test.status == Status::Failed {
+        for (at, message) in others(test, test.failed_step()).enumerate() {
+            let said = message.lines().take(6).collect::<Vec<_>>().join("\n");
+            list = list.child(
+                row()
+                    .key(format!("other-{at}"))
+                    .w_full()
+                    .pl(16.0)
+                    .pr(14.0)
+                    .py(6.0)
+                    .gap(8.0)
+                    .items_start()
+                    .child(el().pt(1.0).shrink().child(icon(Icon::Cross, paint.red)))
+                    .child(text(said).font(BODY.lh(18.0)).color(paint.soft).grow(1.0).min_w(0.0).wrap().selectable(true)),
+            );
+        }
+    }
+    if let Some(note) = note(state, test) {
+        list = list.child(text(note).key("note").font(BODY).color(paint.soft).w_full().pl(40.0).pr(14.0).py(8.0).wrap());
+    }
+    if matches!(test.status, Status::Failed | Status::New | Status::Stopped) {
         for (at, line) in left_over(state, test).into_iter().enumerate() {
             list = list.child(row().key(format!("later-{at}")).h(32.0).pl(40.0).pr(14.0).w_full().center_y().child(label(
                 words::plain(&line, None),
@@ -154,9 +217,7 @@ fn left_over(state: &State, test: &Test) -> Vec<String> {
 fn step_row(state: &State, paint: Paint, test: &Test, step: &Step, now: f64, is_here: bool) -> El {
     let said = state.plain(test, step);
     let mark = match (step.duration, &step.error) {
-        (None, _) if test.status == Status::Running => {
-            el().size(16.0, 16.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(paint.soft))
-        }
+        (None, _) => el().size(16.0, 16.0).center().child(el().size(6.0, 6.0).radius(3.0).fill(paint.soft)),
         (_, Some(_)) => icon(Icon::Cross, paint.red),
         _ => icon(Icon::Tick, paint.faint),
     };
@@ -165,6 +226,12 @@ fn step_row(state: &State, paint: Paint, test: &Test, step: &Step, now: f64, is_
     let mut words = col().grow(1.0).min_w(0.0).child(label(&*said, BODY.lh(18.0), paint.ink));
     if locator != said {
         words = words.child(label(locator, MONO.lh(18.0), paint.faint));
+    }
+    let is_told_inside = || test.steps.iter().any(|other| other.parent == step.id && other.error.is_some());
+    if let Some(error) = step.error.as_deref().filter(|_| !is_told_inside()) {
+        words = words.child(
+            text(words::failure(&step.title, error, None)).font(BODY.lh(18.0)).color(paint.soft).w_full().max_lines(6).wrap(),
+        );
     }
     let end = test.after(step, now);
     let line = press(format!("step-{}", step.id), said, move |state, _| state.at = Some(end)).w_full().hover_fill(paint.up);

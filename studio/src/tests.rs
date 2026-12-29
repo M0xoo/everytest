@@ -17,7 +17,7 @@ use crate::{
     keys,
     model::Status,
     past::Past,
-    state::{Goal, State},
+    state::{Goal, Panel, State},
     view::view,
 };
 
@@ -156,7 +156,7 @@ fn the_steps_change_into_code_and_the_playhead_moves() {
     let (mut window, root) = open();
     click(&mut window, "button", "Run");
     click(&mut window, "tab", "Code");
-    assert!(window.state.shows_code && window.find("code-failure").is_some());
+    assert!(window.state.panel == Panel::Code && window.find("code-failure").is_some());
     click(&mut window, "tab", "Steps");
     click(&mut window, "button", "Open “/”");
     assert_eq!(window.state.at, Some(95.0));
@@ -480,13 +480,13 @@ fn every_failure_of_a_test_is_explained() {
     let (window, root) = opened(&[
         began("saves", 0),
         step("saves", 1, "expect.soft(one).toBe(1)"),
-        step_ended("saves", 1, Some("one is 2")),
+        step_ended("saves", 1, Some("One is 2")),
         step("saves", 2, "expect.soft(two).toBe(2)"),
-        step_ended("saves", 2, Some("two is 3")),
-        ended("saves", "failed", false, &["one is 2", "two is 3", "Error: untidy"]),
+        step_ended("saves", 2, Some("Two is 3")),
+        ended("saves", "failed", false, &["One is 2", "Two is 3", "Error: untidy"]),
         finished(false),
     ]);
-    for said in ["one is 2", "two is 3", "Error: untidy"] {
+    for said in ["One is 2", "Two is 3", "Error: untidy"] {
         assert!(reads(&window, said), "{said}");
     }
     fs::remove_dir_all(root).unwrap();

@@ -8,7 +8,7 @@ use crate::{
     panel,
     past::{End, Past},
     stage,
-    state::{Goal, Opened, State},
+    state::{Goal, Opened, Panel, State},
     timeline,
     ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
     words,
@@ -237,16 +237,22 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
     let above = &test.listed.titles[..test.listed.titles.len().saturating_sub(1)];
     let title = if above.is_empty() { test.title().to_owned() } else { format!("{} › {}", above.join(" › "), test.title()) };
     let right = match test.status {
+        Status::New if state.opened.is_some() => label("did not run", SMALL, paint.faint),
         Status::New => el(),
         Status::Waiting => label("next", SMALL, paint.faint),
         Status::Running => label("running", SMALL, paint.soft),
+        Status::Passed if test.is_flaky() => label("flaky", SMALL, paint.ink),
         Status::Passed => label(words::time(test.duration), SMALL, paint.faint),
         Status::Failed => icon(Icon::Cross, paint.red),
         Status::Skipped => label("skipped", SMALL, paint.faint),
+        Status::Stopped => label("stopped", SMALL, paint.soft),
     };
     let said = match test.status {
         Status::Failed => format!("{title}, failed"),
+        Status::Passed if test.is_flaky() => format!("{title}, flaky"),
         Status::Passed => format!("{title}, passed"),
+        Status::Stopped => format!("{title}, stopped"),
+        Status::New if state.opened.is_some() => format!("{title}, did not run"),
         _ => title.clone(),
     };
     let line = press(format!("test-{}", test.listed.id), said, move |state, _| state.select(&id))
@@ -274,24 +280,25 @@ fn test_row(state: &State, paint: Paint, test: &Test) -> El {
 }
 
 fn footer(state: &State, paint: Paint) -> El {
-    let count = |status| state.tests.iter().filter(|test| test.listed.project == state.project && test.status == status).count();
-    let (passed, failed) = (count(Status::Passed), count(Status::Failed));
-    let all = state.tests.iter().filter(|test| test.listed.project == state.project).count();
+    let mine = || state.tests.iter().filter(|test| test.listed.project == state.project);
+    let count = |status| mine().filter(|test| test.status == status).count();
+    let flaky = mine().filter(|test| test.is_flaky()).count();
+    let counts = [
+        (count(Status::Passed) - flaky, "passed", paint.soft),
+        (flaky, "flaky", paint.ink),
+        (count(Status::Failed), "failed", paint.red),
+    ];
+    let counts: Vec<_> = counts.into_iter().filter(|(count, ..)| *count > 0).collect();
+    let all = mine().count();
     let mut line = row().h(40.0).w_full().pl(8.0).gap(4.0).center_y().a11y_hidden();
-    let mut said = Vec::new();
-    said.extend((passed > 0).then(|| format!("{passed} passed")));
-    said.extend((failed > 0).then(|| format!("{failed} failed")));
-    let said = if said.is_empty() { "No results".to_owned() } else { said.join(", ") };
-    if passed + failed == 0 {
-        line = line.child(label(if all == 1 { "1 test".into() } else { format!("{all} tests") }, BODY, paint.faint));
-    } else {
-        if passed > 0 {
-            line = line.child(label(format!("{passed} passed{}", if failed > 0 { "," } else { "" }), BODY, paint.soft));
-        }
-        if failed > 0 {
-            line = line.child(label(format!("{failed} failed"), BODY, paint.red));
-        }
+    let said: Vec<_> = counts.iter().map(|(count, word, _)| format!("{count} {word}")).collect();
+    for (at, (said, (.., ink))) in said.iter().zip(&counts).enumerate() {
+        line = line.child(label(format!("{said}{}", if at + 1 < counts.len() { "," } else { "" }), BODY, *ink));
     }
+    if counts.is_empty() {
+        line = line.child(label(if all == 1 { "1 test".into() } else { format!("{all} tests") }, BODY, paint.faint));
+    }
+    let said = if said.is_empty() { "No results".to_owned() } else { said.join(", ") };
     line = line.child(el().grow(1.0));
     if let Some(took) = state.took {
         line = line.child(label(words::time(took), SMALL, paint.faint));
@@ -531,7 +538,7 @@ fn inside(state: &State, paint: Paint, wide: f32, high: f32, lights: f32) -> El 
     let times = ran.filter(|test| !test.steps.is_empty()).map(|test| timeline::view(state, paint, test, wide));
     let middle = below - times.as_ref().map_or(0.0, |(_, height)| *height);
     let widest = (wide - 280.0).max(280.0);
-    let panel_wide = state.widths[usize::from(state.shows_code)].clamp(280.0, widest);
+    let panel_wide = state.widths[usize::from(state.panel == Panel::Code)].clamp(280.0, widest);
     let mut middle_row = row().key("middle").size(wide, middle).shrink();
     middle_row = match test {
         Some(test) if state.problem.is_none() => middle_row

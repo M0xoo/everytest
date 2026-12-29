@@ -1,7 +1,5 @@
 //! The way to a machine that takes a connection itself: a WebSocket for each program.
 
-use std::time::Duration;
-
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{
     Events, PluginError, Result,

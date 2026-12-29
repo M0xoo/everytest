@@ -9,7 +9,7 @@ export default defineConfig<{}, { shape: Shape }>({
   fullyParallel: true,
   projects: [
     { name: 'server' },
-    { name: 'calls', testIgnore: ['cloud.spec.ts', 'storage.spec.ts'], use: { shape: 'calls' } },
+    { name: 'calls', testIgnore: 'storage.spec.ts', use: { shape: 'calls' } },
     // Needs servers that talk like DynamoDB and S3, see aws.ts.
     ...(isThere ? [{ name: 'aws', use: { shape: 'aws' as const } }] : []),
   ],

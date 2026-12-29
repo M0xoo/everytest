@@ -44,14 +44,7 @@
 <div class="again"><div data-tool="playwright"><h3>Against Playwright, yourself</h3><p>In the EveryTest repository, with an empty folder for the copies of the tests. It needs Rust, Node with npm, and Python. The 9 is the number of rounds.</p>
 <figure class="code"><pre class="sh">cargo build --release
 bench/prepare.sh /tmp/bench
-python3 bench/compare.py /tmp/bench "$PWD/target/release/everytest" 9</pre></figure></div>
-<div data-tool="maestro"><h3>Against Maestro, yourself</h3><p>The same for the web flows. It needs Java 17 and Chrome.</p>
-<figure class="code"><pre class="sh">cargo build --release
-compat/maestro/prepare.sh /tmp/maestro
-python3 compat/maestro/measure.py web --rounds 10 \
-  --workspaces /tmp/maestro/source/e2e/workspaces \
-  --maestro /tmp/maestro/cli/maestro/bin/maestro \
-  --everytest "$PWD/target/release/everytest"</pre></figure></div></div></div></section>
+python3 bench/compare.py /tmp/bench "$PWD/target/release/everytest" 9</pre></figure></div></div></div></section>
 </main>
 <section class="end" id="start"><div class="wrap"><div class="split"><div class="txt"><h2>Time it on your own tests</h2><p>Your Playwright tests run as they are, so you can compare on your own project.</p></div><div><a class="btn" href="{{root}}docs/">Get started</a></div></div>
 <p class="names">Playwright, Maestro, Cypress, Selenium, WebdriverIO, Puppeteer, Appium and the projects on this page are names of their owners. They are here only to say what we compared, and none of them has checked or approved it. If a number looks unfair to a tool, <a href="{{github}}/issues">tell us</a> and we measure again.</p>

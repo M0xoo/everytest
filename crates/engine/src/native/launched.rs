@@ -45,7 +45,7 @@ impl Hold {
         // It ends with the attempt that has it.
         world.cannot_repeat();
         let config = json!({ "whole": true, "launch": launch });
-        let work = world.line.request(kind, Method::Open, None, None, &config);
+        let work = world.uncounted(world.line.request(kind, Method::Open, None, None, &config));
         let opened = perform(world, || format!("{title} {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         opened
             .and_then(|session| parsed(session.as_ref()))

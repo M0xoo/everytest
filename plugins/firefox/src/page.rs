@@ -1,7 +1,7 @@
 //! One page, which has a window of its own: Firefox hardly draws tabs that are not in front.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -35,6 +35,7 @@ pub struct Page {
     pub dots: Mutex<f64>,
     /// What it is made to believe of the media it is shown on.
     pub forced: Mutex<Map<String, Value>>,
+    pub java_script_disabled: AtomicBool,
     /// The browser's own window around the page.
     chrome: OnceCell<String>,
 }
@@ -70,6 +71,7 @@ impl Page {
             viewport: Mutex::default(),
             dots: Mutex::new(1.0),
             forced: Mutex::new(forced(&Media::default())),
+            java_script_disabled: AtomicBool::default(),
             chrome: OnceCell::new(),
         }
     }

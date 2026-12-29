@@ -176,6 +176,9 @@ class RunningTest {
   errorSources = [];
   annotations = [];
   startedAt = now();
+  uncounted = 0;
+  #openings = 0;
+  #openedAt = 0;
   expected = 'passed';
   #timer;
   #expire;
@@ -221,11 +224,23 @@ class RunningTest {
   /** Restarts the clock from the beginning of the test with a new limit. */
   setTimeout(limit) {
     this.limit = limit;
-    this.deadline = limit ? this.startedAt + limit : Infinity;
+    this.deadline = limit && !this.#openings ? this.startedAt + this.uncounted + limit : Infinity;
     clearTimeout(this.#timer);
-    if (!limit) return;
+    if (this.deadline === Infinity) return;
     // Calls into the engine give up at the deadline and say why, so let them speak first.
     this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded.`)), Math.max(0, this.deadline - now()) + 100);
+  }
+
+  /** Waits for a browser to be ready: that it has to start says nothing about the test. */
+  async whileOpening(open) {
+    if (!this.#openings++) this.#openedAt = now();
+    this.setTimeout(this.limit);
+    try {
+      return await open();
+    } finally {
+      if (!--this.#openings) this.uncounted += now() - this.#openedAt;
+      this.setTimeout(this.limit);
+    }
   }
 
   /** Stops waiting for the test. */
@@ -412,7 +427,7 @@ class TestRun {
     running.info.status = this.skipped ? 'skipped' : errors.length || running.softErrors.length ? 'failed' : 'passed';
     running.info.error = errors[0];
     // Clean-up gets its own time, so a test that ran out still leaves nothing behind.
-    const spent = now() - running.startedAt;
+    const spent = now() - running.startedAt - running.uncounted;
     if (!this.skipped || this.ready) {
       running.setTimeout(spent + this.project.timeout);
       running.expired = new Promise(() => {});

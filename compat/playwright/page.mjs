@@ -591,7 +591,8 @@ export class BrowserContext extends Emitter(Object) {
     const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
-    const open = () => current.connection.request(options.browserName, 'open', { params: config });
+    const request = () => current.connection.request(options.browserName, 'open', { params: config });
+    const open = () => (current.test ? current.test.whileOpening(request) : request());
     const session = await perform(JSON.stringify(['open', config]), {}, open);
     const context = new BrowserContext(session, options);
     if (options.storageState) await context._restore(await readState(options.storageState));

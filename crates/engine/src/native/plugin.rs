@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
 };
 
 use everytest_language::Name;
@@ -15,7 +14,6 @@ use everytest_protocol::{
     SessionId, Setup, Shot, Usage, VIEW, is_internal,
 };
 use serde_json::json;
-use tokio::time::Instant;
 
 use super::{
     World, artifacts,
@@ -85,34 +83,22 @@ impl Connection {
             env,
             options: options.map_err(|error| failed("reading the options", &error))?,
         });
-        // Waiting for a device that others use, or for one to start, says nothing about the test.
-        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
-        let extend = |by| {
-            if let (Some(test), Some(limit)) = (world.test(), limit) {
-                test.set_limit(limit + by);
-            }
-        };
-        extend(LONGEST_OPENING);
-        let began = Instant::now();
-        let opened = world.line.request(name, Method::Open, None, None, &setup).await;
-        let session = opened.and_then(|session| parsed(session.as_ref()));
-        let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error));
-        let connection = session.map(|session| {
-            Rc::new(Self {
+        let opening = async {
+            let opened = world.line.request(name, Method::Open, None, None, &setup).await;
+            let session = opened.and_then(|session| parsed(session.as_ref()));
+            let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error))?;
+            let connection = Rc::new(Self {
                 name: Arc::clone(name),
                 session,
                 manifest,
                 others: RefCell::default(),
                 is_filmed: Cell::default(),
                 is_pictured: Cell::default(),
-            })
-        });
-        let filmed = match &connection {
-            Ok(connection) => artifacts::film_fixture(world, connection).await,
-            Err(_) => Ok(()),
+            });
+            let filmed = artifacts::film_fixture(world, &connection).await;
+            Ok((connection, filmed))
         };
-        extend(began.elapsed());
-        let connection = connection?;
+        let (connection, filmed) = world.uncounted(opening).await?;
         if let Err(error) = filmed {
             let _ = connection.close(world).await;
             return Err(error);
@@ -189,9 +175,6 @@ impl Connection {
         names.map(|action| action.name.as_str()).collect::<Vec<_>>().join(", ")
     }
 }
-
-/// How long a plugin may take to have something ready for a test.
-const LONGEST_OPENING: Duration = Duration::from_secs(600);
 
 /// The fixture of a plugin, or the part of it that was selected.
 pub struct Subject {

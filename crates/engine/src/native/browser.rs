@@ -127,7 +127,7 @@ impl Context {
         if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
         }
-        let work = world.line.request(&browser.kind, Method::Open, None, None, &config);
+        let work = world.uncounted(world.line.request(&browser.kind, Method::Open, None, None, &config));
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;

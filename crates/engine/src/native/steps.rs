@@ -122,11 +122,41 @@ pub struct LastCall {
     pub target: Option<serde_json::Value>,
 }
 
+/// How long something may take to be ready for a test.
+const LONGEST_OPENING: Duration = Duration::from_secs(600);
+
+/// Its time is not the test's; where several overlap, it counts once.
+struct Opening<'a>(&'a RunningTest);
+
+impl<'a> Opening<'a> {
+    fn begin(test: &'a RunningTest) -> Self {
+        let (count, since) = test.openings.get();
+        test.openings.set((count + 1, since.or_else(|| Some(Instant::now()))));
+        test.changed.notify_waiters();
+        Self(test)
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let test = self.0;
+        let (count, since) = test.openings.get();
+        test.openings.set((count - 1, since.filter(|_| count > 1)));
+        if let (1, Some(since)) = (count, since) {
+            test.uncounted.set(test.uncounted.get() + since.elapsed());
+        }
+        test.changed.notify_waiters();
+    }
+}
+
 pub struct RunningTest {
     pub info: Value,
     pub timeline: Rc<Timeline>,
     pub started: Instant,
     limit: Cell<Duration>,
+    uncounted: Cell<Duration>,
+    /// How much goes on that does not count, and since when.
+    openings: Cell<(u32, Option<Instant>)>,
     changed: Notify,
     given_up: RefCell<Option<Stop>>,
     pub soft_errors: RefCell<Vec<Stop>>,
@@ -149,6 +179,8 @@ impl RunningTest {
             timeline: Rc::default(),
             started: Instant::now(),
             limit: Cell::new(limit),
+            uncounted: Cell::default(),
+            openings: Cell::default(),
             changed: Notify::new(),
             given_up: RefCell::default(),
             soft_errors: RefCell::default(),
@@ -194,12 +226,20 @@ impl RunningTest {
 
     /// Gives what cleans up its own time. The test still says how long it had itself.
     pub fn allow_clean_up(&self, time: Duration) {
-        self.limit.set(self.started.elapsed() + time);
+        self.limit.set(self.started.elapsed().saturating_sub(self.uncounted.get()) + time);
         self.changed.notify_waiters();
     }
 
     fn deadline(&self) -> Option<Instant> {
-        (!self.limit.get().is_zero()).then(|| self.started + self.limit.get())
+        let since = self.openings.get().1.map_or(self.started, |since| since + LONGEST_OPENING);
+        let counted = || self.started + self.limit.get() + self.uncounted.get();
+        (!self.limit.get().is_zero()).then(|| counted().max(since))
+    }
+
+    /// Waits for something to be ready: a device that others use, or a browser that starts, says nothing about the test.
+    pub async fn uncounted<T>(&self, opening: impl Future<Output = T>) -> T {
+        let _opening = Opening::begin(self);
+        opening.await
     }
 
     /// Stops waiting for the test.

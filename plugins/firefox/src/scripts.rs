@@ -1,6 +1,6 @@
 //! Runs scripts in the documents of a page, and finds the frame that a target names.
 
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, to_json};
 use everytest_web::{
@@ -24,6 +24,8 @@ const GRACE: Duration = Duration::from_millis(500);
 const PAUSE: Duration = Duration::from_millis(20);
 /// Finds nothing in any document.
 const NOTHING: &str = r#"[{"kind":"nothing"}]"#;
+/// Stands in for the page's own world where scripts are off.
+const PAGE_WORLD: &str = "everytest page";
 const RUN: &str = "async (name, argument, timeout) => JSON.stringify(await __everytest.run(name, JSON.parse(argument), timeout))";
 /// Answers the elements themselves, each with the window that it shows.
 const FIND: &str = "async (argument, timeout) => {
@@ -469,6 +471,10 @@ impl Page {
         }
         let target = match world {
             World::Injected => json!({ "context": frame, "sandbox": WORLD }),
+            // Without scripts nothing that waits would ever end in the page's own world.
+            World::Page if self.java_script_disabled.load(Ordering::Relaxed) => {
+                json!({ "context": frame, "sandbox": PAGE_WORLD })
+            }
             World::Page => json!({ "context": frame }),
         };
 

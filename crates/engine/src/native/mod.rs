@@ -194,6 +194,14 @@ impl World {
         u64::try_from(time.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
     }
 
+    /// Waits for something to be ready, which is not the test's time.
+    async fn uncounted<T>(&self, opening: impl Future<Output = T>) -> T {
+        match self.test() {
+            Some(test) => test.uncounted(opening).await,
+            None => opening.await,
+        }
+    }
+
     /// Something went wrong where nothing waits for it, such as in a timer.
     fn blame(&self, stop: Stop) {
         if let Some(test) = self.test() {

@@ -14,13 +14,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     sync::watch,
-    time::{Duration, Instant, sleep},
+    time::{Duration, Instant, sleep, sleep_until},
 };
 
 use crate::{
     cdp::{Cdp, Event, LET_GO, Line, Pending},
     film::Film,
     network::{Gate, Topic, translate},
+    order::Order,
     trace::{self, Trace},
 };
 
@@ -544,8 +545,19 @@ impl Tab {
 
     /// Keeps the tab's [`State`] current from its event stream.
     async fn track(self: Arc<Self>, mut events: Line) {
-        while let Some(event) = events.recv().await {
-            self.notice(&event);
+        let mut order = Order::default();
+        loop {
+            let deadline = order.deadline();
+            let next = tokio::select! {
+                event = events.recv() => match event {
+                    Some(event) => order.hear(event),
+                    None => break,
+                },
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => order.overdue(Instant::now()),
+            };
+            for event in next {
+                self.notice(&event);
+            }
         }
         self.state.send_modify(|state| state.closed = true);
         self.report("page_gone", &());

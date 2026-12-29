@@ -559,6 +559,9 @@ export class Page extends Emitter(Finders(Object)) {
     refuse('page.close()', { runBeforeUnload });
     if (this.#closed) return;
     await this._call('close_page', {});
+    this._end();
+  }
+  _end() {
     this.#closed = true;
     this._tell('close', this._api);
   }
@@ -665,6 +668,7 @@ export class BrowserContext extends Emitter(Object) {
   #session;
   #first = true;
   #pages = [];
+  #closed = false;
   #request;
   #initScripts = [];
   /** Settings changed since it was opened. */
@@ -891,8 +895,12 @@ export class BrowserContext extends Emitter(Object) {
     current.connection.unlisten(PLUGIN, this.#session);
     BrowserContext.#urls.delete(this.#session);
     BrowserContext.#origins.delete(this.#session);
+    if (this.#closed) return;
+    this.#closed = true;
+    const pages = this.pages();
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
+    for (const page of pages) page._end();
   }
 }
 

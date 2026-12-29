@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    env, fs,
+    env,
     path::PathBuf,
     process::Stdio,
     sync::Arc,
@@ -13,7 +13,6 @@ use everytest_protocol::{Json, Method, PluginError, SessionId, View, mask::Mask,
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
-    net::{UnixListener, UnixStream, unix::OwnedReadHalf},
     process::{Child, Command},
     sync::{mpsc, oneshot},
     task::JoinSet,
@@ -22,6 +21,7 @@ use tokio::{
 
 use crate::{
     Error, Filter, Result,
+    door::{self, Door},
     event::Area,
     native,
     output::{Console, Output},
@@ -519,7 +519,7 @@ enum Body {
     /// Tells when the thread is done.
     Thread(oneshot::Receiver<()>),
     Process {
-        process: Child,
+        process: Box<Child>,
         printing: JoinSet<()>,
     },
 }
@@ -536,14 +536,13 @@ impl Launcher {
     }
 
     fn launch_node(&self, id: WorkerId) -> Result<Worker> {
-        let socket = env::temp_dir().join(format!("everytest-{}-{id}.sock", std::process::id()));
-        let _ = fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
+        let name = format!("everytest-{}-{id}.sock", std::process::id());
+        let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script("worker.mjs")?;
         let mut process = Command::new("node")
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(script)
-            .arg(&socket)
+            .arg(door.place())
             .env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default())
             .current_dir(&self.directory)
             .stdin(Stdio::null())
@@ -562,15 +561,13 @@ impl Launcher {
         let (plugins, inbox, replies) = (Arc::clone(&self.plugins), self.inbox.clone(), outbox.clone());
         let console = self.console.of(id);
         tokio::spawn(async move {
-            let accepted = listener.accept().await;
-            let _ = fs::remove_file(&socket);
-            if let Ok((stream, _)) = accepted {
+            if let Ok(stream) = door.accept().await {
                 serve(id, stream, outgoing, &replies, &plugins, &inbox, &console).await;
             }
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
         });
-        Ok(Worker { outbox, body: Body::Process { process, printing } })
+        Ok(Worker { outbox, body: Body::Process { process: Box::new(process), printing } })
     }
 }
 
@@ -605,14 +602,13 @@ pub async fn forward(from: impl AsyncRead + Unpin, kind: impl Fn(String) -> Outp
 
 async fn serve(
     id: WorkerId,
-    stream: UnixStream,
+    (reader, writer): (door::Reader, door::Writer),
     mut outgoing: mpsc::UnboundedReceiver<ToWorker>,
     outbox: &Outbox,
     plugins: &Plugins,
     inbox: &Inbox,
     console: &Console,
 ) {
-    let (reader, writer) = stream.into_split();
     let writing = tokio::spawn(async move {
         let mut writer = BufWriter::new(writer);
         while let Some(message) = outgoing.recv().await {
@@ -631,7 +627,7 @@ async fn serve(
 
 async fn receive(
     id: WorkerId,
-    reader: OwnedReadHalf,
+    reader: door::Reader,
     outbox: &Outbox,
     plugins: &Plugins,
     inbox: &Inbox,

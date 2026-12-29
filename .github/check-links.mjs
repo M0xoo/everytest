@@ -5,8 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
+// A page whose feature is off is not on the site, and may link to pages that come with the feature.
+const features = JSON.parse(readFileSync(join(root, 'site/src/features.json'), 'utf8'));
+const isShown = (file) => !file.startsWith('site/docs/') || features[readFileSync(join(root, file), 'utf8').match(/^feature: (.+)$/m)?.[1]] !== false;
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '*.md'], { cwd: root, encoding: 'utf8' })
-  .trim().split('\n').filter((file) => existsSync(join(root, file)));
+  .trim().split('\n').filter((file) => existsSync(join(root, file)) && isShown(file));
 const plugins = JSON.parse(readFileSync(join(root, 'site/plugins/catalog.json'), 'utf8')).plugins.map(({ id }) => id);
 const OURS = 'https://github.com/M0xoo/everytest/blob/main/';
 const SITE = /^https:\/\/everytest\.dev(\/|$)/;

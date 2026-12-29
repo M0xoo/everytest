@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use crate::{Error, Result};
@@ -44,6 +44,14 @@ const FILES: &[(&str, &str)] = files![
 
 /// The variable that tells the runtime where this program is.
 pub const EXECUTABLE: &str = "EVERYTEST_EXECUTABLE";
+
+/// Where a socket for a process of ours is. A path may have 103 bytes on a Mac, and that of the folder for temporary files
+/// can be longer.
+pub fn socket(name: &str) -> PathBuf {
+    const LONGEST: usize = 103;
+    let path = env::temp_dir().join(name);
+    if path.as_os_str().len() > LONGEST { Path::new("/tmp").join(name) } else { path }
+}
 
 /// Our own folder in the user's cache.
 pub fn cache() -> Option<PathBuf> {

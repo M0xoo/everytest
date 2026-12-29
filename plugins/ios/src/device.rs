@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_app_sdk::{Area, Driver, Finger, Lock, Point, Screen};
+use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Point, Screen};
 use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
@@ -450,8 +450,11 @@ impl Device {
             if is_behind(old, text, &now) {
                 return Ok(true);
             }
-            if now == text || Instant::now() >= end {
+            if now == text {
                 return Ok(false);
+            }
+            if Instant::now() >= end {
+                return Ok(text.is_empty() && now == old);
             }
             self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
         }
@@ -460,16 +463,27 @@ impl Device {
 
 /// What is in the field that has the focus.
 fn written(screen: &Screen) -> String {
-    screen.elements.iter().find(|element| element.is_focused).map(|element| element.text.clone()).unwrap_or_default()
+    focused(screen).map(|element| element.text.clone()).unwrap_or_default()
 }
 
-/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected. Passwords show as dots.
+fn focused(screen: &Screen) -> Option<&Element> {
+    screen.elements.iter().find(|element| element.is_focused)
+}
+
+/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected.
 fn is_behind(old: &str, text: &str, now: &str) -> bool {
-    let [old_length, length, new_length] = [old, text, now].map(|text| text.chars().count());
     if text.is_empty() {
-        return old_length > 1 && new_length + 1 == old_length && old.starts_with(now);
+        return now != text && old.chars().any(|gone| is_put_into(now, &gone.to_string(), old));
     }
-    old_length > 0 && new_length == old_length + length && now.starts_with(old)
+    !old.is_empty() && ["", "a"].iter().any(|letter| is_put_into(old, &format!("{letter}{text}"), now))
+}
+
+/// Whether `now` is `old` with `what` somewhere in it. Passwords show as dots.
+fn is_put_into(old: &str, what: &str, now: &str) -> bool {
+    let [old_length, length, new_length] = [old, what, now].map(|text| text.chars().count());
+    let is_hidden = now.chars().all(|letter| letter == '•');
+    let is_at = |(at, _)| now.starts_with(&old[..at]) && now[at..].starts_with(what) && now.ends_with(&old[at..]);
+    new_length == old_length + length && (is_hidden || old.char_indices().chain([(old.len(), ' ')]).any(is_at))
 }
 
 async fn bundle_of(app: &Path) -> Result<String> {
@@ -524,14 +538,20 @@ impl Driver for Device {
 
     async fn set_text(&self, text: &str) -> Result<()> {
         for _ in 0..3 {
-            let old = written(&self.look().await?);
-            self.press("Meta+a").await?;
+            let screen = self.look().await?;
+            let mut old = written(&screen);
+            // A busy app misses Meta and writes the letter.
+            if !old.is_empty() || text.is_empty() {
+                self.press("Meta+a").await?;
+            } else {
+                // A field with the words of its placeholder looks like an empty one.
+                old = focused(&screen).map(|field| field.placeholder.clone()).unwrap_or_default();
+            }
             if text.is_empty() {
                 self.press("Backspace").await?
             } else {
                 self.type_text(text).await?
             }
-            // A busy app misses that everything was selected.
             if !self.is_added(&old, text).await? {
                 return Ok(());
             }
@@ -541,8 +561,8 @@ impl Driver for Device {
 
     async fn press(&self, key: &str) -> Result<()> {
         let (key, modifiers) = keys::parse(key)?;
-        // The key itself does nothing on newer versions of iOS, and the character does.
-        if key == "\u{8}" && modifiers == 0 {
+        // The keys themselves do nothing on newer versions of iOS, and the characters do.
+        if ["\r", "\u{8}"].contains(&key.as_str()) && modifiers == 0 {
             return self.type_text(&key).await;
         }
         self.touched();
@@ -612,7 +632,12 @@ mod tests {
         assert!(is_behind("camera", "cam", "cameracam"));
         assert!(is_behind("•••", "new", "••••••"));
         assert!(is_behind("cam", "", "ca"));
+        assert!(is_behind("camera", "cam", "cameraacam"));
+        assert!(is_behind("•••", "new", "•••••••"));
+        assert!(is_behind("ice cream", "cam", "ice camcream"));
+        assert!(is_behind("crème", "", "crèe"));
         assert!(!is_behind("camera", "cam", "cam"));
+        assert!(!is_behind("cam", "", ""));
         assert!(!is_behind("", "cam", "cam"));
         assert!(!is_behind("a", "", ""));
         assert!(!is_behind("+1 555", "555", "+1 555"));

@@ -39,6 +39,7 @@ It works in the folder it is started in. Every tool that runs something also tak
 | `list_tests` | Lists tests with their files and lines |
 | `try_steps` | Does steps in a page, terminal or app that stays open, and shows what is there then |
 | `list_plugins` | Lists the [plugins](/docs/write-a-plugin/) that are installed, and what each is for |
+| `profile_run` | Says what the time of the last run [went on](/docs/profile/) |
 | `read_docs` | Reads a page of these docs, or all that a plugin can do |
 
 ## Try steps before writing a test

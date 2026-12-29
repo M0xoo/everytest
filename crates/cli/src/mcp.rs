@@ -7,7 +7,11 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use everytest_engine::{Error, Filter, KEEP_AFTER, Options, Output, session};
+use everytest_engine::{
+    Error, Filter, KEEP_AFTER, Options, Output,
+    profile::{Profile, Run, compare},
+    session,
+};
 use everytest_protocol::{Action, Manifest, is_internal};
 use everytest_remote as remote;
 use rmcp::{
@@ -63,6 +67,7 @@ const PAGES: &[(&str, &str)] = pages![
     "studio",
     "reports",
     "speed",
+    "profile",
     "remote",
     "server",
     "skill",
@@ -115,6 +120,17 @@ struct ListTests {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ProfileRun {
+    /// The file of a run, if it is not the last one: a copy of `.everytest/last-run.json`.
+    run: Option<PathBuf>,
+    /// The file of an earlier run, to hear what became slower or faster since then.
+    compare: Option<PathBuf>,
+    /// The folder of the config, if it is not the one the server runs in.
+    directory: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TrySteps {
     /// The steps, as in the body of a test: `await page.goto('/'); await page.getByRole('link', { name: 'Sign in' }).click();`
     /// What it prints with console.log is in the answer. Variables do not last until the next call; the page does.
@@ -152,6 +168,7 @@ struct ReadDocs {
     /// - studio
     /// - reports
     /// - speed
+    /// - profile
     /// - remote
     /// - server
     /// - skill
@@ -234,6 +251,28 @@ impl Server {
         };
         // Not in the session, which would close what is open there.
         answer(context, async |show| run_here(folder(asked.directory)?, options, show).await).await
+    }
+
+    #[tool(
+        description = "Say what the time of the last run went on, as JSON and without running anything again: whose time it was \
+                       (the app's, the tests', EveryTest's), the slowest tests and actions with their lines and reasons, what is \
+                       set up again and again, and which test held up the end.",
+        annotations(title = "Profile a run", read_only_hint = true)
+    )]
+    async fn profile_run(&self, Parameters(asked): Parameters<ProfileRun>) -> CallToolResult {
+        let told = || -> Outcome<String> {
+            let directory = folder(asked.directory)?;
+            let run = Run::read(&directory, asked.run.as_deref())?;
+            Ok(match &asked.compare {
+                Some(before) => json!(compare(&Run::read(&directory, Some(before))?, &run)),
+                None => json!(Profile::of(&run)),
+            }
+            .to_string())
+        };
+        match told() {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+        }
     }
 
     #[tool(

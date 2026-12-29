@@ -96,6 +96,23 @@ test('a page with a service worker', async ({ check }, info) => {
   }
 });
 
+test('a page goes back as far as it went', async ({ check }, info) => {
+  const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
+  const server = createServer((_, answer) => void answer.setHeader('Content-Type', 'text/html').end(page));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  const path = info.outputPath('back.yaml');
+  const swipes = ['UP', 'UP', 'DOWN', 'DOWN'].map((direction) => `- swipe:\n    direction: ${direction}\n`).join('');
+  writeFileSync(path, `url: http://127.0.0.1:${port}/\n---\n- launchApp\n${swipes}- assertVisible: At 0\n`);
+  try {
+    const { exitCode, said } = await check(path);
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  } finally {
+    server.close();
+  }
+});
+
 test('a flow that records, up to its end at the latest', async ({ check }) => {
   const { exitCode, said } = await check(flow('records'));
   expect(said).toContain('1 passed');

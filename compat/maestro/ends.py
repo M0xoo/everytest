@@ -26,6 +26,8 @@ ABOUT = 0.1
 BLANK = "/blank.html"
 # Flows that type something else every time.
 RANDOM = {"random"}
+# What starts a browser may be a script.
+SHELLS = {"bash", "dash", "sh"}
 TELLS = """<script>{
   const page = `${performance.timeOrigin} ${Math.random()}`;
   const send = navigator.sendBeacon.bind(navigator);
@@ -113,7 +115,9 @@ def browsers(until):
             try:
                 said = (process / "cmdline").read_bytes().split(b"\0")
                 if any(part.startswith(b"--remote-debugging-") for part in said) and not any(part.startswith(b"--type=") for part in said):
-                    found.add(os.readlink(process / "exe"))
+                    program = os.readlink(process / "exe")
+                    if Path(program).name not in SHELLS:
+                        found.add(program)
             except OSError:
                 continue
     return found
@@ -127,7 +131,9 @@ def is_same(one, other):
 def difference(theirs, ours):
     if len(theirs) != len(ours):
         return f"Maestro opened {[end['path'] for _, end in theirs]}, EveryTest {[end['path'] for _, end in ours]}"
-    for (_, one), (_, other) in zip(theirs, ours):
+    # What is stored belongs to the site, and a page that is about to go may or may not hear that it changed.
+    seen = [[{**end, "stored": end["stored"] if at == len(ends) else None} for at, (_, end) in enumerate(ends, 1)] for ends in (theirs, ours)]
+    for one, other in zip(*seen):
         if not is_same(one, other):
             return "; ".join(f"{one['path']} {name}: Maestro {json.dumps(one[name])[:300]}, EveryTest {json.dumps(other[name])[:300]}" for name in one if one[name] != other[name])
     return None

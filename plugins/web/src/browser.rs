@@ -312,7 +312,9 @@ impl Browser {
     pub async fn scroll(&self, x: f64, y: f64) -> Result<()> {
         const SCROLL: &str = "(x, y) => {
             const isDrawn = !!document.querySelector('flutter-view, flt-glass-pane, [flt-renderer]');
-            const [left, top] = [Math.round(x * innerWidth), Math.round(y * innerHeight)];
+            // Half a pixel is rounded the same way in both directions, so that back is as far as there.
+            const part = (share, size) => Math.sign(share) * Math.round(Math.abs(share) * size);
+            const [left, top] = [part(x, innerWidth), part(y, innerHeight)];
             if (!isDrawn) scrollBy({ left, top, behavior: 'instant' });
             return isDrawn ? [innerWidth / 2, innerHeight / 2, left, top] : null;
         }";

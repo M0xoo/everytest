@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {fetch-depth: 20}
       - run: git checkout ${{ matrix.commit }} && cargo build --release --locked
-      - run: cp target/release/everytest everytest-${{ matrix.of }} && tar -czf ${{ matrix.of }}.tar.gz everytest-${{ matrix.of }}
+      - run: mkdir ${{ matrix.of }} && cp target/release/everytest target/release/everytest-android ${{ matrix.of }} && tar -czf ${{ matrix.of }}.tar.gz ${{ matrix.of }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: "${{ matrix.of }}", path: "${{ matrix.of }}.tar.gz"}
   kept:
@@ -50,7 +50,7 @@ jobs:
           app/build.sh
           for of in before after; do
             echo "API ${{ matrix.api }} $of"
-            ../../../../everytest-$of check || eval "red_$of=1"
+            ../../../../$of/everytest check || eval "red_$of=1"
           done
           adb devices
           test -z "${red_after:-}"

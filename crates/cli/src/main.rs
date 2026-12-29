@@ -12,6 +12,7 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
+use everytest_sandbox as sandbox;
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -39,6 +40,8 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Check everytest.yml and show what a run would do, without starting anything
+    Sandbox,
     /// Write plugins, and see whether they do what they have to
     #[command(subcommand)]
     Plugin(PluginCommand),
@@ -202,6 +205,7 @@ async fn main() -> ExitCode {
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Sandbox => show_sandbox(&directory),
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
@@ -226,6 +230,18 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     }
 }
 
+/// Whether a run has all that `everytest.yml` asks for.
+fn show_sandbox(directory: &Path) -> Result<bool> {
+    let Some(recipe) = sandbox::find(directory)? else {
+        println!("  there is no {} here or in a folder above, so tests run as they are", sandbox::FILE);
+        return Ok(true);
+    };
+    let (plan, is_complete) = sandbox::plan(&recipe, |name| env::var_os(name).is_some_and(|value| !value.is_empty()));
+    println!("  {}\n", recipe.folder.join(sandbox::FILE).display());
+    print!("{plan}");
+    Ok(is_complete)
+}
+
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
     let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
@@ -240,15 +256,31 @@ async fn stop(all: bool) -> Result<()> {
     Ok(())
 }
 
+/// Puts what `everytest.yml` asks for into `options`, and answers the variables it lets in. None without such a file.
+fn prepare(directory: &Path, options: &mut Options) -> Result<Option<remote::Variables>> {
+    // Looking for tests starts nothing.
+    let recipe = if options.list { None } else { sandbox::find(directory)?.filter(|recipe| !recipe.is_empty()) };
+    let Some(recipe) = recipe else { return Ok(None) };
+    options.ground = recipe.ground()?;
+    recipe.secrets(&options.env).map(Some)
+}
+
 async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
     let mut options = options(args, &directory);
+    let given = prepare(&directory, &mut options)?;
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
+        return shown_afar(
+            remote::check(&on, &on, &directory, options, given.unwrap_or_default(), &|output| output.print()).await,
+        );
+    }
+    if let Some(given) = given {
+        options.keep_after = options.keep_after.filter(|_| use_session);
+        return shown_afar(remote::check_here(&directory, options, given, &|output| output.print()).await);
     }
     if use_session {
         // A run there can also leave a failed test there to carry on with.
@@ -331,6 +363,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         keep_after: args.carry_on.keep_after(),
         live: None,
         env: text_environment(),
+        ground: Default::default(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
     };
     args.flows.apply(&mut options, directory);

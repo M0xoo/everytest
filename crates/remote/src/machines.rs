@@ -1,6 +1,7 @@
 //! `machines.yml`: where runs can go, and how to get there.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -20,6 +21,8 @@ pub enum Connection {
         plugin: String,
         options: Map<String, Value>,
     },
+    /// This computer. Programs there see only these variables.
+    Here(HashMap<String, String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

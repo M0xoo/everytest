@@ -8,7 +8,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader as Lines, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -45,6 +45,8 @@ struct Home {
     /// What was sent.
     sent: PathBuf,
     runs: PathBuf,
+    /// Whether a run ends when whoever started it is gone.
+    is_bound: bool,
 }
 
 impl Home {
@@ -70,7 +72,7 @@ impl Home {
         let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
         let directory =
             project.directory.split('/').filter(|part| !part.is_empty()).fold(root.clone(), |path, part| path.join(part));
-        Ok(Self { root, directory, sent: base.join("sent.json"), runs })
+        Ok(Self { root, directory, sent: base.join("sent.json"), runs, is_bound: project.is_bound })
     }
 
     fn log(&self, run: &str) -> PathBuf {
@@ -207,6 +209,7 @@ async fn serve() -> Result<()> {
             let _ = outbox.try_send((Answer::Alive {}, Vec::new()));
         }
     };
+    let bound = OnceLock::new();
     let listen = async {
         let mut agent = Agent { home: None, wanted: Vec::new(), outbox: outbox.clone() };
         let mut reader = BufReader::with_capacity(64 * 1024, tokio::io::stdin());
@@ -215,12 +218,18 @@ async fn serve() -> Result<()> {
             if let Err(error) = agent.obey(order, bytes).await {
                 let _ = outbox.send((Answer::Problem(error.to_string()), Vec::new())).await;
             }
+            if let Some(home) = agent.home.as_ref().filter(|home| home.is_bound) {
+                bound.get_or_init(|| Arc::clone(home));
+            }
         }
     };
     tokio::select! {
         () = speak => {}
         () = pulse => {}
         () = listen => {}
+    }
+    if let Some(home) = bound.get().filter(|home| home.is_in_use()) {
+        let _ = session::stop(Some(&home.directory)).await;
     }
     // Reading from stdin cannot be cancelled, and would keep this process.
     std::process::exit(0)

@@ -1,0 +1,188 @@
+//! Keeps the values of secrets out of what a run prints and leaves.
+
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::zip::{self, Archive};
+
+const HIDDEN: &str = "***";
+/// Shorter values are part of too many other words.
+const SHORTEST: usize = 4;
+
+#[derive(Default)]
+pub struct Secrets {
+    /// Every way in which a value can be written, the longest first, as one can be a part of another.
+    written: Vec<String>,
+}
+
+impl Secrets {
+    /// The secrets with these values, and the names of those that are too short to be hidden.
+    pub fn new<'v>(values: impl Iterator<Item = (&'v str, &'v str)>) -> (Self, Vec<String>) {
+        let mut written = BTreeSet::new();
+        let mut short = Vec::new();
+        for (name, value) in values {
+            if value.len() < SHORTEST {
+                short.push(name.to_owned());
+                continue;
+            }
+            // One with several lines is printed line by line.
+            for value in value.lines().filter(|line| line.len() >= SHORTEST).chain([value]) {
+                let json = serde_json::Value::from(value).to_string();
+                let json = json[1..json.len() - 1].to_owned();
+                // An archive keeps what a trace has as JSON, and in that a request with JSON of its own.
+                let twice = serde_json::Value::from(json.as_str()).to_string();
+                let address: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+                let twice = twice[1..twice.len() - 1].to_owned();
+                // Folders are named after tests.
+                let words: Vec<_> =
+                    value.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+                let folder = words.join("-");
+                if folder.len() >= SHORTEST {
+                    written.insert(folder);
+                }
+                written.extend([value.to_owned(), json, twice, address.replace('+', "%20"), address]);
+            }
+        }
+        let mut written: Vec<_> = written.into_iter().collect();
+        written.sort_by_key(|text| std::cmp::Reverse(text.len()));
+        (Self { written }, short)
+    }
+
+    pub fn hide<'t>(&self, text: &'t str) -> Cow<'t, str> {
+        let mut text = Cow::Borrowed(text);
+        for value in &self.written {
+            if text.contains(value.as_str()) {
+                text = Cow::Owned(text.replace(value.as_str(), HIDDEN));
+            }
+        }
+        text
+    }
+
+    /// Hides them in files and folders, also in names. Answers what could not be cleaned.
+    pub fn hide_in(&self, places: &[PathBuf]) -> Vec<PathBuf> {
+        let mut left = Vec::new();
+        if !self.written.is_empty() {
+            places.iter().for_each(|place| self.clean(place, &mut left));
+        }
+        left
+    }
+
+    fn clean(&self, path: &Path, left: &mut Vec<PathBuf>) {
+        let Ok(about) = fs::symlink_metadata(path) else { return };
+        let cleaned = if about.is_dir() {
+            fs::read_dir(path).map(|entries| entries.flatten().for_each(|entry| self.clean(&entry.path(), left)))
+        } else if about.is_file() {
+            self.clean_file(path)
+        } else {
+            Ok(())
+        };
+        let renamed = path.file_name().and_then(|name| name.to_str()).map_or(Ok(()), |name| match self.hide(name) {
+            Cow::Owned(hidden) => fs::rename(path, path.with_file_name(hidden)),
+            Cow::Borrowed(_) => Ok(()),
+        });
+        if cleaned.and(renamed).is_err() {
+            left.push(path.to_owned());
+        }
+    }
+
+    fn clean_file(&self, path: &Path) -> io::Result<()> {
+        let content = fs::read(path)?;
+        if let Some(hidden) = self.hide_bytes(&content)? {
+            fs::write(path, hidden)?;
+        }
+        Ok(())
+    }
+
+    /// `content` without them, or nothing if it has none.
+    fn hide_bytes(&self, content: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        if content.starts_with(b"PK\x03\x04") {
+            let files = zip::read(content).ok_or_else(|| io::Error::other("an archive that cannot be read"))?;
+            let mut archive = Archive::default();
+            let mut has_some = false;
+            for (name, content) in files {
+                let hidden = self.hide_bytes(&content)?;
+                let new = self.hide(&name);
+                has_some |= hidden.is_some() || new != name.as_str();
+                archive.add(&new, hidden.as_deref().unwrap_or(&content));
+            }
+            return Ok(has_some.then(|| archive.finish()));
+        }
+        if let Ok(text) = std::str::from_utf8(content) {
+            return Ok(match self.hide(text) {
+                Cow::Owned(hidden) => Some(hidden.into_bytes()),
+                Cow::Borrowed(_) => None,
+            });
+        }
+        // The length of a part can be written down in a file that is no text, so it stays.
+        let mut hidden = None;
+        for value in &self.written {
+            let mut from = 0;
+            while let Some(at) = find(hidden.as_deref().unwrap_or(content), value.as_bytes(), from) {
+                hidden.get_or_insert_with(|| content.to_vec())[at..at + value.len()].fill(b'*');
+                from = at + value.len();
+            }
+        }
+        Ok(hidden)
+    }
+}
+
+fn find(content: &[u8], wanted: &[u8], from: usize) -> Option<usize> {
+    let first = *wanted.first()?;
+    let mut at = from;
+    loop {
+        at += content.get(at..)?.iter().position(|byte| *byte == first)?;
+        if content[at..].starts_with(wanted) {
+            return Some(at);
+        }
+        at += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALUE: &str = "p\"ss wörd/47";
+
+    #[test]
+    fn hides_every_way_to_write_a_value() {
+        let (secrets, short) = Secrets::new([("LONG", VALUE), ("PIN", "123"), ("KEY", "first line\nsecond line")].into_iter());
+        assert_eq!(short, ["PIN"]);
+        let json = serde_json::json!({ "a": VALUE });
+        let nested = serde_json::json!({ "body": json.to_string() }).to_string();
+        let address = url::Url::parse_with_params("http://a/", [("q", VALUE)]).unwrap().to_string();
+        for text in
+            [VALUE.to_owned(), json.to_string(), nested, address, "x second line".to_owned(), "a-p-ss-wörd-47-b".to_owned()]
+        {
+            let hidden = secrets.hide(&text).into_owned();
+            assert!(hidden.contains("***") && !hidden.contains("rd") && !hidden.contains("second"), "{text} became {hidden}");
+        }
+        assert_eq!(secrets.hide("nothing here, 123"), "nothing here, 123");
+    }
+
+    #[test]
+    fn cleans_texts_archives_other_files_and_names() {
+        let folder = std::env::temp_dir().join(format!("everytest-secrets-{}", std::process::id()));
+        fs::create_dir_all(folder.join("token-4711")).unwrap();
+        fs::write(folder.join("token-4711/a.txt"), "is token-4711.").unwrap();
+        fs::write(folder.join("binary"), b"\xff\x00token-4711\xfe").unwrap();
+        fs::write(folder.join("same"), b"\xff\x00").unwrap();
+        fs::write(folder.join("broken.zip"), b"PK\x03\x04token-4711").unwrap();
+        let (mut inner, mut outer) = (Archive::default(), Archive::default());
+        inner.add("trace", b"token-4711");
+        outer.add("inner.zip", &inner.finish());
+        fs::write(folder.join("outer.zip"), outer.finish()).unwrap();
+        let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
+        assert_eq!(secrets.hide_in(std::slice::from_ref(&folder)), [folder.join("broken.zip")]);
+        assert_eq!(fs::read_to_string(folder.join("***/a.txt")).unwrap(), "is ***.");
+        assert_eq!(fs::read(folder.join("binary")).unwrap(), b"\xff\x00**********\xfe");
+        assert_eq!(fs::read(folder.join("same")).unwrap(), b"\xff\x00");
+        let outer = zip::read(&fs::read(folder.join("outer.zip")).unwrap()).unwrap();
+        assert_eq!(zip::read(&outer[0].1).unwrap(), [("trace".to_owned(), b"***".to_vec())]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

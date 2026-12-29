@@ -18,6 +18,7 @@
     "command-line",
     "failures",
     "carry-on",
+    "everytest-yml",
     "reports",
     "speed",
     "remote"

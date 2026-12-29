@@ -1,6 +1,11 @@
 //! The servers a config asks for: started before the tests, stopped after them.
 
-use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use serde::Deserialize;
 use tokio::{
@@ -12,6 +17,7 @@ use tokio::{
 
 use crate::{
     Error, Result,
+    ground::Server,
     output::{Console, Output},
     worker::forward,
 };
@@ -28,10 +34,14 @@ pub struct WebServer {
     name: String,
     shows_stdout: bool,
     shows_stderr: bool,
+    /// Whether it sees only `env`, and what to do about an address in use is said for `everytest.yml`.
+    #[serde(skip)]
+    is_of_ground: bool,
 }
 
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
+    command: String,
     process: Child,
     printing: JoinSet<()>,
     address: Option<String>,
@@ -71,15 +81,35 @@ fn end(leader: Option<u32>, _: Ending) {
     }
 }
 
+/// Ends a process and all it started when it is dropped.
+pub struct Group(Option<u32>);
+
+impl Group {
+    pub fn of(process: &Child) -> Self {
+        Self(process.id())
+    }
+
+    /// Lets go of what still runs.
+    pub fn leave(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        end(self.0, Ending::Forced);
+    }
+}
+
 #[cfg(unix)]
-fn shell(command: &str) -> Command {
+pub fn shell(command: &str) -> Command {
     let mut shell = Command::new("sh");
     shell.args(["-c", command]).process_group(0);
     shell
 }
 
 #[cfg(windows)]
-fn shell(command: &str) -> Command {
+pub fn shell(command: &str) -> Command {
     let mut shell = Command::new("cmd");
     // The shell has rules of its own for quotes, and takes off the outer ones.
     shell.args(["/D", "/S", "/C"]).raw_arg(format!("\"{command}\""));
@@ -87,6 +117,13 @@ fn shell(command: &str) -> Command {
 }
 
 impl Running {
+    /// What to say about a server that has ended, though nobody asked it to. A command that only starts one may end.
+    pub async fn complaint(&mut self) -> Option<String> {
+        let status = self.process.try_wait().ok()??;
+        let address = self.address.as_ref()?;
+        (!accepts(address).await).then(|| format!("`{}` stopped during the run ({status})", self.command))
+    }
+
     /// Stops the server and waits until its port is free again.
     pub async fn stop(mut self) {
         const PATIENCE: Duration = Duration::from_secs(5);
@@ -113,19 +150,59 @@ impl Running {
 }
 
 impl WebServer {
-    /// Starts the server and waits until it accepts connections; `None` when one already does.
-    pub async fn start(self, console: Console, color: bool) -> Result<Option<Running>> {
+    /// What `everytest.yml` starts.
+    pub fn of_ground(server: &Server, folder: &Path, env: &HashMap<String, String>) -> Self {
+        let mut env = env.clone();
+        env.extend(server.port.map(|port| ("PORT".to_owned(), port.to_string())));
+        Self {
+            command: server.run.clone(),
+            cwd: folder.to_owned(),
+            url: Some(server.ready.clone()),
+            reuse: false,
+            timeout: server.within,
+            env,
+            name: server.name.clone(),
+            shows_stdout: false,
+            shows_stderr: true,
+            is_of_ground: true,
+        }
+    }
+
+    /// Starts the server and waits until it accepts connections; `None` when one already does. `on` is what the user calls this
+    /// machine, if it is not their own.
+    pub async fn start(self, console: Console, color: bool, on: Option<String>) -> Result<Option<Running>> {
         let address = self.url.as_deref().map(address_of).transpose()?;
         if let Some(address) = &address
             && accepts(address).await
         {
             if self.reuse {
+                if let Some(on) = on {
+                    let what = "tests use what answers there, which may be of another project";
+                    console.error_line(format_args!(
+                        "  ! {address} on {on} was in use already, so `{}` was not started: {what}",
+                        self.command
+                    ));
+                }
                 return Ok(None);
             }
-            return Err(Error::Setup(format!("{address} is already in use; stop that server or set reuseExistingServer")));
+            let place = on.map(|on| format!(" on {on}, perhaps by a run of another project")).unwrap_or_default();
+            let help = if self.is_of_ground {
+                format!(
+                    "so `{}` cannot use it. Stop what runs there, or write {{port}} in place of the number, in `run` and in `ready`, for \
+                     a port of its own",
+                    self.command
+                )
+            } else {
+                "stop that server or set reuseExistingServer".to_owned()
+            };
+            return Err(Error::Setup(format!("{address} is already in use{place}; {help}")));
         }
         let pipe = |is_shown: bool| if is_shown { Stdio::piped() } else { Stdio::null() };
-        let mut process = shell(&self.command)
+        let mut command = shell(&self.command);
+        if self.is_of_ground {
+            command.env_clear();
+        }
+        let mut process = command
             .current_dir(&self.cwd)
             .envs(&self.env)
             .stdin(Stdio::null())
@@ -142,7 +219,7 @@ impl WebServer {
         if let Some(err) = process.stderr.take() {
             printing.spawn(forward(err, move |line| Output::Err(format!("{prefix}{line}")), console));
         }
-        let mut running = Running { process, printing, address: address.clone() };
+        let mut running = Running { command: self.command.clone(), process, printing, address: address.clone() };
         let Some(address) = address else { return Ok(Some(running)) };
         let deadline = Instant::now() + Duration::from_millis(self.timeout);
         while !accepts(&address).await {
@@ -204,8 +281,9 @@ while True: listener.accept()";
             name: "WebServer".to_owned(),
             shows_stdout: false,
             shows_stderr: false,
+            is_of_ground: false,
         };
-        server.start(Console::default(), false).await.unwrap().unwrap().stop().await;
+        server.start(Console::default(), false, None).await.unwrap().unwrap().stop().await;
         assert!(!accepts("127.0.0.1:47319").await);
     }
 
@@ -223,8 +301,9 @@ while True: listener.accept()";
             name: "WebServer".to_owned(),
             shows_stdout: false,
             shows_stderr: false,
+            is_of_ground: false,
         };
-        let running = server.start(Console::default(), false).await.unwrap().unwrap();
+        let running = server.start(Console::default(), false, None).await.unwrap().unwrap();
         assert!(accepts("127.0.0.1:47319").await);
         running.stop().await;
         assert!(!accepts("127.0.0.1:47319").await);

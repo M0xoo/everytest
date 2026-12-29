@@ -2,6 +2,7 @@
 
 mod door;
 pub mod for_node;
+mod ground;
 mod native;
 mod output;
 mod plugins;
@@ -9,6 +10,7 @@ mod report;
 mod run;
 mod runtime;
 mod schedule;
+mod secrets;
 mod selection;
 pub mod session;
 mod socket;
@@ -16,6 +18,7 @@ mod web_server;
 mod worker;
 mod zip;
 
+pub use ground::{Ground, Server, Step};
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
 pub use runtime::cache;

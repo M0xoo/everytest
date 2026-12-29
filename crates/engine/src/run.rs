@@ -15,10 +15,12 @@ use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
     Error, Result,
+    ground::Ground,
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
     schedule::{Group, Schedule},
+    secrets::Secrets,
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
     worker::{
@@ -76,6 +78,9 @@ pub struct Options {
     pub live: Option<PathBuf>,
     /// The environment tests see.
     pub env: HashMap<String, String>,
+    /// What has to be there before them.
+    #[serde(default)]
+    pub ground: Ground,
     pub color: bool,
 }
 
@@ -154,17 +159,29 @@ impl Engine {
     }
 
     /// Runs what `options` selects and answers whether everything passed. Output goes to `reader`.
-    pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
+    pub async fn run(&mut self, mut options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
+        let values = options.ground.secrets.iter().filter_map(|name| Some((name.as_str(), options.env.get(name)?.as_str())));
+        let (secrets, short) = Secrets::new(values);
+        console.keep(secrets);
+        for name in short {
+            console.error_line(format_args!("  ! {name} is too short to be hidden in what this run prints and leaves"));
+        }
         self.crew.launcher.plugins.drop_outdated();
         if let Some(kept) = self.kept.take() {
             if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
+                console.clean(self.leaves());
                 console.connect(None);
                 return Ok(false);
             }
             self.crew.let_go(kept).await;
+        }
+        let asked = options.clone();
+        if let Err(error) = options.ground.settle(&mut options.env) {
+            console.connect(None);
+            return Err(error);
         }
         self.crew.run = Some(Run {
             config: options.config.clone(),
@@ -179,9 +196,14 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        let passed = match run(&mut self.crew, options).await {
+        let outcome = match options.ground.set_up(&options.env, &console).await {
+            Ok(()) => run(&mut self.crew, options).await,
+            Err(error) => Err(error),
+        };
+        let passed = match outcome {
             Ok(Outcome::Kept(kept)) => {
-                self.kept = Some(*kept);
+                // The next run asks with the same words, not with the ports of this one.
+                self.kept = Some(Kept { options: asked, ..*kept });
                 Ok(false)
             }
             Ok(Outcome::Finished(passed)) => {
@@ -193,6 +215,7 @@ impl Engine {
                 Err(error)
             }
         };
+        console.clean(self.leaves());
         console.connect(None);
         passed
     }
@@ -321,7 +344,12 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.
-    let servers = if options.list { JoinSet::new() } else { start_servers(&config.web_servers, &console, options.color) };
+    let servers = if options.list {
+        JoinSet::new()
+    } else {
+        let servers = [options.ground.web_servers(&options.env), config.web_servers.clone()].concat();
+        start_servers(&servers, &console, options)
+    };
     let mut finder = Finder { crew, idle, first, asked, for_node: HashSet::new() };
     let wanted = Wanted {
         projects,
@@ -589,8 +617,9 @@ fn only_goal<'a>(tests: &'a [Test], projects: &[Project]) -> Option<&'a Test> {
     goals.next().filter(|_| goals.next().is_none())
 }
 
-fn start_servers(servers: &[WebServer], console: &Console, color: bool) -> JoinSet<Result<Option<Running>>> {
-    servers.iter().cloned().map(|server| server.start(console.clone(), color)).collect()
+fn start_servers(servers: &[WebServer], console: &Console, options: &Options) -> JoinSet<Result<Option<Running>>> {
+    let on = options.env.get("EVERYTEST_ON");
+    servers.iter().cloned().map(|server| server.start(console.clone(), options.color, on.cloned())).collect()
 }
 
 /// The tests found, without those for browsers that are not driven yet.
@@ -828,6 +857,11 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     }
     if options.live.is_some() && kept.is_some() {
         return Ok((true, kept));
+    }
+    for server in &mut crew.servers {
+        if let Some(complaint) = server.complaint().await {
+            console.error_line(format_args!("  ! {complaint}"));
+        }
     }
     Ok((report.finish(started.elapsed(), config.fail_on_flaky_tests)?, kept))
 }

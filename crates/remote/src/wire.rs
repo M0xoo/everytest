@@ -1,0 +1,158 @@
+//! What a computer and the agent on another machine say to each other: lines of JSON, some followed by bytes.
+
+use std::{io, path::PathBuf};
+
+use everytest_engine::Options;
+use everytest_protocol::{read_frame, write_frame};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// What the first line of an agent starts with, as shells may print before it.
+pub const GREETING: &str = "everytest-agent ";
+/// The same when there is no EveryTest yet; the system and the processor follow.
+pub const WANTS: &str = "everytest-wants ";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Hello {
+    /// The names of the variables tests see there.
+    pub variables: Vec<String>,
+}
+
+/// Whose files are meant.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    /// Different for every folder of every computer.
+    pub key: String,
+    /// What the folder is called.
+    pub name: String,
+    /// Where in it tests run, separated by `/`.
+    pub directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// From the folder of the project, separated by `/`.
+    pub path: String,
+    pub hash: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    File,
+    Program,
+    Link,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    /// Comes first.
+    Project(Project),
+    /// All files of the project. Answered with [`Answer::Wants`] once no run uses them.
+    Files(Vec<Entry>),
+    /// The content of one of them follows, compressed.
+    Content {
+        index: usize,
+        bytes: usize,
+    },
+    /// Starts a run, unless it was started already, and tells about it from the reply with this number.
+    Run {
+        run: String,
+        from: usize,
+        options: Box<Options>,
+    },
+    /// Tells about a run that was started.
+    Follow {
+        run: String,
+        from: usize,
+    },
+    Stop {
+        run: String,
+    },
+    /// Answered with [`Answer::Results`].
+    Results {
+        run: String,
+    },
+    /// Answered with [`Answer::Content`] for each.
+    Fetch(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Left {
+    /// What a reporter or the run itself wrote.
+    Report,
+    /// Something in a folder for results.
+    Artifact,
+    /// Another file that is new or not as it was sent.
+    Changed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Result {
+    pub path: String,
+    pub hash: String,
+    pub left: Left,
+    /// The hash it had when it was sent.
+    pub was: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// Comes all the time, so that silence means that the connection is gone.
+    Alive {},
+    /// Where the project is.
+    Here(PathBuf),
+    /// Another run uses the files.
+    Waits {},
+    /// Which of the files are not there yet.
+    Wants(Vec<usize>),
+    /// The next [`everytest_engine::session::Reply`] of the run.
+    Reply(serde_json::Value),
+    /// Nobody knows this run.
+    Unknown {},
+    Results(Vec<Result>),
+    /// The content of a file follows, compressed.
+    Content {
+        path: String,
+        bytes: usize,
+    },
+    Problem(String),
+}
+
+/// A message that says how many bytes follow it.
+pub trait Frame: Serialize + DeserializeOwned {
+    fn bytes(&self) -> usize;
+}
+
+impl Frame for Order {
+    fn bytes(&self) -> usize {
+        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+    }
+}
+
+impl Frame for Answer {
+    fn bytes(&self) -> usize {
+        if let Self::Content { bytes, .. } = self { *bytes } else { 0 }
+    }
+}
+
+/// Reads a message and what follows it; `None` when the other side is gone.
+pub async fn receive<T: Frame>(reader: &mut (impl AsyncBufRead + Unpin), line: &mut String) -> io::Result<Option<(T, Vec<u8>)>> {
+    let Some(frame) = read_frame::<T, _>(reader, line).await? else { return Ok(None) };
+    let mut bytes = vec![0; frame.bytes()];
+    match reader.read_exact(&mut bytes).await {
+        Ok(_) => Ok(Some((frame, bytes))),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub async fn send<T: Frame>(writer: &mut (impl AsyncWrite + Unpin), frame: &T, bytes: &[u8]) -> io::Result<()> {
+    write_frame(writer, frame).await?;
+    writer.write_all(bytes).await?;
+    writer.flush().await
+}

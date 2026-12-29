@@ -11,64 +11,28 @@ defaults:
   run:
     shell: bash
 jobs:
-  suites:
+  edge:
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [1, 2, 4]
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows-pages-release
-          cache-on-failure: true
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: cargo build --release --locked -p everytest -p everytest-chromium
-      - name: The suite with EveryTest alone
-        timeout-minutes: 4
-        working-directory: compat/playwright/conformance
-        run: bash "$GITHUB_WORKSPACE/.github/watched.sh" 200 "$GITHUB_WORKSPACE/target/release/everytest.exe" check || true
-      - name: Verdicts
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        working-directory: compat/playwright/conformance
-        run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest.exe"
-      - name: Features
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        working-directory: compat/playwright/conformance
-        run: node features.mjs "$GITHUB_WORKSPACE/target/release/everytest.exe"
-  plugin:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows-pages-debug
-          cache-on-failure: true
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: cargo clippy --locked --all-targets -p everytest-chromium -p everytest-engine -- -D warnings
-      - name: Headless shell, and the engine
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p everytest-chromium -p everytest-engine --no-fail-fast
-      - name: Chrome
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p everytest-chromium --no-fail-fast
-        env:
-          EVERYTEST_CHROMIUM: C:\Program Files\Google\Chrome\Application\chrome.exe
-      - name: Edge
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p everytest-chromium --no-fail-fast
+          save-if: false
+      - run: cargo test --locked -p everytest-chromium --no-run
+      - timeout-minutes: 8
         env:
           EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+        run: |
+          failed=0
+          for round in 1 2 3; do
+            cargo test --locked -p everytest-chromium --test drives_a_page -- --nocapture --test-threads=${{ matrix.threads }} || failed=1
+          done
+          exit $failed

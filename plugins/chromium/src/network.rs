@@ -43,7 +43,7 @@ struct Request {
     url: String,
     method: String,
     headers: Value,
-    post_data: Option<String>,
+    post_data: Option<Json>,
     #[serde(default)]
     post_data_entries: Vec<PostData>,
     #[serde(default)]
@@ -59,9 +59,11 @@ impl Request {
     /// Bodies are pieces of base64, or plain text when they are small.
     fn describe(self) -> Value {
         let pieces: Vec<_> = self.post_data_entries.into_iter().filter_map(|piece| piece.bytes).collect();
+        // Files can hold halves of characters, which are no text here.
+        let text = self.post_data.and_then(|text| from_json::<String>(Some(&*text)).ok());
         json!({
             "url": self.url, "method": self.method, "headers": self.headers, "has_body": self.has_post_data,
-            "body": pieces, "text": self.post_data,
+            "body": pieces, "text": text,
         })
     }
 }

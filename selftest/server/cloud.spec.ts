@@ -196,7 +196,7 @@ test('a run goes on when the computer that began it is gone', async ({ cloud, sh
   await expect.poll(() => existsSync(join(cloud.folder, `${id}-1.home`)), { timeout: 20_000 }).toBe(true);
   const folder = await there(terminal, cloud, id);
   await expect.poll(async () => (await theRun(rosa)).tests).toBe(1);
-  process.kill(Number(readFileSync(join(shop.home, 'pid'), 'utf8')), 'SIGKILL');
+  await terminal.exec(['kill', '-9', readFileSync(join(shop.home, 'pid'), 'utf8').trim()]);
   await checking;
   writeFileSync(join(folder, 'go'), '');
   await expect.poll(async () => await theRun(rosa), { timeout: 20_000 }).toMatchObject({ state: 'passed', tests: 1, done: 1 });

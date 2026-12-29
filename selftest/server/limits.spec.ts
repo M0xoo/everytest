@@ -1,4 +1,5 @@
 // How much may run, and what it may cost: what a run gets that wants a machine, and what it is told if it gets none.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -72,6 +73,29 @@ const log = (server: Server) => {
   const file = join(server.folder, 'machines.log');
   return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [];
 };
+const starts = (server: Server) => log(server).filter(line => line.startsWith('start'));
+
+/** Makes this month the last one in all that a server keeps, as if it was midnight before the first. The server has to be stopped. */
+function nextMonth(server: Server): { last: string; now: string } {
+  const [now, last] = [0, -1].map(more => {
+    const today = new Date();
+    return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + more, 1)).toISOString().slice(0, 7);
+  });
+  const change = `const { DatabaseSync } = require('node:sqlite');
+    const [file, now, last] = process.argv.slice(1);
+    new DatabaseSync(file).prepare("UPDATE entries SET key = replace(key, ?1, ?2), value = replace(value, ?1, ?2) WHERE key LIKE 'spent/%' OR key LIKE 'minutes/%'").run(now, last);`;
+  execFileSync('node', ['-e', change, join(server.folder, 'everytest.db'), now, last]);
+  return { last, now };
+}
+
+/** What the store has under a name that begins like this, read past the server. */
+function kept(server: Server, prefix: string): any[] {
+  const read = `const { DatabaseSync } = require('node:sqlite');
+    const [file, prefix] = process.argv.slice(1);
+    console.log(JSON.stringify(new DatabaseSync(file, { readOnly: true }).prepare("SELECT value FROM entries WHERE key LIKE ? || '%'").all(prefix).map(row => JSON.parse(row.value))));`;
+  return JSON.parse(execFileSync('node', ['-e', read, join(server.folder, 'everytest.db'), prefix], { encoding: 'utf8' }));
+}
+
 const usage = async (somebody: Somebody, account: string) => (await somebody.ask('GET', `/accounts/${account}/usage`)).body;
 
 test('a run gets a machine, and its minutes are counted once it has given it back', async ({ limited, person, request }) => {
@@ -119,7 +143,7 @@ test('runs that come at once share the last minutes, and none gets one twice', a
   await refused[0].is('refused', 'rosa has used 3 of 3 minutes this month. They start again on 1 ');
   expect((await rosa.ask('GET', `/runs/${refused[0].id}`)).body).toMatchObject({ state: 'refused', why: expect.stringContaining('--on') });
   expect(await usage(rosa, 'rosa')).toMatchObject({ used: 3, of: 3 });
-  expect(log(server).filter(line => line.startsWith('start'))).toHaveLength(3);
+  expect(starts(server)).toHaveLength(3);
 });
 
 test('a run ends when the minutes do, and one that is silent ends too', async ({ limited, person, request }) => {
@@ -187,8 +211,92 @@ test('the budget is never passed, and whoever looks after the server hears at 80
   for (const part of ['80 % of the $10', '100 % of the $10']) expect(told.filter(text => text.includes(`: ${part}`)), part).toHaveLength(1);
   await (await Run.begin(server, key, 'd')).is('refused', 'budget');
   expect(told).toHaveLength(2);
-  expect(log(server).filter(line => line.startsWith('start'))).toHaveLength(2);
+  expect(starts(server)).toHaveLength(2);
   await new Promise(resolve => listener.close(resolve));
+});
+
+test('what is exactly at a limit still runs, and nothing after it', async ({ limited, person, request }) => {
+  const minutes = await limited('minutes: 2, longest: 1');
+  const budget = await limited('budget: 8, longest: 1', ', start: 3, minute: 1');
+  for (const [server, why] of [[minutes, 'has used 2 of 2 minutes'], [budget, 'has used its budget']] as const) {
+    const rosa = await enter(server, person, request, 'rosa');
+    const key = await keyFor(rosa, 'rosa');
+    for (const name of ['a', 'b']) {
+      const run = await Run.begin(server, key, name);
+      await run.is('running');
+      await run.finish();
+    }
+    await (await Run.begin(server, key, 'c')).is('refused', why);
+    expect(starts(server)).toHaveLength(2);
+    expect(await usage(rosa, 'rosa')).toMatchObject({ used: 2 });
+  }
+});
+
+test('runs of different people that come at the same moment do not pass the budget or the number of machines', async ({ limited, person, request }) => {
+  const budget = await limited('budget: 8, longest: 1', ', start: 3, minute: 1');
+  const machines = await limited('machines: 2');
+  for (const server of [budget, machines]) {
+    const keys = [];
+    for (const name of ['rosa', 'ben', 'cleo', 'dan']) keys.push(await keyFor(await enter(server, person, request, name), name));
+    const runs = await Promise.all(keys.map(key => Run.begin(server, key, 'a')));
+    const states = async () => (await Promise.all(runs.map(async run => (await run.state()).state))).sort();
+    await expect.poll(states).toEqual(['running', 'running', 'waiting', 'waiting']);
+    // Some rounds later it is still so.
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    expect(await states()).toEqual(['running', 'running', 'waiting', 'waiting']);
+    expect(starts(server)).toHaveLength(2);
+  }
+});
+
+test('the budget holds when the server is started again, and nobody hears of it twice', async ({ limited, person, request }) => {
+  const server = await limited('budget: 8, longest: 1', ', start: 3, minute: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  const [a, b] = [await Run.begin(server, key, 'a'), await Run.begin(server, key, 'b')];
+  await a.is('running');
+  await b.is('running');
+  // What is set aside for runs that go on is still set aside.
+  await server.stop();
+  await server.start();
+  const c = await Run.begin(server, key, 'c');
+  await c.is('waiting', "month's budget is set aside");
+  await a.finish();
+  await b.finish();
+  await c.is('refused', 'budget');
+  await expect.poll(() => kept(server, 'spent/')).toMatchObject([{ cost: 8_000_000, told: 100, going: {} }]);
+  await server.stop();
+  await server.start();
+  await (await Run.begin(server, key, 'd')).is('refused', 'budget');
+  expect(starts(server)).toHaveLength(2);
+  expect(kept(server, 'spent/')).toMatchObject([{ cost: 8_000_000, told: 100, going: {} }]);
+});
+
+test('at midnight before the first the minutes and the budget start again, and a run that goes on counts where it began', async ({ limited, person, request }) => {
+  const server = await limited('minutes: 2, longest: 1, runs: 1, budget: 8', ', start: 3, minute: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  const first = await Run.begin(server, key, 'a');
+  await first.is('running');
+  await first.finish();
+  const over = await Run.begin(server, key, 'b');
+  await over.is('running');
+  const next = await Run.begin(server, key, 'c');
+  await next.is('waiting');
+
+  await server.stop();
+  const { last, now } = nextMonth(server);
+  await server.start();
+  expect(await usage(rosa, 'rosa')).toMatchObject({ used: 0, of: 2, by: [] });
+  // The one that began last month still goes on, and is the only one that may.
+  await over.is('running');
+  await next.is('waiting', 'as many as it may have at once');
+  await over.finish();
+  await next.is('running');
+  await next.finish();
+  await expect.poll(() => usage(rosa, 'rosa')).toMatchObject({ used: 1 });
+  expect(kept(server, `spent/${last}`)).toMatchObject([{ cost: 8_000_000, going: {} }]);
+  expect(kept(server, `spent/${now}`)).toMatchObject([{ cost: 4_000_000, going: {} }]);
+  expect(starts(server)).toHaveLength(3);
 });
 
 test('what a machine really cost is counted, if that is known', async ({ limited, person, request }) => {

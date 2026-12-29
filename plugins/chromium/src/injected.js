@@ -1531,8 +1531,11 @@
       const still = await until(attempt, Math.max(end - performance.now(), 0));
       if (!('ok' in still)) return still;
       // What the last input made the page do comes before the next press.
-      await new Promise((resolve) => requestIdleCallback(resolve, { timeout: 200 }));
-      return until(attempt, Math.max(end - performance.now(), 0));
+      const began = performance.now();
+      const { didTimeout } = await new Promise((resolve) => requestIdleCallback(resolve, { timeout: 200 }));
+      const waited = performance.now() - began;
+      const again = await until(attempt, Math.max(end - performance.now(), 0));
+      return 'ok' in again ? { ok: { ...again.ok, waited, ranOut: didTimeout } } : again;
     },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */

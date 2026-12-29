@@ -40,6 +40,15 @@ pub struct Point {
     pub y: f64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Reached {
+    #[serde(flatten)]
+    point: Point,
+    waited: f64,
+    ran_out: bool,
+}
+
 /// What is pressed right now, and where the pointer is.
 #[derive(Default)]
 pub struct Held {
@@ -168,7 +177,12 @@ impl Page {
     async fn aim(&self, aimed: &Aimed<'_>, deadline: Instant) -> Result<(Point, String)> {
         loop {
             let argument = |target: &RawValue| to_json(&Aimed { target, ..*aimed }).unwrap_or_else(|_| RawValue::NULL.to_owned());
-            let (point, frame) = self.inject_at(aimed.target, "aim", argument, deadline).await?;
+            let (Reached { point, waited, ran_out }, frame) = self.inject_at(aimed.target, "aim", argument, deadline).await?;
+            if let Some(file) = std::env::var_os("EVERYTEST_TRIAL_IDLE")
+                && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(file)
+            {
+                let _ = std::io::Write::write_all(&mut file, format!("{waited:.1} {ran_out}\n").as_bytes());
+            }
             match self.outwards(&frame, point, aimed.force).await? {
                 Ok(point) => return Ok((point, frame)),
                 Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),

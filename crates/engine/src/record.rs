@@ -63,7 +63,8 @@ fn write(root: &Path, run: &Receiver<Run>, inbox: &Receiver<Note>, begun: impl F
         fs::write(ignored, "*\n")?;
     }
     thread::spawn(move || make_room(&runs, MOST));
-    let events = File::options().create(true).append(true).open(folder.join(EVENTS))?;
+    // Windows locks no file that is open for nothing but appending.
+    let events = File::options().create(true).read(true).append(true).open(folder.join(EVENTS))?;
     events.lock()?;
     let mut writer = Writer {
         root: root.to_owned(),
@@ -250,7 +251,7 @@ fn size_of(folder: &Path) -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::env::temp_dir;
+    use std::{env::temp_dir, time::Duration};
 
     use super::*;
 
@@ -306,10 +307,13 @@ mod tests {
         events.try_lock_shared().unwrap();
         events.unlock().unwrap();
         record.add(event(BEGAN));
-        while events.try_lock_shared().is_ok() {
-            events.unlock().unwrap();
-            tokio::task::yield_now().await;
-        }
+        let is_locked = async {
+            while events.try_lock_shared().is_ok() {
+                events.unlock().unwrap();
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), is_locked).await.unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

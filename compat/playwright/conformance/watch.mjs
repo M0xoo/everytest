@@ -133,7 +133,7 @@ try {
   for (const picture of pictures) assert.equal(readFileSync(join(runs, unwatched, 'pictures', picture)).toString('hex', 0, 2), 'ffd8');
   await check('--record', 'pictures');
   // Then there is one before the step that fails, and not only at the end.
-  const early = (name) => read(name).findIndex(({ event }) => event === 'screen') < read(name).findIndex(({ error }) => error);
+  const early = (name) => read(name).findIndex(({ event }) => event === 'screen') < read(name).findIndex(({ event, error }) => event === 'step_ended' && error);
   if (!byNode) assert.deepEqual([early(unwatched), early(kept().at(-1))], [false, true]);
   rmSync(join(runs, kept().at(-1)), { recursive: true });
   // A test that is carried on with stays in the run it began in.

@@ -4,7 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [cwd, port, rounds] = [process.argv[2], 3000, 24];
+const [cwd, port, rounds] = [process.argv[2], 3000, 12];
 const isOpen = (host) =>
   new Promise((resolve) => {
     const socket = net.connect(port, host, () => (socket.destroy(), resolve(true))).on('error', () => resolve(false));

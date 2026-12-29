@@ -2,15 +2,17 @@ name: Studio
 # Macs are expensive: only for what can break it
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [studio/**, crates/protocol/**, selftest/studio/**, .github/workflows/studio.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: studio-${{ github.ref }}
+  group: studio-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   studio:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 30
     defaults:
@@ -26,6 +28,7 @@ jobs:
       - run: cargo test --locked
   # the window, used as people use it; a build that is known to work judges this one
   selftest:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:

@@ -66,11 +66,16 @@ for (const found of all.filter(({ workers, time }) => !workers && !time)) {
   const missed = found.flipped?.missed ?? [];
   const problems = [...(found.problems ?? []), ...(found.list?.error ? [found.list.error] : []), ...(found.list?.differ ?? []), ...(found.list?.notes ?? [])];
   const left = found.left?.everytest ?? [];
-  const browsers = (tool) => found.browsers?.[tool].map((path) => path?.split('/').slice(-3).join('/') ?? 'unknown').join(', ');
-  const isSameBrowser = browsers('playwright') === browsers('everytest');
-  if (isSameBrowser && !found.unstopped && !found.differences?.length && !missed.length && !problems.length && !left.length && !found.node?.files) continue;
+  const { browsers = {}, requests } = found;
+  const isSameBrowser = browsers.playwright === browsers.everytest;
+  if (isSameBrowser && !requests && !found.unstopped && !found.differences?.length && !missed.length && !problems.length && !left.length && !found.node?.files) continue;
   console.log(`\n### ${found.name}\n`);
-  if (!isSameBrowser) console.log(`- not the same browser file: Playwright ran ${browsers('playwright')}, EveryTest ${browsers('everytest')}`);
+  if (!isSameBrowser) console.log(`- not the same browser: Playwright ran ${browsers.playwright}, EveryTest ${browsers.everytest}`);
+  if (requests) {
+    const { tests, compared, changing, differences } = requests;
+    console.log(compared ? `- what its servers got: ${compared} requests in ${tests} tests compared, ${changing} of them to change something; ${differences.length} tests differ` : '- what its servers got: nothing to compare');
+    for (const { name, requests } of differences.slice(0, 15)) console.log(`- other requests (Playwright and EveryTest), ${cell(name)}: ${cell(requests.slice(0, 6).join('; '))}`);
+  }
   if (found.unstopped) {
     const { counts, differences } = found.unstopped;
     console.log(`- once without its own limit of failures: ${counts.same} of ${counts.tests} the same, ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped`);

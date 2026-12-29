@@ -36,7 +36,8 @@ export function read(report) {
         const verdict = test.status === 'skipped' && test.results.some(({ status }) => status === 'interrupted') ? 'interrupted' : VERDICTS[test.status];
         const error = last?.error?.message ?? last?.errors?.[0]?.message;
         const duration = test.results.reduce((sum, result) => sum + result.duration, 0);
-        tests.set(name, { verdict, error: lines(error), duration, file: spec.file, line: spec.line, project: test.projectName });
+        const start = Date.parse(test.results[0]?.startTime);
+        tests.set(name, { verdict, error: lines(error), start, duration, file: spec.file, line: spec.line, project: test.projectName });
       }
     }
     for (const child of suite.suites ?? []) visit(child, [...titles, child.title]);

@@ -10,6 +10,8 @@ suites of open source projects.
   from the tool's, by the rules of [compat/time](../time/README.md).
 - `machine.sh` does all of that for one project on a bare Linux machine that is thrown away, Node included, and always
   leaves one JSON file: `machine.sh <everytest> <name> <result.json> [minutes]`.
+- `requests.cjs` writes down what the project's own Node servers get, in rounds that are not timed. `run.mjs` compares that
+  test by test: passing with both tools is not enough, the app has to have been asked for the same.
 - `api.mjs` counts the calls of Playwright's API that real suites make; [API.md](API.md) has the result.
 - `judge.mjs` compares. A test that Playwright itself judges in two ways counts as flaky by itself, and proves nothing. If EveryTest never passes it, it counts as different.
 - `table.mjs` makes one table of all projects.

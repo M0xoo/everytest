@@ -4,12 +4,12 @@
 // tells the app's time from the tool's, see ../time/README.md.
 // It runs code of other people, so it belongs on a machine that is thrown away.
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { read } from '../playwright/conformance/report.mjs';
 import { split } from '../time/split.mjs';
-import { failures, flip, isClean, judge, listed } from './judge.mjs';
+import { failures, flip, isClean, judge, listed, sameRequests } from './judge.mjs';
 
 const [recipeFile, work, everytest, results] = process.argv.slice(2, 6).map((path) => resolve(path));
 const splitsTime = process.argv[6] === 'time';
@@ -50,18 +50,32 @@ function watch() {
   const free = () => Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))[1]) / 1024;
   const [before, most] = [times(), free()];
   let least = most;
-  // the tools may choose different builds of the same browser, and these differ in speed
-  let browser;
-  const timer = setInterval(() => {
-    least = Math.min(least, free());
-    browser ??= [...processes().values()].find((args) => args.includes('--remote-debugging-pipe') && !args.includes('--type='))?.match(/^(?:\/bin\/sh )?(\S+)/)[1];
-  }, 250);
+  const timer = setInterval(() => (least = Math.min(least, free())), 250);
   return () => {
     clearInterval(timer);
     const spent = times().map((time, at) => time - before[at]);
     const all = spent.reduce((sum, time) => sum + time, 0);
-    return { busy: Math.round((100 * (all - spent[3] - spent[4])) / all), memory: Math.round(most - least), browser };
+    return { busy: Math.round((100 * (all - spent[3] - spent[4])) / all), memory: Math.round(most - least) };
   };
+}
+
+/** The program of the browser that is started while `work` goes on, with its version. */
+async function browserDuring(work) {
+  let program;
+  const timer = setInterval(() => {
+    for (const [pid, args] of program ? [] : processes()) {
+      if (!args.includes('--remote-debugging-pipe') || args.includes('--type=')) continue;
+      try {
+        const path = readlinkSync(`/proc/${pid}/exe`);
+        if (/chrom|headless/.test(basename(path))) program = path;
+      } catch {}
+    }
+  }, 50);
+  await work();
+  clearInterval(timer);
+  if (!program) return null;
+  const said = spawnSync(program, ['--version'], { encoding: 'utf8' }).stdout ?? '';
+  return `${basename(program)} ${said.match(/\d+(\.\d+)+/)?.[0] ?? 'of an unknown version'}`;
 }
 
 /** Runs a command, ends whatever it leaves behind, and says what that was. */
@@ -116,10 +130,13 @@ const playwright = (() => {
 found.playwright = spawnSync(playwright, ['--version'], { cwd: folder, encoding: 'utf8', env: environment }).stdout.trim();
 await shell(`'${playwright}' install ${recipe.browsers ?? 'chromium'}`, folder);
 
+const requestsFile = join(work, `${name}.requests`);
+const hearsRequests = { REQUESTS_FILE: requestsFile, NODE_OPTIONS: `${environment.NODE_OPTIONS ?? ''} --require ${resolve(import.meta.dirname, 'requests.cjs')}`.trim() };
+
 // Servers the project starts by hand before its tests stay up for all rounds.
 for (const { command, url } of steps(recipe.start)) {
   console.log(`$ ${command} &`);
-  spawn('bash', ['-c', command], { cwd: folder, env: environment, stdio: 'ignore' });
+  spawn('bash', ['-c', command], { cwd: folder, env: { ...environment, ...hearsRequests }, stdio: 'ignore' });
   const until = Date.now() + 3 * minutes;
   while (!(await fetch(url).then(() => true, () => false))) {
     if (Date.now() > until) stop(`\`${command}\` did not answer at ${url}`);
@@ -169,13 +186,21 @@ const [theirs, mine, native] = [
   await run(everytest, ['check', '--list', ...all], { log: 'list-native', env: { EVERYTEST_RUNTIME: 'native' } }),
 ];
 if (!existsSync(list)) stop(`Playwright does not list its tests\n${theirs.output.slice(-3000)}`);
-found.list = listed(read(JSON.parse(readFileSync(list, 'utf8'))), mine.output, native.output, resolve(folder, dirname(recipe.config ?? '.')));
+const expected = read(JSON.parse(readFileSync(list, 'utf8')));
+found.list = listed(expected, mine.output, native.output, resolve(folder, dirname(recipe.config ?? '.')));
 save();
 // times of different tests say nothing
 if (found.list.differ.length) stop(`Playwright lists ${found.list.playwright} tests, EveryTest ${found.list.everytest}`);
 
 const rounds = recipe.rounds ?? 3;
 const tests = steps(recipe.tests);
+
+// The tools may choose different builds of the same browser, and these differ in speed. This round does not count.
+const places = [...expected.values()].map(({ file, line }) => `${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${line}`);
+const some = places.filter((_, at) => at % Math.ceil(places.length / 5) === 0);
+found.browsers = {};
+for (const tool of ['playwright', 'everytest']) found.browsers[tool] = await browserDuring(() => once(tool, some, `browser-${tool}`));
+save();
 const usage = (rounds, judged) => rounds.map((round) => ({ ...measured(round), clean: isClean(judged, round) }));
 const measured = ({ seconds, busy, memory, tests }) => ({ seconds: Number(seconds.toFixed(2)), busy, memory, together: tests.together ?? 0 });
 
@@ -248,8 +273,6 @@ const seconds = (tool) => ran[tool].map((round) => Number(round.seconds.toFixed(
 found.seconds = { playwright: seconds('playwright'), everytest: seconds('everytest') };
 const passed = (tool) => ran[tool].map((round) => [...round.tests.values()].filter(({ verdict }) => verdict === 'passed').length);
 found.passed = { playwright: passed('playwright'), everytest: passed('everytest') };
-const browsers = (tool) => [...new Set(ran[tool].map(({ browser }) => browser))];
-found.browsers = { playwright: browsers('playwright'), everytest: browsers('everytest') };
 found.load = [...ran.playwright, ...ran.everytest].map((round) => Number(round.load.toFixed(1)));
 found.left = { playwright: ran.playwright.flatMap((round) => round.left), everytest: ran.everytest.flatMap((round) => round.left) };
 found.problems = Object.entries(ran).flatMap(([tool, all]) => all.flatMap((round, at) => (round.problem ? [`${tool} ${at + 1}: ${round.problem}`] : [])));
@@ -269,6 +292,14 @@ if (ran.playwright[0].tests.maxFailures) {
   found.unstopped = { counts, differences };
   save();
 }
+
+// What the tests leave behind, told by the project's own servers. Rounds of their own, as listening takes time.
+const heard = [];
+for (const [at, tool] of ['playwright', 'everytest', 'playwright'].entries()) heard.push(await once(tool, tests, `requests-${tool}-${at + 1}`, ['--workers', '1'], hearsRequests));
+const requests = existsSync(requestsFile) ? readFileSync(requestsFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+found.requests = sameRequests([heard[0], heard[2]], heard[1], requests);
+found.effect = found.requests.compared ? !found.requests.differences.length : null;
+save();
 
 // Tests that pass are turned around in one place each: both have to see that they fail now.
 const planted = flip(found.steady, found.dependencies, (file) => join(found.root ?? folder, file), recipe.flips ?? 5);

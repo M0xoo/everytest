@@ -38,6 +38,44 @@ export function judge(theirs, mine) {
 /** Whether no test failed in this round that passes in others: such a failure takes time, or saves it. */
 export const isClean = ({ unsteady, differences }, round) => [...unsteady, ...differences].every(({ name }) => round.tests.get(name)?.verdict === 'passed');
 
+/** What the servers got during each test: by its name, the requests in their order. Names that differ every time look alike. */
+function requestsIn({ tests }, requests) {
+  const plainPath = (url) => url.split('?')[0].split('/').map((part) => (part.length >= 8 && /\d/.test(part) ? ':id' : part)).join('/');
+  const found = new Map();
+  for (const [name, { start, duration }] of tests) {
+    const inside = requests.filter(({ at, url }) => at >= start && at <= start + duration && !url.startsWith('/favicon.ico'));
+    found.set(name, inside.map(({ method, url }) => `${method} ${plainPath(url)}`));
+  }
+  return found;
+}
+
+/**
+ * Whether the servers got the same with both tools. Playwright's two rounds say what is the same every time, and only that
+ * is compared: how often each request came in a test, and their order.
+ */
+export function sameRequests(theirs, mine, requests) {
+  const [first, second] = theirs.map((round) => requestsIn(round, requests));
+  const got = requestsIn(mine, requests);
+  const count = (list, one) => list.filter((other) => other === one).length;
+  const result = { tests: 0, compared: 0, changing: 0, differences: [] };
+  for (const [name, a] of first) {
+    const passed = [...theirs, mine].every(({ tests }) => tests.get(name)?.verdict === 'passed');
+    if (!passed) continue;
+    const [b, c] = [second.get(name), got.get(name)];
+    const steady = new Set(a.filter((one) => count(a, one) === count(b, one)));
+    const only = (list) => list.filter((one) => steady.has(one));
+    result.tests++;
+    result.compared += only(a).length;
+    result.changing += only(a).filter((one) => !/^(GET|HEAD|OPTIONS|UPGRADE) /.test(one)).length;
+    const wrong = [...steady].filter((one) => count(c, one) !== count(a, one)).map((one) => `${one}: ${count(a, one)} and ${count(c, one)}`);
+    const added = [...new Set(c)].filter((one) => !a.includes(one) && !b.includes(one)).map((one) => `${one}: 0 and ${count(c, one)}`);
+    const isOrdered = only(a).join('\n') === only(b).join('\n');
+    const order = !wrong.length && isOrdered && only(a).join('\n') !== only(c).join('\n') ? ['the same requests in another order'] : [];
+    if (wrong.length || added.length || order.length) result.differences.push({ name, requests: [...wrong, ...added, ...order] });
+  }
+  return result;
+}
+
 /** The tests both find, and which files need Node and why. */
 export function listed(theirs, mine, native, folder) {
   const count = (places) => {

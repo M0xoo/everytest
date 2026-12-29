@@ -172,12 +172,7 @@ pub fn note_answer(world: &World, method: Method, began: Instant, phases: Vec<Ph
     let Some(timeline) = here(world) else { return };
     let total = began.elapsed();
     if phases.is_empty() {
-        let kind = match method {
-            Method::Open => phase::START,
-            Method::Close => phase::CLOSE,
-            _ => phase::UNEXPLAINED,
-        };
-        return timeline.note(kind, None, began, total);
+        return timeline.note(method.phase(), None, began, total);
     }
     // It has a clock of its own. The way there takes about as long as the way back.
     let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);

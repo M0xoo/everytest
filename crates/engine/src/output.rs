@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use everytest_protocol::{event::RUNS, mask::Mask};
+use everytest_protocol::{event::RUNS, mask::Mask, report::Closing};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, time::timeout};
 
@@ -86,6 +86,8 @@ struct Shared {
     run: Mutex<Option<(Instant, PathBuf)>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
+    /// The test that each worker has, or had last.
+    running: Mutex<HashMap<usize, String>>,
     /// Requests that may have something in them of which nobody knows yet whether it is a secret.
     held: Mutex<Vec<Event>>,
     mask: Mutex<Mask>,
@@ -111,11 +113,16 @@ impl Console {
         if self.is_followed()
             && let Output::Out(text) | Output::Err(text) = &output
         {
-            self.share(Event::Printed { text: text.clone(), is_error: matches!(output, Output::Err(_)) });
+            self.printed(text, matches!(output, Output::Err(_)));
         }
         if !self.is_watched() {
             self.tell(output);
         }
+    }
+
+    fn printed(&self, text: &str, is_error: bool) {
+        let test = self.worker.and_then(|worker| self.shared.running.lock().unwrap().get(&worker).cloned());
+        self.share(Event::Printed { text: text.to_owned(), is_error, test });
     }
 
     fn tell(&self, output: Output) {
@@ -213,8 +220,8 @@ impl Console {
     }
 
     /// Ends a run, and waits until all of it is kept. If a test waits to be carried on with, the record waits too. Answers whether
-    /// all reports of plugins were written.
-    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) -> bool {
+    /// all reports of plugins were written, and what these say.
+    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) -> (bool, Vec<Closing>) {
         let began = self.shared.run.lock().unwrap().as_ref().map(|(began, _)| *began);
         let mut finished = Event::Finished {
             passed: matches!(outcome, Ok(true)),
@@ -222,7 +229,7 @@ impl Console {
             problem: outcome.as_ref().err().map(ToString::to_string),
         };
         event::clean(&mut finished, &self.mask());
-        let mut is_told = true;
+        let (mut is_told, mut said) = (true, Vec::new());
         let reports = take(&mut *self.shared.reports.lock().unwrap());
         let last = Arc::new(finished.clone());
         for report in &reports {
@@ -231,7 +238,10 @@ impl Console {
         for report in reports {
             match report.finish().await {
                 // Our own output may be one for a program.
-                Ok(lines) => lines.iter().for_each(|line| self.error_line(format_args!("  {line}"))),
+                Ok(closing) => {
+                    closing.lines.iter().for_each(|line| self.error_line(format_args!("  {line}")));
+                    said.push(closing);
+                }
                 Err(problem) => {
                     is_told = false;
                     self.error_line(format_args!("  ✗ the report {problem}"));
@@ -249,12 +259,15 @@ impl Console {
         if !has_kept {
             *self.shared.record.lock().unwrap() = None;
         }
-        is_told
+        (is_told, said)
     }
 
     pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {
         let at =
             self.shared.run.lock().unwrap().as_ref().map_or(0.0, |(began, _)| (began.elapsed().as_secs_f64() * 1000.0).round());
+        if let Some(own) = self.worker.filter(|_| self.is_followed()) {
+            self.shared.running.lock().unwrap().insert(own, test.to_owned());
+        }
         self.happened(|| Event::Began { test: test.to_owned(), attempt, carries_on, at, worker });
     }
 
@@ -287,9 +300,6 @@ impl Console {
     }
 
     fn share(&self, event: Event) {
-        if self.is_watched() {
-            self.tell(Output::Event(Box::new(event.clone())));
-        }
         let reports = self.shared.reports.lock().unwrap();
         // Pictures are large, and nobody can blank what they show.
         if !reports.is_empty() && !matches!(event, Event::Screen { .. }) {
@@ -297,6 +307,14 @@ impl Console {
             reports.iter().for_each(|report| report.hear(&event));
         }
         drop(reports);
+        // They would keep every file of every test.
+        let mut event = event;
+        if let Event::Ended { attachments, .. } = &mut event {
+            attachments.clear();
+        }
+        if self.is_watched() {
+            self.tell(Output::Event(Box::new(event.clone())));
+        }
         if let Some(record) = &*self.shared.record.lock().unwrap() {
             record.add(event);
         }
@@ -332,6 +350,12 @@ impl Console {
         }
         if !self.shared.is_quiet.load(Ordering::Relaxed) {
             self.send(output);
+        } else if self.is_followed() {
+            let mut output = output;
+            output.clean(&self.mask());
+            if let Output::Out(text) | Output::Err(text) = &output {
+                self.printed(text, matches!(output, Output::Err(_)));
+            }
         }
     }
 

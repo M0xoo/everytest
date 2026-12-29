@@ -90,9 +90,12 @@ async fn told(plugin: &Plugin, session: SessionId, events: &[Value]) -> std::res
         let answer = timeout(SOON, answer).await.map_err(|_| format!("`{name}` was not answered"))?;
         let answer = received(answer).map_err(|error| format!("`{name}` failed: {error}"))?;
         if name == "finished" {
-            let lines: Option<Closing> = from_json(answer.as_deref())
-                .map_err(|_| "`finished` has to answer null or `{ \"lines\": [\"…\"] }`".to_owned())?;
-            closing = lines.unwrap_or_default();
+            let answered: Option<Closing> = from_json(answer.as_deref()).map_err(|_| {
+                "`finished` has to answer null or `{ \"lines\": [\"…\"], \"files\": [\"…\"], \"open\": \"…\" }`, each of \
+                 them optional"
+                    .to_owned()
+            })?;
+            closing = answered.unwrap_or_default();
         }
     }
     Ok(closing)
@@ -117,17 +120,19 @@ async fn two(plugin: &Plugin, target: &Target) -> Checked {
 fn run(id: &str, passes: bool) -> Vec<Value> {
     let test = |name: &str, line: u32| {
         json!({ "id": format!("{id}-{name}"), "project": "", "file": "tests/check.spec.ts", "line": line,
-            "titles": ["a group \"with\" <signs> & ünïcode", name], "plugins": [] })
+            "titles": ["a group \"with\" <signs> & ünïcode", name], "plugins": [], "round": 0 })
     };
     let began = |name: &str, attempt: u32| json!({ "event": "began", "test": format!("{id}-{name}"), "attempt": attempt, "carries_on": false, "at": 5, "worker": 0 });
     let ended = |name: &str, attempt: u32, status: &str| {
         let errors = if status == "failed" {
-            json!([{ "message": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 2", "file": "tests/check.spec.ts", "line": 4 }])
+            json!([{ "message": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 2", "file": "tests/check.spec.ts", "line": 4, "snippet": "> 4 | expect(1).toBe(2);" }])
         } else {
             json!([])
         };
         json!({ "event": "ended", "test": format!("{id}-{name}"), "attempt": attempt, "status": status, "is_failure": status == "failed", "tries_again": status == "failed" && name == "flaky", "duration": 12.5, "kept": false,
-            "errors": errors, "page_errors": [] })
+            "errors": errors, "page_errors": [], "annotations": [{ "type": "issue", "description": "shop-7" }],
+            "attachments": [{ "name": "notes", "content_type": "text/plain", "path": null, "body": "aGVsbG8=", "start": null },
+                { "name": "gone", "content_type": "image/png", "path": "test-results/not-there.png", "body": null, "start": null }] })
     };
     let step = |name: &str| {
         [
@@ -140,6 +145,7 @@ fn run(id: &str, passes: bool) -> Vec<Value> {
         json!({ "event": "run", "version": 1, "id": id, "started": 1_798_000_000_000_u64, "root": "/work/shop", "branch": "main" }),
         json!({ "event": "found", "tests": [test("passes", 3), test("flaky", 9), test("last", 15)] }),
         json!({ "event": "printed", "text": "hello\n", "is_error": false }),
+        json!({ "event": "printed", "text": "from a test\n", "is_error": false, "test": format!("{id}-passes") }),
     ];
     for (name, attempt, status) in [
         ("passes", 0, "passed"),

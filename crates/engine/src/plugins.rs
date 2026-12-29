@@ -410,6 +410,11 @@ fn find(name: &str) -> PathBuf {
     stand_in(name).map_or_else(|| installed(name), |stand_in| stand_in.program)
 }
 
+/// The program that the config has for this name.
+pub fn replacement(name: &str) -> Option<PathBuf> {
+    stand_in(name).map(|stand_in| stand_in.program)
+}
+
 /// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
 fn installed(name: &str) -> PathBuf {
     let file = format!("everytest-{name}{}", env::consts::EXE_SUFFIX);

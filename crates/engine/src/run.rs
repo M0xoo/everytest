@@ -18,7 +18,7 @@ use crate::{
     Error, Event, Result, event, formats, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors},
+    report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors},
     runtime,
     schedule::{Group, Schedule},
     secrets,
@@ -263,8 +263,17 @@ impl Engine {
         let config = options.config.as_ref().map(|config| directory.join(config));
         let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
         console.begin(root, &options, goes_on).await;
+        let env = report::show::is_wanted(options.interactive, &options.env).then(|| options.env.clone());
         let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
-        let is_told = console.finish(&outcome, self.kept.is_some()).await;
+        let (is_told, said) = console.finish(&outcome, self.kept.is_some()).await;
+        for closing in said {
+            if let (Some(page), Some(env)) = (&closing.open, &env) {
+                report::show::open(page, env);
+            }
+            if let Some(run) = &mut self.crew.run {
+                run.leaves.extend(closing.files);
+            }
+        }
         console.connect(None);
         outcome.map(|passed| passed && is_told)
     }
@@ -365,7 +374,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
     let mut is_further = false;
     // The plugin of a format never says what was repeated, so each way is tried once.
     let attempt = loop {
-        console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
+        console.of(kept.worker).began(&kept.test.id, 0, true, crew.place(kept.worker).1);
         crew.send(kept.worker, ToWorker::CarryOn {});
         let attempt = crew
             .expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(*attempt) } else { None })
@@ -425,8 +434,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
                 &crew.launcher.directory,
                 kept.config.shard,
             );
-            let mut report =
-                Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
+            let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
             report.is_plain = options.is_plain();
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test, 0, true));
@@ -938,7 +946,7 @@ struct Work<'r> {
 async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
-    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
+    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
     report.is_plain = options.is_plain();
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
@@ -1024,6 +1032,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             for (worker, assignment) in &busy {
                 if let Some(result) = assignment.interrupted(console.of(*worker).take()) {
                     let tried = Tried { result, place: crew.place(*worker), began: assignment.began };
+                    if let Some(test) = assignment.test(tried.result.index, &known) {
+                        console.happened(|| tried.event(test, assignment.attempt(tried.result.index), true));
+                    }
                     report.record(assignment.group.project, &assignment.group.file, tried, true);
                 }
                 crew.abort(*worker);
@@ -1075,7 +1086,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                         && let Some(test) = assignment.test(index, &known)
                     {
                         let attempt = assignment.attempt(index);
-                        console.began(&test.id, attempt, false, crew.place(worker).1);
+                        console.of(worker).began(&test.id, attempt, false, crew.place(worker).1);
                     }
                 }
             }
@@ -1103,13 +1114,13 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 let is_over = assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
                 assignment.broken += usize::from(goes_on && is_over && result.status == Status::Failed);
                 let mut result = *result;
-                // Node leaves it to us to tell what was on the page.
-                let seen = result.page.as_deref_mut().map(event::of_page).filter(|seen| !seen.areas.is_empty());
+                // Our own workers have told what happened. The others say it now.
+                let is_told = crew.runtime(worker) == Some(Runtime::Native);
+                let test = assignment.test(result.index, &known).filter(|_| console.is_followed() && !is_told);
+                let missed = test.map(|test| event::afterwards(&test.id, &mut result)).unwrap_or_default();
+                missed.into_iter().for_each(|event| console.happened(|| event));
                 let tried = Tried { result, place: crew.place(worker), began: assignment.began };
                 if let Some(test) = assignment.test(tried.result.index, &known) {
-                    if let Some(view) = seen {
-                        console.happened(|| Event::Seen { test: test.id.clone(), view });
-                    }
                     console.happened(|| tried.event(test, attempt, is_over));
                 }
                 report.record(assignment.group.project, &assignment.group.file, tried, is_over);

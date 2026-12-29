@@ -30,7 +30,7 @@ use crate::{
     Error, Event, Result, event,
     output::Console,
     plugin::{Plugin, content, is_ours, locate, received},
-    secrets,
+    plugins, secrets,
     trust::{self, Named},
 };
 
@@ -87,7 +87,11 @@ impl Told {
         console: &Console,
     ) -> Result<Self> {
         let Chosen { name, options } = chosen.clone();
-        let program = locate(&name, root).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" for a report")))?;
+        // Who runs this agreed to the programs that stand in for others already.
+        let stands_in = plugins::replacement(&name);
+        let by = by.filter(|_| stands_in.is_none());
+        let program = stands_in.or_else(|| locate(&name, root));
+        let program = program.ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" for a report")))?;
         let by = by.filter(|_| !is_ours(&program)).map(Path::to_owned);
         let content = match &by {
             Some(_) => content(&name, root, &program).map_err(Error::io(format!("cannot read {}", program.display())))?,
@@ -128,7 +132,7 @@ impl Told {
     }
 
     /// Waits for the report to be written, and answers with what it says, or its name and what went wrong.
-    pub async fn finish(self) -> std::result::Result<Vec<String>, String> {
+    pub async fn finish(self) -> std::result::Result<Closing, String> {
         let Self { name, events, has_missed, mut writing } = self;
         drop(events);
         if has_missed.into_inner() {
@@ -141,7 +145,7 @@ impl Told {
                 Err(format!("it was not done {}s after the tests", PATIENCE.as_secs()))
             }
         };
-        written.map(|closing| closing.lines).map_err(|problem| format!("{name}: {problem}"))
+        written.map_err(|problem| format!("{name}: {problem}"))
     }
 }
 

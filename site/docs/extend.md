@@ -16,6 +16,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
 | Where a server keeps what it knows | `store: { plugin: ./tools/our-store.mjs }` in `server.yml` | [Write a store](/docs/write-a-store/) |
 | How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
+| Machines a server starts for runs, and CI jobs it knows without a key | `machines` and `ci` in `server.yml` | [Their messages](/docs/server/), without an example or checks yet |
 
 Each one has an example to start from, and checks that tell you what is missing:
 
@@ -45,7 +46,7 @@ export default defineConfig({
 });
 ```
 
-This works with `terminal`, `android`, `ios`, `desktop`, `database` and `chromium`. Each run says which of them your program stands in for.
+This works with `terminal`, `android`, `ios`, `desktop`, `database`, `chromium` and the report `html`. Each run says which of them your program stands in for.
 
 ## What a plugin cannot do
 
@@ -58,6 +59,6 @@ Some plugins are your witness, though. A [format that runs its own tests](/docs/
 | What | Why |
 |---|---|
 | Choosing, ordering and repeating tests, carrying on, the record of a run | They decide the result, so they stay |
-| The reports `list`, `line`, `dot`, `github`, `json`, `junit`, `html` and `blob` | They came first. Yours can be used beside them or instead of them |
+| The reports `list`, `line`, `dot`, `github`, `json`, `junit` and `blob` | They came first. `html` is a plugin like yours. Yours can be used beside them or instead of them |
 | Playwright's test files and Maestro's flows | They came first. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
 | What `page` can do | It is made for `chromium`. Another program can take that place, but what it has to answer is not written down yet |

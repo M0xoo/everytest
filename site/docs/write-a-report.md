@@ -68,25 +68,33 @@ You only get those that are among your `actions`. Tests never wait for you. A re
 | Event | When | What it has |
 |---|---|---|
 | `run` | First | `id`, `started` in milliseconds since 1970, `root`, and as far as they are known `project`, `branch`, `commit`, `machine`, `person`, `agent`, `ci` |
-| `found` | The tests are known | `tests`, each with `id`, `project`, `file`, `line`, `titles` from the outside in, `plugins` |
+| `found` | The tests are known | `tests`, each with `id`, `project`, `file`, `line`, `titles` from the outside in, `plugins`, and `round` for the repeats of `--repeat-each` |
 | `began` | A test begins, or is tried again | `test` (its id), `attempt` (0 for the first), `at` in milliseconds since the run began, `worker` |
 | `step_began` | A step begins | `test`, `step` (its number), `parent`, `title`, `kind`, `start`, `file`, `line` |
 | `step_ended` | A step is over | `test`, `step`, `duration`, `error` |
 | `request` | A page got an answer, or never will | `test`, `method`, `url`, `status`, `error`, `start`, `duration` |
-| `seen` | A test failed | `test`, `view` with `title`, `url` and `lines`: what was on the screen, as text |
-| `ended` | A try of a test is over | `test`, `attempt`, `status`, `is_failure`, `tries_again`, `duration`, `errors` with `message`, `file` and `line`, `page_errors` |
-| `printed` | Something is printed | `text`, `is_error` |
+| `seen` | A test failed | `test`, `view` with `name` (`page` or that of a plugin), `title`, `url` and `lines`: what was on the screen, as text. If the test looked for something that was not there, `missing` is true and `similar` has what comes close |
+| `ended` | A try of a test is over | `test`, `attempt`, `status`, `is_failure`, `tries_again`, `duration`, `errors` with `message`, `file`, `line` and `snippet`, `page_errors`, `annotations` with `type` and `description`, `attachments` |
+| `printed` | Something is printed | `text`, `is_error`, and `test` if a test did |
 | `finished` | Last | `passed`, `duration`, `problem` if the tests could not run |
 
-- `status` is `passed`, `failed`, `timedOut` or `skipped`. A test marked with `test.fail()` has the status `failed` when all is well, so go by `is_failure`.
+- `status` is `passed`, `failed`, `timedOut`, `skipped`, or `interrupted` if the time of the whole run was up. A test marked with `test.fail()` has the status `failed` when all is well, so go by `is_failure`.
 - A test that fails and is tried again has an `ended` for each try. `tries_again` is true for all but the last. Other tests can come in between.
 - What is not known is `null`, such as the `file` and `line` of some errors. `project` is an empty text if the config names none.
 - A test in `found` without any `ended` did not run.
+- `attachments` are the pictures, videos, traces and other files of a test. Each has `name`, `content_type`, and either `path` or `body`, which is in base64. `start` says when a video begins, in milliseconds since the test did. Copy a file when you hear of it, as a later test may remove it. Passwords in pictures and in files are not replaced.
+- A step without `step_ended` was still going when the test ended. Tests that run in Node tell their steps all at once, right before `ended`, and do not tell their `annotations` and `attachments` yet.
 - All durations are in milliseconds. Files are relative to the project.
 - What a test types into password fields, and environment variables with names such as `API_TOKEN`, are replaced by `•••` before you get them.
 - A test that is [carried on with](/docs/carry-on/) is not told until it runs from the start again.
 
-`finished` can answer with `lines` to show under the results, such as where your report is.
+`finished` can answer with what to do once the run is over. All of it can be left out:
+
+| Field | What it is |
+|---|---|
+| `lines` | What to show under the results, such as where your report is |
+| `files` | The files and folders you wrote. After a run on [another machine](/docs/remote/) they are brought back |
+| `open` | A page to open in the browser, if somebody sits at the terminal. Not in CI, and not for a coding agent |
 
 ## When something goes wrong
 

@@ -178,7 +178,7 @@ test('an installed report goes by its name, and one of Playwright is left alone'
   expect((await project.check('--reporter=dot,ours')).exitCode).toBe(1);
   expect(project.read('results.md')).toContain('- passed: good');
   const { said } = await project.check('--reporter=list,./reporter.ts');
-  expect(said).toContain('there is no "./reporter.ts" reporter yet');
+  expect(said).toContain("Cannot find module './reporter.ts'");
   expect(said).toContain('1 failed, 1 passed');
 });
 
@@ -246,4 +246,78 @@ test('signs in', async ({ page }) => {
   }
   expect(heard).toContain('Ada');
   expect(heard).not.toContain('sesame');
+});
+
+/** A report that writes down all it hears, and answers `last` at the end. */
+const HEARS = (last = '{}') => `import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const actions = ['found', 'began', 'step_began', 'step_ended', 'seen', 'printed', 'ended', 'finished'];
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, action, params } = JSON.parse(line);
+  if (method === 'shutdown') break;
+  if (method === 'call') appendFileSync('heard.jsonl', JSON.stringify({ action, ...params }) + '\\n');
+  const hello = { name: 'ours', version: '1.0.0', protocol: 1, kinds: ['report'], options: [], actions: actions.map(name => ({ name, description: name })) };
+  const result = method === 'hello' ? hello : method === 'open' ? id : action === 'finished' ? ${last} : null;
+  process.stdout.write(JSON.stringify({ id, result }) + '\\n');
+}
+`;
+const heard = (project: Project) => project.read('heard.jsonl').trim().split('\n').map(line => JSON.parse(line));
+
+for (const runtime of ['native', 'node']) {
+  test(`a report hears all that our own page shows, of tests in ${runtime}`, async ({ project }) => {
+    if (runtime === 'node') project.env.EVERYTEST_RUNTIME = 'node';
+    project.env.SHOP_PASSWORD = 'correct-horse';
+    project.write({
+      'tools/ours.mjs': HEARS(),
+      'everytest.config.ts': `export default { reporter: ['json', { plugin: '${REPORT}' }] };\n`,
+      'a.spec.ts': `import { expect, test } from 'everytest';
+test('good', { annotation: { type: 'issue', description: 'shop-7' } }, async ({}, info) => {
+  console.log('from good');
+  await info.attach('notes', { body: 'by hand, correct-horse', contentType: 'text/plain' });
+  await test.step('outside', async () => { await test.step('inside', () => {}); });
+});
+test('bad', () => { expect(1).toBe(2); });
+`,
+    });
+    lock(project);
+    expect((await project.check()).exitCode).toBe(1);
+    const events = heard(project);
+    const of = (action: string) => events.filter(event => event.action === action);
+    const [good, bad] = of('found')[0].tests.map((test: { id: string }) => test.id);
+    const steps = of('step_began').filter(({ test }) => test === good);
+    const outside = steps.find(({ title }) => title === 'outside');
+    expect(steps.find(({ title }) => title === 'inside').parent).toBe(outside.step);
+    expect(of('step_ended').filter(({ test }) => test === good)).toHaveLength(steps.length);
+    expect(of('printed').find(({ text }) => text.includes('from good')).test).toBe(good);
+    const ended = (id: string) => of('ended').find(({ test }) => test === id);
+    if (runtime === 'native') {
+      expect(ended(good).annotations).toEqual([{ type: 'issue', description: 'shop-7' }]);
+      expect(ended(good).attachments).toMatchObject([{ name: 'notes', content_type: 'text/plain' }]);
+      expect(Buffer.from(ended(good).attachments[0].body, 'base64').toString()).toBe('by hand, •••');
+    }
+    expect(ended(bad).errors[0].snippet).toContain('expect(1).toBe(2)');
+    // What it is told last, it is told before the test is over.
+    const told = events.filter(({ test }) => test === good);
+    expect(told.indexOf(ended(good))).toBe(told.length - 1);
+    expect(project.read('heard.jsonl')).not.toContain('correct-horse');
+  });
+}
+
+test('another program can write the page in the place of ours', async ({ project }) => {
+  project.write({
+    'tools/ours.mjs': HEARS("{ lines: ['The report: theirs'] }").replace('options: []', "options: [{ name: 'outputFolder' }]"),
+    'everytest.config.ts': `export default { reporter: [['html', { outputFolder: 'x' }]], plugins: { html: '${REPORT}' } };\n`,
+    'a.spec.ts': TESTS,
+  });
+  const unasked = await project.check();
+  expect(unasked.said).toContain(`names a program of its own:\n\n    ${REPORT}`);
+  expect(project.has('heard.jsonl')).toBe(false);
+  lock(project);
+  const { said, exitCode } = await project.check();
+  expect(said).toContain('stands in for the plugin html');
+  expect(said).toContain('The report: theirs');
+  expect(said).toContain('1 failed, 1 passed');
+  expect(exitCode).toBe(1);
+  expect(heard(project).at(-1).action).toBe('finished');
+  expect(project.has('x/index.html')).toBe(false);
 });

@@ -12,6 +12,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    thread::available_parallelism,
     time::{Duration, SystemTime},
 };
 
@@ -57,6 +58,8 @@ pub struct Report<'a> {
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// How many tests may run at once.
+    pub workers: usize,
     /// Whether the command that a failure names is all that was asked for.
     pub is_plain: bool,
     /// Why the run ended before its tests did, as Playwright says it.
@@ -196,6 +199,7 @@ impl<'a> Report<'a> {
             began: SystemTime::now(),
             entries,
             done: 0,
+            workers: 1,
             is_plain: false,
             stopped: None,
         }
@@ -526,6 +530,9 @@ impl<'a> Report<'a> {
         struct File<'a> {
             totals: &'a Totals,
             duration_ms: u128,
+            workers: usize,
+            /// Processors of the computer it ran on.
+            processors: usize,
             tests: Vec<Line<'a>>,
         }
         #[derive(Serialize)]
@@ -569,10 +576,12 @@ impl<'a> Report<'a> {
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })
             .collect();
+        let processors = available_parallelism().map_or(1, usize::from);
         let path = self.config.root.as_path().join(LAST_RUN);
         let directory = path.parent().unwrap_or(self.config.root.as_path());
         let content =
-            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), tests }).map_err(std::io::Error::other);
+            serde_json::to_vec(&File { totals, duration_ms: elapsed.as_millis(), workers: self.workers, processors, tests })
+                .map_err(std::io::Error::other);
         fs::create_dir_all(directory)
             .and(content)
             .and_then(|content| fs::write(&path, content))

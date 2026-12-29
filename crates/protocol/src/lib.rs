@@ -143,6 +143,8 @@ pub mod phase {
     // The test's.
     /// A pause of a fixed length.
     pub const SLEEP: &str = "sleep";
+    /// The detail of the end of such a pause in which the app did not change any more.
+    pub const UNCHANGED: &str = "nothing changed any more";
     /// Its own code.
     pub const CODE: &str = "code";
 

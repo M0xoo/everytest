@@ -1,0 +1,46 @@
+name: Windows times
+on: { push: { branches: [desktop-windows-times] } }
+permissions: { contents: read }
+concurrency: { group: desktop-windows-times, cancel-in-progress: true }
+jobs:
+  times:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: { save-if: false }
+      # the same examples for both, only the plugin differs
+      - run: |
+          cargo build --release --locked -p everytest -p everytest-desktop
+          mkdir "$RUNNER_TEMP/after" && cp target/release/everytest*.exe "$RUNNER_TEMP/after"
+          git checkout 796f809 -- plugins/desktop
+          cargo build --release --locked -p everytest -p everytest-desktop
+          mkdir "$RUNNER_TEMP/before" && cp target/release/everytest*.exe "$RUNNER_TEMP/before"
+      - run: ./build.ps1
+        shell: pwsh
+        working-directory: examples/desktop/windows
+      - working-directory: examples/desktop/windows
+        run: |
+          for round in 1 2 3 4 5 6 7; do
+            for build in before after; do
+              "$RUNNER_TEMP/$build/everytest" check --no-session --reporter=list --workers=1 --grep 'checks, chooses|chooses again|WPF draws|dialog of WPF|branch of a tree|chooses from a table|radio buttons' > said.log 2>&1 || true
+              grep -E '^  (✓|✗).*(ms|[0-9]s)$' said.log | sed "s/^/$build /"
+            done
+          done | tee times.log
+          python - <<'P'
+          import re
+          from collections import defaultdict
+          from statistics import median
+          times = defaultdict(lambda: defaultdict(list))
+          for line in open('times.log', encoding='utf-8'):
+              found = re.match(r'(\w+)\s+(\S)\s+(\S+) › (.*) ([\d.]+)(ms|s)$', line.strip())
+              if found:
+                  build, sign, _, name, time, unit = found.groups()
+                  times[name + ('' if sign == '✓' else ' FAILED')][build].append(float(time) / (1000 if unit == 'ms' else 1))
+          for name, builds in times.items():
+              print('TIMES', name, {build: (round(median(all), 2), min(all), max(all), len(all)) for build, all in builds.items()})
+          P
+        env: { PYTHONUTF8: 1 }

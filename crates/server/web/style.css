@@ -157,7 +157,7 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
 .crumb a + a::before { content: "·"; display: inline-block; margin: 0 10px; }
 .run .facts { font-size: 17px; margin-top: 26px; }
 .run .row { margin-top: 26px; }
-.reason { font-size: 21px; margin-top: 22px; max-width: 60ch; }
+.reason { font-size: 21px; margin-top: 22px; max-width: 60ch; font-variant-ligatures: none; }
 .reason + h2 { font-size: 28px; margin: 48px 0 14px; }
 .reason ~ .command { max-width: 620px; }
 .heading { display: flex; flex-wrap: wrap; gap: 4px 24px; align-items: baseline; justify-content: space-between; }

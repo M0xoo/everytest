@@ -40,7 +40,7 @@ function item(fix) {
 }
 
 function result({ state, tests, done, failed }) {
-  if (state === 'running') return h('span', { class: 'result now' }, h('i', { class: 'pulse' }), `${done} of ${tests}`);
+  if (state === 'running') return h('span', { class: 'result now' }, h('i', { class: 'pulse' }), tests ? `${done} of ${tests}` : 'starts');
   if (state === 'failed') return h('span', { class: 'result bad' }, icon('cross'), failed ? `${failed} ${failed === 1 ? 'fails' : 'fail'}` : 'failed');
   if (state === 'passed') return h('span', { class: 'result' }, icon('tick'), `${done} pass`);
   return h('span', { class: 'result' }, { waiting: 'waits', stopped: 'stopped', refused: 'not started' }[state]);

@@ -53,6 +53,7 @@ export async function run(server, me, id) {
     if (picked && isBad(picked)) return marked(failure(reason(one())));
     if (picked) return [h('mark', {}, `“${name(picked)}”`), ` ${SAID[picked.status]}`];
     if (about.state === 'waiting') return `Run ${about.number} waits for a machine`;
+    if (about.state === 'running' && !tests) return `Run ${about.number} starts`;
     if (about.state === 'running') return [`${recording.done.length - failed} of ${tests} pass.`, h('br'), h('span', { class: 'soft' }, failed ? `${failed} failed so far.` : 'None failed so far.')];
     if (about.state === 'stopped') return `Run ${about.number} was stopped`;
     if (about.state === 'passed') return tests === 1 ? 'The one test passes' : `All ${tests} tests pass`;

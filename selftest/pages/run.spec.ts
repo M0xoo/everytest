@@ -106,6 +106,21 @@ test('goes on by itself when no answer lasts longer than what there is to tell',
   await expect(page.locator('.lane button')).toHaveCount(12);
 });
 
+test('a run whose tests are not known yet starts', async ({ pages, page }) => {
+  const isNew = { tests: 0, done: 0 };
+  await page.route(/\/v1\/runs\/r_215(\/events.*)?$/, async route => {
+    if (route.request().url().includes('/events')) return route.fulfill({ body: '' });
+    await route.fulfill({ json: { ...(await (await route.fetch()).json()), ...isNew } });
+  });
+  await page.route(/accounts\/acme\/runs\?/, async route => {
+    const { runs, more } = await (await route.fetch()).json();
+    await route.fulfill({ json: { runs: runs.map(run => (run.id === 'r_215' ? { ...run, ...isNew } : run)), more } });
+  });
+  await pages.open('/acme/runs');
+  await page.getByRole('link', { name: /215\s*starts/ }).click();
+  await expect(headline(page)).toHaveText('Run 215 starts');
+});
+
 test('a run that did not start says why, and how to go on', async ({ pages, page }) => {
   await pages.open('/runs/r_216');
   await expect(headline(page)).toHaveText('Run 216 did not start');

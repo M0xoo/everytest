@@ -83,13 +83,17 @@ impl App {
 
     pub async fn stop(&self) {
         self.process.signal(libc::SIGTERM);
+        self.wait_for_end().await;
+        self.process.signal(libc::SIGKILL);
+    }
+
+    async fn wait_for_end(&self) {
         let gone = async {
             while self.process.ended().is_none() {
                 sleep(SHORT_PAUSE).await;
             }
         };
         let _ = timeout(ENDS_WITHIN, gone).await;
-        self.process.signal(libc::SIGKILL);
     }
 
     /// Why the app is not there any more, if it is not.
@@ -271,10 +275,11 @@ impl Driver for App {
         }
         let told = self.apps.read(&self.home.bus).await?;
         let windows: Vec<Window> = self.on_display(Display::windows).await?;
-        // One that ended meanwhile told only a part.
-        if told.windows.is_empty()
-            && let Some(farewell) = self.farewell()
-        {
+        // One that ends told only a part, and leaves the bus before the system says that it ended.
+        if told.has_lost_an_app {
+            self.wait_for_end().await;
+        }
+        if let Some(farewell) = self.farewell() {
             return Err(PluginError::closed(farewell));
         }
         let mut look = Look::new(told, &windows, matches!(self.home.display, Display::Wayland(_)));

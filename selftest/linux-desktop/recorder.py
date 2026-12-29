@@ -21,7 +21,8 @@ class Recorder(Workbench):
         self.letter.set_editable("IGNORES" not in os.environ)
 
     def scrolled(self, place):
-        if self.is_down != (place.get_value() > 0):
+        # what is looked for can be seen a little before the very top
+        if self.is_down != (place.get_value() > place.get_page_size() / 2):
             self.is_down = not self.is_down
             self.note("Scrolled down" if self.is_down else "Scrolled up")
 

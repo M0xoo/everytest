@@ -2,8 +2,10 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use everytest_language::Name;
@@ -28,6 +30,8 @@ pub struct Browser {
     launch: Option<Fields>,
     /// What tells the plugin that the whole browser is for the test alone, and which one it is.
     alone: Option<Json>,
+    /// Which ones of the projects run.
+    started: RefCell<HashSet<String>>,
     contexts: RefCell<Vec<Weak<Context>>>,
     is_closed: Cell<bool>,
     listeners: Listeners,
@@ -94,6 +98,21 @@ impl Browser {
             launch[name] = value.clone();
         }
         Ok(Some(launch))
+    }
+
+    /// Waits until the browser of the project runs. The test does not pay for that, only for what it starts itself.
+    pub async fn start(&self, world: &World) -> Flow<()> {
+        let Some(test) = world.test().filter(|_| self.launch.is_none()) else { return Ok(()) };
+        let mut forecast = json!({ "sessions": 0, "at_once": 0 });
+        if let Some(launch) = self.config(world)? {
+            forecast["config"] = json!({ "launch": launch });
+        }
+        if self.started.borrow_mut().insert(forecast.to_string()) {
+            let work = world.line.request(PLUGIN, Method::Prepare, None, None, &forecast);
+            // If it cannot start, opening a context says why.
+            let _ = test.apart("browser".into(), Duration::ZERO, work).await;
+        }
+        Ok(())
     }
 
     pub fn is_alone(&self) -> bool {

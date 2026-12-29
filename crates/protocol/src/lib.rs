@@ -55,6 +55,7 @@ pub struct Hello {
 /// What the engine expects to open soon, so slow preparation can happen before anyone waits for it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Forecast {
+    /// None asks for no more than to have started.
     pub sessions: usize,
     /// How many of them are open at the same time.
     pub at_once: usize,

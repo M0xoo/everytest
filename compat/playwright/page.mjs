@@ -1,7 +1,7 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
+import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
@@ -209,6 +209,33 @@ class Touchscreen {
   }
 }
 
+/** A connection that speaks the browser's own protocol. */
+class CDPSession extends Emitter(Object) {
+  #page;
+  #id;
+  #detached = false;
+  constructor(page, id) {
+    super();
+    this.#page = page;
+    this.#id = id;
+    return strictApi(this, 'cdpSession');
+  }
+  _expect() {}
+  #ask(title, action, params) {
+    return apiCall(title, () => {
+      if (this.#detached) throw new Error('the session is closed');
+      return this.#page._call(action, { ...params, session: this.#id });
+    });
+  }
+  send(method, params = {}) {
+    return this.#ask(`cdpSession.send('${method}')`, 'cdp_send', { method, params });
+  }
+  async detach() {
+    await this.#ask('cdpSession.detach()', 'cdp_detach', {});
+    this.#detached = true;
+  }
+}
+
 export class Page extends Emitter(Finders(Object)) {
   _name = 'page';
   #topics = new Set();
@@ -222,6 +249,7 @@ export class Page extends Emitter(Finders(Object)) {
   #context;
   #id;
   #closed = false;
+  #sessions = new Map();
 
   constructor(context, id) {
     super();
@@ -264,6 +292,7 @@ export class Page extends Emitter(Finders(Object)) {
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
     if (['crash', 'dialog_closed', 'page_gone'].includes(event)) return;
+    if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
@@ -336,11 +365,11 @@ export class Page extends Emitter(Finders(Object)) {
   _find(parts, title) {
     return new Locator(this, parts, title);
   }
-  async _call(action, params, timeout) {
+  async _call(action, params, timeout, around) {
     const { test } = current;
     if (this.#preparing) await this.#preparing;
     if (test) test.lastCall = { page: this, target: undefined };
-    return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) }).catch((error) => {
+    return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) }, around).catch((error) => {
       if (test) test.lastCall = { page: this, target: params?.target };
       throw error;
     });
@@ -367,21 +396,32 @@ export class Page extends Emitter(Finders(Object)) {
     this._defaults.navigation = timeout;
   }
 
-  goto(url, { waitUntil, timeout = this._defaults.navigation } = {}) {
+  async goto(url, { waitUntil, referer, timeout = this._defaults.navigation } = {}) {
+    const headers = Object.entries({ ...this.#context._headers, ...this.#headers });
+    const header = headers.findLast(([name]) => name.toLowerCase() === 'referer')?.[1];
+    if (referer !== undefined && header !== undefined && referer !== header) throw new Error('"referer" is already specified as extra HTTP header');
     const address = resolveUrl(url, this.#context.options.baseURL);
-    return apiCall(`page.goto('${url}')`, async () => {
-      await this._call('goto', { url: address, until: waitUntil }, timeout);
-      return null;
-    });
+    return this.#navigate(`page.goto('${url}')`, 'goto', { url: address, referrer: referer ?? header, until: waitUntil }, timeout);
   }
   reload({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return apiCall('page.reload()', () => this._call('reload', { until: waitUntil }, timeout));
+    return this.#navigate('page.reload()', 'reload', { until: waitUntil }, timeout);
   }
-  goBack({ timeout = this._defaults.navigation } = {}) {
-    return apiCall('page.goBack()', () => this._call('traverse', { delta: -1 }, timeout));
+  goBack({ waitUntil, timeout = this._defaults.navigation } = {}) {
+    return this.#navigate('page.goBack()', 'traverse', { delta: -1, until: waitUntil }, timeout);
   }
-  goForward({ timeout = this._defaults.navigation } = {}) {
-    return apiCall('page.goForward()', () => this._call('traverse', { delta: 1 }, timeout));
+  goForward({ waitUntil, timeout = this._defaults.navigation } = {}) {
+    return this.#navigate('page.goForward()', 'traverse', { delta: 1, until: waitUntil }, timeout);
+  }
+  /** Answers with the response that brought the document, or null if nothing was asked of a server. */
+  #navigate(title, action, params, timeout) {
+    return apiCall(title, () => {
+      this._expect('response');
+      return this._call(action, params, timeout, async (navigate) => {
+        this.#traffic.forgetDocument();
+        await navigate();
+        return this.#traffic.document();
+      });
+    });
   }
   waitForLoadState(until = 'load', { timeout = this._defaults.navigation } = {}) {
     return apiCall(`page.waitForLoadState('${until}')`, () => this._call('wait_for_load', { until }, timeout));
@@ -394,6 +434,19 @@ export class Page extends Emitter(Finders(Object)) {
       if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
     });
   }
+  async _openSession() {
+    // What it changes in the browser is not part of the steps a later attempt remembers.
+    if (current.journal) current.journal.cannotRepeat = true;
+    const id = await apiCall('context.newCDPSession()', () => this._call('cdp_attach', { browser: false }));
+    const session = new CDPSession(this, id);
+    this.#sessions.set(id, session);
+    return session;
+  }
+  bringToFront() {
+    return apiCall('page.bringToFront()', () => this._call('bring_to_front', {}));
+  }
+  /** Nobody is there to go on by hand. */
+  async pause() {}
   waitForTimeout(ms) {
     return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }
@@ -414,6 +467,18 @@ export class Page extends Emitter(Finders(Object)) {
   }
   content() {
     return apiCall('page.content()', () => this._call('content', {}));
+  }
+  setContent(html, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
+    const replace = (text) => {
+      window.stop();
+      document.open();
+      document.write(text);
+      document.close();
+    };
+    return apiCall('page.setContent()', async () => {
+      await this._call('evaluate', { function: inPage(replace), argument: pack(html) }, timeout);
+      if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
+    });
   }
   async evaluate(fn, argument) {
     return unpack(await apiCall('page.evaluate()', () => this._call('evaluate', { function: inPage(fn), argument: pack(argument) })));
@@ -456,8 +521,12 @@ export class Page extends Emitter(Finders(Object)) {
     this.#viewport = { ...size };
     return apiCall('page.setViewportSize()', () => this._call('set_viewport', size));
   }
-  async screenshot({ path, fullPage = false } = {}) {
-    const { data } = await apiCall('page.screenshot()', () => this._call('screenshot', { fullPage }));
+  screenshot(options) {
+    return this._picture('page.screenshot()', options);
+  }
+  async _picture(title, { path, timeout = this._defaults.action, ...options } = {}, target) {
+    const asked = await pictureFrom(options, path);
+    const { data } = await apiCall(title, () => this._call('screenshot', { ...asked, target }, timeout));
     const image = Buffer.from(data, 'base64');
     if (path) {
       await mkdir(dirname(path), { recursive: true });
@@ -465,7 +534,8 @@ export class Page extends Emitter(Finders(Object)) {
     }
     return image;
   }
-  async close() {
+  async close({ runBeforeUnload } = {}) {
+    refuse('page.close()', { runBeforeUnload });
     if (this.#closed) return;
     await this._call('close_page', {});
     this.#closed = true;
@@ -483,6 +553,18 @@ for (const name of DELEGATED) {
     parseSelector(selector);
     const locator = this.locator(selector);
     return (args.at(-1)?.strict ? locator : locator.first())[name](...args);
+  };
+}
+
+/** What the plugin has to know to take a picture. */
+async function pictureFrom({ type, scale, caret, animations, style = '', stylePath = [], mask = [], quality, fullPage, clip, omitBackground, maskColor, ...rest }, path) {
+  refuse('screenshot()', rest);
+  const styles = await Promise.all([stylePath].flat().map((file) => readFile(file, 'utf8')));
+  const format = type ?? (path && extname(path).slice(1).replace(/^jpg$/, 'jpeg'));
+  return {
+    type: format || undefined, quality, fullPage, clip, omitBackground, maskColor,
+    cssScale: scale === 'css', hidesCaret: caret !== 'initial', stopsAnimations: animations === 'disabled',
+    style: style + styles.join('') || undefined, mask: mask.map(({ parts }) => parts),
   };
 }
 
@@ -609,8 +691,9 @@ export class BrowserContext extends Emitter(Object) {
     return this._api;
   }
 
-  _request(method, action, params) {
-    const send = () => current.connection.request(PLUGIN, method, { session: this.#session, action, params });
+  /** `around` is given what sends the request, and its answer is the one that is kept. */
+  _request(method, action, params, around = (send) => send()) {
+    const send = () => around(() => current.connection.request(PLUGIN, method, { session: this.#session, action, params }));
     if (!current.journal) return send();
     const { timeout, page: id = 0, ...asked } = params ?? {};
     const call = (name, input) =>
@@ -722,7 +805,8 @@ export class BrowserContext extends Emitter(Object) {
     await apiCall('context.setExtraHTTPHeaders()', () => Promise.all(this.pages().map((page) => page._sendHeaders())));
   }
 
-  async storageState({ path } = {}) {
+  async storageState({ path, ...rest } = {}) {
+    refuse('context.storageState()', rest);
     const origins = [];
     const cookies = await this.cookies();
     await apiCall('context.storageState()', async () => {
@@ -761,6 +845,10 @@ export class BrowserContext extends Emitter(Object) {
     this._urls.delete(page._id);
   }
 
+  async newCDPSession(page) {
+    if (!(page instanceof Page)) throw new Error('newCDPSession() for a frame is not supported by EveryTest yet');
+    return page._openSession();
+  }
   pages() {
     return this.#pages.filter((page) => !page.isClosed());
   }

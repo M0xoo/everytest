@@ -217,6 +217,19 @@ for (const runtime of ['', 'node']) {
       expect(second.exitCode).toBe(0);
     });
 
+    test('a server that gives the tests other variables when it starts again: the test starts over', async ({ shop }) => {
+      shop.readOnce();
+      shop.edit('playwright.config.ts', 'port:', "wait: { stdout: /key (?<shop_key>\\d+)/ }, name: 'shop ' +");
+      shop.edit('server.mjs', '() => appendFileSync(', "() => console.log('key ' + process.pid) || appendFileSync(");
+      await shop.run();
+      shop.edit('second.html', 'wrong', 'right');
+      const second = await shop.run();
+      expect(second.said).toContain('Starting over: the server was restarted, and gives the tests other variables now.');
+      expect(second.carriedOn).toEqual(['GET /second', 'start']);
+      expect(second.afterwards).toEqual(['start', ...WHOLE_RUN]);
+      expect(second.exitCode).toBe(0);
+    });
+
     test('a server that somebody else started is left alone', async ({ project, shop }) => {
       shop.readOnce();
       shop.edit('playwright.config.ts', 'reuseExistingServer: false', 'reuseExistingServer: true');
@@ -292,6 +305,13 @@ for (const runtime of ['', 'node']) {
       expect(second.said).toContain('Carried on');
       expect(second.carriedOn).toEqual([]);
       expect(second.exitCode).toBe(0);
+    });
+
+    test('a test that looks at what its page came with is not kept', async ({ shop }) => {
+      shop.edit('a.spec.ts', "await page.goto('/');", "expect((await page.goto('/'))!.status()).toBe(200);");
+      const { said, log } = await shop.run();
+      expect(said).not.toContain('carries on');
+      expect(log).toEqual(WHOLE_RUN);
     });
 
     test('a test that listens to its page is not kept', async ({ shop }) => {

@@ -132,7 +132,7 @@ export class Cookies {
       this.#visit = null;
       if (!this.isElsewhere(url)) return null;
       if (isVisit || !this.#page || siteOf(this.#page) === siteOf(url)) return 'all';
-      return /^(GET|HEAD)$/.test(request.method) ? 'followed' : 'posted';
+      return 'followed';
     }
     const from = this.#frames.get(frameId)?.url ?? this.#page;
     if (!this.isAway || request.method === 'OPTIONS' || siteOf(url) !== siteOf(this.#page) || siteOf(from) !== siteOf(this.#page)) return null;
@@ -154,7 +154,7 @@ export class Cookies {
     if (share === null) return undefined;
     const { cookies } = await this.#send('Network.getCookies', { urls: [url.href] });
     return cookies
-      .filter(({ sameSite }) => share === 'all' || (sameSite !== 'Strict' && (share === 'followed' || sameSite !== 'Lax')))
+      .filter(({ sameSite }) => share === 'all' || sameSite !== 'Strict')
       .map(({ name, value }) => (name ? `${name}=${value}` : value))
       .join('; ');
   }

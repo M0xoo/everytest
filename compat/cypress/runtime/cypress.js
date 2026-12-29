@@ -134,6 +134,7 @@ const STATE = {
   aliases: () => Object.fromEntries(state.aliases),
   current: () => state.current,
   withinSubject: () => state.within?.() ?? null,
+  withinSubjectChain: () => (state.within ? [undefined, state.within] : undefined),
   $autIframe: () => $(page.frame),
   isStable: () => !page.coming,
   promise: () => null,
@@ -187,6 +188,7 @@ const dom = {
   },
 };
 
+const { major } = window.__everytest_given;
 const NOT_HERE = (what) => () => missing(what);
 
 const Cypress = {
@@ -207,7 +209,7 @@ const Cypress = {
   Commands,
   Command,
   Chainer,
-  Log: logged,
+  Log: { create: () => logged },
   log: logged,
   isCy: (value) => value === cy || value instanceof Chainer,
   isBrowser,
@@ -244,6 +246,7 @@ const Cypress = {
     Keys: { DOWN: 'ArrowDown', LEFT: 'ArrowLeft', RIGHT: 'ArrowRight', UP: 'ArrowUp', END: 'End', HOME: 'Home', PAGEDOWN: 'PageDown', PAGEUP: 'PageUp', ENTER: 'Enter', TAB: 'Tab', BACKSPACE: 'Backspace', SPACE: 'Space', DELETE: 'Delete', INSERT: 'Insert', ESC: 'Escape' },
   },
   Screenshot: { defaults: (values) => Object.assign(pictureDefaults, values) },
+  ...(major >= 15 && { ElementSelector: { defaults() {} } }),
   SelectorPlayground: { defaults() {}, getSelector: NOT_HERE('Cypress.SelectorPlayground.getSelector()') },
   session: {
     clearAllSavedSessions: () => {
@@ -337,6 +340,7 @@ Object.assign(cy, {
     void outer;
     return Bluebird.resolve(result).then((value) => (command.keeps === undefined ? (command.keepsChain ? command.subject : value) : command.keeps));
   },
+  getSubjectFromChain: (chain) => (chain ? subjectOf(chain) : undefined),
   timeout: (ms) => state.runnable?.timeout(ms),
   retry: async (fn) => {
     await wait(50);
@@ -356,14 +360,14 @@ Object.assign(cy, {
 });
 
 // Known by name, and not yet done: they say so instead of passing.
-for (const name of ['mount', 'getByRole', 'getByLabelText', 'getByText', 'getByPlaceholderText', 'getByTestId', 'getByAltText', 'getByTitle', 'getByDisplayValue']) {
+for (const name of major < 16 ? ['mount'] : ['mount', 'getByRole', 'getByLabelText', 'getByText', 'getByPlaceholderText', 'getByTestId', 'getByAltText', 'getByTitle', 'getByDisplayValue']) {
   define(name, { subject: 'optional', isMissing: true, run: () => missing(`\`cy.${name}()\``) });
 }
-define('prompt', { subject: 'optional', isMissing: true, run: () => stop('EveryTest cannot do `cy.prompt()` yet. In Cypress an AI model turns its steps into commands, which takes a Cypress Cloud account. Put the commands that it generated into the test instead.', { isMissing: true }) });
-parent('env', async function (names) {
+if (major >= 15) define('prompt', { subject: 'optional', isMissing: true, run: () => stop('EveryTest cannot do `cy.prompt()` yet. In Cypress an AI model turns its steps into commands, which takes a Cypress Cloud account. Put the commands that it generated into the test instead.', { isMissing: true }) });
+if (major >= 15) parent('env', async function (names) {
   if (!Array.isArray(names) || names.some((name) => typeof name !== 'string')) stop('`cy.env()` must be passed an array of strings.');
   this.keeps = await call('env', { names });
 });
-if (!window.__everytest_given.isBefore16) Cypress.expose = mapped(() => config.values.expose ?? (config.values.expose = {}));
+if (major >= 15) Cypress.expose = mapped(() => config.values.expose ?? (config.values.expose = {}));
 
 Object.assign(window, { Cypress, cy, chai, expect: chai.expect, assert: chai.assert });

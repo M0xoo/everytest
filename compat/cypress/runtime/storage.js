@@ -1,6 +1,6 @@
 // Cookies, storage and sessions.
 
-const cookieUrl = () => (page.hasVisited && !page.elsewhere ? page.window.location.href : config.values.baseUrl ?? location.href);
+const cookieUrl = () => (page.hasVisited && !page.elsewhere ? page.window.location.href : baseOf() ?? location.href);
 const cookieName = (command, name) => {
   if (typeof name !== 'string') stop(`\`cy.${command}()\` must be passed a string argument for \`name\`.`);
 };
@@ -26,7 +26,7 @@ parent('setCookie', async function (name, value, options = {}) {
   const { domain, path = '/', secure = false, httpOnly = false, expiry = Math.floor(Date.now() / 1000) + 20 * 365 * 24 * 3600, sameSite } = options;
   if (sameSite !== undefined && !['no_restriction', 'none', 'lax', 'strict', 'unspecified'].includes(String(sameSite).toLowerCase())) stop(`If a \`sameSite\` value is supplied to \`cy.setCookie()\`, it must be a string from the following list:\n  > no_restriction, lax, strict\n\nYou passed:\n  > ${sameSite}`);
   await call('setCookies', { cookies: [{ name, value, path, secure, httpOnly, expiry, sameSite, domain, url: cookieUrl() }] });
-  const made = (await call('cookies', { url: domain ? undefined : new URL(path, cookieUrl()).href })).find((one) => one.name === name);
+  const made = (await call('cookies', { url: cookieUrl(), domain })).find((one) => one.name === name && one.path === path);
   this.keeps = made ?? null;
 });
 parent('clearCookie', async function (name, options) {
@@ -95,7 +95,8 @@ action('session', async function (_, id, setup, options = {}) {
     try {
       verdict = await runNested(this, () => {
         const result = validate.call(state.context);
-        return result instanceof Chainer || result === cy ? undefined : result;
+        // Only what is promised counts, as in Cypress.
+        return isPromise(result) ? result : undefined;
       });
       const last = this.nested.at(-1);
       if (verdict === undefined && last) verdict = subjectOf(chainOf(last.chain)) === false ? false : undefined;

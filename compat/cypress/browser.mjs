@@ -51,13 +51,16 @@ export class Tab {
   #assets = new Map();
   #routes = new Map();
   /** Requests whose response the page wants to see. */
-  #watched = new Map();
+  #watched = new Set();
   #visit = null;
   #pending = Promise.resolve();
-  files = null;
+  /** The folder that stands in for a server, and the origin it is at. */
+  #files = null;
   #cookies = new Cookies((method, params) => this.send(method, params));
   /** Headers of requests that wait, when they are not as the browser wrote them. */
   #headers = new Map();
+  /** Method and body of a visit that is on its way. */
+  #changes = new Map();
   #isAway = false;
   /** The address of our own page. */
   #own = null;
@@ -110,6 +113,11 @@ export class Tab {
   async close() {
     this.#connection.unlisten(PLUGIN, this.#session);
     await this.#connection.request(PLUGIN, 'close', { session: this.#session });
+  }
+
+  serve(files) {
+    this.#files = files;
+    return this.#listen();
   }
 
   resize(width, height) {
@@ -178,7 +186,7 @@ export class Tab {
 
   #listen() {
     const patterns = [{ urlPattern: `*${OWN}*` }, { urlPattern: '*', resourceType: 'Document' }, { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }];
-    if (this.#routes.size || this.files || this.#isAway) patterns.push({ urlPattern: '*' });
+    if (this.#routes.size || this.#files || this.#isAway) patterns.push({ urlPattern: '*' });
     if (this.#isAway) patterns.push({ urlPattern: '*', requestStage: 'Response' });
     return this.send('Fetch.enable', { patterns });
   }
@@ -188,7 +196,7 @@ export class Tab {
     const url = new URL(request.url);
     if (responseStatusCode !== undefined || responseErrorReason) {
       if (!responseErrorReason) await this.#cookies.keep(params);
-      if (this.#watched.has(requestId)) return this.#answered(this.#watched.get(requestId), params);
+      if (this.#watched.has(requestId)) return this.#answered(params);
       if (responseErrorReason) return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
       if (resourceType !== 'Document') return this.send('Fetch.continueRequest', { requestId });
       return this.send('Fetch.continueResponse', { requestId, responseCode: responseStatusCode, responseHeaders: responseHeaders.filter(({ name }) => !/^(x-frame-options|content-security-policy(-report-only)?)$/i.test(name)) });
@@ -204,6 +212,13 @@ export class Tab {
       await this.#listen();
     }
     const headers = lowered(request.headers);
+    const visit = this.#cookies.isJourney(params) ? this.#visit : null;
+    if (visit) {
+      this.#visit = null;
+      Object.assign(headers, visit.headers);
+      this.#headers.set(requestId, headers);
+      this.#changes.set(requestId, visit);
+    }
     const cookie = await this.#cookies.header(params);
     // A redirect takes along what we wrote for the request before it.
     if (cookie !== undefined || 'cookie' in headers) {
@@ -211,49 +226,40 @@ export class Tab {
       if (cookie) headers.cookie = cookie;
       this.#headers.set(requestId, headers);
     }
-    const about = { url: request.url.split('#')[0], method: request.method, headers, resourceType: resourceType.toLowerCase() };
+    const about = { url: request.url.split('#')[0], method: visit?.method ?? request.method, headers, resourceType: resourceType.toLowerCase() };
     const asks = headers['access-control-request-method'];
-    if (request.method === 'OPTIONS' && asks && [...this.#routes.values()].some(({ matcher }) => matchesRequest(matcher, { ...about, method: asks }))) {
+    if (request.method === 'OPTIONS' && asks && [...this.#routes.values()].some((matcher) => matchesRequest(matcher, { ...about, method: asks }))) {
       // What is answered by a test has to be allowed as well.
       return this.send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: listed({ 'access-control-allow-origin': headers.origin ?? '*', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': asks, 'access-control-allow-headers': headers['access-control-request-headers'] ?? '*' }) });
     }
-    const matching = [...this.#routes].filter(([, { matcher }]) => matchesRequest(matcher, about));
-    const routes = matching.map(([id]) => id);
+    const routes = [...this.#routes].filter(([, matcher]) => matchesRequest(matcher, about)).map(([id]) => id);
     if (routes.length) {
-      const [[, { contextId }]] = matching;
-      if (matching.some(([, route]) => route.contextId !== contextId)) {
-        this.tell({ news: { kind: 'clash', url: request.url } });
-        return this.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
-      }
       const bytes = Buffer.concat((request.postDataEntries ?? []).map((entry) => Buffer.from(entry.bytes ?? '', 'base64')));
-      const body = isText(headers['content-type']) ? { text: bytes.toString() } : { bytes: bytes.toString('base64') };
-      return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } }, contextId);
+      const body = visit?.text !== undefined ? { text: visit.text } : isText(headers['content-type']) ? { text: bytes.toString() } : { bytes: bytes.toString('base64') };
+      return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } });
     }
-    return this.#pass(requestId, request, resourceType);
+    return this.#pass(requestId, request);
   }
 
-  #pass(requestId, request, resourceType, changes = {}, more = {}) {
-    if (this.files && request && new URL(request.url).origin === this.files.origin) {
-      const { status, body, type } = fileFor(this.files.folder, request.url);
+  #pass(requestId, request, changes = {}, more = {}) {
+    if (this.#files && request && new URL(request.url).origin === this.#files.origin) {
+      const { status, body, type } = fileFor(this.#files.folder, request.url);
       return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type }), body: body.toString('base64') });
     }
-    let own = changes;
-    if (this.#visit && resourceType === 'Document') {
-      own = { ...this.#visit, ...changes };
-      this.#visit = null;
-    }
-    const { url, method, headers, text, bytes } = own;
+    const { method, text } = this.#changes.get(requestId) ?? {};
+    this.#changes.delete(requestId);
+    const { url, headers, bytes, ...own } = { method, text, ...changes };
     const written = this.#headers.get(requestId);
     this.#headers.delete(requestId);
     const all = headers ? { ...(request && (written ?? lowered(request.headers))), ...headers } : written;
-    const body = bytes ?? (text === undefined ? undefined : Buffer.from(text).toString('base64'));
-    return this.send('Fetch.continueRequest', { requestId, ...more, ...(url && { url }), ...(method && { method }), ...(body !== undefined && { postData: body }), ...(all && { headers: listed(all) }) });
+    const body = bytes ?? (own.text === undefined ? undefined : Buffer.from(own.text).toString('base64'));
+    return this.send('Fetch.continueRequest', { requestId, ...more, ...(url && { url }), ...(own.method && { method: own.method }), ...(body !== undefined && { postData: body }), ...(all && { headers: listed(all) }) });
   }
 
-  async #answered(contextId, { requestId, responseStatusCode, responseErrorReason, responseHeaders = [] }) {
+  async #answered({ requestId, responseStatusCode, responseErrorReason, responseHeaders = [] }) {
     if (responseErrorReason) {
       this.#watched.delete(requestId);
-      this.tell({ news: { kind: 'failed', id: requestId, message: `net::ERR_${responseErrorReason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}` } }, contextId);
+      this.tell({ news: { kind: 'failed', id: requestId, message: `net::ERR_${responseErrorReason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}` } });
       return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
     }
     const headers = {};
@@ -265,45 +271,53 @@ export class Tab {
     const read = isRedirect || responseStatusCode === 204 ? null : await this.send('Fetch.getResponseBody', { requestId }).catch(() => null);
     const buffer = Buffer.from(read?.body ?? '', read?.base64Encoded ? 'base64' : 'utf8');
     const body = isText(headers['content-type']) ? { text: buffer.toString() } : { bytes: buffer.toString('base64') };
-    return this.tell({ news: { kind: 'response', id: requestId, response: { status: responseStatusCode, headers, ...body } } }, contextId);
+    return this.tell({ news: { kind: 'response', id: requestId, response: { status: responseStatusCode, headers, ...body } } });
+  }
+
+  /** The cookies of a host, whatever their path. */
+  async #stored(url, domain) {
+    const { cookies } = await this.send('Network.getAllCookies');
+    const host = (domain ?? (url ? new URL(url).hostname : '')).replace(/^\./, '');
+    const isFor = (own) => own.replace(/^\./, '') === host || (!domain && own.startsWith('.') && host.endsWith(own));
+    return cookies.filter((one) => !host || isFor(one.domain));
   }
 
   /** What the page can ask for. */
   asked = {
     origins: () => [...this.#origins],
-    routes: async ({ id, matcher, clear }, contextId) => {
+    routes: async ({ id, matcher, clear }) => {
       const before = this.#routes.size;
       if (clear) this.#routes.clear();
-      else this.#routes.set(id, { matcher, contextId });
+      else this.#routes.set(id, matcher);
       if (!before !== !this.#routes.size) await this.#listen();
     },
-    goOn: async ({ id, changes, wantsResponse }, contextId) => {
-      if (this.#watched.has(id)) {
-        this.#watched.delete(id);
+    goOn: async ({ id, changes, wantsResponse }) => {
+      if (this.#watched.delete(id)) {
         return this.send('Fetch.continueRequest', { requestId: id });
       }
-      if (wantsResponse) this.#watched.set(id, contextId);
-      return this.#pass(id, null, null, changes, wantsResponse ? { interceptResponse: true } : {});
+      if (wantsResponse) this.#watched.add(id);
+      return this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {});
     },
     answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
-      this.#headers.delete(id);
-      this.#watched.delete(id);
+      for (const known of [this.#headers, this.#changes, this.#watched]) known.delete(id);
       const body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
       if (throttleKbps) await new Promise((next) => setTimeout(next, (body.length * 8) / throttleKbps));
       await this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: listed(headers), body: body.toString('base64') });
     },
     fail: ({ id }) => this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' }),
-    visitWith: async ({ method, headers, body, auth }) => {
-      const more = { ...headers };
+    visitWith: async ({ url, method, headers, body, auth }) => {
+      this.#cookies.visits(url);
+      const more = { accept: 'text/html,*/*', ...lowered(headers ?? {}) };
       if (auth) more.authorization = `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString('base64')}`;
       const isForm = body && typeof body === 'object';
       if (isForm) more['content-type'] ??= 'application/x-www-form-urlencoded';
       this.#visit = { method, headers: more, ...(body && { text: isForm ? new URLSearchParams(body).toString() : String(body) }) };
     },
-    visitsElsewhere: ({ url }) => this.#cookies.visits(url),
     whyNot: ({ url }) => whyNot(url),
     resize: ({ width, height }) => this.resize(width, height),
     begin: async ({ keeps }) => {
+      this.#visit = null;
+      if (this.#routes.size) await this.asked.routes({ clear: true });
       if (keeps) return;
       this.#origins.clear();
       // `cy.go` only finds the pages of its own test.
@@ -321,14 +335,12 @@ export class Tab {
       return this.send(given.command, given.params ?? {});
     },
     cookies: async ({ url, domain }) => {
-      const { cookies } = url ? await this.send('Network.getCookies', { urls: [url] }) : await this.send('Network.getAllCookies');
-      return cookies.filter((one) => !domain || one.domain.replace(/^\./, '') === domain.replace(/^\./, '')).map(shownCookie);
+      return (await this.#stored(url, domain)).map(shownCookie);
     },
     setCookies: ({ cookies }) => this.send('Network.setCookies', { cookies: cookies.map(ownCookie) }),
     clearCookies: async ({ url, domain, name }) => {
       if (!url && !domain) return void (await this.send('Network.clearBrowserCookies'));
-      const { cookies } = await this.send('Network.getCookies', { urls: [url] });
-      for (const one of cookies) if (!name || one.name === name) await this.send('Network.deleteCookies', { name: one.name, domain: one.domain, path: one.path });
+      for (const one of await this.#stored(url, domain)) if (!name || one.name === name) await this.send('Network.deleteCookies', { name: one.name, domain: one.domain, path: one.path });
     },
   };
 

@@ -60,7 +60,7 @@ parent('writeFile', async function (path, contents, ...rest) {
 /** Each asks for its own copy, as tests change what they get. */
 const fixtures = new Map();
 const loadFixture = async (path, encoding) => {
-  const key = JSON.stringify([path, encoding]);
+  const key = `${encoding} ${path}`;
   if (!fixtures.has(key)) fixtures.set(key, call('fixture', { path, encoding, isGiven: encoding !== undefined }));
   const read = await fixtures.get(key);
   if (read.isMissing) {

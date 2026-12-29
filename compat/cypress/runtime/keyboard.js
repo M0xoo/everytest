@@ -368,7 +368,7 @@ action('clear', async function (subject, options = {}) {
   this.ask = ask;
 }, { subject: 'element' });
 
-parent('press', async function (key, options = {}) {
+if (window.__everytest_given.major >= 14) parent('press', async function (key, options = {}) {
   this.limit = Infinity;
   void options;
   await call('press', { key });

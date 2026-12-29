@@ -34,16 +34,32 @@ const requests = {
   routes: new Map(),
   onTheirWay: new Map(),
   waiters: new Set(),
+  /** How often a name was waited for. */
+  waited: new Map(),
   count: 0,
 
   forget() {
-    if (this.routes.size) say('routes', { clear: true });
     this.routes = new Map();
     this.onTheirWay = new Map();
     this.waiters = new Set();
+    this.waited = new Map();
   },
   wake() {
     for (const wake of this.waiters) wake();
+  },
+  /** Looks again whenever something happens to a request. Answers whether it came true in time. */
+  until(holds, timeout) {
+    return new Promise((resolve) => {
+      const finish = (isTrue) => {
+        this.waiters.delete(look);
+        pristine.clearTimeout(timer);
+        resolve(isTrue);
+      };
+      const look = () => holds() && finish(true);
+      const timer = pristine.setTimeout(finish, timeout, false);
+      this.waiters.add(look);
+      look();
+    });
   },
 
   /** A request that some routes are about. The last one added is asked first, after those that said `middleware`. */
@@ -66,7 +82,7 @@ const requests = {
         route.calls.push(interception);
         this.wake();
         if (route.answer) answer = route.answer;
-        else if (route.handler) answer = await handled(route.handler, request, listeners, interception, route);
+        else if (route.handler) answer = await handled(route.handler, request, listeners, route);
         this.wake();
         if (answer) break;
       }
@@ -154,35 +170,35 @@ const requests = {
     this.wake();
   },
 
+  /** All requests with this name: of the routes that have it, and those that a function has given it. */
+  named(name) {
+    return [...this.routes.values()].flatMap((route) => route.calls.filter(({ request }) => (request.alias ?? route.alias) === name));
+  },
+
   /** The next request to a route that nobody has waited for yet, once it is answered. */
   async next(wanted, options, command) {
     if (!wanted.startsWith('@')) stop(`\`cy.wait()\` only accepts aliases for routes.\nThe alias: \`${wanted}\` did not match a route.`);
     const name = wanted.slice(1);
     const plain = name.replace(/\.all$/, '');
+    // A function may give the name to a request that is still to come.
+    const isKnown = () => state.aliases.has(name) || state.aliases.has(plain);
+    if (!isKnown() && [...this.routes.values()].some(({ handler }) => handler)) await this.until(isKnown, options.requestTimeout ?? options.timeout ?? setting('requestTimeout'));
     const alias = state.aliases.get(name) ?? aliasNamed(state.aliases.has(plain) ? plain : name, 'wait');
-    const { route } = alias;
-    if (!route) stop(`\`cy.wait()\` only accepts aliases for routes.\nThe alias: \`${name}\` did not match a route.`);
+    if (!alias.route) stop(`\`cy.wait()\` only accepts aliases for routes.\nThe alias: \`${name}\` did not match a route.`);
     void command;
-    const index = (route.waited = (route.waited ?? 0) + 1) - 1;
-    const until = (what, holds, timeout) =>
-      new Promise((resolve, reject) => {
-        const finish = (settle, value) => {
-          this.waiters.delete(look);
-          pristine.clearTimeout(timer);
-          settle(value);
-        };
-        const look = () => holds() && finish(resolve);
-        const timer = pristine.setTimeout(
-          () => finish(reject, new CypressError(`Timed out retrying after ${timeout}ms: \`cy.wait()\` timed out waiting \`${timeout}ms\` for the ${ordinal(index + 1)} ${what} to the route: \`${name}\`. No ${what} ever occurred.`)),
-          timeout,
-        );
-        this.waiters.add(look);
-        look();
-      });
-    await until('request', () => route.calls.length > index, options.requestTimeout ?? options.timeout ?? setting('requestTimeout'));
-    const interception = route.calls[index];
-    interception.requestWaited = true;
-    await until('response', () => ['Complete', 'Errored'].includes(interception.state), interception.request.responseTimeout ?? options.responseTimeout ?? options.timeout ?? setting('responseTimeout'));
+    const count = (this.waited.get(name) ?? 0) + 1;
+    this.waited.set(name, count);
+    const inTime = async (what, holds, timeout) => {
+      if (!(await this.until(holds, timeout))) stop(`Timed out retrying after ${timeout}ms: \`cy.wait()\` timed out waiting \`${timeout}ms\` for the ${ordinal(count)} ${what} to the route: \`${name}\`. No ${what} ever occurred.`);
+    };
+    let interception;
+    const take = () => {
+      interception = this.named(name).find(({ requestWaited }) => !requestWaited);
+      if (interception) interception.requestWaited = true;
+      return interception;
+    };
+    await inTime('request', take, options.requestTimeout ?? options.timeout ?? setting('requestTimeout'));
+    await inTime('response', () => ['Complete', 'Errored'].includes(interception.state), interception.request.responseTimeout ?? options.responseTimeout ?? options.timeout ?? setting('responseTimeout'));
     interception.responseWaited = true;
     return interception;
   },
@@ -194,7 +210,6 @@ const hearOf = ({ kind, ...given }) => {
   if (kind === 'response') return requests.answered(given);
   if (kind === 'failed') return requests.failed(given);
   if (kind === 'moved') page.elsewhere = given.origin === location.origin ? null : given.origin;
-  if (kind === 'clash') state.interrupt?.(new CypressError(`EveryTest cannot do a request yet that is intercepted both in the test and in \`cy.origin()\`: ${given.url}`));
 };
 
 const requestOf = (raw) => {
@@ -227,7 +242,7 @@ const replied = (given) => {
 };
 
 /** Lets a function of the test decide about a request. */
-const handled = async (handler, request, listeners, interception, route) => {
+const handled = async (handler, request, listeners, route) => {
   let answer = null;
   const tools = {
     reply(...given) {
@@ -257,9 +272,7 @@ const handled = async (handler, request, listeners, interception, route) => {
   Object.setPrototypeOf(request, Object.prototype);
   if (request.alias) {
     const known = state.aliases.get(request.alias);
-    const own = known?.route?.isLoose ? known.route : { alias: request.alias, calls: [], isLoose: true, matcher: route.matcher };
-    own.calls.push(interception);
-    state.aliases.set(request.alias, { chain: [null], route: own });
+    if (!known?.route) state.aliases.set(request.alias, { chain: [null], route });
   }
   return answer;
 };
@@ -292,6 +305,7 @@ const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TR
 const isMethod = (value) => typeof value === 'string' && METHODS.includes(value.toUpperCase());
 
 parent('intercept', async function (...given) {
+  if (isBridge) stop('`cy.intercept()` use is not supported in the `cy.origin()` callback. Consider using it outside of the callback instead. Otherwise, please 👍 the following issue and leave a comment with your use-case:');
   this.limit = Infinity;
   let matcher;
   let handler;
@@ -303,7 +317,7 @@ parent('intercept', async function (...given) {
   else stop('An invalid RouteMatcher was supplied to `cy.intercept()`. The RouteMatcher does not contain any keys. You must pass something to match on.');
   const unknown = Object.keys(matcher).find((key) => !['auth', 'headers', 'hostname', 'https', 'method', 'middleware', 'path', 'pathname', 'port', 'query', 'resourceType', 'times', 'url', 'matchUrlAgainstPath'].includes(key));
   if (unknown) stop(`An invalid RouteMatcher was supplied to \`cy.intercept()\`. Unknown \`RouteMatcher\` properties: \`${unknown}\``);
-  const route = { id: `${isBridge ? `${location.origin} ` : ''}${++requests.count}-route`, matcher, calls: [], alias: null };
+  const route = { id: `${++requests.count}-route`, matcher, calls: [], alias: null };
   if (typeof handler === 'function') route.handler = handler;
   else if (handler !== undefined) route.answer = toStatic(handler);
   requests.routes.set(route.id, route);
@@ -330,7 +344,7 @@ parent('request', async function (...given) {
   let target;
   const at = page.hasVisited ? page.window.location.origin : null;
   try {
-    target = /^[a-z][a-z\d+.-]*:\/\//i.test(options.url) ? new URL(options.url) : /^(localhost|www\.)/.test(options.url) ? new URL(`http://${options.url}`) : config.values.baseUrl ? joined(options.url) : new URL(options.url, at ?? undefined);
+    target = /^[a-z][a-z\d+.-]*:\/\//i.test(options.url) ? new URL(options.url) : /^(localhost|www\.)/.test(options.url) ? new URL(`http://${options.url}`) : baseOf() ? joined(options.url) : new URL(options.url, at ?? undefined);
   } catch {
     stop('`cy.request()` must be provided a fully qualified `url` - one that begins with `http`. By default `cy.request()` will use either the current window\'s origin or the `baseUrl` in `cypress.config.js`. Neither of those values were present.');
   }

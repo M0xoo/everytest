@@ -105,7 +105,7 @@ const page = {
     win.Cypress = Cypress;
     this.come();
     // Before the page listens, as its window has the focus all along.
-    win.focus();
+    if (!isBridge) win.focus();
     watchErrors(win);
     win.alert = (text) => void tell('window:alert', text);
     win.confirm = (text) => !tell('window:confirm', text).includes(false);
@@ -132,8 +132,9 @@ const page = {
       };
     }
     time.enter(win);
-    this.visiting?.onBeforeLoad?.call(state.context, win);
     tell('window:before:load', win);
+    this.visiting?.onBeforeLoad?.call(state.context, win);
+    this.moved(win);
   },
 
   moved(win) {
@@ -166,7 +167,8 @@ const page = {
       this.moved(win);
       tell('window:load', win);
     }
-    coming?.arrive();
+    // What is visited while a page still tells that it is there takes its place in the history.
+    if (coming) breathe().then(() => coming.arrive());
     if (!isBridge) bridges.loaded();
   },
 
@@ -193,36 +195,34 @@ const page = {
 
 /** Errors that nothing in the page caught. A listener that answers false forgives them. */
 const watchErrors = (win) => {
-  const judge = (error, promise, event) => {
+  const judge = (thrown, promise) => {
     if (!state.runnable) return;
+    const error = fromApplication(thrown, Boolean(promise));
     const isForgiven = () => {
       const { runnable } = state;
       return tell('uncaught:exception', error, runnable, promise).includes(false);
     };
     try {
       if (isForgiven()) return;
-    } catch (thrown) {
-      return void state.interrupt?.(toError(thrown));
+    } catch (other) {
+      return void state.interrupt?.(toError(other));
     }
-    void event;
-    state.interrupt?.(fromApplication(error, Boolean(promise)));
+    state.interrupt?.(error);
   };
   win.addEventListener('error', (event) => {
     // A file that did not load is no error of a script.
     if (event.target !== win) return;
-    judge(event.error && typeof event.error === 'object' ? event.error : new Error(event.message), undefined, event);
+    judge(event.error && typeof event.error === 'object' ? event.error : new Error(event.message));
   });
   win.addEventListener('unhandledrejection', (event) => {
     const { reason, promise } = event;
-    judge(reason && typeof reason === 'object' && 'message' in reason ? reason : new Error(String(reason)), promise, event);
+    judge(reason && typeof reason === 'object' && 'message' in reason ? reason : new Error(String(reason)), promise);
   });
 };
 
 const fromApplication = (error, isRejection) => {
-  const kind = isRejection ? 'unhandled promise rejection' : 'uncaught exception';
   const told = `The following error originated from your application code, not from Cypress.${isRejection ? ' It was caused by an unhandled promise rejection.' : ''}\n\n  > ${error.message}\n\nWhen Cypress detects uncaught errors originating from your application it will automatically fail the current test.\n\nThis behavior is configurable, and you can choose to turn this off by listening to the \`uncaught:exception\` event.`;
-  void kind;
-  const copy = Object.assign(new Error(told), { name: error.name ?? 'Error' });
+  const copy = Object.assign(new Error(told), error, { name: error.name ?? 'Error' });
   copy.stack = `${copy.name}: ${told}\n${String(error.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line)).join('\n')}`;
   return copy;
 };
@@ -269,8 +269,10 @@ const endOfTest = async (test, errors) => {
 
 // --- commands about the page ---
 
+/** What an address without a host belongs to: in `cy.origin` its origin, whatever the config says. */
+const baseOf = () => (isBridge ? location.origin : config.values.baseUrl);
 const address = (url) => {
-  const { baseUrl } = config.values;
+  const baseUrl = baseOf();
   try {
     return new URL(url, baseUrl ? `${baseUrl.replace(/\/$/, '')}${/^[/?#]/.test(url) ? '' : '/'}` : page.address && page.address !== 'about:blank' ? page.address : undefined);
   } catch {
@@ -279,9 +281,15 @@ const address = (url) => {
 };
 /** `/a` with `http://host/sub` is `http://host/sub/a`, as Cypress joins them. */
 const joined = (url) => {
-  const { baseUrl } = config.values;
+  const baseUrl = baseOf();
   if (!baseUrl || /^[a-z][a-z\d+.-]*:/i.test(url) || url.startsWith('//')) return address(url);
   return new URL(url === '' ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/${url.replace(/^\/+/, '')}`);
+};
+
+/** The query with more in it. As in Cypress a space becomes %20. */
+const queried = (url, more) => {
+  const kept = [...url.searchParams].filter(([name]) => !(name in more));
+  return [...kept, ...Object.entries(more)].map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join('&');
 };
 
 const LOAD_FAILED = (url, why) => `\`cy.visit()\` failed trying to load:\n\n${url}\n\n${why}`;
@@ -296,7 +304,7 @@ parent('visit', async function (url, options = {}) {
   if (!['GET', 'POST'].includes(method)) stop(`\`cy.visit()\` was called with an invalid method: \`${method}\`. Method can only be \`GET\` or \`POST\`.`);
   this.limit = Infinity;
   const target = joined(url);
-  for (const [name, value] of Object.entries(qs ?? {})) target.searchParams.set(name, value);
+  if (qs) target.search = queried(target, qs);
   if (target.username) {
     options = { ...options, auth: auth ?? { username: decodeURIComponent(target.username), password: decodeURIComponent(target.password) } };
     target.username = target.password = '';
@@ -307,6 +315,7 @@ parent('visit', async function (url, options = {}) {
     }
     if (page.hasVisited || isBridge) {
       // The commands behind it stay here, and those about the page have to say so.
+      await call('visitWith', { url: target.href, method, headers, body, auth: options.auth });
       page.come();
       page.frame.src = target.href;
       await page.stable();
@@ -326,7 +335,9 @@ parent('visit', async function (url, options = {}) {
       win.location.hash = target.hash;
       page.moved(win);
     } else {
-      if (options.auth || method !== 'GET' || headers || body) await call('visitWith', { url: target.href, method, headers, body, auth: options.auth });
+      await call('visitWith', { url: target.href, method, headers, body, auth: options.auth });
+      // A new frame has an empty page, which is left too.
+      if (!page.hasVisited && !isBridge) for (const event of ['window:before:unload', 'window:unload']) tell(event, new Event(event.split(':').slice(1).join('')));
       page.come();
       if (now === target.href) win.location.reload();
       else if (win && page.hasVisited) win.location.href = target.href;
@@ -423,8 +434,6 @@ parent('viewport', async function (width, height) {
   config.now.viewportHeight = height;
   sizePage([width, height]);
   tell('viewport:changed', { viewportWidth: width, viewportHeight: height });
-  // The page hears of it with its next frame.
-  await new Promise((resolve) => requestAnimationFrame(() => resolve()));
   this.keeps = null;
   return null;
 });

@@ -67,13 +67,16 @@ async function check(name, files, seconds) {
   const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: directory, env, detached: true });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (more) => (text += more));
   let isLate = false;
+  let end;
   const timer = setTimeout(() => {
     isLate = true;
-    // With the browsers that it began.
-    process.kill(-child.pid, 'SIGKILL');
+    // It still tells what it knows, and then goes with the browsers that it began.
+    child.kill('SIGINT');
+    end = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), 10000);
   }, seconds * 1000);
   await new Promise((resolve) => child.on('exit', resolve));
   clearTimeout(timer);
+  clearTimeout(end);
   close();
   writeFileSync(join(output, `${name}.txt`), text);
   if (isLate) {
@@ -134,8 +137,9 @@ const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { t
 const settled = (value) =>
   JSON.stringify(value)
     .replace(/after \d+ms/g, 'after …ms')
-    .replace(/(\\n\\n)?https:\/\/on\.cypress\.io\/[\w-]+/g, '')
+    .replace(/(\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
     .replaceAll(directory, '')
+    .replace(/(\\"date\\": \\")[^"\\]+/g, '$1…')
     .replace(/"(expiry|duration|timeStamp|startedAt|endedAt)":[\d.]+/g, '"$1":0');
 const bySight = (seen) => new Map(seen.map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, facts.map(settled)]));
 

@@ -29,6 +29,7 @@ const askFrame = (frame, about) =>
     mail(frame.contentWindow, { ...about, id });
   });
 
+const NOT_KNOWN_HERE = '\n\nVariables must either be defined within the `cy.origin()` command or passed in using the args option.\n\nUsing `require()` or `import()` within the `cy.origin()` callback is not supported. Use `Cypress.require()` to include dependencies instead, but note that it currently requires enabling the `experimentalOriginDependencies` flag.';
 const NOT_COPIED = '`cy.origin()` could not serialize the subject due to one of its properties not being supported by the structured clone algorithm.\n\nTo properly serialize this subject, remove or serialize any unsupported properties.';
 /** What stands for a subject that stayed at the other origin: it fails when a test looks at it. */
 const leftThere = () =>
@@ -100,7 +101,6 @@ if (!isBridge) {
       answers.get(about.id).resolve(about);
       answers.delete(about.id);
     } else if (about.kind === 'go') {
-      await call('visitsElsewhere', { url: about.url });
       page.come();
       page.frame.src = about.url;
     } else if (about.kind === 'size') {
@@ -126,19 +126,20 @@ parent('origin', async function (where, ...given) {
   this.limit = Infinity;
   const fn = given.pop();
   const [options = {}] = given;
-  if (isBridge) stop('`cy.origin()` cannot be used inside the callback of another `cy.origin()`.');
+  if (isBridge) stop('`cy.origin()` use is not currently supported in the `cy.origin()` callback, but is planned for a future release. Please 👍 the following issue and leave a comment with your use-case:');
   const url = originAsked(where);
   if (typeof fn !== 'function') stop(`\`cy.origin()\` requires the last argument to be a function. You passed: \`${describeSubject(fn)}\``);
   const unknown = Object.keys(options).find((name) => name !== 'args');
   if (unknown) stop(`\`cy.origin()\` was given an option that it does not have: \`${unknown}\`.`);
   if (url.origin === location.origin) {
-    stop(`\`cy.origin()\` requires the first argument to be a different origin than top. You passed \`${where}\` to the origin command, while top is at \`${location.origin}\`.\n\nEither the intended page was not visited prior to running the cy.origin block or the cy.origin block may not be needed at all.`);
+    stop(`\`cy.origin()\` requires the first argument to be a different ${isVersion(14) ? 'origin' : 'domain'} than top. You passed \`${where}\` to the origin command, while top is at \`${location.origin}\`.\n\nEither the intended page was not visited prior to running the cy.origin block or the cy.origin block may not be needed at all.`);
   }
   await page.stable();
   // Up to 13 a site is meant with everything below it.
   const isSame = !isVersion(14) && page.elsewhere && siteOf(new URL(page.elsewhere).hostname) === siteOf(url.hostname);
   const text = fn.toString();
   const wanted = [...text.matchAll(/Cypress\.require\(\s*(['"`])(.+?)\1\s*\)/g)].map(([, , name]) => name);
+  if (wanted.length && !setting('experimentalOriginDependencies')) stop('Using `Cypress.require()` requires enabling the `experimentalOriginDependencies` flag.');
   const files = await call('requireFor', { names: [...new Set(wanted)] });
   const bridge = await bridges.at(isSame ? page.elsewhere : url.origin);
   let answer;
@@ -149,7 +150,7 @@ parent('origin', async function (where, ...given) {
     });
   } catch (error) {
     if (error.name !== 'DataCloneError') throw error;
-    stop('`cy.origin()` could not serialize the `args` option: only what the structured clone algorithm supports can be given to another origin.');
+    throw Object.assign(new Error(`${error.message}\n\nThis is likely because the arguments specified are not serializable. Note that functions and DOM objects cannot be serialized.`), { name: error.name });
   } finally {
     bridges.busy = null;
   }
@@ -191,7 +192,7 @@ const enterBridge = () => {
   };
 
   const runHere = async ({ id, text, files, args, settings, values, test }) => {
-    Object.assign(config.values, values, { baseUrl: location.origin });
+    Object.assign(config.values, values);
     config.now = settings;
     for (const [name, script] of Object.entries(files)) {
       if (requirable.has(name)) continue;
@@ -207,6 +208,8 @@ const enterBridge = () => {
       if (page.document.readyState === 'complete') page.loaded();
     }
     page.hasVisited = isAppHere();
+    // The page that has left since then arrived elsewhere.
+    page.coming = null;
     let value;
     const suite = new Suite(test.titles.at(-2) ?? '', root);
     const runnable = new Runnable(test.title, () => {
@@ -220,7 +223,7 @@ const enterBridge = () => {
     const error = await run(runnable, {});
     const said = { kind: 'done', id, settings: config.now, values: { env: config.values.env, expose: config.values.expose } };
     if (error) {
-      const message = String(error.message).replace('`cy.then()` failed because you are mixing up', '`cy.origin()` failed because you are mixing up');
+      const message = (error.name === 'ReferenceError' ? `${error.message}${NOT_KNOWN_HERE}` : String(error.message)).replace('`cy.then()` failed because you are mixing up', '`cy.origin()` failed because you are mixing up');
       return mail(window.parent, { ...said, error: { name: error.name, message, stack: String(error.stack ?? ''), isMissing: error.isMissing } });
     }
     try {

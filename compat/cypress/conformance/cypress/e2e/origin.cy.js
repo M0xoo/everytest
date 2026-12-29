@@ -173,25 +173,21 @@ describe('cookies of the other origin', () => {
     });
   });
   rule('changes a request that carries them', (test, address) => {
+    cy.intercept('/effect/asked*', (request) => { request.headers['x-given'] = 'more'; }).as('asked');
     cy.visit(address());
     cy.origin(OTHER, { args: { test, first: address('', '', SET) } }, ({ test, first }) => {
-      cy.intercept('/effect/asked*', (request) => { request.headers['x-given'] = 'more'; }).as('asked');
       cy.visit(first);
       cy.window().then((win) => win.ask(`/effect/asked?for=${test}`));
-      cy.wait('@asked');
     });
+    cy.wait('@asked');
   });
 });
 
 describe('requests', () => {
-  rule('answers requests of that page', (test, address) => {
+  rule('cannot be answered in there', (test, address) => {
     cy.visit(address());
-    cy.origin(OTHER, { args: { there: address(), test } }, ({ there, test }) => {
-      cy.intercept('/effect/asked*', { body: 'made up' }).as('asked');
-      cy.visit(there);
-      cy.window().then((win) => win.ask(`/effect/asked?for=${test}`));
-      cy.wait('@asked').its('response.body').should('eq', 'made up');
-    });
+    failsWith('not supported in the `cy.origin()` callback');
+    cy.origin(OTHER, () => { cy.intercept('/effect/asked*', { body: 'made up' }); });
   });
   rule('answers them from outside', (test, address) => {
     cy.intercept('/effect/asked*', { body: 'made up outside' }).as('asked');
@@ -246,7 +242,7 @@ describe('what goes wrong', () => {
   });
   rule('refuses what it cannot copy', (test, address) => {
     cy.visit(address());
-    failsWith('structured clone');
+    failsWith('not serializable');
     cy.origin(OTHER, { args: { fn: () => 1 } }, () => {});
   });
   rule('refuses one inside another', (test, address) => {

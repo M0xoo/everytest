@@ -51,12 +51,16 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 
 - Each test starts on `about:blank` with no cookies, local storage or session storage. With `testIsolation: false` the page stays.
 - `session` clears the page and all storage, and puts cookies and storage back. It is made once for each name, and made again when
-  `validate` fails.
+  `validate` fails. A `validate` that plainly returns `false` counts as valid; only a promise or a command that yields `false` does not.
+- `getCookies` and `clearCookies` are about the host of the page, whatever the path of a cookie.
 
 ## Pages and the network (`pages.cy.js`, `network.cy.js`)
 
 - The first page of a test may be at any origin. A second origin in the same test needs `cy.origin`; without it the next command that
   touches the page fails, naming both origins.
 - `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".
+  Two routes may have one name: their requests are taken in the order of the routes.
 - An assertion or an error in a function given to `intercept` fails the test.
+- `cy.visit` asks with `accept: text/html,*/*`; a link or a form asks as the browser does.
+- In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
 - Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.

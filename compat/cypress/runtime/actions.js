@@ -44,28 +44,12 @@ const scrollInto = (element, behavior) => {
   element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' });
 };
 
-const lastPlaces = new WeakMap();
-/** Whether an element is where it was a moment ago. */
+/** Whether an element is where it was a frame ago. Scripts move elements too, which only shows by looking twice. */
 const standsStill = async (element) => {
-  const limit = setting('animationDistanceThreshold') ?? 5;
-  const read = () => {
-    const { left, top } = element.getBoundingClientRect();
-    return { left, top };
-  };
-  const before = read();
-  if (!element.getAnimations().length && !isInMotion(element)) return true;
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  const after = read();
-  lastPlaces.set(element, after);
-  return Math.hypot(after.left - before.left, after.top - before.top) <= limit;
-};
-const isInMotion = (element) => {
-  for (let one = element; one; one = parentOf(one)) if (one.getAnimations().some(({ playState }) => playState === 'running')) return true;
-  // Scripts move elements too, which only shows by looking twice.
-  const last = lastPlaces.get(element);
-  const { left, top } = element.getBoundingClientRect();
-  lastPlaces.set(element, { left, top });
-  return Boolean(last) && (last.left !== left || last.top !== top);
+  const before = element.getBoundingClientRect();
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  const after = element.getBoundingClientRect();
+  return Math.hypot(after.left - before.left, after.top - before.top) <= (setting('animationDistanceThreshold') ?? 5);
 };
 
 /**
@@ -150,6 +134,8 @@ const stickyAbove = (element) => {
 
 const mouse = {
   over: null,
+  /** Where it was moved to last. */
+  at: null,
   /** Keys that stay down for the next commands. */
   get keys() {
     return keyboard.held;
@@ -172,7 +158,9 @@ const above = (element) => {
 /** Moves the pointer over an element, and tells those that it leaves and enters. */
 const moveTo = (element, point, more = {}) => {
   const last = mouse.over && isAttached(mouse.over) && mouse.over.ownerDocument === element.ownerDocument ? mouse.over : null;
-  mouse.over = element;
+  const isThere = last === element && mouse.at.x === point.x && mouse.at.y === point.y;
+  Object.assign(mouse, { over: element, at: point });
+  if (isThere) return;
   const init = mouseInit(point, { button: 0, buttons: 0, detail: 0, ...more });
   const still = { bubbles: false, cancelable: false };
   if (last !== element) {
@@ -315,7 +303,7 @@ action('hover', async function (_, ...given) {
   this.limit = Infinity;
   const { target, point } = await ready(this, options, place);
   await call('hover', pageToWindow(point));
-  mouse.over = target;
+  Object.assign(mouse, { over: target, at: point });
   await settle();
 }, { subject: 'element' });
 const pageToWindow = ({ x, y }) => {

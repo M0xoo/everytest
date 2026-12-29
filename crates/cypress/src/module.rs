@@ -101,6 +101,12 @@ impl<'a> Visit<'a> for Requires {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let (name, given) = match (&call.callee, call.arguments.as_slice()) {
             (Expression::Identifier(name), [Argument::StringLiteral(given)]) => (name.name.as_str(), Some(given)),
+            // `require.resolve('x')`, which tells where a file is.
+            (Expression::StaticMemberExpression(member), [Argument::StringLiteral(given)])
+                if member.property.name == "resolve" =>
+            {
+                (member.object.get_identifier_reference().map_or("", |object| object.name.as_str()), Some(given))
+            }
             _ => ("", None),
         };
         if let (Some(given), "require") = (given, name) {

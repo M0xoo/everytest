@@ -49,10 +49,16 @@ action('within', async function (subject, ...given) {
   const outside = state.within;
   const { ask } = this;
   // It is looked for again when the page has changed.
-  state.within = () => {
-    const now = ask();
-    return isDocument(now) ? $(now) : now;
+  const inside = () => {
+    state.within = outside;
+    try {
+      const now = ask();
+      return isDocument(now) ? $(now) : now;
+    } finally {
+      state.within = inside;
+    }
   };
+  state.within = inside;
   try {
     await runNested(this, () => fn.call(state.context, subject));
   } finally {
@@ -99,9 +105,9 @@ const aliased = (command, wanted) => {
   const alias = state.aliases.get(wanted) ?? aliasNamed(state.aliases.get(name)?.route ? name : wanted);
   if (alias.route) {
     command.set('ensureExistenceFor', false);
-    const { calls: seen } = alias.route;
-    if (index === 'all') return () => seen;
-    return () => (index ? seen[index - 1] : seen.at(-1)) ?? null;
+    const seen = () => requests.named(state.aliases.has(wanted) ? wanted : name);
+    if (index === 'all') return seen;
+    return () => (index ? seen()[index - 1] : seen().at(-1)) ?? null;
   }
   return () => {
     const subject = subjectOf(alias.chain);

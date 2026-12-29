@@ -20,7 +20,8 @@ export function witness(request, url, body) {
   if (!test) return;
   if (url.pathname === '/seen') return write({ for: test, ...JSON.parse(body) });
   const headers = Object.fromEntries(HEADERS.filter((name) => request.headers[name]).map((name) => [name, request.headers[name]]));
-  if (headers.cookie !== undefined) headers.cookie = ownCookies(headers.cookie);
+  // Some versions of Cypress send an empty one.
+  if (headers.cookie !== undefined) headers.cookie = ownCookies(headers.cookie) || undefined;
   const waited = url.pathname === '/effect/later' ? { waited: Date.now() - last >= 400 } : {};
   last = Date.now();
   write({ for: test, request: [request.method, url.pathname + url.search, headers, body], ...waited });

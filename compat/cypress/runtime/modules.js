@@ -81,7 +81,7 @@ window.__everytest_load = (modules, entry) => {
       }
       throw Object.assign(new Error(`Cannot find module '${asked}'\n\nIt is imported in ${file}`), { code: 'MODULE_NOT_FOUND' });
     };
-    const require = Object.assign((asked) => find(asked), { resolve: (asked) => asked, cache: {} });
+    const require = Object.assign((asked) => find(asked), { resolve: (asked) => modules[imports[asked]]?.[0].file ?? asked, cache: {} });
     const { exports } = module;
     if (esm) {
       Object.defineProperty(exports, '__esModule', { value: true });

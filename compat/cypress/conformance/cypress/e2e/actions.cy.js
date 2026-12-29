@@ -114,7 +114,7 @@ describe('the mouse', () => {
   it('waits for what moves slowly', () => {
     show(moving('4s', 'forwards') + pressed);
     cy.get('#b').click({ timeout: 6000 });
-    whereClicked('slow');
+    cy.window().then((win) => note('slow', Number.parseFloat(win.left) < 50));
   });
   it('waits for what moves fast', () => {
     show(moving('.15s', 'forwards') + pressed);

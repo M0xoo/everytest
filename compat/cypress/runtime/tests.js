@@ -170,6 +170,9 @@ Object.assign(window, {
   suiteSetup: hookWith('before'), suiteTeardown: hookWith('after'), setup: hookWith('beforeEach'), teardown: hookWith('afterEach'),
 });
 
+window.Mocha = Object.assign(function Mocha() {}, { Runnable, Test: Runnable, Hook: Runnable, Suite, Context, reporters: {} });
+window.mocha = { suite: root, options: {} };
+
 // --- which tests ---
 
 /** Leaves only what `only` marks, as Mocha does. */

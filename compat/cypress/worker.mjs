@@ -86,15 +86,12 @@ const givenFor = (file, resumed = null) => {
   if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
   const browserVersion = tab.version;
   const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
-  return { config: values, major, version, isBefore16: major < 16, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed };
+  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed };
 };
 
 const openTab = async (heard) => {
   tab = await Tab.open(connection, { ...project.config, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
-  if (!project.config.baseUrl) {
-    tab.files = { origin: originOf(), folder: project.config.fileServerFolder };
-    await tab.asked.routes({ clear: true });
-  }
+  if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
 };
 
 // --- errors ---
@@ -178,10 +175,10 @@ const runFile = async ({ file, tests }) => {
     begun.set(index, performance.now());
     connection.send({ begin: { index } });
   };
-  const end = (index, status, errors = []) => {
+  const end = (index, status, errors = [], state = status) => {
     if (!left.delete(index)) return;
     begin(index);
-    seen.push({ index, state: status });
+    seen.push({ index, state });
     connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: [], page_errors: [], page: null } });
   };
   const load = async (origin, resumed) => {
@@ -191,7 +188,7 @@ const runFile = async ({ file, tests }) => {
   const says = {
     begin: ({ index }) => begin(index),
     end: ({ index, errors }) => end(index, errors.length ? 'failed' : 'passed', errors),
-    skip: ({ index }) => end(index, 'skipped'),
+    skip: ({ index }) => end(index, 'skipped', [], 'pending'),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {
       const [first, ...others] = [...left];
@@ -263,7 +260,7 @@ const runFile = async ({ file, tests }) => {
   }
   const count = (state) => seen.filter((one) => one.state === state).length;
   const endedAt = new Date();
-  const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('skipped'), skipped: 0, startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
+  const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
   const results = { stats, spec, tests: seen.map(({ state }) => ({ state, attempts: [{ state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
   await told('after:spec', spec, results);
   totals.runs.push(results);
@@ -271,6 +268,7 @@ const runFile = async ({ file, tests }) => {
   totals.totalPassed += stats.passes;
   totals.totalFailed += stats.failures;
   totals.totalPending += stats.pending;
+  totals.totalSkipped += stats.skipped;
 };
 
 /** The folder that all test files are in, as pictures are kept below it. */
@@ -285,13 +283,14 @@ const commonFolder = () => {
 };
 
 const HANDLERS = {
-  async start({ config: path, env, worker_index, parallel_index }) {
+  async start({ config: path, overrides, env, worker_index, parallel_index }) {
     for (const name of Object.keys(process.env)) if (!(name in env) && name !== 'EVERYTEST_EXECUTABLE') delete process.env[name];
     Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
-    project = await loadProject(path ?? undefined, process.cwd());
+    const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false } = overrides ?? {};
+    project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
     connection.send({
       ready: {
-        root: project.root, workers: '1', forbid_only: false, max_failures: 0, shard: null, global_timeout: 0, fail_on_flaky_tests: false, quiet: false, test_root: project.root, reporter: null, described: {},
+        root: project.root, workers: String(workers), forbid_only: forbidOnly, max_failures: maxFailures, shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet, test_root: project.root, reporter, described: {},
         global_setup: project.handlers.has('before:run'), global_teardown: project.handlers.has('after:run'), web_servers: [], projects: [{ name: '', dependencies: [], teardown: null, browser: 'chromium' }], settled: null,
       },
     });

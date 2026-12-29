@@ -12,6 +12,8 @@ module.exports = defineConfig({
   requestTimeout: 1000,
   ...(major < 16 ? { env: { fromEnv: 'yes', nested: { deep: 1 } } } : { env: { fromEnv: 'yes', nested: { deep: 1 } }, expose: { shown: 'yes' } }),
   e2e: {
+    // `Cypress.require` in `cy.origin`
+    experimentalOriginDependencies: true,
     baseUrl: `http://localhost:${process.env.APP_PORT || 4600}`,
   
     setupNodeEvents(on, config) {

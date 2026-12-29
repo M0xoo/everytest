@@ -61,7 +61,7 @@ export const readForTest = async ({ root }, { path, encoding, isGiven }) => {
     const buffer = await readFile(whole);
     if (isGiven && encoding === null) return inBytes(buffer);
     const text = buffer.toString(encoding ?? 'utf8');
-    return { value: whole.endsWith('.json') && !isGiven ? JSON.parse(text) : text };
+    return { value: whole.endsWith('.json') && (!isGiven || encoding === 'utf8') ? JSON.parse(text) : text };
   } catch (error) {
     return error.code === 'ENOENT' ? { isMissing: true, path: whole } : { problem: error.message, path: whole };
   }

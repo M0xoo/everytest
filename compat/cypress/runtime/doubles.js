@@ -37,6 +37,8 @@ const boxes = {
 const time = {
   clock: null,
   options: null,
+  window: null,
+  document: null,
 
   start(options) {
     this.options = options;
@@ -49,9 +51,19 @@ const time = {
     if (!this.options) return;
     const now = this.clock ? this.clock.now : this.options.now;
     const { functions } = this.options;
-    this.clock?.uninstall();
+    this.leave();
     this.clock = sinon.useFakeTimers({ now, global: win, ...(functions && { toFake: functions }) });
     this.clock.uninstall ??= this.clock.restore;
+    this.document = win.document;
+    this.window = win;
+  },
+  /** The next page has the same window object, with timers of its own that nobody has stopped. */
+  leave() {
+    try {
+      if (this.window?.document === this.document) this.clock?.uninstall();
+    } catch {
+      // Its page is gone.
+    }
   },
   /** What the test holds stays the same when the page changes. */
   given: {
@@ -65,13 +77,8 @@ const time = {
     details: () => ({ now: time.clock?.now, methods: time.options?.functions }),
   },
   restore() {
-    try {
-      this.clock?.uninstall();
-    } catch {
-      // Its page is gone.
-    }
-    this.clock = null;
-    this.options = null;
+    this.leave();
+    Object.assign(this, { clock: null, options: null, window: null, document: null });
   },
 };
 

@@ -38,7 +38,6 @@ const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(20);
 /// Changes in other frames than the main one are not told.
 const LOOKS_AT_FRAMES_EVERY: Duration = Duration::from_millis(50);
 /// Two clicks within this are a double click.
-const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// Options have a place far away from everything, as the browser shows them outside of the page.
 const OPTIONS: f64 = 100_000.0;
 const OPTION: Point = Point { x: 100.0, y: 20.0 };
@@ -53,7 +52,6 @@ pub struct Browser {
     /// The selectors that tests asked for.
     selectors: Mutex<Vec<String>>,
     touched: Mutex<Option<Instant>>,
-    clicked: Mutex<Option<(Instant, Point)>>,
     filmed: tokio::sync::Mutex<Option<PageId>>,
 }
 
@@ -190,7 +188,6 @@ impl Browser {
             current: tokio::sync::Mutex::default(),
             selectors: Mutex::default(),
             touched: Mutex::default(),
-            clicked: Mutex::default(),
             filmed: tokio::sync::Mutex::default(),
         })
     }
@@ -312,7 +309,9 @@ impl Browser {
     pub async fn scroll(&self, x: f64, y: f64) -> Result<()> {
         const SCROLL: &str = "(x, y) => {
             const isDrawn = !!document.querySelector('flutter-view, flt-glass-pane, [flt-renderer]');
-            const [left, top] = [Math.round(x * innerWidth), Math.round(y * innerHeight)];
+            // Half a pixel is rounded the same way in both directions, so that back is as far as there.
+            const part = (share, size) => Math.sign(share) * Math.round(Math.abs(share) * size);
+            const [left, top] = [part(x, innerWidth), part(y, innerHeight)];
             if (!isDrawn) scrollBy({ left, top, behavior: 'instant' });
             return isDrawn ? [innerWidth / 2, innerHeight / 2, left, top] : null;
         }";
@@ -349,6 +348,7 @@ impl Browser {
         Ok(if is_dark { "dark" } else { "light" })
     }
 
+    /// Every click counts by itself, however soon it follows another: a page never hears of a double click from Maestro.
     async fn click(&self, point: Point, held: Duration) -> Result<()> {
         // What is further down has to come into the window first.
         const REACH: &str = "(y) => {
@@ -360,17 +360,10 @@ impl Browser {
         let (_, page) = self.page().await?;
         let moved: Option<f64> = self.ask(&page, &page.root(), REACH, json!([{ "value": point.y }])).await?;
         let point = Point { y: point.y - moved.unwrap_or_default(), ..point };
-        let is_second = {
-            let mut clicked = self.clicked.lock().unwrap();
-            let is_second = clicked.take().is_some_and(|(at, place)| place == point && at.elapsed() < DOUBLE_CLICK);
-            *clicked = (!is_second).then(|| (Instant::now(), point));
-            is_second
-        };
-        let count = if is_second { 2 } else { 1 };
         self.act("mouse_move", json!({ "x": point.x, "y": point.y })).await?;
-        self.act("mouse_down", json!({ "count": count })).await?;
+        self.act("mouse_down", json!({ "count": 1 })).await?;
         sleep(held).await;
-        match self.act("mouse_up", json!({ "count": count })).await {
+        match self.act("mouse_up", json!({ "count": 1 })).await {
             // What was clicked can close the window.
             Err(_) if page.is_closed() => Ok(()),
             outcome => outcome.map(drop),
@@ -428,20 +421,22 @@ impl Driver for Browser {
             let option = json!([{ "value": ((start.y - OPTIONS) / OPTION.y).floor() }]);
             return self.ask_any(CHOOSE, &option).await.map(drop);
         }
+        // Maestro only knows whole pixels.
+        let whole = |point: &Point| Point { x: point.x.floor(), y: point.y.floor() };
         if finger.path.len() == 1 {
-            return self.click(*start, finger.held).await;
+            return self.click(whole(start), finger.held).await;
         }
         let (_, page) = self.page().await?;
         let touch = |kind: &str, point: Option<&Point>| {
             let points: Vec<_> = point.iter().map(|point| json!({ "x": point.x, "y": point.y })).collect();
             page.send("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points }))
         };
-        touch("touchStart", Some(start)).await?;
+        touch("touchStart", Some(&whole(start))).await?;
         sleep(finger.held).await;
         let begun = Instant::now();
         for (point, at) in &finger.path[1..] {
             tokio::time::sleep_until(begun + *at).await;
-            touch("touchMove", Some(point)).await?;
+            touch("touchMove", Some(&whole(point))).await?;
         }
         touch("touchEnd", None).await.map(drop)
     }
@@ -455,6 +450,9 @@ impl Driver for Browser {
         }
         for letter in text.chars() {
             let key = if letter == '\n' { "Enter".to_owned() } else { letter.to_string() };
+            // As on a keyboard with American letters.
+            let is_shifted = letter.is_ascii_uppercase() || "~!@#$%^&*()_+{}|:\"<>?".contains(letter);
+            let key = if is_shifted { format!("Shift+{key}") } else { key };
             // Not every letter has a key.
             if letter.is_ascii() {
                 self.act("press", json!({ "key": key })).await?;
@@ -472,6 +470,13 @@ impl Driver for Browser {
             return self.press("Backspace").await;
         }
         self.act("insert_text", json!({ "text": text })).await.map(drop)
+    }
+
+    async fn erase(&self, count: usize) -> Result<bool> {
+        for _ in 0..count {
+            self.press("Backspace").await?;
+        }
+        Ok(true)
     }
 
     async fn hide_keyboard(&self) -> Result<bool> {

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { test as base, expect } from 'everytest';
+import { test as base, expect, type TestInfo } from 'everytest';
 
 const FLOWS = join(__dirname, 'flows');
 
@@ -94,6 +94,54 @@ test('a page with a service worker', async ({ check }, info) => {
   } finally {
     server.close();
   }
+});
+
+/** Runs a flow on a page of its own. */
+async function on(page: string, commands: string, info: TestInfo, check: (...given: string[]) => Promise<{ exitCode: number; said: string }>) {
+  const server = createServer((_, answer) => void answer.setHeader('Content-Type', 'text/html').end(page));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  const path = info.outputPath('page.yaml');
+  writeFileSync(path, `url: http://127.0.0.1:${port}/\n---\n- launchApp\n${commands}`);
+  try {
+    const { exitCode, said } = await check(path);
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  } finally {
+    server.close();
+  }
+}
+
+test('a page goes back as far as it went', async ({ check }, info) => {
+  const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
+  const swipes = ['UP', 'UP', 'DOWN', 'DOWN'].map((direction) => `- swipe:\n    direction: ${direction}\n`).join('');
+  await on(page, `${swipes}- assertVisible: At 0\n`, info, check);
+});
+
+test('a page hears of two clicks, and of no double click', async ({ check }, info) => {
+  const page = `<button onclick="clicks.textContent += ' ' + event.detail" ondblclick="clicks.textContent += ' double'">Press</button><p id="clicks">Clicks</p>`;
+  await on(page, '- doubleTapOn: Press\n- assertVisible: Clicks 1 1\n', info, check);
+});
+
+test('both taps of two go to the same place, whatever is there by then', async ({ check }, info) => {
+  const page = `<button onclick="this.textContent = 'Pressed ' + ++times">Press</button><script>let times = 0</script>`;
+  await on(page, '- doubleTapOn: Press\n- assertVisible: Pressed 2\n', info, check);
+});
+
+test('a page hears of every key, as from a keyboard', async ({ check }, info) => {
+  const page = `<input id="field" onkeydown="keys.textContent += ' ' + event.key"><p id="keys">Keys</p>`;
+  const flow = '- tapOn:\n    id: field\n- inputText: Ab+c\n- eraseText: 2\n- assertVisible: Keys Shift A b Shift \\+ c Backspace Backspace\n';
+  await on(page, `${flow}- assertVisible:\n    id: field\n    text: Ab\n`, info, check);
+});
+
+test('a page hears once that something was chosen', async ({ check }, info) => {
+  const page = `<select id="size" oninput="heard.textContent += ' input'" onchange="heard.textContent += ' change'"><option>Small<option>Large</select><p id="heard">Heard</p>`;
+  await on(page, '- tapOn:\n    id: size\n- tapOn: Large\n- assertVisible: Heard change\n', info, check);
+});
+
+test('a place in percent is a whole pixel', async ({ check }, info) => {
+  const page = `<body style="height: 600px" onpointerdown="at.textContent = innerHeight + ' ' + event.clientX + ' ' + event.clientY"><p id="at">Nowhere</p>`;
+  await on(page, '- tapOn:\n    point: "50%,50%"\n- assertVisible: 625 512 312\n', info, check);
 });
 
 test('a flow that records, up to its end at the latest', async ({ check }) => {

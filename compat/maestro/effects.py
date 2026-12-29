@@ -83,11 +83,20 @@ class Android:
         said = self.shell("content query --uri content://media/external/images/media --projection _id:_size")
         return dict(re.findall(r"_id=(\d+), _size=(\d+)", said))
 
+    def screen(self):
+        self.shell("uiautomator dump /sdcard/effects.xml")
+        return {"on the screen": re.findall(r' text="([^"]+)"', self.shell("cat /sdcard/effects.xml"))}
+
     def begin(self):
-        self.shell("input keyevent KEYCODE_HOME")
+        self.shell("input keyevent KEYCODE_HOME; am force-stop com.android.settings")
         self.shell(f"pm clear {APP}")
+        # As if someone had chosen the app for its links, which a browser gets otherwise.
+        self.shell(f"pm set-app-links-user-selection --user 0 --package {APP} true effects.example")
+        self.shell("am force-stop com.android.chrome")
         self.shell("cmd uimode night no; cmd connectivity airplane-mode disable")
         self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+        # It forgets the last place with this.
+        self.shell("cmd location set-location-enabled false; cmd location set-location-enabled true")
         # Android takes no place that is 0, 0.
         self.adb("emu", "geo", "fix", "1", "1")
         self.adb("logcat", "-c")
@@ -185,7 +194,7 @@ def run(options, phone, tool, effect, commands):
         folder = Path(folder)
         for picture in SOURCE.glob("*.png"):
             shutil.copy(picture, folder)
-        head = {"url": PAGE} if options.platform == "web" else {"appId": APP}
+        head = {"url": PAGE} if options.platform == "web" else {"appId": effect.get("app", APP)}
         flow = folder / f"{effect['name']}.yaml"
         flow.write_text(f"{yaml.safe_dump(head)}---\n{yaml.safe_dump([*effect.get('first', []), *commands] or NOTHING, sort_keys=False)}")
         theirs = Path.home() / ".maestro" / "tests"
@@ -193,7 +202,7 @@ def run(options, phone, tool, effect, commands):
         done, _, cases = TOOLS[tool](options, [str(flow)], folder)
         why = done.stdout[-600:] + done.stderr[-600:] if not cases else next(iter(cases.values()))[0]
         time.sleep(effect.get("after", 0))
-        state = {**phone.state(), **pictures_of([folder, *(set(theirs.glob("*")) - before)])}
+        state = {**phone.state(), **(phone.screen() if "on the screen" in effect["reads"] else {}), **pictures_of([folder, *(set(theirs.glob("*")) - before)])}
     read = {name: state.get(name) for name in effect["reads"]}
     if "like" in effect:
         read = {name: bool(re.fullmatch(effect["like"], str(value))) or value for name, value in read.items()}

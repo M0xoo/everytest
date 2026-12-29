@@ -4,7 +4,7 @@
   const option = list && [...list.querySelectorAll("option")].find((option) => [...option.parentElement.children].indexOf(option) === index);
   if (!option) return false;
   option.selected = true;
-  for (const event of ["input", "change"]) list.dispatchEvent(new Event(event, { bubbles: true }));
+  list.dispatchEvent(new Event("change", { bubbles: true }));
   list.blur();
   return true;
 }

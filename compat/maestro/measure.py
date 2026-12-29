@@ -16,6 +16,7 @@ import os
 import platform
 import shutil
 import statistics
+import re
 import subprocess
 import sys
 import tempfile
@@ -79,13 +80,21 @@ def keep(options, folder, name):
         shutil.copy(report, kept)
 
 
+GALLERY = "--uri content://media/external/images/media"
+
+
 def in_gallery(options):
-    """How many pictures an Android phone knows, which neither tool is asked for."""
+    """The pictures that an Android phone knows, which neither tool is asked for."""
     if options.platform != "android":
         return None
-    asked = "content query --uri content://media/external/images/media --projection _id"
-    said = subprocess.run(["adb", "-s", options.device, "shell", asked], check=True, capture_output=True, text=True).stdout
-    return said.count("Row: ")
+    said = subprocess.run(["adb", "-s", options.device, "shell", f"content query {GALLERY} --projection _id"], check=True, capture_output=True, text=True).stdout
+    return set(re.findall(r"_id=(\d+)", said))
+
+
+def forget(options, pictures):
+    """Android has 32 names for pictures that are called the same, and takes no more after that."""
+    asked = f"content delete {GALLERY} --where '_id in ({','.join(pictures)})'"
+    subprocess.run(["adb", "-s", options.device, "shell", asked], check=True, capture_output=True, text=True)
 
 
 def run_round(options, number):
@@ -108,8 +117,13 @@ def run_round(options, number):
             flows_said = {name: {"passed": why is None, "why": why, "seconds": time} for name, (why, time) in found.items()}
             runs.append({"round": number, "group": group, "tool": tool, "seconds": round(took, 2), "load": os.getloadavg()[0], "flows": flows_said})
             if before is not None:
-                runs[-1]["pictures added"] = in_gallery(options) - before
-                print(f"{tool} added {runs[-1]['pictures added']} pictures")
+                added = in_gallery(options) - before
+                runs[-1]["pictures added"] = len(added)
+                print(f"{tool} added {len(added)} pictures")
+                if added:
+                    forget(options, added)
+                    if left := in_gallery(options) & added:
+                        raise SystemExit(f"the phone still has the pictures {left}")
             print(f"round {number}, {group}, {tool}: {took:.1f}s, {sum(flow['passed'] for flow in flows_said.values())} of {len(flows_said)} pass", flush=True)
     return runs
 

@@ -359,10 +359,10 @@ async fn scroll_to<D: Driver>(
         let soon = end.min(Instant::now() + SCROLLS_WITHIN);
         let moved = until(driver, soon, |now| {
             let is_same = now.elements == screen.elements && now.above_keyboard(area) == area;
-            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(keep::<D>(now)) })
+            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(now.clone()) })
         });
         match moved.await {
-            Ok(now) => (in_vain, seen) = (0, now),
+            Ok(now) => (in_vain, seen) = (0, Some(now)),
             Err(PluginError { code: ErrorCode::Timeout, .. }) => in_vain += 1,
             Err(error) => return Err(error),
         }

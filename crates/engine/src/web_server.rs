@@ -1,7 +1,7 @@
 //! The servers a config asks for: started before the tests, stopped after them.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -139,11 +139,13 @@ impl WebServer {
         self.url.as_deref()
     }
 
-    /// Whether a file of the server is newer than `then`, leaving out what tools make and the file of the test.
-    pub fn has_changed(&self, then: SystemTime, test: &Path) -> bool {
+    /// The files of the server that are newer than `then`, leaving out what tools make and the file of the test.
+    /// None if there are too many to look at.
+    pub fn newer(&self, then: SystemTime, test: &Path) -> Option<HashSet<PathBuf>> {
         // Beyond that, looking would take longer than a restart.
         const MOST: usize = 20_000;
         let mut folders = vec![self.cwd.clone()];
+        let mut found = HashSet::new();
         let mut seen = 0;
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -151,19 +153,19 @@ impl WebServer {
                 if name == "node_modules" || name == "test-results" || name.to_string_lossy().starts_with('.') {
                     continue;
                 }
-                if entry.path() == test {
-                    continue;
-                }
                 seen += 1;
-                let Ok(about) = entry.metadata() else { continue };
+                if seen > MOST {
+                    return None;
+                }
+                let (path, Ok(about)) = (entry.path(), entry.metadata()) else { continue };
                 if about.is_dir() {
-                    folders.push(entry.path());
-                } else if seen > MOST || about.modified().is_ok_and(|modified| modified > then) {
-                    return true;
+                    folders.push(path);
+                } else if path != test && about.modified().is_ok_and(|modified| modified > then) {
+                    found.insert(path);
                 }
             }
         }
-        false
+        Some(found)
     }
 
     /// Starts the server and waits until it accepts connections; `None` when one already does.

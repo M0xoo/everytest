@@ -146,6 +146,18 @@ for (const runtime of ['', 'node']) {
       expect(second.exitCode).toBe(1);
     });
 
+    test('what the server writes itself is no change', async ({ shop }) => {
+      shop.readOnce();
+      const writes = "appendFileSync('visits.txt', request.url); if (request.url !== '/favicon.ico')";
+      shop.edit('server.mjs', "if (request.url !== '/favicon.ico')", writes);
+      shop.edit('server.mjs', 'const pages', "setInterval(() => appendFileSync('beats.txt', '.'), 50);\n    const pages");
+      await shop.run();
+      const second = await shop.run();
+      expect(second.said).toContain('Starting over: it stops at the same step, and no file has changed since.');
+      expect(second.carriedOn).toEqual(['GET /second']);
+      expect(second.exitCode).toBe(1);
+    });
+
     test('a server that forgets when it starts again: the test starts over', async ({ shop }) => {
       shop.readOnce();
       shop.edit('server.mjs', "if (request.url === '/api') return", "if (request.url === '/api') return (pages.isKnown = true) &&");

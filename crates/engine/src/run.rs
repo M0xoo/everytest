@@ -94,6 +94,8 @@ struct Kept {
     /// The worker that did the global setup.
     global: Option<WorkerId>,
     since: SystemTime,
+    /// What was written while it ran. The servers do that, so it says nothing about a change.
+    written: HashSet<PathBuf>,
 }
 
 /// Variables that differ from one command to the next without meaning anything to a test.
@@ -221,7 +223,10 @@ impl Engine {
 async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    let has_changed = kept.config.web_servers.iter().any(|server| server.has_changed(kept.since, &kept.test.file));
+    let has_changed = kept.config.web_servers.iter().any(|server| {
+        let newer = server.newer(kept.since, &kept.test.file);
+        newer.is_none_or(|files| files.iter().any(|file| !kept.written.contains(file)))
+    });
     let mut has_restarted = false;
     let mut has_test_changed = false;
     let attempt = loop {
@@ -570,6 +575,7 @@ fn explain(title: &str, reasons: &[String], directory: &Path, console: &Console)
 }
 
 async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
+    let began = SystemTime::now();
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     let Opened { mut idle, config, reporters, servers, tests, for_node } = open(crew, &options).await?;
@@ -606,7 +612,8 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     };
     let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
-        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, since: SystemTime::now() })));
+        let written = config.web_servers.iter().filter_map(|server| server.newer(began, &test.file)).flatten().collect();
+        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, since: SystemTime::now(), written })));
     }
     if let Some(global) = global {
         crew.global(global, Stage::Teardown).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;

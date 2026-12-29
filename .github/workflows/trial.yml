@@ -1,0 +1,21 @@
+name: Typing into a page
+on: { push: { branches: [desktop-web-focus-trial] } }
+permissions: { contents: read }
+concurrency: { group: desktop-web-focus-trial, cancel-in-progress: true }
+jobs:
+  typing:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: examples/desktop/app/build.sh
+      - name: Build with the fix, main, and main before passwords were hidden
+        run: |
+          cargo build --release --locked && mkdir "$RUNNER_TEMP/fixed" && find target/release -maxdepth 1 -type f -perm +111 -exec cp {} "$RUNNER_TEMP/fixed" \;
+          for one in main:HEAD~2 before:ef412e0f^1; do
+            git checkout -q "${one#*:}" -- crates plugins Cargo.toml Cargo.lock
+            cargo build --release && mkdir "$RUNNER_TEMP/${one%%:*}" && find target/release -maxdepth 1 -type f -perm +111 -exec cp {} "$RUNNER_TEMP/${one%%:*}" \;
+          done
+          git checkout -q HEAD -- crates plugins Cargo.toml Cargo.lock
+      - run: perl -e 'alarm 1200; exec @ARGV' bash trial/typing.sh

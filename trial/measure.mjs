@@ -41,7 +41,8 @@ const LIGHT = existsSync(join(process.env.HOME, '.cache/ms-playwright')) && read
 console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
 const BEFORE = 'owner_spares,batch,names';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
-Object.assign(STAND_IN, { before_with: 'with' });
+Object.assign(STAND_IN, { before_with: 'with', playwright_small: 'small', everytest_small: 'small', playwright_small_without: 'small_without', everytest_small_without: 'small_without', everytest_room: 'room' });
+Object.assign(VARIANTS, { late: '', playwright_small: null, everytest_small: '', playwright_small_without: null, everytest_small_without: '', everytest_room: '' });
 const started = {};
 const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 const state = () => {
@@ -59,13 +60,13 @@ const once = (variant, more = {}, only = files, workers = name === 'tiptap' ? '2
   const report = join(results, 'report.json');
   rmSync(report, { force: true });
   const off = VARIANTS[variant];
-  const [program, verb] = off === null ? [playwright, 'test'] : [everytest, 'check'];
+  const [program, verb] = off === null ? [playwright, 'test'] : [variant === 'late' ? process.env.LATE : everytest, 'check'];
   const used = join(results, 'used.json'), watch = process.env.WATCH && spawn('python3', ['-I', join(import.meta.dirname, 'watch.py'), used], { stdio: 'inherit' });
   if (watch) { rmSync(used, { force: true }); spawnSync('sleep', ['0.3']); }
   const program_ = join(results, 'program'), first = state();
   rmSync(program_, { force: true });
   const began = performance.now();
-  const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
+  const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.REPEAT ? ['--repeat-each', process.env.REPEAT] : []), ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
     cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(/^(light|after)/.test(variant) ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
@@ -76,8 +77,10 @@ const once = (variant, more = {}, only = files, workers = name === 'tiptap' ? '2
   }
   const visit = (suite, path) => {
     for (const spec of suite.specs ?? []) {
-      const [r] = spec.tests[0].results;
-      tests[`${path} ${spec.title}:${spec.line}`] = { ms: r.duration, start: r.startTime, ok: r.status === 'passed', error: r.error?.message };
+      for (const { results: [r] } of spec.tests) for (let at = 0, key = `${path} ${spec.title}:${spec.line}`; ; at++) if (!tests[`${key}#${at}`]) {
+        tests[`${key}#${at}`] = { ms: r.duration, start: r.startTime, ok: r.status === 'passed', error: r.error?.message };
+        break;
+      }
     }
     for (const child of suite.suites ?? []) visit(child, `${path} ${child.title}`);
   };
@@ -128,11 +131,36 @@ if (mode === 'timeline') {
     writeFileSync(join(results, `${name}.timeline-${round}.json`), JSON.stringify([theirs, ours], null, 1));
   }
 } else {
+  if (process.env.ROOM) {
+    // How much of the browser's temporary folder is in use at once, by the number of workers.
+    console.log('| workers | most in use of /tmp, MB | passed |\n|---|---|---|');
+    for (const count of process.env.ROOM.split(',')) {
+      const most = join(results, 'most');
+      const look = spawn('python3', ['-Ic', `import os, time\nmost = 0\nwhile True:\n    v = os.statvfs('/mnt/room'); most = max(most, (v.f_blocks - v.f_bfree) * v.f_frsize); open('${most}', 'w').write(str(most)); time.sleep(0.005)`]);
+      const { tests } = once('everytest_room', {}, files, count);
+      look.kill();
+      const all = Object.values(tests);
+      console.log(`| ${count} | ${Math.round(Number(readFileSync(most, 'utf8')) / 2 ** 20)} | ${all.filter(({ ok }) => ok).length} of ${all.length} |`);
+    }
+  }
   const variants = mode.split(','), ran = [];
   for (let round = 0; round < Number(rounds); round++) {
     const order = variants.map((variant, at) => [process.env.SHUFFLE ? Math.random() : (at + variants.length - (round % variants.length)) % variants.length, variant]).sort(([a], [b]) => a - b);
     for (const [, variant] of order) ran.push({ ...once(variant), round });
     writeFileSync(join(results, `${name}.rounds.json`), JSON.stringify(ran));
+  }
+  if (process.env.REPEAT) {
+    const titles = [...new Set(ran.flatMap(({ tests }) => Object.keys(tests).map((key) => key.replace(/#\d+$/, ''))))];
+    console.log(`\n| test | ${variants.join(' | ')} |\n|---|${variants.map(() => '---|').join('')}`);
+    const of = (variant, title) => ran.filter((r) => r.variant === variant).flatMap(({ tests }) => Object.entries(tests).filter(([key]) => key.replace(/#\d+$/, '') === title).map(([, test]) => test));
+    for (const title of titles) console.log(`| ${title} | ${variants.map((variant) => { const all = of(variant, title); return `${all.filter(({ ok }) => !ok).length} of ${all.length} failed`; }).join(' | ')} |`);
+    for (const title of titles) for (const variant of variants) {
+      const why = {};
+      for (const { ok, error } of of(variant, title)) if (!ok) { const text = (error ?? '').replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 330); why[text] = (why[text] ?? 0) + 1; }
+      for (const [text, times] of Object.entries(why)) console.log(`\n${variant}, ${title}, ${times} times: ${text}`);
+    }
+    process.kill(-server.pid);
+    process.exit(0);
   }
   const steady = ({ tests }, title) => tests[title]?.ok;
   const all = [...new Set(ran.flatMap(({ tests }) => Object.keys(tests)))];

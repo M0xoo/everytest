@@ -36,7 +36,7 @@ for (const file of FILES) {
       else if (isConfig) shop.write('everytest.config.ts', code);
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || /sqliteOptions|desktop\.|_electron/.test(code);
+      const needsMore = PHONES.test(code) || /sqliteOptions|DATABASE_URL|REDIS_URL|MONGODB_URL|RABBITMQ_URL|kafkaOptions|mailOptions|s3Options|s3\.address|mail\.to|desktop\.|_electron/.test(code);
       const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);
@@ -60,9 +60,10 @@ for (const plugin of CATALOG) {
   test(`the example of the ${plugin.name} plugin`, async ({ shop }) => {
     shop.write('tests/it.spec.ts', plugin.example.join('\n'));
     shop.write('everytest.config.ts', blocks('site/docs/web.md').find((block) => block.name === 'everytest.config.ts')!.code);
-    const isPhone = PHONES.test(plugin.example.join('\n'));
-    const { said } = await shop.check(...(isPhone ? ['--list'] : ['--continue', 'never']));
-    expect(said).toMatch(isPhone ? /^ {2}1 tests$/m : /^ {2}1 passed/m);
+    // Nor is there an app with a sign-up page, or a server that the example does not name.
+    const isOnlyRead = PHONES.test(plugin.example.join('\n')) || ['redis', 'mongodb', 'rabbitmq', 'kafka', 'mail', 's3'].includes(plugin.id);
+    const { said } = await shop.check(...(isOnlyRead ? ['--list'] : ['--continue', 'never']));
+    expect(said).toMatch(isOnlyRead ? /^ {2}1 tests$/m : /^ {2}1 passed/m);
   });
 }
 
@@ -128,7 +129,7 @@ test('the options are there, and those said to be missing are not', async ({ sho
   for (const command of [[], ['check'], ['stop'], ['login'], ['cloud', 'allow'], ['profile']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
-  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--no-install', '--repo'];
+  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--no-install', '--repo', '--mail-from', '--mail-rcpt', '--upload-file'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));

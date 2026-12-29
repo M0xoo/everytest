@@ -13,6 +13,8 @@ cargo run --release --manifest-path studio/Cargo.toml -- path/to/project
 
 On a Mac, `studio/bundle.sh` makes an app of it.
 
+> Studio is tested on a Mac only, with web pages, terminals and the iPhone simulator. Android and desktop apps were not tried in it yet.
+
 ## Watch a test
 
 Pick a test and press `⌘R`. You see its screen as it changes, its steps in plain words, and a time line with the steps, the screen and the requests. Drag the yellow line to see how it looked at any moment.

@@ -147,6 +147,8 @@ export async function next(request: any, url: string, person?: string): Promise<
 
 export interface Somebody {
   id: string;
+  /** The account of their own. */
+  account: string;
   token: string;
   /** Asks the server as this person, and answers the status and what it said. */
   ask(method: string, path: string, data?: object): Promise<{ status: number; body: any }>;
@@ -163,7 +165,8 @@ export async function enter(server: Server, person: (name: string) => Person, re
     const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });
     return { status: answer.status(), body: await answer.json() };
   };
-  return { id: (await ask('GET', '/me')).body.id, token, ask };
+  const { id, accounts } = (await ask('GET', '/me')).body;
+  return { id, account: accounts.find((account: { own: boolean }) => account.own).id, token, ask };
 }
 
 /** Brings somebody into a team, as its owner and they would. */

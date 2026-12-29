@@ -32,7 +32,7 @@ use crate::{
     files::{FIRECRACKER, KERNEL, MODULES, SYSTEM, cache, hash, write_whole},
     guest,
     image::{Files, package_data, unpack_kernel, unpack_zstd},
-    kept::{self, ABOUT, remove_unused, use_now},
+    kept::{self, ABOUT, SPACE, remove_unused, use_now},
     network::{Network, OnLimit},
     options::Options,
     talk::{DISK_MADE, DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, PROCESSES, READ_ALL, RUN, ended, next_piece, send_piece},
@@ -368,7 +368,7 @@ impl Machine {
         fs::write(draft.join(ABOUT), about.to_string()).map_err(failed)?;
         let _ = fs::remove_dir_all(kept);
         fs::rename(draft, kept).map_err(failed)?;
-        remove_unused(machines);
+        remove_unused(machines, SPACE);
         Ok(())
     }
 

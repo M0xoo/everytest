@@ -661,6 +661,7 @@ dependencies = [
  "swash",
  "tokio",
  "unicode-width",
+ "windows",
 ]
 
 [[package]]

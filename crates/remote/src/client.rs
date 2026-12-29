@@ -59,6 +59,7 @@ const NEEDED: &[&str] = &[
     "COMSPEC",
     "DEVELOPER_DIR",
     "DISPLAY",
+    "EVERYTEST_NODE",
     "HOME",
     "LANG",
     "LOCALAPPDATA",

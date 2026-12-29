@@ -1,6 +1,8 @@
 name: Maestro
 # the same flows with Maestro and with EveryTest, in turns on one machine
 on:
+  push:
+    branches: [measure-media]
   workflow_dispatch:
     inputs:
       platforms:
@@ -16,11 +18,11 @@ permissions:
   contents: read
 env:
   ROUNDS: ${{ inputs.rounds || '10' }}
-  ONLY: ${{ inputs.only }}
+  ONLY: media
   MAESTRO_CLI_NO_ANALYTICS: "1"
 jobs:
   web:
-    if: contains(inputs.platforms || 'web android ios', 'web')
+    if: contains(inputs.platforms || 'android', 'web')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -80,7 +82,7 @@ jobs:
             web
             ~/.maestro/tests
   android:
-    if: contains(inputs.platforms || 'web android ios', 'android')
+    if: contains(inputs.platforms || 'android', 'android')
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
@@ -89,6 +91,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Before, with a program for each picture
+        run: |
+          git fetch --depth 1 origin b970dd5 && git worktree add ../before FETCH_HEAD
+          cargo build --release --locked --manifest-path ../before/Cargo.toml
+      - run: JAVA_HOME="$JAVA_HOME_17_X64" plugins/android/device/build.sh
       - run: cargo build --release --locked
       - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro" android
       - name: Start a virtual device
@@ -109,6 +116,14 @@ jobs:
             --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
             --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
             --rounds "$ROUNDS" --only "$ONLY" --output android.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: The same before
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$PATH"
+          python3 compat/maestro/measure.py android --device emulator-5554 --app "$RUNNER_TEMP/maestro/wikipedia.apk" \
+            --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/../before/target/release/everytest" \
+            --rounds "$ROUNDS" --only "$ONLY" --output before.json | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - name: What they do to a phone
         if: always()
@@ -135,12 +150,14 @@ jobs:
           name: maestro-android
           path: |
             android.json
+            before.json
+            plugins/android/device/device.dex
             effects.json
             android
             emulator.log
             ~/.maestro/tests
   ios:
-    if: contains(inputs.platforms || 'web android ios', 'ios')
+    if: contains(inputs.platforms || 'android', 'ios')
     runs-on: macos-26
     timeout-minutes: 330
     steps:

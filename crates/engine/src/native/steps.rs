@@ -294,8 +294,8 @@ pub async fn record_typing<T>(
     let was_replaying = world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let began = Instant::now();
     let work = STEPS.scope(Rc::clone(&entry.steps), work);
-    let is_watched = world.console.is_watched();
-    let outcome = if is_watched && above.call == 0 { glance::during(world, &test, work).await } else { work.await };
+    let is_followed = world.console.is_followed();
+    let outcome = if is_followed && above.call == 0 { glance::during(world, &test, work).await } else { work.await };
     entry.duration.set(Some(tenths(began.elapsed())));
     // After the last kept call nothing is left to replay, but nothing real has happened either.
     let is_live = || world.journal.borrow().as_ref().is_none_or(|journal| journal.is_live());
@@ -315,7 +315,7 @@ pub async fn record_typing<T>(
         error: entry.error.borrow().clone(),
         kept: entry.is_kept.get(),
     });
-    if is_watched && entry.steps.entries.borrow().is_empty() && is_live() {
+    if is_followed && entry.steps.entries.borrow().is_empty() && is_live() {
         spend(world, phase::EVIDENCE, None, glance::take(world, &test)).await;
     }
     spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err())).await;

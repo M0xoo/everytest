@@ -8,6 +8,7 @@ mod node;
 mod output;
 mod plugins;
 pub mod profile;
+mod record;
 mod report;
 mod run;
 mod runtime;

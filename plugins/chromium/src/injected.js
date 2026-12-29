@@ -795,9 +795,12 @@
     };
     let point = center();
     const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
-    if (outside || !accepts(element, hitTest(point))) {
-      holderOf(drawn, element).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    if (!outside && accepts(element, hitTest(point))) return point;
+    // What covers it may stay where it is on the screen, so each place on the screen is tried, as Playwright does.
+    for (const place of [...(outside ? ['center'] : []), 'end', 'center', 'start', 'center']) {
+      holderOf(drawn, element).scrollIntoView({ block: place, inline: place, behavior: 'instant' });
       point = center();
+      if (accepts(element, hitTest(point))) break;
     }
     return point;
   }
@@ -948,6 +951,8 @@
       return { pass: received !== null && textEquals(expected, settings)(received), received };
     })(elements);
   };
+  const onTextOrShown = (extra) => (elements, check) =>
+    onText(check.options?.useInnerText ? (element) => element.innerText ?? '' : (element) => textOf(element), extra)(elements, check);
   const onOne = (test) => (elements, check) => {
     if (elements.length > 1) throw new Invalid(`strict mode violation: resolved to ${elements.length} elements\n${elements.slice(0, 5).map((e, i) => `  ${i + 1}) ${describe(e)}`).join('\n')}`);
     if (!elements.length) return { pass: false, received: '<no element>', missing: true };
@@ -980,7 +985,7 @@
       return { pass: ratio > 0 && ratio >= (options.ratio ?? 0), received: `viewport ratio ${ratio.toFixed(2)}` };
     }),
     toBeVisible: (elements, check) => (elements.length || !check.options?.inverted ? state(isVisible, 'visible', 'hidden')(elements, check) : { pass: true, received: '<no element>' }),
-    toContainText: onText((e) => textOf(e), { contain: true }),
+    toContainText: onTextOrShown({ contain: true }),
     toContainClass: (elements, { expected }) => {
       const has = (element, wanted) => normalize(wanted).split(' ').every((name) => element.classList.contains(name));
       if (!Array.isArray(expected)) return onOne((e) => ({ pass: has(e, expected), received: e.className }))(elements);
@@ -999,7 +1004,7 @@
     toHaveCSS: (elements, check) => onText((e) => getComputedStyle(e).getPropertyValue(check.name))(elements, check),
     toHaveId: onText((e) => e.id, { raw: true }),
     toHaveRole: onOne((element, { expected }) => ({ pass: roleOf(element) === expected, received: roleOf(element) })),
-    toHaveText: onText((e) => textOf(e)),
+    toHaveText: onTextOrShown(),
     toHaveValue: onText((e) => controlOf(e).value ?? null, { raw: true }),
     toHaveValues: onOne((element, { expected }) => {
       const select = controlOf(element);

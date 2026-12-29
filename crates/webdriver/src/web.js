@@ -75,6 +75,10 @@
         };
         return hasSize(of);
     };
+    const sizeOf = of => {
+        const { width, height } = of.getBoundingClientRect();
+        return { width: of.offsetWidth ?? Math.round(width), height: of.offsetHeight ?? Math.round(height) };
+    };
     const isOn = of => !of.matches(':disabled') && !of.closest('option:disabled');
     const isChosen = of => of.localName === 'option' ? of.selected : ['checkbox', 'radio'].includes(of.type) && of.checked;
     const YES_OR_NO = [
@@ -99,15 +103,12 @@
                 case 'tag name': return Array.from(from.getElementsByTagName(value));
                 case 'link text': return links(text => text === value.trim());
                 case 'partial link text': return links(text => text.includes(value));
-                // From clients that do not write them as CSS themselves.
-                case 'id': return Array.from(from.querySelectorAll(`[id=${JSON.stringify(value)}]`));
-                case 'name': return Array.from(from.querySelectorAll(`[name=${JSON.stringify(value)}]`));
-                case 'class name': return Array.from(from.querySelectorAll(`.${CSS.escape(value)}`));
             }
         } catch (error) {
             throw new Wrong('selector', `invalid selector: ${using} \`${value}\`: ${error.message}`);
         }
-        throw new Wrong('selector', `the locator strategy \`${using}\` is not supported in web views`);
+        // Most clients write an id, a name or a class as CSS before they ask.
+        throw new Wrong('argument', `invalid argument: invalid locator: a web view has no \`${using}\``);
     };
 
     const does = {
@@ -117,27 +118,30 @@
         url: () => location.href,
         source: () => document.documentElement.outerHTML,
         active: () => keep(document.activeElement ?? document.body),
-        text: id => text(element(id)),
+        text: id => isShown(element(id)) ? text(element(id)) : '',
         name: id => element(id).tagName.toLowerCase(),
         displayed: id => isShown(element(id)),
         enabled: id => isOn(element(id)),
         selected: id => isChosen(element(id)),
-        css: (id, name) => getComputedStyle(element(id)).getPropertyValue(name),
+        css: (id, name) => getComputedStyle(element(id)).getPropertyValue(name).replace(/^rgb\((.*)\)$/, 'rgba($1, 1)'),
         property: (id, name) => tell(element(id)[name]),
         attribute: (id, name) => {
             const of = element(id);
-            const plain = name.toLowerCase();
-            if (plain === 'style') return of.style.cssText;
-            if (plain === 'checked' || plain === 'selected') return isChosen(of) ? 'true' : null;
-            if (YES_OR_NO.includes(plain)) return of.hasAttribute(plain) || of[plain] === true ? 'true' : null;
-            const property = of[{ class: 'className', for: 'htmlFor' }[plain] ?? name];
-            const isPlain = property !== undefined && property !== null && !['object', 'function'].includes(typeof property);
-            if (isPlain && (plain === 'value' || !of.hasAttribute(name) || ['href', 'src'].includes(plain))) return String(property);
+            if (YES_OR_NO.includes(name.toLowerCase())) return of.hasAttribute(name) ? 'true' : null;
             return of.getAttribute(name);
         },
         rect: id => {
-            const { x, y, width, height } = element(id).getBoundingClientRect();
-            return { x: Math.round(x + scrollX), y: Math.round(y + scrollY), width: Math.round(width), height: Math.round(height) };
+            const of = element(id);
+            const { x, y } = of.getBoundingClientRect();
+            const place = { x: x + scrollX, y: y + scrollY };
+            if (getComputedStyle(of).display !== 'none') return { ...place, ...sizeOf(of) };
+            // What is not laid out has the size that it would have.
+            const style = of.getAttribute('style');
+            of.style.cssText += '; display: inline !important; position: absolute !important; visibility: hidden !important';
+            const size = sizeOf(of);
+            if (style === null) of.removeAttribute('style');
+            else of.setAttribute('style', style);
+            return { ...place, ...size };
         },
         // Where to press, or null for what a page has no place for.
         reach: async id => {
@@ -152,6 +156,7 @@
                     list.dispatchEvent(new Event('input', { bubbles: true }));
                     list.dispatchEvent(new Event('change', { bubbles: true }));
                 }
+                list.click();
                 return null;
             }
             of.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
@@ -191,10 +196,7 @@
             const had = of.isContentEditable ? of.innerHTML : of.value;
             if (of.isContentEditable) of.innerHTML = '';
             else of.value = '';
-            if (had !== '') {
-                of.dispatchEvent(new Event('input', { bubbles: true }));
-                of.dispatchEvent(new Event('change', { bubbles: true }));
-            }
+            if (had !== '') of.dispatchEvent(new Event('change', { bubbles: true }));
             of.blur();
         },
         script: async (source, values, limit, answersLater) => {

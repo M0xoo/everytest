@@ -53,6 +53,16 @@ def scroll_to(text):
     return lambda driver: driver.find_element(AppiumBy.ANDROID_UIAUTOMATOR, selector)
 
 
+def scrolls(driver):
+    """There and back, as a list that is there already does not move."""
+    mobile("scroll", strategy="accessibility id", selector=f"Row {next(ROWS)}")(driver)
+
+
+def finds_far_away(driver):
+    scroll_to(f"Item {next(ITEMS)}")(driver)
+
+
+ROWS, ITEMS = itertools.cycle([30, 5]), itertools.cycle([30, 5])
 PLACES = itertools.cycle([(48.858, 2.294), (40.689, -74.044)])
 
 
@@ -135,8 +145,8 @@ COMMANDS = {
     "flingGesture": (nothing, mobile("flingGesture", "list", direction="down")),
     "pinchOpenGesture": (nothing, mobile("pinchOpenGesture", "pad", percent=0.5)),
     "pinchCloseGesture": (nothing, mobile("pinchCloseGesture", "pad", percent=0.5)),
-    "scroll": (nothing, mobile("scroll", strategy="accessibility id", selector="Row 30")),
-    "UiScrollable": (nothing, scroll_to("Item 30")),
+    "scroll": (nothing, scrolls),
+    "UiScrollable": (nothing, finds_far_away),
     "press_keycode": (focused, lambda driver: driver.press_keycode(29)),
     "press_keycode with shift": (focused, lambda driver: driver.press_keycode(29, 1)),
     "press_keycode home": (nothing, lambda driver: driver.press_keycode(3)),

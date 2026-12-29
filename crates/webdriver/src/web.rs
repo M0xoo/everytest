@@ -113,6 +113,7 @@ impl Web {
         let kind = match said["error"][0].as_str() {
             Some("stale") => Kind::StaleElement,
             Some("selector") => Kind::InvalidSelector,
+            Some("argument") => Kind::InvalidArgument,
             Some("interactable") => Kind::NotInteractable,
             Some("intercepted") => Kind::ClickIntercepted,
             Some("state") => Kind::InvalidElementState,
@@ -196,8 +197,14 @@ impl Web {
                 "Enter" => Some("\r".to_owned()),
                 _ => None,
             };
+            let needs_shift = key.is_empty() && held & SHIFT == 0 && is_above(character);
+            let with = if needs_shift { held | SHIFT } else { held };
+            let shift = |kind: &str, modifiers: u32| json!({ "type": kind, "key": "Shift", "code": "ShiftLeft", "windowsVirtualKeyCode": 16, "modifiers": modifiers });
+            if needs_shift {
+                self.send("Input.dispatchKeyEvent", shift("rawKeyDown", with)).await?;
+            }
             let mut event =
-                json!({ "type": if text.is_some() { "keyDown" } else { "rawKeyDown" }, "key": name, "modifiers": held });
+                json!({ "type": if text.is_some() { "keyDown" } else { "rawKeyDown" }, "key": name, "modifiers": with });
             // What is not a letter or a digit has another number on the keyboard than in the text.
             if !key.is_empty() || character.is_ascii_alphanumeric() || character == ' ' {
                 event["windowsVirtualKeyCode"] = code.into();
@@ -209,6 +216,9 @@ impl Web {
             up["type"] = "keyUp".into();
             self.send("Input.dispatchKeyEvent", event).await?;
             self.send("Input.dispatchKeyEvent", up).await?;
+            if needs_shift {
+                self.send("Input.dispatchKeyEvent", shift("keyUp", held)).await?;
+            }
         }
         self.arrive().await
     }
@@ -303,6 +313,11 @@ fn cookie(told: &Value) -> Value {
 }
 
 const SHIFT: u32 = 8;
+
+/// Whether a key has to be held with the one for shift to write this.
+fn is_above(character: char) -> bool {
+    character.is_ascii_uppercase() || r#"~!@#$%^&*()_+{}|:"<>?"#.contains(character)
+}
 
 fn modifier(character: char) -> Option<u32> {
     Some(match character {

@@ -100,6 +100,10 @@ class Outside:
         for _ in range(2):
             adb("shell", f"am force-stop {SHOP}; am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {SHOP}/.Main")
             self.settled()
+        # The keyboard of the test before may take its time to go.
+        for _ in range(20):
+            if self.settled()["keyboard"] == "mInputShown=false":
+                break
 
 
 SWALLOWS = os.environ.get("SWALLOWS") == "1"

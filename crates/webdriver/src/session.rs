@@ -134,7 +134,7 @@ impl Session {
         if self.web.as_ref().is_some_and(|web| web.name == name) {
             return Ok(());
         }
-        let missing = || Failure::new(Kind::NoSuchContext, format!("No such context found: {name}"));
+        let missing = || Failure::new(Kind::NoSuchContext, "No such context found.");
         let socket = if name == NATIVE {
             None
         } else {

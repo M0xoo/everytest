@@ -1,5 +1,7 @@
 """Web views: every command that changes a page, twice, with what the page itself says in the log of the app, and what is read there."""
 
+import itertools
+
 import pytest
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.common.exceptions import WebDriverException
@@ -33,6 +35,7 @@ def in_native(driver):
     driver.press_keycode(4)
 
 
+SIZES = itertools.cycle(["l", "s"])
 COMMANDS = {
     "click": lambda page: css(page, "#add").click(),
     "click a box": lambda page: css(page, "#organic").click(),
@@ -41,7 +44,8 @@ COMMANDS = {
     "send keys and enter": lambda page: css(page, "#item").send_keys("Milk", Keys.ENTER),
     "send keys to delete": lambda page: css(page, "#item").send_keys(Keys.BACKSPACE),
     "clear": lambda page: css(page, "#item").clear(),
-    "choose": lambda page: css(page, "#size option[value=l]" if css(page, "#size").get_attribute("value") == "s" else "#size option[value=s]").click(),
+    "choose": lambda page: css(page, f"#size option[value={next(SIZES)}]").click(),
+    "choose what is chosen": lambda page: css(page, "#size option[value=s]").click(),
     "script": lambda page: page.execute_script("arguments[0].click(); return 1", css(page, "#add")),
     "open an address": lambda page: page.get("https://shop.test/second"),
     "refresh": lambda page: page.refresh(),
@@ -107,7 +111,11 @@ def test_web_finds(page, tell):
         "part of a link": (AppiumBy.PARTIAL_LINK_TEXT, "second"),
         "nothing": (AppiumBy.CSS_SELECTOR, "#nothing"),
     }
-    tell(**{name: [element.text for element in page.find_elements(*way)] for name, way in ways.items()})
+    for name, way in ways.items():
+        try:
+            tell(**{name: [element.text for element in page.find_elements(*way)]})
+        except WebDriverException as error:
+            tell(**{name: type(error).__name__})
     tell(within=[element.text for element in css(page, "ul").find_elements(AppiumBy.TAG_NAME, "li")])
 
 

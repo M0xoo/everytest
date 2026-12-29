@@ -557,7 +557,14 @@ impl Worker {
         let titles = test.titles();
         let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
         let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
-        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&titles.join(" "))), hash);
+        let title = titles.join(" ");
+        let mut shown = title.clone();
+        self.world.console.mask().clean(&mut shown);
+        if shown != title {
+            // Without what is hidden, it could be the title of another test.
+            shown += &format!(" {}", &hash(&title)[..5]);
+        }
+        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&shown)), hash);
         // Runs of a test that may exist next to each other.
         if !project.name.is_empty() {
             folder += &format!("-{}", for_path(&project.name));

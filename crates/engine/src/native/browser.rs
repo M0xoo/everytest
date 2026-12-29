@@ -324,7 +324,7 @@ impl Context {
             _ => {
                 let Ok(Told { page, data }) = parsed(data) else { return };
                 if let Some(page) = self.page(page) {
-                    if matches!(event, "input" | "picture" | "snapshot") {
+                    if matches!(event, "browser" | "input" | "picture" | "snapshot") {
                         return self.tracing.take(&page, event, &data);
                     }
                     page.hear(world, event, data);

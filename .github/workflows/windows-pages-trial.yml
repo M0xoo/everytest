@@ -30,87 +30,39 @@ jobs:
       - run: npx playwright install --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo clippy --locked --all-targets -p everytest-chromium -- -D warnings
-      - name: Headless shell
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p everytest-chromium --no-fail-fast
-      - name: Chrome
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p everytest-chromium --no-fail-fast
-        env:
-          EVERYTEST_CHROMIUM: C:\Program Files\Google\Chrome\Application\chrome.exe
-      - name: Edge
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p everytest-chromium --no-fail-fast
-        env:
-          EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
       - id: build
         if: ${{ !cancelled() }}
         run: cargo build --release --locked -p everytest -p everytest-chromium
-      - name: Edge, the reset alone
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: 'false'
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      - name: What hangs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: bash .github/bisect.sh
+      - name: Tests of the plugin
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: for round in 1 2 3 4 5; do cargo test --locked -p everytest-chromium a_page_cannot_refuse || true; done
-        env:
-          EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
-      - name: What Chrome leaves in the folder for temporary files
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 3
-        run: |
-          mkdir "$RUNNER_TEMP/left" "$RUNNER_TEMP/one" && cd "$RUNNER_TEMP/one"
-          echo "import { test, expect } from 'everytest'; test('shows', async ({ page }) => { await page.goto('data:text/html,<h1>Hi</h1>'); await expect(page.locator('h1')).toHaveText('Hi'); });" > page.spec.ts
-          TMP="$(cygpath -w "$RUNNER_TEMP/left")" TEMP="$(cygpath -w "$RUNNER_TEMP/left")" EVERYTEST_CHROMIUM='C:\Program Files\Google\Chrome\Application\chrome.exe' "$GITHUB_WORKSPACE/target/release/everytest.exe" check page.spec.ts
-          find "$RUNNER_TEMP/left" -maxdepth 2 | head -30; du -sh "$RUNNER_TEMP/left"
-      - name: The suite with Playwright alone
-        if: ${{ !cancelled() }}
-        timeout-minutes: 7
-        working-directory: compat/playwright/conformance
-        run: bash "$GITHUB_WORKSPACE/.github/watched.sh" 360 node node_modules/@playwright/test/cli.js test || true
-      - name: The suite with EveryTest alone
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 7
-        working-directory: compat/playwright/conformance
-        run: bash "$GITHUB_WORKSPACE/.github/watched.sh" 360 "$GITHUB_WORKSPACE/target/release/everytest.exe" check
-      - name: Verdicts
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 12
-        working-directory: compat/playwright/conformance
-        run: node compare.mjs "$(cygpath -m "$GITHUB_WORKSPACE")/target/release/everytest.exe"
-      - name: Features
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 8
-        working-directory: compat/playwright/conformance
-        run: node features.mjs "$(cygpath -m "$GITHUB_WORKSPACE")/target/release/everytest.exe"
-      - name: What a refused browser is told
-        timeout-minutes: 6
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          everytest="$GITHUB_WORKSPACE/target/release/everytest.exe"
-          mkdir "$RUNNER_TEMP/refused" && cd "$RUNNER_TEMP/refused"
-          echo "import { test, expect } from 'everytest'; test('shows', async ({ page }) => { await page.goto('data:text/html,<h1>Hi</h1>'); await expect(page.locator('h1')).toHaveText('Hi'); });" > page.spec.ts
-          chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
-          edge='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-          for browser in "$chrome" "$edge"; do EVERYTEST_CHROMIUM="$browser" "$everytest" check page.spec.ts; done
-          failed=0
-          refused() { code=0; said=$(EVERYTEST_CHROMIUM="$1" timeout 60 "$everytest" check page.spec.ts 2>&1) || code=$?; echo "$code: $said"; [ "$code" = 1 ] && grep -q "$2" <<< "$said" || failed=1; }
-          export MSYS2_ARG_CONV_EXCL='*'
-          reg add 'HKLM\SOFTWARE\Policies\Google\Chrome' /v RemoteDebuggingAllowed /t REG_DWORD /d 0 /f
-          reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v RemoteDebuggingAllowed /t REG_DWORD /d 0 /f
-          refused "$chrome" 'a policy of this computer'
-          refused "$edge" 'a policy of this computer'
-          reg delete 'HKLM\SOFTWARE\Policies\Google\Chrome' /v RemoteDebuggingAllowed /f
-          reg delete 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v RemoteDebuggingAllowed /f
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/old" npx --yes playwright@1.37.0 install chromium
-          refused "$(cygpath -w "$(find "$RUNNER_TEMP/old" -name chrome.exe | head -1)")" 'only 117 and newer'
-          exit $failed
-      # what the new tests are worth: each has to fail without what it is there for
+        run: cargo test --locked -p everytest-chromium --no-fail-fast
       - name: Without the turn, without the job
-        timeout-minutes: 10
         if: ${{ !cancelled() }}
+        timeout-minutes: 10
         run: |
           file=plugins/chromium/src/process.rs
-          sed -i 's/let _turn = STARTING.lock().unwrap();/let _ = STARTING.lock();/' $file && ! git diff --quiet
+          sed -i 's/let _turn = STARTING.lock().unwrap();/drop(STARTING.lock());/' $file && ! git diff --quiet
           for round in 1 2 3; do cargo test -p everytest-chromium notices_the_end || true; done
           git checkout $file
-          sed -i 's/LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;/LimitFlags = Default::default();/' $file && ! git diff --quiet
-          for round in 1 2 3; do cargo test -p everytest-chromium no_browser_outlives || true; done
+          sed -i 's/unsafe { AssignProcessToJobObject(handle(&job), HANDLE(process))? };/let _ = (process, AssignProcessToJobObject);/' $file && ! git diff --quiet
+          timeout 120 cargo test -p everytest-chromium ends_what || true
           git checkout $file
+      - name: Edge, where the reset spends its time
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          file=plugins/chromium/src/page.rs
+          sed -i -e 's/^\( *\)self.inject::<()>("leave", &(), deadline).await?;/let began = Instant::now(); let left = self.inject::<()>("leave", \&(), deadline).await; eprintln!("RESET leave {:?} {:?}", began.elapsed(), left.as_ref().err()); left?;/' \
+            -e 's/^\( *\)self.goto(&self.root(), "about:blank", LoadState::Load, deadline).await?;/let gone = self.goto(\&self.root(), "about:blank", LoadState::Load, deadline).await; eprintln!("RESET goto {:?} {:?}", began.elapsed(), gone.as_ref().err()); gone?;/' $file
+          git diff --stat; test "$(grep -c RESET $file)" = 2
+          for round in 1 2 3; do cargo test -p everytest-chromium a_page_cannot_refuse -- --nocapture || true; done
+        env:
+          EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe

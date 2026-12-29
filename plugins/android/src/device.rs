@@ -413,7 +413,15 @@ fn screen(told: &Value) -> Screen {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        Ok(screen(&self.ask(json!({ "do": "look" })).await?))
+        let mut tries = 0;
+        loop {
+            match self.ask(json!({ "do": "look" })).await {
+                // Android trips over itself now and then while an app opens its windows.
+                Err(error) if error.message.contains("NullPointerException") && tries < 5 => tries += 1,
+                seen => return Ok(screen(&seen?)),
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
@@ -578,5 +586,34 @@ mod tests {
         assert_eq!(screen.covering(0, Point { x: 100.0, y: 800.0 }), screen.keyboard);
         assert_eq!(screen.title, "app");
         assert_eq!(screen.silent, ["2 elements of the window \"Search\" do not answer", "the window \"Stuck\" does not answer"]);
+    }
+
+    /// A device whose helper gives these answers, one for each question.
+    async fn answering(answers: &'static [&'static str]) -> Device {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut asked = BufReader::new(stream);
+            for answer in answers {
+                asked.read_line(&mut String::new()).await.unwrap();
+                asked.get_mut().write_all(format!("{answer}\n").as_bytes()).await.unwrap();
+            }
+        });
+        let device = Device::new("none".to_owned(), None);
+        let lines = BufReader::new(TcpStream::connect(address).await.unwrap());
+        let shell = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shell = TcpStream::connect(shell.local_addr().unwrap()).await.unwrap();
+        *device.helper.lock().await = Some(Helper { lines, _shell: shell });
+        device
+    }
+
+    #[tokio::test]
+    async fn looks_again_when_android_loses_its_windows() {
+        const LOST: &str = r#"{"error":"java.lang.NullPointerException: Attempt to invoke interface method 'int java.util.List.size()' on a null object reference"}"#;
+        let device = answering(&[LOST, r#"{"ok":{"changes":7,"windows":[]}}"#]).await;
+        assert_eq!(device.look().await.unwrap().changes, 7);
+        let device = answering(&[r#"{"error":"java.lang.IllegalStateException: UiAutomation not connected"}"#]).await;
+        assert!(device.look().await.is_err());
     }
 }

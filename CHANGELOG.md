@@ -25,4 +25,6 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json` and `junit`.
 - An MCP server and a skill for coding agents.
+- A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
+  use, the error says by which run.
 - An installer for macOS and Linux, and a package for npm with types for editors.

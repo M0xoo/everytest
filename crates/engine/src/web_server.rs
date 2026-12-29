@@ -166,22 +166,40 @@ fn grouped(shell: &Child) -> std::io::Result<Group> {
 }
 
 /// Ends a process and all it started when it is dropped.
-pub struct Group(Option<u32>);
+pub struct Tied(Option<Group>);
 
-impl Group {
-    pub fn of(process: &Child) -> Self {
-        Self(process.id())
+impl Tied {
+    #[cfg(unix)]
+    pub fn to(process: &Child) -> std::io::Result<Self> {
+        Ok(Self(Some(process.id())))
+    }
+
+    #[cfg(windows)]
+    pub fn to(process: &Child) -> std::io::Result<Self> {
+        grouped(process).map(|group| Self(Some(group)))
     }
 
     /// Lets go of what still runs.
     pub fn leave(mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.0 {
+            let none = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            let size = size_of_val(&none) as u32;
+            // SAFETY: the job is open as long as `self` is, and `none` is what this kind of information is made of.
+            let _ = unsafe {
+                let job = HANDLE(job.as_raw_handle());
+                SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const none).cast(), size)
+            };
+        }
         self.0 = None;
     }
 }
 
-impl Drop for Group {
+impl Drop for Tied {
     fn drop(&mut self) {
-        end(self.0, Ending::Kill);
+        if let Some(group) = &self.0 {
+            end(group, Ending::Kill);
+        }
     }
 }
 

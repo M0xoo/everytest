@@ -21,7 +21,7 @@ use tokio::{
 use crate::{
     Error, Result,
     output::Console,
-    web_server::{Group, WebServer, shell},
+    web_server::{Tied, WebServer, shell},
 };
 
 /// Where a project notes what was set up. It is in the project, so that both are gone together.
@@ -155,7 +155,7 @@ impl Ground {
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut process = command.spawn().map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         // Whoever stops the run stops this too, with all it started.
-        let group = Group::of(&process);
+        let group = Tied::to(&process).map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         let (output, errors) = (process.stdout.take(), process.stderr.take());
         let (mut said, mut complained) = (Vec::new(), Vec::new());
         let status = {

@@ -4,7 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     env,
     future::poll_fn,
     path::Path,
@@ -116,9 +116,10 @@ impl Bridge {
         self.helper.get_or_try_init(|| Helper::start(world)).await
     }
 
-    /// What `specifier` exports when `from` imports it.
-    pub async fn load(&self, world: &Rc<World>, from: &Path, specifier: &str) -> Flow<Value> {
-        self.helper(world).await?.ask(world, "load", json!({ "from": from, "specifier": specifier })).await
+    /// What `specifier` exports when `from` imports it: only `names`, if given, as the rest can be large.
+    pub async fn load(&self, world: &Rc<World>, from: &Path, specifier: &str, names: Option<&BTreeSet<Name>>) -> Flow<Value> {
+        let names = names.map(|names| names.iter().map(|name| &**name).collect::<Vec<_>>());
+        self.helper(world).await?.ask(world, "load", json!({ "from": from, "specifier": specifier, "names": names })).await
     }
 
     /// Writes a date as `method` does, by the rules of a language and a country.

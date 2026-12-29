@@ -8,36 +8,13 @@ concurrency:
   group: server-lines-trial
   cancel-in-progress: true
 jobs:
-  lines:
-    strategy:
-      fail-fast: false
-      matrix:
-        base: [5c11d231db4a3ffd7fc68f1016c45707dd11e694, eb6593515ca7efe76c77a9723699e8af5aad6e08]
+  ports:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.base }}
-      - run: git fetch --depth=1 origin server-lines-trial && git show FETCH_HEAD:.github/trial/log.patch | git apply
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: server-lines
-          cache-on-failure: true
-      - run: cargo build --release --locked -p everytest -p everytest-terminal
-      - run: mkdir judge && cp target/release/everytest target/release/everytest-terminal judge/ && printf x >> judge/everytest
-      - name: Busy, eight at once
-        run: node selftest/run.mjs core -- running.spec.ts -g "what a server prints" --repeat-each=250 --workers=8 --reporter=dot > /tmp/said.txt 2>&1 || true
-        env: { EVERYTEST_RUNNER: "${{ github.workspace }}/judge/everytest" }
-      - name: What failed, and what happened there
-        run: |
-          set +e
-          tail -c 9000 /tmp/said.txt
-          grep -o "cwd: '/tmp/everytest-[^']*'" /tmp/said.txt | sort -u | cut -d"'" -f2 | while read -r folder; do
-            echo "=== $folder"; grep -F "$folder" /tmp/server.log | sort -n
-          done
-        shell: bash
+      - run: |
+          node .github/trial/collide.mjs system & node .github/trial/collide.mjs own & wait
+          node .github/trial/collide.mjs system

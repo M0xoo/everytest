@@ -25,7 +25,11 @@ test('starts the app, runs there, and brings back what tests left', async ({ sho
 });
 
 test('two runs at once do not see each other', async ({ shop }) => {
-  // Each finds one order of its own, though both write to a file of the same name for a while.
+  // Each waits until both apps are there, so none can wait for the other to end. Each finds one order of its own, though
+  // both write to a file of the same name.
+  const isAlone = "readdirSync(process.env.SEEN!).filter((name) => name.startsWith('server-')).length < 2";
+  shop.edit('a.spec.ts', '{ writeFileSync }', '{ readdirSync, writeFileSync }');
+  shop.edit('a.spec.ts', '  await request.post(url);', `  while (${isAlone}) await new Promise((resolve) => setTimeout(resolve, 50));\n  await request.post(url);`);
   const both = await Promise.all([shop.check(), shop.check()]);
   for (const { said, exitCode } of both) {
     expect(said).toContain('1 passed');
@@ -147,12 +151,14 @@ for (const signal of ['SIGINT', 'SIGKILL'] as const) {
 }
 
 test('a failed test waits in its folder and carries on there', async ({ shop }) => {
+  // Once it passes, it is tried from the start in the same folder, where the first order still is.
+  shop.edit('a.spec.ts', "toBe('x')", 'toMatch(/^x+$/)');
   shop.edit('a.spec.ts', "  writeFileSync('left.txt'", "  expect(await (await request.get(url)).text()).toBe('xx');\n  writeFileSync('left.txt'");
   const first = await shop.check('a.spec.ts');
   expect(first.exitCode).toBe(1);
   // The app and its folder are still there.
   expect(await shop.left()).toHaveLength(2);
-  shop.edit('a.spec.ts', "toBe('xx')", "toBe('x')");
+  shop.edit('a.spec.ts', "toBe('xx')", 'toMatch(/^x+$/)');
   const second = await shop.check('a.spec.ts');
   expect(second.said).toContain('Carried on');
   expect(second.exitCode).toBe(0);

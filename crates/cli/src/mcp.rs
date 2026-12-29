@@ -27,14 +27,15 @@ use crate::{BUSY, run_here, text_environment};
 type Outcome<T> = everytest_engine::Result<T>;
 
 const INSTRUCTIONS: &str = "\
-EveryTest runs Playwright suites unchanged, and tests terminal programs, Android and iPhone apps with the same API.
+EveryTest runs Playwright test files, and tests terminal programs, Android and iPhone apps too.
 
 - To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
 - Import from 'everytest' in new tests, or from '@playwright/test' where the project does.
-- Read the whole failure before running anything again: it has the step, the closest matches and the page as text. A test \
-run alone that took a second or more to get to the failing step waits there, and the same call carries on from it. \
-Only a run from the start proves a fix; `from_start` asks for one.
+- Read the whole failure before running anything again: it has the step, the closest matches and the page as text. If \
+only one test ran, and took a second or more to get to the failing step, it waits there and the same call carries on \
+from it. Once the rest passes, that call also runs the whole test from the start: only such a run proves a fix. \
+`from_start` skips the carrying on.
 - Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
 - What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
 

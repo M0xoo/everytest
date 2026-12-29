@@ -82,7 +82,7 @@ for (const runtime of ['', 'node']) {
       expect(first.said).toContain('carries on from there');
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
       const second = await shop.run();
-      expect(second.said).toMatch(/Carried on.*saved [1-9]\.\ds/);
+      expect(second.said).toMatch(/Carried on.*saved [1-9]\d*\.\ds/);
       expect(second.carriedOn).toEqual([]);
       expect(second.afterwards).toEqual(WHOLE_RUN);
       expect(second.exitCode).toBe(0);
@@ -177,8 +177,8 @@ for (const runtime of ['', 'node']) {
     test('with other options it does not carry on, and says so', async ({ shop }) => {
       await shop.run();
       const second = await shop.run('--timeout=30000');
-      expect(second.said).toContain('what you ran, with all its options, carries on from there');
-      expect(second.said).toContain('a.spec.ts:7 no longer waits: ');
+      expect(second.said).toContain('repeat what you ran, with all its options. The command above starts over.');
+      expect(second.said).toContain('This run is from the start, and a.spec.ts:7 no longer waits: ');
       expect(second.said).not.toContain('Carried on');
       expect(second.afterwards).toEqual(FAILED_RUN);
     });
@@ -303,12 +303,15 @@ test('the report says which steps were not done again', async ({ project }) => {
   expect(steps[1].steps[0].kept).toBe(true);
 });
 
-test('a test is kept, however long the path of the home directory is', async ({ project }) => {
-  project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
-  Object.assign(project.env, { XDG_CACHE_HOME: null, HOME: project.at('long/'.repeat(30)) });
-  expect((await project.checkAgain('--continue=always')).stdout).toContain('carries on from there');
-  expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
-});
+for (const [what, variable] of [['home directory', 'HOME'], ['cache', 'XDG_CACHE_HOME']]) {
+  test(`a test is kept, however long the path of the ${what} is`, async ({ project }) => {
+    project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
+    if (variable === 'HOME') project.env.XDG_CACHE_HOME = null;
+    project.env[variable] = project.at('long/'.repeat(30));
+    expect((await project.checkAgain('--continue=always')).stdout).toContain('carries on from there');
+    expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
+  });
+}
 
 test('it says when nothing can be kept', async ({ project }) => {
   project.write({ 'a.spec.ts': STOPS });

@@ -16,7 +16,7 @@ use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
-/// Tests anything, fast. Runs Playwright suites as they are.
+/// Tests web pages, programs, phone and desktop apps, APIs and databases. Runs Playwright test files too.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -26,12 +26,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; takes the options of `playwright test`
+    /// Run tests; has 26 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
-    /// Stop the background session that makes the next run in this folder start faster
+    /// Stop the background session that is kept ready for the next run in this folder
     Stop {
         /// Stop those of every folder
         #[arg(long)]
@@ -142,7 +142,7 @@ struct CheckArgs {
     /// Stop after the first failure
     #[arg(short = 'x', conflicts_with = "max_failures")]
     fail_fast: bool,
-    /// Whether every test gets a new browser context. `false` resets one and shares it, which is faster
+    /// Whether every test gets a new browser context. `false` resets one and shares it
     #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
     isolate: Option<bool>,
     /// Whether a single test that fails waits where it stopped, for the next run to carry on from there.
@@ -252,7 +252,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(remote::check(&on, &directory, options, &|output| output.print()).await);
+        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
     }
     if use_session {
         // A run there can also leave a failed test there to carry on with.

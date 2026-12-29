@@ -52,6 +52,8 @@ pub struct Report<'a> {
     done: usize,
     /// Whether the command that a failure names is all that was asked for.
     pub is_plain: bool,
+    /// Why the run ended before its tests did, as Playwright says it.
+    pub stopped: Option<String>,
 }
 
 struct Entry<'a> {
@@ -75,6 +77,7 @@ impl Run {
         let is_expected_to_fail = self.result.expected == "failed";
         match self.result.status {
             Status::Skipped => "skipped",
+            Status::Interrupted => "interrupted",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
@@ -97,6 +100,7 @@ enum Verdict {
     Failed,
     Skipped,
     DidNotRun,
+    Interrupted,
 }
 
 #[derive(Default, Serialize)]
@@ -106,11 +110,14 @@ struct Totals {
     failed: usize,
     skipped: usize,
     did_not_run: usize,
+    interrupted: usize,
 }
 
 impl Entry<'_> {
     fn result(&self) -> Option<&TestResult> {
-        self.runs.last().map(|run| &run.result)
+        // An earlier try says more than one that was interrupted.
+        let whole = self.runs.iter().rfind(|run| run.result.status != Status::Interrupted);
+        whole.or(self.runs.last()).map(|run| &run.result)
     }
 
     /// Those of its last run, or what is known of a test that never ran.
@@ -123,6 +130,7 @@ impl Entry<'_> {
         match self.result().map(|result| result.status) {
             None => Verdict::DidNotRun,
             Some(Status::Skipped) => Verdict::Skipped,
+            Some(Status::Interrupted) => Verdict::Interrupted,
             Some(Status::Failed) => Verdict::Failed,
             Some(Status::Passed) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
             Some(Status::Passed) => Verdict::Passed,
@@ -149,7 +157,18 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, is_plain: false }
+        Self {
+            config,
+            reporters,
+            env,
+            console,
+            color,
+            began: SystemTime::now(),
+            entries,
+            done: 0,
+            is_plain: false,
+            stopped: None,
+        }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -180,6 +199,7 @@ impl<'a> Report<'a> {
                     Status::Passed => ("✓", "32"),
                     Status::Failed => ("✗", "31"),
                     Status::Skipped => ("-", "36"),
+                    Status::Interrupted => ("!", "33"),
                 };
                 let duration = self.paint("2", &milliseconds(duration));
                 self.console.line(format_args!("  {} {title}{retry} {duration}", self.paint(style, mark)));
@@ -198,6 +218,7 @@ impl<'a> Report<'a> {
                     Verdict::Failed if !is_over => ("×", "2"),
                     Verdict::Failed => ("F", "31"),
                     Verdict::Flaky => ("±", "33"),
+                    Verdict::Interrupted => ("!", "33"),
                     Verdict::Passed => ("·", "32"),
                 };
                 let runs: usize = self.entries.iter().map(|entry| entry.runs.len()).sum();
@@ -229,10 +250,12 @@ impl<'a> Report<'a> {
                 Verdict::Failed => &mut totals.failed,
                 Verdict::Skipped => &mut totals.skipped,
                 Verdict::DidNotRun => &mut totals.did_not_run,
+                Verdict::Interrupted => &mut totals.interrupted,
             } += 1;
         }
         let parts = [
             (totals.failed, "failed", "31"),
+            (totals.interrupted, "interrupted", "33"),
             (totals.flaky, "flaky", "33"),
             (totals.did_not_run, "did not run", "33"),
             (totals.skipped, "skipped", "36"),
@@ -345,8 +368,12 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
-            let what = if self.is_plain { "this command" } else { "what you ran, with all its options," };
-            let _ = write!(text, "\n    It waits where it stopped, for ten minutes: {what} carries on from there.");
+            text.push_str("\n    It waits where it stopped, for ten minutes");
+            text.push_str(if self.is_plain {
+                ": this command carries on from there."
+            } else {
+                ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
+            });
         }
         text
     }
@@ -356,7 +383,7 @@ impl<'a> Report<'a> {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
     }
 
-    fn title(&self, test: &Test) -> String {
+    pub fn title(&self, test: &Test) -> String {
         let file = test.file.strip_prefix(&self.config.root).unwrap_or(&test.file);
         self.title_at(test, &format!("{}:{}", file.display(), test.line))
     }

@@ -18,7 +18,7 @@ If it took a second or more to get to the step that fails, the test waits there,
 ```
 
 1. Fix the test or the app.
-2. Run the command after `Run it again:`, with the options you had before. The steps already done are not done again.
+2. Run the command after `Run it again:`. If you ran the test with options such as `--timeout`, add them again, or it starts over. The steps already done are not done again.
 3. Once the rest passes, the whole test runs once from the start. That run is the one that counts.
 
 Pictures, videos and traces that the test asks for are written when it stops, and again when it was carried on.
@@ -39,7 +39,7 @@ Pictures, videos and traces that the test asks for are written when it stops, an
 
 ## When it fails after carrying on
 
-Such a failure is not from a run from the start. It can come from what was there before:
+This failure is not proof yet: the test did not run from the start. It can come from what was there before:
 
 - **You changed the test and the app.** The page can still be the old one.
 - **You changed the app.** Steps since the last load are done twice, so there can be two orders instead of one.
@@ -56,8 +56,8 @@ The other way round, a test can pass when carried on and fail from the start. Th
 
 It starts from the beginning, and says why, when carrying on could mislead:
 
-- An earlier step, a hook, the config or another file of the tests was changed.
-- The command has other options, or another command came in between. Another terminal window is fine.
+- An earlier step, a hook, the config, another file of the tests or the code around the test was changed. If its line moved too, run it by the new line.
+- The command has other options, or you ran something else in this folder in between. You can carry on from another terminal window.
 - The test stops at the same step again.
 - You changed the app, and the test uses more than one page, a terminal, a phone or another plugin.
 

@@ -135,7 +135,7 @@ impl Pages {
     async fn follow(self: Arc<Self>, mut news: mpsc::UnboundedReceiver<Newcomer>, events: Events, is_told: bool) {
         while let Some(Newcomer { tab, opener }) = news.recv().await {
             let known = self.open.lock().unwrap().iter().find(|(_, page)| page.tab.root == opener).map(|(id, _)| *id);
-            let id = self.add(Page::of(tab), &events);
+            let id = self.add(Page::opened(tab), &events);
             if !is_told {
                 let page = self.open.lock().unwrap().get(&id).cloned();
                 tokio::spawn(async move { page?.let_load().await.ok() });

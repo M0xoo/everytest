@@ -29,6 +29,8 @@ const visit = (suite, titles) => {
 run('node_modules/.bin/playwright', ['test', 'pictures', '--update-snapshots=missing']);
 const theirs = run('node_modules/.bin/playwright', ['test']);
 for (const file of JSON.parse(theirs.stdout).suites) visit(file, []);
+// Two runs that both end at once agree on every test.
+if (![...reference.values()].includes('passed')) throw new Error(`nothing passes with Playwright\n${theirs.stdout.slice(-2000)}${theirs.stderr}`);
 
 const mine = run(process.argv[2], ['check', ...process.argv.slice(3)]);
 if (!existsSync(`${directory}/.everytest/last-run.json`)) throw new Error(mine.stdout + mine.stderr);

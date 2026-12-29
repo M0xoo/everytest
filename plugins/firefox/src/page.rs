@@ -1,7 +1,10 @@
 //! One page, which has a window of its own: Firefox hardly draws tabs that are not in front.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -42,6 +45,8 @@ pub struct Page {
     /// What it is made to believe of the media it is shown on.
     pub forced: Mutex<Map<String, Value>>,
     pub java_script_disabled: AtomicBool,
+    /// Whether it is a window that has yet to ask for its document.
+    waits: AtomicBool,
     /// The browser's own window around the page.
     chrome: OnceCell<String>,
 }
@@ -67,10 +72,17 @@ impl Page {
         }
         let asked = json!({ "type": "window", "userContext": user, "background": background });
         let Created { context } = bidi.request("browsingContext.create", asked).await?;
-        bidi.take(&context).map(Self::of).ok_or_else(|| PluginError::closed("the page is closed"))
+        let page = bidi.take(&context).map(Self::of).ok_or_else(|| PluginError::closed("the page is closed"))?;
+        page.make_room().await?;
+        Ok(page)
     }
 
-    pub fn of(tab: Arc<Tab>) -> Self {
+    /// The window of a page that another opened, which waits for [`Self::let_load`].
+    pub fn opened(tab: Arc<Tab>) -> Self {
+        Self { waits: AtomicBool::new(true), ..Self::of(tab) }
+    }
+
+    fn of(tab: Arc<Tab>) -> Self {
         Self {
             tab,
             held: Mutex::default(),
@@ -78,6 +90,7 @@ impl Page {
             dots: Mutex::new(1.0),
             forced: Mutex::new(forced(&Media::default())),
             java_script_disabled: AtomicBool::default(),
+            waits: AtomicBool::default(),
             chrome: OnceCell::new(),
         }
     }
@@ -111,6 +124,7 @@ impl Page {
 
     /// Lets a window that a page opened ask for its document, for which [`crate::browser::HOLD`] has it wait.
     pub async fn let_load(&self) -> Result<()> {
+        self.waits.store(false, Ordering::Relaxed);
         let ready = "(page) => Services.obs.notifyObservers(null, 'everytest-ready', String(page.browserId))";
         match self.make_room().await.and(self.chrome(ready, &Value::Null).await) {
             // Some are only there until a download starts.
@@ -279,7 +293,13 @@ impl Page {
 
     /// Runs `source` in every document from here on, before the page's own scripts.
     pub async fn add_init_script(&self, source: &str) -> Result<()> {
-        self.add_script(&format!("() => {{ {} }}", as_script(source)), json!([])).await
+        let script = format!("() => {{ {} }}", as_script(source));
+        self.add_script(&script, json!([])).await?;
+        if self.waits.load(Ordering::Relaxed) {
+            // A page of the same site takes over the window of the empty document, for which Firefox runs no scripts again.
+            self.run_now(&script, &json!([])).await?;
+        }
+        Ok(())
     }
 
     /// Like [`Self::add_init_script`], also in the documents that are there. The script can reach the test.
@@ -289,10 +309,15 @@ impl Page {
             format!("(tell) => {{ globalThis.{} = (text) => tell(text); {} }}", everytest_web::BINDING, as_script(source));
         let channel = json!([{ "type": "channel", "value": { "channel": format!("{CHANNEL} call") } }]);
         self.add_script(&script, channel.clone()).await?;
+        self.run_now(&script, &channel).await
+    }
+
+    /// Runs `script` in the documents that are there.
+    async fn run_now(&self, script: &str, arguments: &Value) -> Result<()> {
         let frames: Vec<String> = self.tab.state.borrow().frames.keys().cloned().collect();
         for frame in frames {
             let call = json!({
-                "functionDeclaration": script, "arguments": channel, "awaitPromise": false, "target": { "context": frame },
+                "functionDeclaration": script, "arguments": arguments, "awaitPromise": false, "target": { "context": frame },
             });
             match self.tab.bidi.send("script.callFunction", call).await {
                 Err(error) if !crate::bidi::is_gone(&error) => return Err(error),

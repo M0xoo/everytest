@@ -8,7 +8,7 @@ const test = base.extend<{ place: { url: string; asked: string[] } }>({
     const server = createServer((request, response) => {
       asked.push(request.url!);
       if (request.url === '/endless') {
-        response.writeHead(200, { 'content-disposition': 'attachment; filename="endless.bin"' });
+        response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="endless.bin"' });
         return void response.write('the beginning');
       }
       const type = request.url === '/kept.js' ? 'text/javascript' : 'text/html';
@@ -132,7 +132,7 @@ test.describe('touch', () => {
 test.describe('no scripts', () => {
   test.use({ javaScriptEnabled: false });
   test('no scripts', async ({ page }) => {
-    await page.setContent('<noscript>off</noscript><p>as sent</p><script>document.querySelector("p").textContent = "changed"</script>');
+    await page.setContent('<p>as sent</p><noscript>off</noscript><script>document.querySelector("p").textContent = "changed"</script>');
     await expect(page.locator('p')).toHaveText('as sent');
     await expect(page.locator('noscript')).toBeVisible();
   });

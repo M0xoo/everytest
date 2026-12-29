@@ -97,7 +97,8 @@ impl Browser {
         let executable = launch.executable()?;
         let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
         let profile = env::temp_dir().join(format!("everytest-firefox-{}-{number}", std::process::id()));
-        fs::create_dir_all(&profile).map_err(PluginError::internal)?;
+        // A folder for downloads that the system makes itself cannot be removed again.
+        fs::create_dir_all(profile.join("Downloads")).map_err(PluginError::internal)?;
         let mut preferences: String =
             PREFERENCES.iter().map(|(name, value)| format!("user_pref(\"{name}\", {value});\n")).collect();
         // What nobody accepts begins there before it is refused.
@@ -132,6 +133,10 @@ fn spawn(executable: &Path, launch: &Launch, profile: &Path) -> std::io::Result<
     }
     if !launch.headed {
         command.arg("--headless");
+    }
+    if cfg!(target_os = "macos") {
+        // It ends at once where it may not have a folder in the user's own.
+        command.env("CFFIXED_USER_HOME", profile);
     }
     command
         .args(["--no-remote", "--remote-debugging-port=0", "--remote-allow-system-access", "--profile"])

@@ -34,11 +34,13 @@ const GRANT: &str = "(_, [all, granted]) => {
 }";
 
 /// Makes the browser's window as large as the page in it, which else hears nothing of the mouse beyond the window's edge.
+/// The keyboard is for the page, too, and not for the address bar.
 const MAKE_ROOM: &str = "({ embedderElement: page }) => {
     const { right, bottom } = page.getBoundingClientRect();
     const window = page.ownerDocument.defaultView;
     const [wider, higher] = [Math.ceil(right) - window.innerWidth, Math.ceil(bottom) - window.innerHeight];
     if (wider > 0 || higher > 0) window.resizeBy(Math.max(wider, 0), Math.max(higher, 0));
+    page.focus();
 }";
 
 impl Page {

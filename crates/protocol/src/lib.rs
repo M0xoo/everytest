@@ -83,8 +83,8 @@ pub struct Message {
     pub phases: Vec<Phase>,
 }
 
-/// A part of the time that something took, and why. Where two overlap, the one that began later counts, and the shorter
-/// one if they began together.
+/// A part of the time that something took, and why. Where two overlap, the one that began later counts, the shorter one if
+/// they began together, and the first of two that are the same.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Phase {
     /// One of [`phase`].

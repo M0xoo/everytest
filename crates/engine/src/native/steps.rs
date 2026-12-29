@@ -164,7 +164,6 @@ pub fn note_answer(world: &World, began: Instant, phases: Vec<Phase>) {
     if phases.is_empty() {
         return timeline.note(phase::UNEXPLAINED, None, began, total);
     }
-    timeline.note(phase::ENGINE, None, began, total);
     // It has a clock of its own. The way there takes about as long as the way back.
     let taken = phases.iter().map(|phase| phase.at + phase.ms).fold(0.0, f64::max);
     let start = tenths(began.saturating_duration_since(timeline.began));
@@ -172,6 +171,8 @@ pub fn note_answer(world: &World, began: Instant, phases: Vec<Phase>) {
     let round = |time: f64| (time * 10.0).round() / 10.0;
     let moved = phases.into_iter().map(|phase| Phase { at: round(asked + phase.at), ..phase });
     timeline.phases.borrow_mut().extend(moved);
+    // Last, as the first of two that are the same counts.
+    timeline.note(phase::ENGINE, None, began, total);
 }
 
 /// The number of the step that is going on.

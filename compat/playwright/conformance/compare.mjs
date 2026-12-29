@@ -41,7 +41,7 @@ const verdicts = new Map(
 // Only the engine itself is built further, not the way tests run in Node.
 const onlyNative =
   process.env.EVERYTEST_RUNTIME === 'node'
-    ? ['answers', 'aria', 'cdp', 'frames', 'handles', 'info', 'launch', 'matchers', 'navigation', 'pictures', 'selectors', 'slow', 'text', 'windows'].map((name) => `${name}.spec.ts`)
+    ? ['aria', 'frames', 'handles', 'info', 'launch', 'matchers', 'pictures', 'selectors', 'slow', 'text', 'windows'].map((name) => `${name}.spec.ts`)
     : [];
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {

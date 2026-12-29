@@ -101,8 +101,11 @@ export function forAgent(test, one) {
   return said.join('\n');
 }
 
-/** Hears the events of a run as they come, until there are no more. `heard` is called after every handful. */
-export async function follow(path, recording, heard) {
+/**
+ * Hears the events of a run as they come, until there are no more. `heard` is called after every handful, and `isOver` finds out
+ * whether the run is. An answer may end before the run does, as some servers only tell what there is: then it asks again.
+ */
+export async function follow(path, recording, heard, isLast, isOver) {
   let lines = 0;
   for (let pause = 500; ; pause = Math.min(pause * 2, 10_000)) {
     try {
@@ -123,8 +126,9 @@ export async function follow(path, recording, heard) {
         heard();
         pause = 500;
       }
-      // Ended by itself: all is told. A connection that breaks throws instead.
-      return;
+      if (isLast) return;
+      isLast = await isOver();
+      if (!isLast) await new Promise(done => setTimeout(done, 2000));
     } catch {
       await new Promise(done => setTimeout(done, pause));
     }

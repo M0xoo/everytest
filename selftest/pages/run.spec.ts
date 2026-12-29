@@ -92,6 +92,20 @@ test('goes on by itself, also when the connection breaks', async ({ pages, page 
   await expect(page.locator('.lane button')).toHaveCount(12);
 });
 
+test('goes on by itself when no answer lasts longer than what there is to tell', async ({ pages, page }) => {
+  await pages.open('/runs/r_215');
+  await expect(headline(page)).toContainText('8 of 12 pass.');
+  await expect.poll(() => pages.live('look')).toBe(1);
+  await pages.live('short');
+  const again = () => page.waitForResponse(/r_215\/events\?from=[1-9]/);
+  await again();
+  await again();
+  await expect(headline(page)).toContainText('8 of 12 pass.');
+  await pages.live('end');
+  await expect(headline(page)).toHaveText('All 12 tests pass');
+  await expect(page.locator('.lane button')).toHaveCount(12);
+});
+
 test('a run that did not start says why, and how to go on', async ({ pages, page }) => {
   await pages.open('/runs/r_216');
   await expect(headline(page)).toHaveText('Run 216 did not start');

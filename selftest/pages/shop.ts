@@ -8,7 +8,7 @@ export interface Pages {
   address: string;
   /** Opens a page as somebody who is signed in. */
   open(path: string): Promise<void>;
-  /** Makes the run that goes on do something: `break` the connection, or `end`. Answers how many listen to it. */
+  /** Makes the run that goes on do something: `break` the connection, give only `short` answers, or `end`. Answers how many listen to it. */
   live(does: string): Promise<number>;
 }
 

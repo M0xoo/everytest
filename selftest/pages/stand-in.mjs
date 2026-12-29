@@ -176,8 +176,12 @@ createServer(async (request, response) => {
   const run = kind === 'runs' && mine.runs.get(id);
   if (!run) return answer({ error: `there is no ${request.method} ${pathname}` }, 404);
   if (pathname.startsWith('/stand-in/')) {
-    // What a run that goes on does next: the connection breaks, or its last tests end.
+    // What a run that goes on does next: the connection breaks, its answers are short from now on, or its last tests end.
     if (part === 'break') for (const listener of mine.listens) listener.destroy();
+    if (part === 'short') {
+      mine.isShort = true;
+      for (const listener of mine.listens) listener.end();
+    }
     if (part === 'end') {
       const all = recorded(id, good);
       const more = all.slice(mine.live.length);
@@ -193,7 +197,7 @@ createServer(async (request, response) => {
     const lines = id === 'r_215' ? mine.live : (EVENTS[id] ?? []);
     response.writeHead(200, { 'content-type': 'application/x-ndjson' });
     response.write(lines.slice(Number(searchParams.get('from'))).map(line => `${line}\n`).join(''));
-    if (run.state !== 'running') return response.end();
+    if (run.state !== 'running' || mine.isShort) return response.end();
     mine.listens.add(response);
     return response.on('close', () => mine.listens.delete(response));
   }

@@ -227,10 +227,8 @@ export async function run(server, me, id) {
     await refresh().catch(() => {});
   }
   if (about.state === 'refused') return;
-  await follow(`/v1${path}/events`, recording, heard);
-  await refresh().catch(() => {});
-  while (isOn()) {
-    await new Promise(done => setTimeout(done, 3000));
-    await refresh().catch(() => {});
-  }
+  await follow(`/v1${path}/events`, recording, heard, !isOn(), async () => {
+    await refresh();
+    return !isOn();
+  });
 }

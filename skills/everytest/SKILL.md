@@ -65,7 +65,7 @@ claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
 1. Read the whole failure before you run anything again. It has the step, the closest matches, errors in the page, and the page as text.
 2. If the page was shortened, all of it is in `.everytest/last-run.json`.
 3. Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
-4. Fix it, then run the command after `Run it again:`. A test that is run alone, and took a second or more to get to the failing step, waits there and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts.
+4. Fix it, then run the command after `Run it again:`. A test that is run alone, and took a second or more to get to the failing step, waits there and carries on from that step. Once it passes, it runs once more from the start, and that run is the one that counts. A failure of a test that was carried on can come from the old page, or from steps done twice: add `--continue never` before you change anything because of it.
 5. Run the whole suite at the end.
 
 ## Write a test

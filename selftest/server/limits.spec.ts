@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { type Server, type Somebody, enter, expect, serve, test as base } from './team';
+import { type Server, type Somebody, enter, expect, onlyWithFile, serve, test as base } from './team';
 
 const PLUGIN = JSON.stringify(join(__dirname, 'machines.mjs'));
 
@@ -79,6 +79,7 @@ const starts = (server: Server) => log(server).filter(line => line.startsWith('s
 
 /** Makes this month the last one in all that a server keeps, as if it was midnight before the first. The server has to be stopped. */
 function nextMonth(server: Server): { last: string; now: string } {
+  onlyWithFile(server.folder);
   const [now, last] = [0, -1].map(more => {
     const today = new Date();
     return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + more, 1)).toISOString().slice(0, 7);
@@ -92,6 +93,7 @@ function nextMonth(server: Server): { last: string; now: string } {
 
 /** What the store has under a name that begins like this, read past the server. */
 function kept(server: Server, prefix: string): any[] {
+  onlyWithFile(server.folder);
   const read = `const { DatabaseSync } = require('node:sqlite');
     const [file, prefix] = process.argv.slice(1);
     console.log(JSON.stringify(new DatabaseSync(file, { readOnly: true }).prepare("SELECT value FROM entries WHERE key LIKE ? || '%'").all(prefix).map(row => JSON.parse(row.value))));`;

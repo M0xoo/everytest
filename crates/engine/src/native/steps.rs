@@ -28,6 +28,7 @@ use super::{
 use crate::{
     Event,
     output::Console,
+    secrets::without_passwords,
     worker::{Location, Step},
 };
 
@@ -268,7 +269,7 @@ pub async fn record_typing<T>(
     let call = world.tracers.next_call();
     let place = world.calling.borrow().clone();
     let entry = Rc::new(Entry {
-        title: title(),
+        title: without_passwords(&title()).into_owned(),
         kind,
         place: place.clone(),
         start: tenths(test.started.elapsed()),

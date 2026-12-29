@@ -2,11 +2,12 @@
 // relay.mjs wrote down and the tools' JSON reports, and treats every tool in the same way.
 //
 // A navigation, an input, or a script that changes the page begins something. From there to the last change that the app
-// then makes is the app's time, for a navigation at least until the page is loaded. What is left is the tool's.
+// then makes is the app's time, for a navigation at least until the page is loaded. Waits that the test asks for itself, as
+// waits.mjs marked them, are the test's. What is left is the tool's.
 //
 // usage: node split.mjs <folder> [known]
 // The folder has one folder for each run, `<tool>-<round>`, with `report.json` in it. `known`: test names end with how
-// many milliseconds the app takes longer than in the test `plain`; says how far off each is.
+// many milliseconds the app takes longer than in the test `plain`, or the test `own` waits itself; says how far off each is.
 import { createReadStream, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -15,6 +16,22 @@ const middle = (list) => {
   const sorted = [...list].sort((a, b) => a - b);
   return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2;
 };
+
+/** The stretches of time in which something of `parts` is, in order and apart from each other. */
+function joined(parts) {
+  const all = [];
+  for (const [from, to] of [...parts].sort(([a], [b]) => a - b)) {
+    const last = all.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else if (to > from) all.push([from, to]);
+  }
+  return all;
+}
+
+const without = (parts, others) =>
+  joined(others).reduce((left, [from, to]) => left.flatMap(([a, b]) => [[a, Math.min(b, from)], [Math.max(a, to), b]].filter(([x, y]) => y > x)), joined(parts));
+
+const length = (parts) => joined(parts).reduce((sum, [from, to]) => sum + to - from, 0) / 1000;
 
 const INPUT = /^Input\.(dispatch|insert|ime|synthesize)/;
 const SCRIPT = /^(Runtime\.(evaluate|callFunctionOn)|DOM\.(focus|setFileInputFiles|scrollIntoViewIfNeeded))$/;
@@ -75,7 +92,9 @@ function* testsOf(report) {
       for (const test of spec.tests) {
         const [first] = test.results;
         const name = [test.projectName, spec.file, spec.line, ...titles, spec.title].join(' › ');
-        if (first) yield { name, title: spec.title, at: Date.parse(first.startTime) * 1000, total: first.duration, passed: test.results.length === 1 && first.status === 'passed' };
+        const printed = (first?.stdout ?? []).map(({ text }) => text ?? '').join('');
+        const waits = [...printed.matchAll(/^\[own wait\] (\d+) (\d+)$/gm)].map(([, from, to]) => [from * 1000, to * 1000]);
+        if (first) yield { name, waits, title: spec.title, at: Date.parse(first.startTime) * 1000, total: first.duration, passed: test.results.length === 1 && first.status === 'passed' };
       }
     }
     for (const child of suite.suites ?? []) yield* visit(child, [...titles, child.title]);
@@ -83,8 +102,8 @@ function* testsOf(report) {
   for (const file of report.suites ?? []) yield* visit(file, []);
 }
 
-/** The app's time in a test, in milliseconds. */
-function appTime({ at, total }, { commands, events, parents }) {
+/** The app's time in a test and that of the test's own waits, in milliseconds. */
+function timesOf({ at, total, waits }, { commands, events, parents }) {
   const end = at + total * 1000;
   const inside = (list) => list.filter((one) => one.at >= at && one.at <= end);
   const said = inside(commands);
@@ -111,15 +130,13 @@ function appTime({ at, total }, { commands, events, parents }) {
     if (from && closings.some((one) => one.at >= from.at && one.at <= event.at)) continue;
     if (from) parts.push([from.at, Math.min(end, event.end)]);
   }
-  let [time, until] = [0, 0];
-  for (const [from, to] of parts.sort(([a], [b]) => a - b)) {
-    time += Math.max(0, to - Math.max(from, until));
-    until = Math.max(until, to);
-  }
-  return time / 1000;
+  // While the tool does something to the page, the test does not only wait.
+  const busy = said.filter((one) => frames.has(one.frame)).map((one) => [one.at, Number.isFinite(one.end) ? one.end : one.at]);
+  const own = without(waits.map(([from, to]) => [Math.max(from, at), Math.min(to, end)]), busy);
+  return { app: length(without(parts, own)), own: length(own) };
 }
 
-/** By test and tool: the total and the app's time of every round, in milliseconds. */
+/** By test and tool: the total, the app's time and the test's own waits of every round, in milliseconds. */
 export async function split(folder) {
   const tests = new Map();
   const runs = readdirSync(folder, { withFileTypes: true }).filter((entry) => !entry.isFile()).map(({ name }) => name).sort();
@@ -131,7 +148,7 @@ export async function split(folder) {
     for (const test of testsOf(JSON.parse(text.slice(text.indexOf('{'))))) {
       const known = tests.get(test.name) ?? { title: test.title, rounds: {} };
       tests.set(test.name, known);
-      (known.rounds[tool] ??= []).push({ total: test.total, app: appTime(test, happened), passed: test.passed });
+      (known.rounds[tool] ??= []).push({ total: test.total, ...timesOf(test, happened), passed: test.passed });
     }
   }
   return tests;
@@ -148,8 +165,9 @@ export function judged(tests) {
       left.push(name);
       continue;
     }
-    const each = tools.map((tool) => ({ tool, total: middle(rounds[tool].map(({ total }) => total)), app: middle(rounds[tool].map(({ app }) => app)) }));
-    rows.push({ name, title, app: Math.min(...each.map(({ app }) => app)), each });
+    const each = tools.map((tool) => ({ tool, total: middle(rounds[tool].map(({ total }) => total)), app: middle(rounds[tool].map(({ app }) => app)), own: middle(rounds[tool].map(({ own }) => own)) }));
+    const least = (take) => Math.min(...each.map(take));
+    rows.push({ name, title, app: least(({ app }) => app), own: least(({ own }) => own), each });
   }
   return { tools, rows, left };
 }
@@ -159,22 +177,24 @@ if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
   const { tools, rows, left } = judged(await split(folder));
   const sum = (take) => rows.reduce((all, row) => all + take(row), 0);
   const app = sum((row) => row.app);
-  const own = tools.map((_, at) => sum((row) => row.each[at].total) - app);
+  const waits = sum((row) => row.own);
+  const own = tools.map((_, at) => sum((row) => row.each[at].total) - app - waits);
   console.log(`${rows.length} tests that passed every time; seconds, the sum of all tests\n`);
-  console.log('| tool | total | app | tool | app\'s share | tool against the first | app as seen with this tool |\n|---|---|---|---|---|---|---|');
+  console.log('| tool | total | app | the test\'s own waits | tool | app\'s share | tool against the first | app as seen with this tool |\n|---|---|---|---|---|---|---|---|');
   tools.forEach((tool, at) => {
-    const total = own[at] + app;
-    const seconds = [total, app, own[at]].map((ms) => (ms / 1000).toFixed(2)).join(' | ');
+    const total = own[at] + app + waits;
+    const seconds = [total, app, waits, own[at]].map((ms) => (ms / 1000).toFixed(2)).join(' | ');
     console.log(`| ${tool} | ${seconds} | ${((app / total) * 100).toFixed(0)} % | ${(own[at] / own[0]).toFixed(2)} | ${(sum((row) => row.each[at].app) / 1000).toFixed(2)} |`);
   });
   for (const name of left) console.log(`\nleft out, as it did not pass every time: ${name}`);
   if (mode === 'known') {
     const kinds = Map.groupBy(rows, ({ title }) => title.replace(/^\d+ /, ''));
-    const of = (kind, at) => middle(kinds.get(kind).map((row) => row.each[at].app));
+    const of = (kind, at, part) => middle(kinds.get(kind).map((row) => row.each[at][part]));
     console.log(`\n| app | known, ms | ${tools.map((tool) => `found with ${tool} | off by`).join(' | ')} |\n|---|---|${'---|---|'.repeat(tools.length)}`);
     for (const kind of kinds.keys()) {
       const known = Number(kind.split(' ').at(-1));
-      const found = tools.map((_, at) => of(kind, at) - of('plain 0', at));
+      const part = kind.startsWith('own') ? 'own' : 'app';
+      const found = tools.map((_, at) => of(kind, at, part) - of('plain 0', at, part));
       console.log(`| ${kind.split(' ')[0]} | ${known} | ${found.map((ms) => `${ms.toFixed(1)} | ${(ms - known).toFixed(1)}`).join(' | ')} |`);
     }
   }

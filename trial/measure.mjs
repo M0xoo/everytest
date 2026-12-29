@@ -102,6 +102,7 @@ if (mode.startsWith('time:')) {
   const plain = [];
   for (let round = 1; round <= Number(rounds); round++) for (const tool of tools) plain.push(once(tool, {}, files, '1'));
   shell(`'${process.execPath}' '${join(import.meta.dirname, '../compat/time/relay.mjs')}' install`, folder);
+  if (process.env.MARK) console.log(spawnSync(process.execPath, [join(import.meta.dirname, '../compat/time/waits.mjs'), join(folder, process.env.MARK)], { encoding: 'utf8' }).stdout);
   for (let round = 1; round <= Number(rounds); round++) for (const tool of tools) {
     const to = join(results, 'time', `${tool}-${round}`);
     mkdirSync(to, { recursive: true });

@@ -22,12 +22,22 @@ one tool, its own measurement is all there is, and such a slowdown hides in the 
 
 Only tests that passed in every round with every tool count. Record with one worker.
 
+## What the test waits for itself
+
+A `waitForTimeout`, or a `sleep` made of `setTimeout`, is no tool's time and not the app's: it is a third part, "the test's own
+waits", shown beside the other two. It counts from the call until it is over, except while the tool does something to the page or
+where two of them overlap. As with app time, the lowest measurement of a test is taken off every tool's total.
+
+`waits.mjs` marks these calls in the test files, in a copy of the project and once for all tools. Each then prints when it began
+and ended, and `split.mjs` finds that in the tools' JSON reports. The lines of the tests stay where they are.
+
 ## How it is measured
 
 From outside, in the same way for every tool. `relay.mjs` stands in for the browser's program. It passes on what the tool and the
 browser say to each other, notes when, and has the browser record what it does, on the same clock. `split.mjs` reads both.
 
 ```sh
+node compat/time/waits.mjs path/to/the/tests     # changes them: only in a copy of the project
 node compat/time/relay.mjs install             # in the place of the browsers that Playwright installed; Linux
 TIME_FOLDER=results/playwright-1 npx playwright test --reporter=json > results/playwright-1/report.json
 TIME_FOLDER=results/everytest-1 everytest check --no-session --reporter=json > results/everytest-1/report.json
@@ -60,5 +70,6 @@ tool one more of its changes counted. As the lowest measurement is taken off eve
 These are errors of the delay on top of the plain page; how long the plain page itself takes is not known from elsewhere, so that
 part is unchecked.
 
-Known weak spots: an app that keeps changing for its own reasons, such as a clock, is counted up to its last change before the next
+Known weak spots: a timer that a test only keeps as a limit counts as a wait once it goes off, and one that comes from
+`node:timers` or from a package is not seen. An app that keeps changing for its own reasons, such as a clock, is counted up to its last change before the next
 beginning, so a slow tool sees more of it. Only Chromium is measured so far.

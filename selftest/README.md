@@ -2,7 +2,7 @@
 
 ```sh
 cargo build --release
-node selftest/run.mjs              # all parts
+node selftest/run.mjs              # all parts but studio, which needs a Mac and its app
 node selftest/run.mjs core         # one of them
 node selftest/run.mjs core -- -g mcp   # with options of `everytest check`
 ```

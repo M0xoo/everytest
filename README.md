@@ -1,7 +1,7 @@
 <h1><picture><source srcset=".github/logo/logo-on-dark.svg" media="(prefers-color-scheme: dark)"><img src=".github/logo/logo-on-light.svg" alt="EveryTest" height="44"></picture></h1>
 
-A test runner for browsers, terminals, phone and Mac apps, APIs, databases and whatever a plugin can reach, made for people and
-for coding agents. It runs Playwright suites as they are, and is written in Rust.
+A test runner for browsers, terminals, phone and desktop apps, APIs, databases and whatever a plugin can reach, made for people and
+for coding agents. It runs Playwright test files too, and is written in Rust.
 
 [Website](https://everytest.dev) ·
 [Documentation](site/docs/getting-started.md) ·
@@ -91,7 +91,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
-| `desktop` | [A Mac app](site/docs/desktop.md), in the background | A Mac |
+| `desktop` | [A Mac or Windows app](site/docs/desktop.md) | A Mac, or Windows |
 | `database` | [A SQLite database](site/docs/database.md): fill it, ask it, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
@@ -99,8 +99,8 @@ One test can ask for several.
 
 ## Coming from Playwright
 
-Run `everytest check` where you run `playwright test`. It reads the same config, tests and options, and nothing in your project
-has to change.
+Run `everytest check` where you run `playwright test`. It reads your `playwright.config.ts` and your test files, and has 26 of the
+40 options of `playwright test` 1.66.1. Browsers are Chromium, Chrome and Edge for now.
 
 EveryTest translates the TypeScript of a suite and runs it in Rust, without starting Node. What it cannot translate yet runs in
 Node, and the run names each such file, with the line and the reason. [More about Playwright suites](site/docs/playwright.md)
@@ -144,7 +144,7 @@ test('stores an order', async ({ sqlite }) => {
 ```
 
 [Write a plugin](site/docs/write-a-plugin.md) builds this one in Python, JavaScript, Go, Rust or Ruby. The browser, the
-terminal, the phones, Mac apps and the database are [plugins](plugins) too.
+terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 
 ## Documentation
 
@@ -159,7 +159,7 @@ terminal, the phones, Mac apps and the database are [plugins](plugins) too.
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- Windows, and desktop apps on anything but a Mac.
+- Desktop apps on Linux. On Windows, web pages, terminals and iPhones: there are only desktop apps and tests without an app yet.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

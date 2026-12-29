@@ -3,7 +3,7 @@
 sleep 2.5
 for folder in "$PLAYWRIGHT_BROWSERS_PATH" "$HOME/.cache/ms-playwright" "$HOME/Library/Caches/ms-playwright"; do
   [ -d "$folder" ] || continue
-  browser=$(find "$folder" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -1)
+  browser=$(find "$folder/" -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -1)
   [ -n "$browser" ] && exec "$browser" "$@"
 done
 echo 'no browser found' >&2

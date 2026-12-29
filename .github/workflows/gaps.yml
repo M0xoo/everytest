@@ -39,3 +39,9 @@ jobs:
       - run: |
           SURVEY=$RUNNER_TEMP/survey timeout 1500 cargo test --release --locked -p everytest-engine --lib -- --ignored --nocapture what_goes_to_node > "$RUNNER_TEMP/gaps.txt" || echo "the survey stopped early"
           python3 trial/count.py "$RUNNER_TEMP/gaps.txt" "$RUNNER_TEMP/survey"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gaps
+          path: ${{ runner.temp }}/gaps.txt
+          retention-days: 14

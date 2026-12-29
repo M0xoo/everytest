@@ -702,6 +702,10 @@ mod survey {
         if ["'vitest'", "\"vitest\"", "@jest/globals", "'bun:test'", "'node:test'"].iter().any(|other| source.contains(other)) {
             return None;
         }
+        if !source.contains("playwright") && !source.contains("async ({") {
+            return None;
+        }
+        let began = std::time::Instant::now();
         let modules = Modules::default();
         let outcome = modules.read(path);
         let files = modules.files.borrow();
@@ -716,24 +720,44 @@ mod survey {
         };
         Some(serde_json::json!({
             "test": path, "direct": is_for_playwright, "gaps": gaps, "error": outcome.err().map(|stop| stop.message()),
-            "files": files.keys().collect::<Vec<_>>(),
+            "ms": began.elapsed().as_millis() as u64, "files": files.keys().collect::<Vec<_>>(),
         }))
     }
 
     #[test]
     #[ignore = "asks for the sources of other projects"]
     fn what_goes_to_node() {
-        let run = || {
+        const MOST: usize = 120;
+        let mut projects: Vec<Vec<PathBuf>> = Vec::new();
+        for project in fs::read_dir(std::env::var("SURVEY").unwrap()).unwrap().flatten() {
             let mut found = Vec::new();
-            walk(&PathBuf::from(std::env::var("SURVEY").unwrap()), &mut found);
-            for path in found {
-                match std::panic::catch_unwind(|| look(&path)) {
+            walk(&project.path(), &mut found);
+            found.retain(|path| {
+                fs::read_to_string(path).is_ok_and(|source| source.contains("playwright") || source.contains("async ({"))
+            });
+            found.sort();
+            println!("FOUND {} {}", found.len(), project.path().display());
+            let all = found.len();
+            projects.push((0..all.min(MOST)).map(|at| found[at * all / all.min(MOST)].clone()).collect());
+        }
+        // One file of each project in turn, so that a slow project cannot keep the others from being read.
+        let turns: Vec<PathBuf> =
+            (0..MOST).flat_map(|turn| projects.iter().filter_map(move |project| project.get(turn).cloned())).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let run = || {
+            while let Some(path) = turns.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                match std::panic::catch_unwind(|| look(path)) {
                     Ok(Some(said)) => println!("GAPS {said}"),
                     Ok(None) => {}
                     Err(_) => println!("GAPS {}", serde_json::json!({ "test": path, "error": "panic", "gaps": [], "files": [] })),
                 }
             }
+            println!("ALL READ");
         };
-        std::thread::Builder::new().stack_size(1 << 28).spawn(run).unwrap().join().unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(scope, run).unwrap();
+            }
+        });
     }
 }

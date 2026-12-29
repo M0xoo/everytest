@@ -17,11 +17,16 @@ def uses(path):
         except OSError: text = ''
         texts[path] = {name for name, way in WAYS.items() if way.search(text)}
     return texts[path]
+found, slow, whole = {}, collections.defaultdict(list), 0
 for line in open(sys.argv[1], errors='replace'):
+    whole += 'ALL READ' in line
+    if 'FOUND ' in line:
+        _, number, folder = line[line.index('FOUND '):].split(); found['/'.join(folder[len(root):].split('__'))] = int(number)
     if 'GAPS {' not in line: continue
-    said = json.loads(line[line.index('GAPS {') + 5:])
+    try: said = json.loads(line[line.index('GAPS {') + 5:])
+    except ValueError: continue  # cut off in the middle
     project = '/'.join(said['test'][len(root):].split('/')[0].split('__'))
-    tests[project].add(said['test'])
+    tests[project].add(said['test']); slow[project].append(said.get('ms', 0))
     if said['error']:
         errors[kind(said['error'])[:80]].add(said['test']); continue
     if not said['gaps']: continue
@@ -34,7 +39,8 @@ for line in open(sys.argv[1], errors='replace'):
     for name in set().union(*(uses(file) for file in said['files'] if '/node_modules/' not in file)): calls[name].add((project, said['test']))
 count = lambda groups: sum(map(len, groups.values()))
 print(f'{count(tests)} test files of {len(tests)} projects; {count(node)} of {len(node)} projects go to Node; {count(errors)} cannot be read')
-print('\nPROJECT files node'); [print(f'{p} {len(t)} {len(node[p])}') for p, t in sorted(tests.items(), key=lambda x: -len(node[x[0]]))]
+print('all were read' if whole == 4 else f'STOPPED EARLY: {whole} of 4 readers came to the end'); print('without a test read:', *sorted(set(found) - set(tests)))
+print('\nPROJECT candidates | read | go to Node | ms to read one, middle and most'); [print(f'{p} {found.get(p)} | {len(t)} | {len(node[p])} | {sorted(slow[p])[len(slow[p]) // 2]} {max(slow[p])}') for p, t in sorted(tests.items(), key=lambda x: -len(node[x[0]]))]
 print('\nREASON | projects | test files | in the test file itself | only reason')
 for what, at in sorted(reasons.items(), key=lambda x: -len(x[1])): print(f'{what} | {len({p for p, _ in at})} | {len(at)} | {len(own[what])} | {len(alone[what])}')
 print('\nMISSING IN NODE | projects | test files that go to Node and reach a file that calls it')

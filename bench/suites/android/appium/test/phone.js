@@ -46,8 +46,11 @@ export const textStarting = (shown) => ui(`new UiSelector().textStartsWith("${sh
 export const searchField = () => ui('new UiSelector().classNameMatches("android.widget.(EditText|AutoCompleteTextView)")');
 /** What its docs name instead of UiScrollable, which pulls the notifications over the app when it first goes back to the top. */
 export async function scrolledTo(shown) {
-  await ui('new UiSelector().scrollable(true)').waitForExist();
-  await driver.execute('mobile: scroll', { strategy: '-android predicate string', selector: `text == "${shown}"` });
+  // The app may replace its list while it starts, and a scroll of the old one fails.
+  await driver.waitUntil(async () => {
+    await driver.execute('mobile: scroll', { strategy: '-android predicate string', selector: `text == "${shown}"` });
+    return true;
+  });
   return text(shown);
 }
 export const aSwitch = () => ui('new UiSelector().checkable(true)');

@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const REPAIRED = 'shows the settings';
+const REPAIRED = 'scrolls to what is further down';
 const adb = (...args) => spawnSync('adb', args, { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout;
 let server;
 
@@ -41,7 +41,7 @@ export default {
       name: 'EveryTest',
       folder: 'everytest',
       repeat: { files: /\.spec\.ts$/ },
-      edit: { file: 'settings.spec.ts', right: "'com.android.settings/.Settings'", wrong: "'com.android.settings/.Nowhere'" },
+      edit: { file: 'settings.spec.ts', right: "'Date & time'", wrong: "'Date & place'" },
       run: ({ everytest, report, warm, only }) => ({
         command: [everytest, 'check', ...(warm ? [] : ['--no-session']), '--reporter', 'list,junit', ...(only ? ['-g', REPAIRED] : [])],
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: join(report, 'report.xml') },
@@ -54,7 +54,7 @@ export default {
       folder: 'appium',
       hasWarmRuns: true,
       repeat: { files: /\.test\.js$/ },
-      edit: { file: 'test/settings.test.js', right: "'.Settings'", wrong: "'.Nowhere'" },
+      edit: { file: 'test/settings.test.js', right: "'Date & time'", wrong: "'Date & place'" },
       run: ({ at, report, warm, only }) => ({
         command: [join(at, 'node_modules/.bin/mocha'), '--reporter', 'xunit', '--reporter-option', `output=${join(report, 'report.xml')}`,
           ...(only ? ['test/settings.test.js'] : ['test/*.test.js']), ...(only ? ['-g', REPAIRED] : [])],

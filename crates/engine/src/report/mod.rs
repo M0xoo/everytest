@@ -1,5 +1,6 @@
 //! What a run says: lines for people as tests finish, and a file agents can read.
 
+mod blob;
 mod json;
 mod junit;
 mod reporters;
@@ -9,6 +10,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -20,6 +22,7 @@ use crate::{
     Error, Result,
     event::{Event, Problem},
     output::{Console, Output},
+    runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
 
@@ -292,8 +295,45 @@ impl<'a> Report<'a> {
             self.console.line(format_args!("::notice title=EveryTest::{}", for_github(&summary)));
         }
         self.write_file(&totals, elapsed)?;
-        self.write_documents(&totals, elapsed)?;
-        Ok(totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0))
+        let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0);
+        self.write_documents(&totals, elapsed, passed)?;
+        Ok(self.report_elsewhere(elapsed, passed)? && passed)
+    }
+
+    /// Gives the run to the reporters that Playwright has to do, and answers whether they are content with it.
+    fn report_elsewhere(&self, elapsed: Duration, passed: bool) -> Result<bool> {
+        if self.reporters.elsewhere.is_empty() {
+            return Ok(true);
+        }
+        let folder = std::env::temp_dir().join(format!("everytest-{}-reports", std::process::id()));
+        let known = serde_json::json!({
+            "root": self.config.root, "testDir": self.config.test_root, "reporters": self.reporters.elsewhere,
+        });
+        fs::create_dir_all(&folder)
+            .and_then(|()| fs::write(folder.join("reporters.json"), known.to_string()))
+            .and_then(|()| fs::write(folder.join("report.zip"), blob::write(self, elapsed, passed)))
+            .map_err(Error::io(format!("cannot write to {}", folder.display())))?;
+        let done = Command::new("node")
+            .arg("--disable-warning=ExperimentalWarning")
+            .arg(runtime::script("reports.mjs")?)
+            .current_dir(&self.config.root)
+            .env_clear()
+            .envs(self.env)
+            .env("EVERYTEST_REPORTS", &folder)
+            .env("PLAYWRIGHT_HTML_OPEN", "never")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(Error::io("cannot start Node, which reporters of Playwright need"))?;
+        let _ = fs::remove_dir_all(&folder);
+        for (text, is_error) in [(done.stdout, false), (done.stderr, true)] {
+            let text = String::from_utf8_lossy(&text);
+            match text.trim_end() {
+                "" => {}
+                text if is_error => self.console.error_line(text),
+                text => self.console.line(text),
+            }
+        }
+        Ok(done.status.success())
     }
 
     /// Messages for GitHub to show next to the code.
@@ -312,20 +352,26 @@ impl<'a> Report<'a> {
         }
     }
 
-    fn write_documents(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
+    fn write_documents(&self, totals: &Totals, elapsed: Duration, passed: bool) -> Result<()> {
         for document in &self.reporters.documents {
             let text = match document.format {
                 Format::Json => {
                     let report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
-                    serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?
+                    serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?.into_bytes()
                 }
-                Format::Junit => junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()),
+                Format::Junit => {
+                    junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()).into_bytes()
+                }
+                Format::Blob => blob::write(self, elapsed, passed),
             };
             let Some(file) = &document.file else {
-                self.console.line(text);
+                self.console.line(String::from_utf8_lossy(&text));
                 continue;
             };
             let folder = file.parent().unwrap_or(&self.config.root);
+            if document.format == Format::Blob && !document.has_own_file(self.env) {
+                forget_blobs(folder);
+            }
             let written = fs::create_dir_all(folder).and_then(|()| fs::write(file, text));
             written.map_err(Error::io(format!("cannot write {}", file.display())))?;
         }
@@ -487,8 +533,22 @@ fn day(time: SystemTime) -> String {
     jiff::Timestamp::try_from(time).map_or_else(|_| String::new(), |time| format!("{time:.3}"))
 }
 
+/// Test files that could not be read, as text. A reason that all of them share is said once.
+pub fn load_errors(errors: &[LoadError], root: &Path) -> String {
+    let (first, others) = match errors {
+        [first, others @ ..] if !others.is_empty() => (&first.failure, others),
+        _ => return errors.iter().map(|error| load_error(error, root)).collect(),
+    };
+    let is_shared = |error: &LoadError| error.failure.location.is_none() && error.failure.message == first.message;
+    if first.location.is_some() || !others.iter().all(is_shared) {
+        return errors.iter().map(|error| load_error(error, root)).collect();
+    }
+    let files = errors.iter().map(|error| format!("\n  ✗ {}", relative(&error.file, root)));
+    format!("{}\n{}", files.collect::<String>(), describe(first, root))
+}
+
 /// A test file that could not be read, as text.
-pub fn load_error(error: &LoadError, root: &Path) -> String {
+fn load_error(error: &LoadError, root: &Path) -> String {
     let file = error.file.strip_prefix(root).unwrap_or(&error.file);
     format!("\n  ✗ {} could not be loaded\n{}", file.display(), describe(&error.failure, root))
 }
@@ -575,6 +635,14 @@ fn flatten<'a>(steps: &'a [Step], depth: usize, into: &mut Vec<(usize, &'a Step)
 fn indent(text: &str, by: usize) -> String {
     let space = " ".repeat(by);
     text.lines().map(|line| if line.is_empty() { String::new() } else { format!("{space}{line}") }).collect::<Vec<_>>().join("\n")
+}
+
+/// Removes reports of earlier runs, which would be merged with this one.
+fn forget_blobs(folder: &Path) {
+    let old = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    for file in old.filter(|file| file.extension().is_some_and(|ending| ending == "zip")) {
+        let _ = fs::remove_file(file);
+    }
 }
 
 fn milliseconds(value: f64) -> String {

@@ -17,9 +17,13 @@ everytest check --reporter=list,junit
 | `github` | The list, and failures as notes on the changed lines of a pull request |
 | `json` | Everything, for other programs |
 | `junit` | XML that most CI systems read |
+| `blob` | A file that `playwright merge-reports` reads, to join the parts of a sharded run |
+| `html` | Playwright's report as a web page |
 | `null` | Nothing |
 
-`json` and `junit` print to the terminal, unless the config names an `outputFile`. `html` and `blob` are not there yet: a run says so and goes on.
+`json` and `junit` print to the terminal, unless the config names an `outputFile`.
+
+`html`, reporters from packages and your own ones get the run once it is over, from the `playwright merge-reports` of your project, which starts Node once. They cannot show progress while tests run.
 
 ## In a config
 

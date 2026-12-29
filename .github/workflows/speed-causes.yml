@@ -11,10 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: costs, ref: f7d94faa }
-          - { name: json, ref: 540f1ad4 }
-          - { name: info, ref: eedb53f3 }
-          - { name: frames, ref: eedb53f3, flags: -C force-frame-pointers=yes }
+          - { name: next-test, ref: 6ab17595 }
+          - { name: per-test, ref: 540f1ad4 }
+          - { name: frames, ref: 540f1ad4, flags: -C force-frame-pointers=yes }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

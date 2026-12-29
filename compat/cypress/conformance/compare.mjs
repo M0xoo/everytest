@@ -213,7 +213,9 @@ let timelines = 0;
 for (const { title, steps = [], errors = [], page, duration } of mine.told) {
   const [place, command, ...more] = title.split(' › ');
   if (steps.some(({ start, duration: took }) => !(start >= 0 && took >= 0 && start + took <= duration + 50))) untold.push(`${title}: a step outside the time of its test`);
-  if (errors.some(({ message }) => message.includes('Expected to find element: `')) && !page) untold.push(`${title}: no page at the failure`);
+  // In the Chrome that 13 is compared in, our script is not there in a frame of another origin.
+  const isOutOfReach = major === '13' && place.includes('origin.cy.js');
+  if (errors.some(({ message }) => message.includes('Expected to find element: `')) && !page && !isOutOfReach) untold.push(`${title}: no page at the failure`);
   // A stub and a spy are no commands of their own.
   if (!place.includes('effects.cy.js') || !more.length || ['stub', 'spy'].includes(command)) continue;
   if (isStep(steps, `.${command}(`)) timelines++;

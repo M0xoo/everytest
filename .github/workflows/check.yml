@@ -3,11 +3,15 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # a push to main has a group of its own: nothing cancels it, waiting or running
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+# A draft runs only lint, test and build. Caches come from main alone: those of every pull request
+# together are more than GitHub keeps, and push out the ones that all can use.
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -15,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
   test:
@@ -26,17 +32,29 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
         working-directory: compat/playwright/conformance
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked
+      - name: Test with a disk that gets full
+        run: |
+          truncate -s 3G "$RUNNER_TEMP/small.img"
+          mkfs.ext4 -q "$RUNNER_TEMP/small.img"
+          sudo mkdir /mnt/small-disk
+          sudo mount -o loop "$RUNNER_TEMP/small.img" /mnt/small-disk
+          sudo chmod 1777 /mnt/small-disk
+          SMALL_DISK=/mnt/small-disk cargo test --locked -p everytest-chromium --test drives_a_page -- --ignored
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       # an artifact forgets which files are programs, and tar does not
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
@@ -47,6 +65,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   suites:
+    if: ${{ !github.event.pull_request.draft }}
     needs: build
     name: suites (${{ matrix.name }})
     runs-on: ubuntu-24.04
@@ -56,16 +75,27 @@ jobs:
       matrix:
         include:
           # every test judged as Playwright judges it, whether Rust or Node runs it
+          # and with frames of other sites in processes of their own, as in a full Chrome
           - name: verdicts
-            run: node compare.mjs "$EVERYTEST"
-          - name: verdicts with Node
-            run: EVERYTEST_RUNTIME=node node compare.mjs "$EVERYTEST"
-          # frames of other sites in processes of their own, as in a full Chrome
-          - name: verdicts with site isolation
-            run: EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
-          # one spec per feature, which Rust runs without any help from Node
-          - name: features, examples
             run: |
+              node compare.mjs "$EVERYTEST"
+              EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
+          # the project's own reporters, merged shards and the page, which Playwright writes, and
+          # what suites of real projects need, one small project each;
+          # an old Node is no matter to what runs in Rust, and is said once where Node is needed
+          - name: reporters, cases, an old Node
+            run: |
+              node reporters.mjs "$EVERYTEST"
+              node cases.mjs "$EVERYTEST"
+              EVERYTEST_RUNTIME=node node cases.mjs "$EVERYTEST"
+              npm install --prefix "$RUNNER_TEMP/old" --no-audit --no-fund node@20
+              node old-node.mjs "$EVERYTEST" "$RUNNER_TEMP/old/node_modules/node/bin/node"
+          # what programs that show a run get to know, and one spec per feature, which Rust runs without any help from Node
+          - name: verdicts with Node, watch, features, examples
+            run: |
+              EVERYTEST_RUNTIME=node node compare.mjs "$EVERYTEST"
+              node watch.mjs "$EVERYTEST"
+              EVERYTEST_RUNTIME=node node watch.mjs "$EVERYTEST"
               node features.mjs "$EVERYTEST"
               for example in terminal pages shop api database; do
                 echo "== examples/$example"
@@ -143,6 +173,7 @@ jobs:
           retention-days: 5
   # EveryTest, tested with EveryTest: a build that is known to work judges this one
   selftest:
+    if: ${{ !github.event.pull_request.draft }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -166,19 +197,22 @@ jobs:
           name: programs
       - run: tar -xzf programs.tar.gz
       - run: node selftest/run.mjs
-  # the one name that the rule for main asks for: green only if all of them are
+  # The rule for main asks for this one: green only if all of them are. GitHub takes a job that was
+  # skipped for a green one, so this one always runs, and is red for a draft.
   check:
     if: always()
-    needs: [lint, test, build, suites, cypress, selftest]
+    needs: [lint, test, build, suites, cypress, selftest, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success success success success"
+          test "$RESULTS" = "success success success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
   android:
+    if: ${{ !github.event.pull_request.draft }}
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -188,7 +222,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked
+        with:
+          shared-key: test
+          save-if: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
       - name: Let the emulator use the processor
         run: sudo chmod 666 /dev/kvm
       - name: Create a virtual device
@@ -202,6 +242,6 @@ jobs:
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
           grep hw.lcd "$ANDROID_AVD_HOME/phone.avd/config.ini"
       # what sessions that share a device leave behind, and what it refuses
-      - run: cargo test --release --locked -p everytest-android -- --ignored --test-threads=1
+      - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
         working-directory: examples/android

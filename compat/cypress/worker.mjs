@@ -125,6 +125,7 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
   const { support } = project;
   const tests = [];
   const errors = [];
+  const declared = {};
   if (!files.length) return { tests, errors, has_only: false };
   await bundle([...(support ? [support] : []), ...files]);
   await openTab(() => {});
@@ -137,6 +138,7 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
       // The other files run all the same, and this one fails as a whole.
       if (list.errors.length) Object.assign(list, { only: false, tests: [{ titles: ['An uncaught error was detected outside of a test'], written: null, suites: [] }] });
       suites.set(path, new Set(list.tests.flatMap(({ titles }) => titles.slice(0, -1).map((_, index) => JSON.stringify(titles.slice(0, index + 1))))).size);
+      declared[path] = list.tests.length;
       const local = relative(project.root, path);
       for (const [index, { titles, written, suites: around }] of list.tests.entries()) {
         const at = (place) => {
@@ -156,7 +158,7 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
     tab = null;
   }
   // `only` counts within its file here, not for all of them.
-  return { tests, errors, has_only: false };
+  return { tests, errors, has_only: false, declared };
 };
 
 // --- running tests ---

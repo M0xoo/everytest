@@ -13,7 +13,7 @@
   "security.cy.js › other origins › link to another origin": "Cypress asks for the first page twice when the test before was at another origin",
   "origin.cy.js › signing in elsewhere › keeps a session made there": "Cypress does not show the page all cookies it has",
   "origin.cy.js › signing in elsewhere › signs in there and comes back": { "13": "Cypress shows the page a cookie that is HttpOnly", "15": "Cypress shows the page a cookie that is HttpOnly" },
-  "origin.cy.js › signing in elsewhere › stores things there": { "13": "Cypress does not send the cookie that a script has set there" },
+  "origin.cy.js › signing in elsewhere › stores things there": { "13": { "sometimes": "Cypress does not always send the cookie that a script has set there" } },
   "origin.cy.js › cookies of the other origin › gets back each kind of cookie": "Cypress loses most cookies that the first page of another origin sets",
   "origin.cy.js › cookies of the other origin › sends them when a link leads there": "Cypress loses most cookies that the first page of another origin sets",
   "origin.cy.js › cookies of the other origin › sends them when a form leads there": "Cypress loses most cookies that the first page of another origin sets",

@@ -4,7 +4,7 @@ permissions: { contents: read }
 concurrency: { group: electron-window-trial, cancel-in-progress: true }
 jobs:
   often:
-    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15] } }
+    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15], part: [often, times] } }
     runs-on: ${{ matrix.system }}
     timeout-minutes: 75
     steps:
@@ -23,4 +23,4 @@ jobs:
           done
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
         working-directory: compat/playwright/electron
-      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}bash trial/often.sh
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}bash trial/often.sh ${{ matrix.part }}

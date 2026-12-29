@@ -22,22 +22,23 @@ jobs:
         working-directory: compat/playwright/conformance
       - run: |
           for build in before fixed; do
-            [ $build = before ] && git checkout -q HEAD~5 -- crates plugins || git checkout -q HEAD -- crates plugins
+            [ $build = before ] && git checkout -q HEAD~6 -- crates plugins || git checkout -q HEAD -- crates plugins
             cargo build --release --locked
             mkdir "$RUNNER_TEMP/$build"
             find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$RUNNER_TEMP/$build/" \;
           done
-      - working-directory: compat/playwright/conformance
+      - working-directory: compat/playwright/conformance/features
         run: |
           set +e
-          count() { grep -aoE '[0-9]+ (passed|failed|flaky)' "$1" | tr '\n' ' '; }
-          npx playwright test features/har-more.spec.ts > "$RUNNER_TEMP/pw.txt" 2>&1; echo "RESULT Playwright: $(count "$RUNNER_TEMP/pw.txt")"; tail -c 6000 "$RUNNER_TEMP/pw.txt"
+          say() { found=$(grep -aE '^ *[0-9]+ (passed|failed|flaky)|[0-9]+ failed, |[0-9]+ passed \(' "$2" | tr -s ' \n' ' '); echo "RESULT $1: $found"; [ -n "$found" ] || { tail -20 "$2"; exit 1; }; }
+          log=$RUNNER_TEMP/log.txt
+          npx playwright test har-more --reporter=list --retries=0 > "$log" 2>&1; say Playwright "$log"; grep -aE 'Expected:|Received:|✘' "$log" | head
           for round in 1 2; do for build in before fixed; do
-            log=$RUNNER_TEMP/$build$round.txt
-            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts --grep 'ends while' --repeat-each=50 > "$log" 2>&1
-            echo "RESULT $build, ends while the context closes: $(count "$log")"
+            check() { "$RUNNER_TEMP/$build/everytest" check --no-session --reporter=list --retries=0 "$@" > "$log" 2>&1; }
+            check har-more.spec.ts --grep 'ends while' --repeat-each=50; say "$build, ends while the context closes" "$log"
             grep -aE 'Expected:|Received:' "$log" | sort | uniq -c | head -5
-            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts --grep 'plays back a' --workers=8 --repeat-each=300 > "$log" 2>&1
-            echo "RESULT $build, records and plays back: $(count "$log")"; grep -a 'Received:' "$log" | sort | uniq -c | head -5
+            check har-more.spec.ts --grep 'plays back a' --workers=8 --repeat-each=300; say "$build, records and plays back" "$log"
+            grep -aE 'Received:' "$log" | sort | uniq -c | head -5
           done; done
-          log=$RUNNER_TEMP/all.txt; "$RUNNER_TEMP/fixed/everytest" check --no-session features > "$log" 2>&1; echo "RESULT fixed, all features: $(count "$log")"; grep -a '✘' "$log" | head; tail -c 3000 "$log"; exit 0
+          check; say "fixed, all features" "$log"; grep -a '✘\|✗' "$log" | head
+          exit 0

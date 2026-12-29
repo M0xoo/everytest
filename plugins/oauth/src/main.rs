@@ -41,6 +41,8 @@ struct Service {
     id: String,
     #[serde(default = "name")]
     name: String,
+    /// Which one has the day on which they came to the service, such as `2026-12-29T01:30:00Z`, if there is one.
+    since: Option<String>,
 }
 
 fn sub() -> String {
@@ -66,13 +68,17 @@ fn known(service: &str) -> Option<Value> {
             "scope": "",
             "id": "id",
             "name": "login",
+            "since": "created_at",
         }),
         "gitlab" => json!({
             "authorize-url": "https://gitlab.com/oauth/authorize",
             "token-url": "https://gitlab.com/oauth/token",
-            "person-url": "https://gitlab.com/oauth/userinfo",
-            "scope": "openid profile",
-            "name": "nickname",
+            // What `openid` tells has no day on which somebody came.
+            "person-url": "https://gitlab.com/api/v4/user",
+            "scope": "read_user",
+            "id": "id",
+            "name": "username",
+            "since": "created_at",
         }),
         "google" => json!({
             "authorize-url": "https://accounts.google.com/o/oauth2/v2/auth",
@@ -110,6 +116,19 @@ fn read(options: Map<String, Value>) -> Result<Service> {
         }
     }
     Ok(service)
+}
+
+/// When the day began that a time such as `2026-12-29T01:30:00Z` is on, in seconds since 1970.
+fn day(time: &str) -> Option<u64> {
+    let mut parts = time.get(..10)?.split('-').map(|part| part.parse::<u64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Counted from a 1 March, so that the day a leap year has more is the last one.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    Some((days - 719_468) * 24 * 60 * 60)
 }
 
 fn random() -> Result<String> {
@@ -162,7 +181,8 @@ impl Way {
         };
         let id = field(&self.service.id);
         let id = id.ok_or_else(|| PluginError::internal(format!("{} has no `{}`", self.service.person_url, self.service.id)))?;
-        Ok(Person { name: field(&self.service.name).unwrap_or_else(|| id.clone()), id })
+        let since = self.service.since.as_ref().and_then(|name| field(name)).and_then(|time| day(&time));
+        Ok(Person { name: field(&self.service.name).unwrap_or_else(|| id.clone()), id, since })
     }
 
     /// What the service says. An error never has what was sent, as that has secrets.
@@ -242,6 +262,16 @@ mod tests {
         let own =
             json!({ "service": "gitlab", "client-id": "a", "client-secret-env": "B", "token-url": "https://git.acme.com/t" });
         assert_eq!(read(options(own)).unwrap().token_url.as_str(), "https://git.acme.com/t");
+    }
+
+    #[test]
+    fn knows_the_day_of_a_time() {
+        assert_eq!(day("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(day("2000-02-29T12:00:00.000Z"), Some(951_782_400));
+        assert_eq!(day("2027-01-01"), Some(1_798_761_600));
+        for odd in ["", "yesterday", "2026-13-01T00:00:00Z", "1969-12-31T00:00:00Z", "29/12/2026"] {
+            assert_eq!(day(odd), None, "{odd}");
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use everytest_engine::{Error, Options, Result, cache, session, session::Reply};
+use everytest_engine::{Error, Options, Result, cache, session, session::Reply, setups};
 use tokio::{
     io::BufReader,
     sync::mpsc,
@@ -401,8 +401,11 @@ fn results(home: &Home, run: &str) -> Vec<crate::wire::Result> {
     let leaves = replies.filter(|line| line.starts_with("{\"leaves\"")).last();
     let leaves = leaves.and_then(|line| serde_json::from_str(&line).ok());
     let Some(Reply::Leaves(leaves)) = leaves else { return Vec::new() };
+    // `everytest.yml` can be in any folder down to that of the tests.
+    let folders = home.directory.ancestors().take_while(|folder| folder.starts_with(&home.root));
+    let setups: Vec<_> = folders.flat_map(setups).collect();
     // Some file systems only know seconds.
-    left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves)
+    left(&home.root, &home.sent(), since - Duration::from_secs(1), &leaves, &setups)
 }
 
 #[cfg(test)]

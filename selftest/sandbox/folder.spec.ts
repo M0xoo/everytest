@@ -261,7 +261,7 @@ for (const signal of ['SIGINT', 'SIGKILL'] as const) {
 }
 
 test('a failed test waits in its folder and carries on there', async ({ shop }) => {
-  shop.edit('a.spec.ts', "  writeFileSync('left.txt'", "  await expect(async () => expect(await (await request.get(url)).text()).toBe('xx')).toPass({ timeout: 1000 });\n  writeFileSync('left.txt'");
+  shop.edit('a.spec.ts', "  writeFileSync('left.txt'", "  expect(await (await request.get(url)).text()).toBe('xx');\n  writeFileSync('left.txt'");
   const first = await shop.check('a.spec.ts');
   expect(first.exitCode).toBe(1);
   // The app and its folder are still there.

@@ -16,6 +16,7 @@ use tokio::{
 
 use crate::{
     agent::Act,
+    client::Attempt,
     hash,
     plugin::beside,
     stream::{Stream, Told, Way},
@@ -35,7 +36,7 @@ pub struct Agent {
 }
 
 /// Starts the agent of this very version over there. `say` tells what takes long.
-pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn Fn(String)) -> Result<Agent> {
+pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn Fn(String)) -> Attempt<Agent> {
     let build = build()?;
     let mut scripts = [for_unix(&build, act.name()), for_windows(&build, act.name())];
     if is_windows {
@@ -57,11 +58,11 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn
         }
     }
     let said = if problem.is_empty() { "the connection ended without a word".to_owned() } else { problem };
-    Err(Error::Setup(format!("cannot reach {name}:\n    {said}")))
+    Err(Error::Setup(format!("cannot reach {name}:\n    {said}")).into())
 }
 
 /// The agent, or what the machine said instead.
-async fn attempt(way: &Way, script: &str, name: &str, say: &dyn Fn(String)) -> Result<std::result::Result<Agent, String>> {
+async fn attempt(way: &Way, script: &str, name: &str, say: &dyn Fn(String)) -> Attempt<std::result::Result<Agent, String>> {
     let silent = |_| Error::Setup(format!("{name} did not answer within {} s", PATIENCE.as_secs()));
     let mut stream = timeout(PATIENCE, way.start(script)).await.map_err(silent)??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));

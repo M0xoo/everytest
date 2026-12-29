@@ -133,3 +133,23 @@ test('finds service workers', async ({ context, page }) => {
   await expect.poll(() => worker.evaluate(() => (self as any).kind)).toBe('service');
   expect(page.workers()).toEqual([]);
 });
+
+test('takes no service worker for a page', async ({ context, page }) => {
+  await page.goto(site);
+  await Promise.all([
+    context.waitForEvent('serviceworker'),
+    page.evaluate(() => navigator.serviceWorker.register('/service.js').then(() => undefined)),
+  ]);
+  expect(context.pages()).toEqual([page]);
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate((to) => void window.open(to), site)]);
+  const [tab] = await Promise.all([context.waitForEvent('page'), context.newPage()]);
+  await tab.goto(site);
+  expect(context.pages()).toEqual([page, popup, tab]);
+  for (const [index, each] of context.pages().entries()) {
+    await each.setViewportSize({ width: 500 + index, height: 400 });
+    expect(await each.evaluate(() => innerWidth)).toBe(500 + index);
+  }
+  await tab.close();
+  await popup.close();
+  expect(context.pages()).toEqual([page]);
+});

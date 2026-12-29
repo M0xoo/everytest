@@ -289,6 +289,12 @@ async fn work(
                 {
                     journal.loaded();
                 }
+                if event == "note"
+                    && let Some(Ok(data)) = data.map(|data| serde_json::from_str::<serde_json::Value>(data.get()))
+                    && let Some(text) = data["text"].as_str()
+                {
+                    world.tracers.printed(&format!("{text}\n"), false);
+                }
             }
             Some(ToWorker::Abort {}) | None => return,
             Some(message) => drop(jobs.send(message)),

@@ -665,6 +665,7 @@ dependencies = [
  "base64",
  "everytest-app-sdk",
  "everytest-plugin-sdk",
+ "libc",
  "serde",
  "serde_json",
  "tokio",

@@ -143,6 +143,14 @@ pub enum Jar {
 }
 
 impl Jar {
+    /// How a request introduces itself: as the browser it belongs to, or as us.
+    async fn user_agent(&self, world: &World) -> Flow<String> {
+        match self {
+            Self::Own(_) => Ok("EveryTest".to_owned()),
+            Self::Browser(context) => context.user_agent(world).await,
+        }
+    }
+
     async fn read(&self, world: &World) -> Flow<Vec<Cookie>> {
         match self {
             Self::Own(cookies) => {
@@ -419,8 +427,11 @@ impl Requests {
             url.query_pairs_mut().extend_pairs(params);
         }
         let mut headers = Headers::default();
-        let agent = self.options.get("userAgent").and_then(Value::as_text).map_or("EveryTest", |agent| agent);
-        for (name, value) in [("user-agent", agent), ("accept", "*/*"), ("accept-encoding", "gzip,deflate,br")] {
+        let agent = match self.options.get("userAgent").and_then(Value::as_text) {
+            Some(agent) => agent.to_string(),
+            None => self.jar.user_agent(world).await?,
+        };
+        for (name, value) in [("user-agent", &*agent), ("accept", "*/*"), ("accept-encoding", "gzip,deflate,br")] {
             headers.set(name, value.to_owned());
         }
         headers.add(self.options.get("extraHTTPHeaders").unwrap_or(&Value::Undefined));

@@ -168,17 +168,6 @@ impl Page {
         self.tab.cdp.send(None, method, params).await.map(drop)
     }
 
-    /// How the browser introduces itself.
-    pub async fn user_agent(&self) -> Result<String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Version {
-            user_agent: String,
-        }
-        let version: Version = self.tab.cdp.request(None, "Browser.getVersion", json!({})).await?;
-        Ok(version.user_agent)
-    }
-
     /// Opens another connection to the tab, or to the whole browser, for a test that speaks the browser's own protocol.
     pub async fn attach(&self, to_browser: bool) -> Result<String> {
         let cdp = &self.tab.cdp;

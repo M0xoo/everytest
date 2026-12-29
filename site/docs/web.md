@@ -51,7 +51,7 @@ What does not work in Firefox yet fails with a message that names it:
 - `omitBackground` and `scale: 'css'` of screenshots
 - Dragging with the mouse does not move anything that uses the drag events of HTML, `draggable="true"` for example. The test fails at its next check.
 
-`isMobile` has no effect there, as in Playwright.
+`isMobile` has no effect there, as in Playwright. Routes do not see what service workers ask for; `serviceWorkers: 'block'` keeps them away.
 
 ## Videos, pictures and traces
 

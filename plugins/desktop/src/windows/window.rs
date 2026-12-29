@@ -3,6 +3,7 @@
 use std::{
     ffi::c_void,
     mem::size_of,
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -24,15 +25,16 @@ use windows::{
                 VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_RETURN, VK_TAB,
             },
             WindowsAndMessaging::{
-                CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_STYLE,
-                GetAncestor, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMenu, GetMenuItemCount, GetMenuItemID,
+                CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE,
+                GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMenu, GetMenuItemCount, GetMenuItemID,
                 GetMenuState, GetMenuStringW, GetSubMenu, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-                GetWindowThreadProcessId, HMENU, IsWindowVisible, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, MSG,
-                PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PeekMessageW, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WINDOW_STYLE, WM_CHAR, WM_CLOSE,
-                WM_COMMAND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-                WS_HSCROLL, WS_VSCROLL,
+                GetWindowThreadProcessId, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, MF_BYPOSITION,
+                MF_DISABLED, MF_GRAYED, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PeekMessageW, PostMessageW,
+                SET_WINDOW_POS_FLAGS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+                SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos,
+                WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP,
+                WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL,
+                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_TOPMOST, WS_HSCROLL, WS_VSCROLL,
             },
         },
     },
@@ -43,6 +45,8 @@ use super::keys::{Key, Stroke};
 
 /// How long a window may take for an answer.
 const PATIENCE: Duration = Duration::from_millis(200);
+/// How long an app may be busy with what the mouse did.
+const KEEPS_UP_WITHIN: Duration = Duration::from_secs(5);
 /// One notch of a wheel, which moves three lines nearly everywhere.
 const NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 48.0;
@@ -102,6 +106,12 @@ impl Window {
         let [left, top, width, height] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN]
             .map(|side| unsafe { GetSystemMetrics(side) });
         area_of(&RECT { left, top, right: left + width, bottom: top + height })
+    }
+
+    /// Whether it is still open.
+    fn is_open(self) -> bool {
+        // SAFETY: only asks.
+        unsafe { IsWindow(Some(self.handle())) }.as_bool()
     }
 
     /// Whether its app takes messages right now.
@@ -353,6 +363,43 @@ impl Window {
 
     // --- the mouse ---
 
+    /// Keeps it in front of the windows of all apps while this is there. Many controls look whether they are what is under
+    /// the mouse, and otherwise take a click for one that ended elsewhere.
+    fn uncover(self) -> Result<Uncovered> {
+        static MOUSE: Mutex<()> = Mutex::new(());
+        let mouse = MOUSE.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: only asks.
+        let root = Self::from(unsafe { GetAncestor(self.handle(), GA_ROOT) });
+        // SAFETY: only asks.
+        let style = WINDOW_EX_STYLE(unsafe { GetWindowLongW(root.handle(), GWL_EXSTYLE) }.cast_unsigned());
+        let is_moved = !style.contains(WS_EX_TOPMOST);
+        if is_moved {
+            // One that is busy would keep us waiting.
+            if !self.keeps_up() && self.is_open() {
+                return Err(PluginError::timeout("the app is too busy to be clicked"));
+            }
+            root.move_to(HWND_TOPMOST, SWP_NOACTIVATE);
+        }
+        Ok(Uncovered { window: root, is_moved, _mouse: mouse })
+    }
+
+    fn move_to(self, place: HWND, how: SET_WINDOW_POS_FLAGS) {
+        // SAFETY: only changes the order of windows, on a desktop that nobody sees.
+        let _ = unsafe { SetWindowPos(self.handle(), Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | how) };
+    }
+
+    /// Waits until the app has taken all that was posted to it, also while it is busy. Answers whether it has.
+    fn keeps_up(self) -> bool {
+        let end = Instant::now() + KEEPS_UP_WITHIN;
+        self.settle();
+        while !self.answers() {
+            if !self.is_open() || Instant::now() >= end {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The innermost window at a point of the screen. What else is in front there is of no matter to messages.
     fn at(self, point: Point) -> Self {
         // SAFETY: only asks.
@@ -388,6 +435,7 @@ impl Window {
     /// Clicks this window and not what is in it.
     pub fn click_inside(self, point: Point, times: usize) -> Result<()> {
         const LEFT: usize = 1;
+        let _alone = self.uncover()?;
         let place = self.point(point);
         self.post(WM_MOUSEMOVE, 0, place)?;
         for time in 0..times {
@@ -411,12 +459,15 @@ impl Window {
         for (point, at) in path {
             thread::sleep(at.saturating_sub(began.elapsed()));
             window.post(WM_MOUSEMOVE, LEFT, window.point(*point))?;
+            // What the app makes of it shows once it has taken it.
+            window.keeps_up();
             let caught = Self::from(window.thread_info().hwndCapture);
             if caught.exists() && caught.class() == "CLIPBRDWNDCLASS" {
                 caught.strike(VK_ESCAPE.0, false, false)?;
                 return Ok(false);
             }
         }
+        let _alone = window.uncover()?;
         window.post(WM_LBUTTONUP, 0, window.point(*last))?;
         window.settle();
         Ok(true)
@@ -440,6 +491,7 @@ impl Window {
     /// Clicks with the right button. What that chooses and opens is up to the app.
     pub fn ask_for_menu(self, point: Point) -> Result<()> {
         const RIGHT: usize = 2;
+        let _alone = self.uncover()?;
         let place = self.point(point);
         self.post(WM_MOUSEMOVE, 0, place)?;
         self.post(WM_RBUTTONDOWN, RIGHT, place)?;
@@ -527,6 +579,22 @@ fn plain(name: &str) -> String {
         plain.extend(if letter == '&' { letters.next() } else { Some(letter) });
     }
     plain
+}
+
+/// A window that no other is over, for as long as this is there.
+struct Uncovered {
+    window: Window,
+    is_moved: bool,
+    _mouse: MutexGuard<'static, ()>,
+}
+
+impl Drop for Uncovered {
+    fn drop(&mut self) {
+        let wait = if self.window.keeps_up() { SET_WINDOW_POS_FLAGS::default() } else { SWP_ASYNCWINDOWPOS };
+        if self.is_moved {
+            self.window.move_to(HWND_NOTOPMOST, SWP_NOACTIVATE | wait);
+        }
+    }
 }
 
 /// While this is there, our thread and that of a window share the focus and the state of the keyboard.

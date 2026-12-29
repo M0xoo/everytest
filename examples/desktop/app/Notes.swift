@@ -73,6 +73,8 @@ struct NotesView: View {
             Slider(value: $size, in: 8 ... 24, step: 1) { Text("Size") }
             HStack {
                 Button("Add") {
+                    // Changes are told when the window is drawn again, which may be too late for the last letter.
+                    tell("text of title=\(title)")
                     tell("clicked Add")
                     notes.all.append(Note(title: title, isPinned: isPinned))
                     title = ""

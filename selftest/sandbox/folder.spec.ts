@@ -286,6 +286,30 @@ test('a failed test waits in its folder and carries on there', async ({ shop }) 
   expect(second.exitCode).toBe(0);
 });
 
+test('a failed test goes on with the app as it was changed', async ({ shop }) => {
+  shop.edit('server.mjs', "readFileSync('orders', 'utf8')", "'old'");
+  shop.edit('a.spec.ts', "toBe('x')", "toBe('new')");
+  expect((await shop.check('a.spec.ts')).exitCode).toBe(1);
+  shop.edit('server.mjs', "'old'", "'new'");
+  const { said, exitCode } = await shop.check('a.spec.ts');
+  expect(said).toContain('so `exec node server.mjs` is restarted');
+  expect(said).toContain('Carried on');
+  expect(exitCode).toBe(0);
+  expect(shop.setups()).toBe(1);
+});
+
+test('a failed test does not go on when the setup has to be done again', async ({ shop }) => {
+  shop.edit('a.spec.ts', "toBe('x')", "toBe('y')");
+  expect((await shop.check('a.spec.ts')).exitCode).toBe(1);
+  shop.edit('a.spec.ts', "toBe('y')", "toBe('x')");
+  shop.write({ lock: '2' });
+  const { said, exitCode } = await shop.check('a.spec.ts');
+  expect(said).toContain('the files that the setup depends on have changed');
+  expect(said).not.toContain('Carried on');
+  expect(shop.setups()).toBe(2);
+  expect(exitCode).toBe(0);
+});
+
 test('shows what would run, and starts nothing', async ({ shop }) => {
   const { stdout, exitCode } = await shop.run(['sandbox']);
   expect(stdout).toContain('app      exec node server.mjs  (until http://127.0.0.1:{port} answers)');

@@ -99,3 +99,4 @@ jobs:
 # Trial: with what the device was asked.
 # Trial: one look after a swipe.
 # Trial: each request of a swipe.
+# Trial: three ways to scroll, 40 rounds.

@@ -16,6 +16,18 @@ test('orders with controls that WPF draws', async ({ desktop }) => {
   await expect(desktop.getByTestId('status')).toHaveText('Express: 4 Pine for Ada B');
 });
 
+test('has typed only once the busy app has taken it', async ({ desktop }) => {
+  const customer = desktop.getByRole('textbox', { name: 'Customer' });
+  await customer.fill('Ada');
+  await customer.press('End');
+  await desktop.getByRole('button', { name: 'Check stock' }).click();
+  await desktop.type(' B');
+  expect(await customer.inputValue()).toBe('Ada B');
+  await desktop.getByRole('button', { name: 'Check stock' }).click();
+  await desktop.press('Backspace');
+  expect(await customer.inputValue()).toBe('Ada ');
+});
+
 test('answers a dialog of WPF', async ({ desktop }) => {
   await desktop.getByRole('button', { name: 'Cancel' }).click();
   await desktop.getByRole('dialog').getByRole('button', { name: 'Yes' }).click();

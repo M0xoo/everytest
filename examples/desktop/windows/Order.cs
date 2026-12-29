@@ -1,8 +1,10 @@
 // An app made with WPF, which draws all of its controls itself.
 using System;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Threading;
 
 static class Program {
     [STAThread]
@@ -27,8 +29,13 @@ static class Program {
         ask.Click += delegate {
             if (MessageBox.Show("Really?", "Cancel", MessageBoxButton.YesNo) == MessageBoxResult.Yes) status.Text = "Cancelled";
         };
+        var stock = new Button { Content = "Check stock", Focusable = false };
+        stock.Click += delegate {
+            status.Text = "Checking";
+            stock.Dispatcher.BeginInvoke(new Action(() => { Thread.Sleep(1500); status.Text = "In stock"; }), DispatcherPriority.Background);
+        };
         var all = new StackPanel { Margin = new Thickness(12) };
-        foreach (UIElement control in new UIElement[] { customer, express, wood, amount, order, ask, status, parts }) all.Children.Add(control);
-        new Application().Run(new Window { Title = "Order", Width = 360, Height = 380, Content = all });
+        foreach (UIElement control in new UIElement[] { customer, express, wood, amount, order, ask, stock, status, parts }) all.Children.Add(control);
+        new Application().Run(new Window { Title = "Order", Width = 360, Height = 410, Content = all });
     }
 }

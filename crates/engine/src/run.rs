@@ -17,9 +17,9 @@ use crate::{
     Error, Result,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{Report, Reporters, Run as Tried, describe, live, load_error},
+    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
     schedule::{Group, Schedule},
-    selection::{divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
+    selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
@@ -63,6 +63,8 @@ pub struct Options {
     pub last_failed: bool,
     /// Only what changed since this commit.
     pub only_changed: Option<String>,
+    /// What changed since then, if there is no Git to ask where the tests run.
+    pub changed: Option<Vec<PathBuf>>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -175,6 +177,7 @@ impl Engine {
             plugins: Vec::new(),
             most_in_node: 0,
             settled: None,
+            leaves: Vec::new(),
         });
         let passed = match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
@@ -192,6 +195,11 @@ impl Engine {
         };
         console.connect(None);
         passed
+    }
+
+    /// The files and folders the last run left for whoever asked for it.
+    pub fn leaves(&self) -> &[PathBuf] {
+        self.crew.run.as_ref().map_or(&[], |run| &run.leaves)
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.
@@ -305,6 +313,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     }
 
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
+    if let Some(run) = &mut crew.run {
+        run.leaves = leaves(&config, &reporters);
+    }
     for name in &reporters.unknown {
         console.error_line(format_args!("  ! there is no \"{name}\" reporter yet"));
     }
@@ -321,6 +332,20 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
     Ok(Opened { idle, config, reporters, servers, tests, for_node })
+}
+
+/// Where a run writes what is worth keeping.
+fn leaves(config: &Config, reporters: &Reporters) -> Vec<PathBuf> {
+    let folders = config.described["projects"].as_array().into_iter().flatten();
+    let mut leaves: Vec<PathBuf> = folders.filter_map(|project| project["outputDir"].as_str().map(PathBuf::from)).collect();
+    if leaves.is_empty() {
+        leaves.push(config.root.join("test-results"));
+    }
+    leaves.extend(reporters.documents.iter().filter_map(|document| document.file.clone()));
+    leaves.push(config.root.join(LAST_RUN));
+    leaves.sort();
+    leaves.dedup();
+    leaves
 }
 
 /// Where the tests of `projects` put their files.
@@ -392,7 +417,8 @@ impl Finder<'_> {
             keep_failed(&mut tests, &failed, projects, &config.root);
         }
         if let Some(reference) = &options.only_changed {
-            keep_changed(&mut tests, reference, &config.root)?;
+            let changed = options.changed.clone().map_or_else(|| changed_since(reference, &config.root), Ok)?;
+            keep_changed(&mut tests, &changed);
         }
         let needed = |tests: &[Test]| {
             let given = tests.iter().map(|test| test.project).collect();
@@ -897,6 +923,7 @@ struct Run {
     most_in_node: usize,
     /// The config as Node read it, for workers that cannot read it.
     settled: Option<Json>,
+    leaves: Vec<PathBuf>,
 }
 
 impl Crew {

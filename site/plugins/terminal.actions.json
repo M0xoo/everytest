@@ -100,6 +100,16 @@
     "kind": "read"
   },
   {
+    "name": "film",
+    "description": "Film the screen",
+    "kind": "act"
+  },
+  {
+    "name": "endFilm",
+    "description": "Stop filming, and write the video if there is a path for it",
+    "kind": "act"
+  },
+  {
     "name": "getByText",
     "description": "Text on the screen, or a regular expression; { exact } minds the case",
     "kind": "select"

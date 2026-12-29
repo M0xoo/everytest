@@ -1,4 +1,5 @@
 // Plants what makes a suite slow and asks what to change; a suite without it gets no advice.
+import { cpus } from 'node:os';
 import { type Project, everytest, expect, freePort, test } from '../project';
 
 type Finding = { cause: string; place?: string; saves_ms: number; is_at_most: boolean; evidence: string; change: string };
@@ -100,6 +101,16 @@ test('a long test at the end', async ({ project }) => {
   const long = `test('long', async ({ terminal }) => { await terminal.exec(['sleep', '3']); });`;
   const found = await findings(project, { 'a.spec.ts': times(2, `async () => {}`), 'b.spec.ts': long }, 2);
   expect(about(found, 'last-test', 1500).evidence).toContain('long');
+});
+
+test('one worker on a computer that has room for more', async ({ project }) => {
+  const processors = cpus().length;
+  test.skip(processors < 4, 'half of the processors are not more than one worker');
+  const body = `test('takes a second', async ({ terminal }) => { await terminal.exec(['sleep', '1']); });`;
+  const files = Object.fromEntries(['a', 'b', 'c', 'd'].map((name) => [`${name}.spec.ts`, body]));
+  const workers = Math.floor(processors / 2);
+  const finding = about(await findings(project, files), 'few-workers', 4000 - Math.ceil(4 / workers) * 1000);
+  expect(finding.change).toContain(`--workers ${workers}`);
 });
 
 test('a healthy suite gets no advice', async ({ project }) => {

@@ -42,6 +42,16 @@ jobs:
       - run: ../../../target/release/everytest check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/desktop/windows
+      # as on a computer of one's own, where the second run finds the session of the first
+      - name: The same in a background session
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: examples/desktop/windows
+        shell: bash
+        run: |
+          unset CI
+          for _ in 1 2; do ../../../target/release/everytest check; done
+          ../../../target/release/everytest stop > "$RUNNER_TEMP/stopped"; cat "$RUNNER_TEMP/stopped"
+          grep 'stopped 1 session' "$RUNNER_TEMP/stopped"
       # with a server that has to be started and ended
       - run: ../../target/release/everytest check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

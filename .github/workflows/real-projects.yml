@@ -2,6 +2,8 @@ name: Real projects
 # Suites of open source projects, run with their own tool and with EveryTest. Their code only runs here: without secrets,
 # and without the source of this repository next to it.
 on:
+  push:
+    branches: [real-repos-trial]
   workflow_dispatch:
     inputs:
       projects:
@@ -15,7 +17,7 @@ on:
 permissions:
   contents: read
 env:
-  PROJECTS: ${{ inputs.projects }}
+  PROJECTS: "quill epic-stack bulletproof-react"
   WORKERS: ${{ inputs.workers }}
 jobs:
   build:
@@ -55,6 +57,68 @@ jobs:
           name: everytest
           path: share/real.tar
           retention-days: 3
+  conformance:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: everytest
+      - run: tar -xf real.tar built
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          bad=0
+          node cases.mjs "$GITHUB_WORKSPACE/built/everytest" || bad=1
+          EVERYTEST_RUNTIME=node node cases.mjs "$GITHUB_WORKSPACE/built/everytest" || bad=1
+          node compare.mjs "$GITHUB_WORKSPACE/built/everytest" || bad=1
+          EVERYTEST_RUNTIME=node node compare.mjs "$GITHUB_WORKSPACE/built/everytest" || bad=1
+          node features.mjs "$GITHUB_WORKSPACE/built/everytest" || bad=1
+          npm install --prefix "$RUNNER_TEMP/old" --no-audit --no-fund node@20 && node old-node.mjs "$GITHUB_WORKSPACE/built/everytest" "$RUNNER_TEMP/old/node_modules/node/bin/node" || bad=1
+          node reporters.mjs "$GITHUB_WORKSPACE/built/everytest" || bad=1
+          exit $bad
+        working-directory: compat/playwright/conformance
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          bad=0
+          cargo fmt --check || bad=1
+          cargo clippy --all-targets --locked -- -D warnings || bad=1
+          cargo test --locked -p everytest-engine -p everytest-playwright -p everytest-language || bad=1
+          exit $bad
+  selftest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: everytest
+      - run: tar -xf real.tar built
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: node selftest/run.mjs core
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/built/everytest
   run:
     needs: build
     if: needs.build.outputs.projects != '[]'

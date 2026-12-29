@@ -108,7 +108,7 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
 }
 
 async fn act(way: &Way, act: Act) -> std::result::Result<Agent, String> {
-    launch(way, "the machine", false, act, &|text| println!("    {text}")).await.map_err(|error| error.to_string())
+    launch(way, "the machine", false, act, &|text| println!("    {text}")).await.map_err(|trouble| trouble.to_string())
 }
 
 async fn unknown_action(way: &Way) -> Checked {
@@ -275,8 +275,9 @@ async fn try_broken_run(machine: Machine, folder: &PathBuf) -> Checked {
     written.map_err(|error| error.to_string())?;
     let said = RefCell::new(String::new());
     let show = |output: Output| {
-        let (Output::Out(text) | Output::Err(text)) = output;
-        said.borrow_mut().push_str(&text);
+        if let Output::Out(text) | Output::Err(text) = output {
+            said.borrow_mut().push_str(&text);
+        }
     };
     let ending = client::check_breaking(machine, folder, Options::default(), &show, &BREAKS).await;
     let said = said.into_inner();

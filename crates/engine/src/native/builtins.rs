@@ -904,6 +904,7 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
             }
             error
         }
+        "Array" => array(&arguments)?,
         "Date" => date::construct(&arguments),
         "Set" | "Map" | "WeakSet" | "WeakMap" => {
             let collection =
@@ -933,6 +934,19 @@ pub async fn construct(world: &Rc<World>, class: &str, arguments: Vec<Value>) ->
         "Promise" => promises::construct(world, &first).await?,
         other => return Err(Stop::gap(format_args!("`new {other}()`"))),
     })
+}
+
+/// `Array(3)` has three places, and `Array(1, 2)` these two items.
+fn array(arguments: &[Value]) -> Flow<Value> {
+    const MOST: usize = 10_000_000;
+    let [Value::Number(length)] = arguments else { return Ok(Value::list(arguments.iter().cloned())) };
+    match index(&Value::from(*length)) {
+        Some(length) if length <= MOST => Ok(Value::list(vec![Value::Undefined; length])),
+        _ if length.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(length) => {
+            Err(Stop::gap(format_args!("an array of {length} items")))
+        }
+        _ => Err(Stop::named("RangeError", "Invalid array length".to_owned())),
+    }
 }
 
 pub fn now() -> f64 {
@@ -1323,7 +1337,7 @@ pub fn globals() -> Vec<(&'static str, Value)> {
     let empty = |name: &'static str| (name, namespace(name, None, Vec::new()));
     vec![
         ("Object", namespace("Object", None, object)),
-        ("Array", namespace("Array", None, list)),
+        ("Array", namespace("Array", Some(Value::pure("Array", array)), list)),
         ("JSON", namespace("JSON", None, json)),
         ("Math", namespace("Math", None, numbers)),
         (

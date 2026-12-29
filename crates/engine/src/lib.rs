@@ -1,8 +1,10 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
 mod door;
+mod event;
 pub mod for_node;
 mod native;
+mod node;
 mod output;
 mod plugins;
 mod report;
@@ -16,6 +18,9 @@ mod web_server;
 mod worker;
 mod zip;
 
+use everytest_protocol::mask::Mask;
+
+pub use event::Event;
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
 pub use runtime::cache;
@@ -31,6 +36,13 @@ pub enum Error {
 }
 
 impl Error {
+    /// The same without what nobody should read.
+    fn cleaned(mut self, mask: &Mask) -> Self {
+        let (Self::Setup(said) | Self::Io { context: said, .. }) = &mut self;
+        mask.clean(said);
+        self
+    }
+
     fn io(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> Self {
         let context = context.into();
         move |source| Self::Io { context, source }

@@ -363,23 +363,20 @@ impl Tab {
 
     /// Sends a command to every process that shows a part of the tab, now or later. It takes the place of an
     /// earlier one with the same method.
-    pub async fn send_to_all(&self, method: &'static str, params: Value) -> Result<Json> {
+    pub fn send_to_all(&self, method: &'static str, params: Value) -> Pending {
         self.shared.lock().unwrap().commands.retain(|(earlier, _)| *earlier != method);
-        self.add_to_all(method, params).await
+        self.add_to_all(method, params)
     }
 
     /// Like [`Self::send_to_all`], next to earlier ones with the same method.
-    pub async fn add_to_all(&self, method: &'static str, params: Value) -> Result<Json> {
-        let reply = {
-            let mut shared = self.shared.lock().unwrap();
-            for session in &shared.others {
-                drop(self.cdp.send(Some(session), method, &params));
-            }
-            let reply = self.send(method, &params);
-            shared.commands.push((method, params));
-            reply
-        };
-        reply.await
+    pub fn add_to_all(&self, method: &'static str, params: Value) -> Pending {
+        let mut shared = self.shared.lock().unwrap();
+        for session in &shared.others {
+            drop(self.cdp.send(Some(session), method, &params));
+        }
+        let reply = self.send(method, &params);
+        shared.commands.push((method, params));
+        reply
     }
 
     /// Later processes are told nothing but what comes from now on.
@@ -714,7 +711,10 @@ impl Tab {
                 let ContextCreated { context } = event.parse().ok()?;
                 let Some(id) = context.aux_data.frame_id else {
                     let mut workers = state.workers.values_mut().chain(state.frames.values_mut());
-                    workers.find(|worker| worker.session == event.session)?.main = Some(context.id);
+                    let worker = workers.find(|worker| worker.session == event.session)?;
+                    if context.aux_data.is_default || worker.main.is_none() {
+                        worker.main = Some(context.id);
+                    }
                     return Some(());
                 };
                 let frame = state.frames.get_mut(&id).filter(|frame| frame.session == event.session)?;

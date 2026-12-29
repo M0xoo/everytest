@@ -129,7 +129,7 @@ impl Film {
             // Encoders are only there for pages the browser trusts, such as files.
             let place = env::temp_dir().join(format!("everytest-{}-encoder.html", process::id()));
             fs::write(&place, "<!doctype html>").map_err(PluginError::internal)?;
-            page.goto(&page.root(), &format!("file://{}", place.display()), LoadState::Load, deadline).await?;
+            page.goto(&page.root(), &format!("file://{}", place.display()), None, LoadState::Load, deadline).await?;
             let call = Call { function: ENCODE.to_owned(), argument, handles: Vec::new(), keep: false };
             from_json(Some(&*page.evaluate(&page.root(), &call, deadline).await?))
         }
@@ -139,15 +139,19 @@ impl Film {
 impl Page {
     /// Adds what the page shows last, as it may close before the browser sends that.
     pub async fn complete(&self, film: &Film) {
+        if let Ok(data) = self.glance().await {
+            film.pictures.lock().unwrap().push(Picture { at: now(), data });
+        }
+    }
+
+    /// The window as it is right now, as a JPEG in base64. Nothing in the page is changed for it.
+    pub async fn glance(&self) -> Result<String> {
         #[derive(Deserialize)]
         struct Taken {
             data: String,
         }
-        if let Ok(taken) = self.send("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 90 })).await
-            && let Ok(Taken { data }) = from_json(Some(&*taken))
-        {
-            film.pictures.lock().unwrap().push(Picture { at: now(), data });
-        }
+        let taken = self.send("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 90 })).await?;
+        Ok(from_json::<Taken>(Some(&*taken))?.data)
     }
 
     /// Has the browser send pictures of the page to `film`.

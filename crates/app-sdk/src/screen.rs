@@ -59,6 +59,8 @@ pub struct Element {
     pub is_selected: bool,
     pub is_focused: bool,
     pub is_editable: bool,
+    /// Whether it hides what is typed.
+    pub is_secret: bool,
     pub is_scrollable: bool,
     /// The CSS selectors that fit it, of those the driver was asked about.
     pub css: Vec<String>,
@@ -180,6 +182,11 @@ impl Screen {
 
     /// What there is to see, one line each, for the report of a failure.
     pub fn outline(&self) -> Vec<String> {
+        self.lines().into_iter().map(|(line, _)| line).collect()
+    }
+
+    /// The same with where it is: left, top, width and height.
+    pub fn lines(&self) -> Vec<(String, Option<[f64; 4]>)> {
         let mut depths = vec![0; self.elements.len()];
         let mut lines = Vec::new();
         for (index, element) in self.elements.iter().enumerate() {
@@ -197,10 +204,12 @@ impl Screen {
             if is_shown {
                 let value =
                     if element.is_editable && !element.text.is_empty() { format!(": {:?}", element.text) } else { String::new() };
-                lines.push(format!("{}{}{value}", "  ".repeat(depth), self.describe(index)));
+                let Area { left, top, right, bottom } = element.area;
+                let area = [left, top, right - left, bottom - top];
+                lines.push((format!("{}{}{value}", "  ".repeat(depth), self.describe(index)), Some(area)));
             }
         }
-        lines.extend(self.silent.iter().cloned());
+        lines.extend(self.silent.iter().map(|line| (line.clone(), None)));
         lines
     }
 }

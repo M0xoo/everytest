@@ -23,6 +23,8 @@ export interface Office {
   has(path: string): boolean;
   /** Runs EveryTest in the project. */
   run(given: string[], env?: Record<string, string>): Promise<Said>;
+  /** The same in another folder. */
+  runIn(folder: string, given: string[], env?: Record<string, string>): Promise<Said>;
   /** Runs a command on the other machine, in the folder where the project is there. */
   there(command: string): Promise<string>;
   /** Runs a command here. */
@@ -81,9 +83,9 @@ export const test = base.extend<{ office: Office; host: string }, { machine: { c
       },
       read: path => readFileSync(join(project, path), 'utf8'),
       has: path => existsSync(join(project, path)),
-      async run(given, more = {}) {
-        return terminal.exec([...without, ...pairs({ ...env, ...more }), everytest, ...given], { cwd: project });
-      },
+      run: (given, more) => office.runIn(project, given, more),
+      runIn: (folder, given, more = {}) =>
+        terminal.exec([...without, ...pairs({ ...env, ...more }), everytest, ...given], { cwd: folder }),
       there: command => sh(`"${bin}/ssh" ${host} 'cd ~/everytest/*/shop && ${command}'`),
       here: command => sh(command, { cwd: project }),
       async cut(signal = 'KILL') {

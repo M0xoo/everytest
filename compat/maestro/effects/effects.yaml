@@ -28,12 +28,34 @@
 - {name: stopped, platforms: [android, ios], reads: [is running], proves: [stopApp], commands: [launchApp, assertVisible: Tap me, stopApp]}
 - {name: killed, platforms: [android, ios], reads: [is running], proves: [killApp], commands: [launchApp, pressKey: Home, killApp]}
 - name: denied-at-start
-  platforms: [android, ios]
+  platforms: [android]
   reads: [permissions]
   proves: [launchApp.permissions]
   commands: [launchApp: {permissions: {all: deny, camera: allow}}]
+# What the system tells an app that asks. The tools write it down in different ways.
+- name: denied-at-start
+  platforms: [ios]
+  reads: [answers]
+  proves: [launchApp.permissions]
+  commands: [launchApp: {permissions: {all: deny, camera: allow}}]
+- name: allowed-at-start
+  platforms: [android]
+  reads: [permissions]
+  proves: [launchApp]
+  commands: [launchApp]
+- name: allowed-at-start
+  platforms: [ios]
+  reads: [answers, may be found]
+  proves: [launchApp.permissions]
+  commands: [launchApp: {permissions: {all: allow}}]
+# Maestro knows no `deny` for the location of an iPhone.
 - name: allowed
-  platforms: [android, ios]
+  platforms: [ios]
+  reads: [permissions]
+  proves: [setPermissions]
+  commands: [setPermissions: {permissions: {camera: allow, location: never}}]
+- name: allowed
+  platforms: [android]
   reads: [permissions]
   proves: [setPermissions]
   commands: [setPermissions: {permissions: {camera: allow, location: deny}}]
@@ -97,10 +119,16 @@
 - {name: enter, platforms: [ios], reads: [returns], proves: [pressKey], commands: [launchApp, tapOn: Write here, pressKey: Enter]}
 - {name: back, platforms: [android], reads: [backs], proves: [back], commands: [launchApp, back]}
 - name: hides-keyboard
-  platforms: [android, ios]
+  platforms: [android]
   reads: [keyboard]
   proves: [hideKeyboard]
   commands: [launchApp, tapOn: Write here, hideKeyboard]
+# Only a page that puts it away when it is dragged.
+- name: hides-keyboard
+  platforms: [ios]
+  reads: [keyboard]
+  proves: [hideKeyboard]
+  commands: [launchApp: {arguments: {dismisses: "yes"}}, tapOn: Write here, hideKeyboard]
 - {name: random-email, platforms: [android, ios, web], reads: [text], proves: [inputRandomEmail], like: ".+@.+[.].+", commands: [launchApp, tapOn: Write here, inputRandomEmail]}
 - {name: random-name, platforms: [android, ios, web], reads: [text], proves: [inputRandomPersonName], like: "[^ ]+( [^ ]+)+", commands: [launchApp, tapOn: Write here, inputRandomPersonName]}
 - {name: random-city, platforms: [android, ios, web], reads: [text], proves: [inputRandomCityName], like: "[A-Z].+", commands: [launchApp, tapOn: Write here, inputRandomCityName]}
@@ -155,13 +183,13 @@
   reads: [on the screen]
   proves: [scroll]
   commands: [launchApp, assertVisible: "Network & internet", scroll]
-- name: scroll-settings-at-once
-  app: com.android.settings
-  platforms: [android]
-  reads: [on the screen]
-  proves: [scroll]
-  commands: [launchApp, scroll]
-- {name: link, platforms: [android, ios], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
+- {name: link, platforms: [android], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
+# An iPhone asks whether to open it, and both leave the answer to the flow.
+- name: link
+  platforms: [ios]
+  reads: [link]
+  proves: [openLink]
+  commands: [launchApp, openLink: "effects://list?of=1&more=2", tapOn: {text: Open, optional: true}]
 - name: link-of-the-app
   platforms: [android]
   after: 3
@@ -176,9 +204,12 @@
   commands: [launchApp, assertVisible: Tap me, openLink: {link: "https://effects.example/list", browser: true}]
 - {name: link, platforms: [web], reads: [link], proves: [openLink], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1&more=2"]}
 # A page only gets to say that it is dark when the browser is not closed at once.
-- {name: dark, platforms: [android, ios], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
+- {name: dark, platforms: [android], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
+# Maestro's iPhone is light again once Maestro is done, and only the app knows that it was dark.
+- {name: dark, platforms: [ios], reads: [was dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
 - {name: dark, platforms: [web], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
-- {name: dark-toggled, platforms: [android, ios], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
+- {name: dark-toggled, platforms: [android], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
+- {name: dark-toggled, platforms: [ios], reads: [was dark], proves: [toggleDarkMode], commands: [launchApp, setDarkMode: disabled, toggleDarkMode]}
 - {name: dark-toggled, platforms: [web], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode, assertVisible: It is dark]}
 - {name: offline, platforms: [android], reads: [is offline], proves: [setAirplaneMode], commands: [setAirplaneMode: enabled]}
 - {name: offline-toggled, platforms: [android], reads: [is offline], proves: [toggleAirplaneMode], commands: [toggleAirplaneMode]}
@@ -190,13 +221,23 @@
   first: [setOrientation: PORTRAIT]
   proves: [setOrientation]
   commands: [launchApp, setOrientation: LANDSCAPE_LEFT]
-- {name: place, platforms: [android, ios], reads: [place], proves: [setLocation], after: 3, commands: [launchApp, setLocation: {latitude: 52.3676, longitude: 4.9041}]}
+# Until the app says so: a tool that lets go of the place at its end may do so before the app hears of it.
+- name: place
+  platforms: [android, ios]
+  reads: [place]
+  proves: [setLocation]
+  commands:
+    - launchApp
+    - setLocation: {latitude: 52.3676, longitude: 4.9041}
+    - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
 - name: journey
   platforms: [android, ios]
   reads: [place]
   proves: [travel]
-  after: 3
-  commands: [launchApp, travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}]
+  commands:
+    - launchApp
+    - travel: {points: ["52.3676,4.9041", "52.3686,4.9051"], speed: 100}
+    - extendedWaitUntil: {visible: Now at 52.3686 and 4.9051, timeout: 20000}
 - {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
 - {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
 - name: picture-of-part

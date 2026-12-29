@@ -254,32 +254,35 @@ public final class Device {
 
     /**
      * Moves a finger along `path`, a list of [x, y, milliseconds since the start], after resting on its beginning. Answers false
-     * when the system does not let it begin.
+     * when the system does not let it begin. Each move has the time it was meant for, also when it comes later: an app reads
+     * from these times how fast the finger was, and scrolls on as far as that.
      */
     private Object touch(JSONArray path, long held) throws Exception {
         long down = SystemClock.uptimeMillis();
         JSONArray first = path.getJSONArray(0);
-        if (!automation.injectInputEvent(finger(MotionEvent.ACTION_DOWN, down, first), true)) {
+        if (!automation.injectInputEvent(finger(MotionEvent.ACTION_DOWN, down, down, first), true)) {
             // An app that was only slow to answer has it all the same.
-            automation.injectInputEvent(finger(MotionEvent.ACTION_CANCEL, down, first), false);
+            automation.injectInputEvent(finger(MotionEvent.ACTION_CANCEL, down, SystemClock.uptimeMillis(), first), false);
             return false;
         }
         if (held > 0) SystemClock.sleep(held);
         long start = SystemClock.uptimeMillis();
         for (int index = 1; index < path.length(); index++) {
             JSONArray point = path.getJSONArray(index);
-            long wait = start + point.getLong(2) - SystemClock.uptimeMillis();
+            long at = start + point.getLong(2);
+            long wait = at - SystemClock.uptimeMillis();
             if (wait > 0) SystemClock.sleep(wait);
-            inject(finger(MotionEvent.ACTION_MOVE, down, point));
+            inject(finger(MotionEvent.ACTION_MOVE, down, at, point));
         }
-        inject(finger(MotionEvent.ACTION_UP, down, path.getJSONArray(path.length() - 1)));
+        JSONArray last = path.getJSONArray(path.length() - 1);
+        inject(finger(MotionEvent.ACTION_UP, down, start + last.getLong(2), last));
         return changes();
     }
 
-    private static MotionEvent finger(int action, long down, JSONArray point) throws Exception {
+    private static MotionEvent finger(int action, long down, long at, JSONArray point) throws Exception {
         float x = (float) point.getDouble(0);
         float y = (float) point.getDouble(1);
-        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
+        MotionEvent event = MotionEvent.obtain(down, at, action, x, y, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         return event;
     }

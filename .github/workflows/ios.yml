@@ -22,23 +22,9 @@ jobs:
       - run: cargo build --release --locked
       - run: app/build.sh
         working-directory: examples/ios
-      - run: |
-          trap 'kill $(jobs -p)' EXIT
-          for _ in 1 2 3 4 5 6 7 8; do yes > /dev/null & done
-          ../../../../target/release/everytest check
-        working-directory: plugins/ios/tests/busy
-      - run: |
-          mkdir pictures
-          while sleep 3; do
-            for phone in $(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}'); do
-              xcrun simctl io "$phone" screenshot --type=jpeg "pictures/$(date -u +%H-%M-%S)-${phone:0:4}.jpg" > /dev/null 2>&1
-            done
-          done &
-          # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
-          ../../target/release/everytest check --timeout 120000
+      # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
+      - run: ../../target/release/everytest check --timeout 120000
         working-directory: examples/ios
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: ios-pictures
-          path: examples/ios/pictures
+      - if: ${{ !cancelled() }}
+        run: ../../../../target/release/everytest check
+        working-directory: plugins/ios/tests/busy

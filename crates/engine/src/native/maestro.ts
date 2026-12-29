@@ -228,6 +228,8 @@ class Flow {
     this.maestro = maestro;
     this.app = maestro.app;
     this.platform = maestro.platform;
+    // How much longer than asked for a finger moves on an iPhone, in milliseconds.
+    this.longer = this.platform === "ios" ? 100 : 0;
     this.shared = maestro.shared;
     this.appId = appId;
     this.folder = folder;
@@ -373,7 +375,8 @@ class Flow {
 
   async openLink({ link, browser }) {
     if (this.platform === "android" && isTrue(browser)) await this.openInBrowser(String(link));
-    else await this.app.openUrl(link);
+    // Maestro leaves the question whether to open it to the flow.
+    else await this.app.openUrl(link, { asks: true });
     await this.settle();
   }
 
@@ -409,7 +412,7 @@ class Flow {
   async swipe({ direction, from, start, end, duration = 400, waitToSettleTimeoutMs, optional }) {
     const time = Number(duration);
     if (start !== undefined && end !== undefined) {
-      await this.app.drag({ from: point(start), to: point(end), duration: time });
+      await this.app.drag({ from: point(start), to: point(end), duration: time + this.longer });
     } else if (direction === undefined) {
       throw new Error("swipe needs a `direction`, or `start` and `end`");
     } else if (this.platform === "web") {
@@ -417,17 +420,17 @@ class Flow {
       await this.app.scroll({ x, y });
     } else if (from !== undefined) {
       const towards = direction.toLowerCase();
-      await this.find(from).drag({ from: CENTER, to: EDGES[towards], duration: time }, patience({ optional }));
+      await this.find(from).drag({ from: CENTER, to: EDGES[towards], duration: time + this.longer }, patience({ optional }));
     } else {
       const way = this.platform === "ios" && direction.toLowerCase() === "up" ? WHOLE_WAY_UP : DIRECTIONS[direction.toLowerCase()];
-      await this.app.drag({ ...way, duration: time });
+      await this.app.drag({ ...way, duration: time + this.longer });
     }
     await this.settle({ waitToSettleTimeoutMs });
   }
 
   async scroll() {
     if (this.platform === "web") await this.swipe({ direction: "up" });
-    else await this.app.drag({ ...DIRECTIONS.up, duration: 400 });
+    else await this.app.drag({ ...DIRECTIONS.up, duration: this.platform === "ios" ? 433 : 400 });
     await this.settle();
   }
 
@@ -450,7 +453,7 @@ class Flow {
       }
       if (Date.now() >= end) throw new Error(`No visible element found: ${JSON.stringify(element)}`);
       if (this.platform === "web") await this.swipe({ direction: towards, waitToSettleTimeoutMs });
-      else await this.app.drag({ from: CENTER, to: EDGES[towards], duration });
+      else await this.app.drag({ from: CENTER, to: EDGES[towards], duration: duration + this.longer });
       await this.settle({ waitToSettleTimeoutMs });
     }
   }

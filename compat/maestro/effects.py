@@ -42,6 +42,8 @@ TOOLS = {"Maestro": compare.with_maestro, "EveryTest": compare.with_everytest}
 NOTHING = [{"evalScript": "${1}"}]
 # Pixels that a finger moves a page by are never quite the same twice.
 ABOUT = {"scrolled": 0.1}
+# Two scrolls of Maestro's itself end some pixels apart, which shows or hides the lines of a row at the top and at the bottom.
+AT_THE_EDGES = 2
 
 
 class Listener(server.Echo):
@@ -90,16 +92,21 @@ class Android:
 
     def screen(self):
         self.shell("uiautomator dump /sdcard/effects.xml")
-        return {"on the screen": re.findall(r' text="([^"]+)"', self.shell("cat /sdcard/effects.xml"))}
+        texts = re.findall(r' text="([^"]+)"', self.shell("cat /sdcard/effects.xml"))
+        # The apps that Maestro installs take room too.
+        return {"on the screen": [text for text in texts if not text.endswith(" free")]}
 
     def begin(self):
+        # The home screen is always upright, and gives the next app the side that the phone had before it. So it has to be turned
+        # back while an app is still there.
+        self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+        time.sleep(1)
         self.shell("input keyevent KEYCODE_HOME; am force-stop com.android.settings")
         self.shell(f"pm clear {APP}")
         # As if someone had chosen the app for its links, which a browser gets otherwise.
         self.shell(f"pm set-app-links-user-selection --user 0 --package {APP} true effects.example")
         self.shell("am force-stop com.android.chrome")
         self.shell("cmd uimode night no; cmd connectivity airplane-mode disable")
-        self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
         # It forgets the last place with this.
         self.shell("cmd location set-location-enabled false; cmd location set-location-enabled true")
         # Android takes no place that is 0, 0.
@@ -114,13 +121,11 @@ class Android:
         lines = self.adb("logcat", "-d", "-v", "raw", "-s", "Effects:I").splitlines()
         told = next((json.loads(line) for line in reversed(lines) if line.startswith("{")), {})
         granted = re.findall(r"(android\.permission\.\w+): granted=(\w+)", self.shell(f"dumpsys package {APP}"))
-        place = re.search(r"last location=Location\[gps (-?[\d.]+),(-?[\d.]+)", self.shell("dumpsys location"))
         front = re.search(r"ResumedActivity.*? (\S+)/", self.shell("dumpsys activity activities"))
         return {
             **told,
             "is running": bool(self.shell(f"pidof {APP}").strip()),
             "permissions": dict(sorted(granted)),
-            "place": place and [round(float(side), 4) for side in place.groups()],
             "in front": front and front[1],
             "is dark": "yes" in self.shell("cmd uimode night"),
             "is offline": "enabled" in self.shell("cmd connectivity airplane-mode"),
@@ -218,6 +223,9 @@ def is_same(one, other):
     for name in one:
         if name in ABOUT and one[name] and other[name]:
             if abs(one[name] - other[name]) > ABOUT[name] * max(abs(one[name]), abs(other[name])):
+                return False
+        elif name == "on the screen" and one[name] and other[name]:
+            if len(set(one[name]) ^ set(other[name])) > AT_THE_EDGES:
                 return False
         elif one[name] != other[name]:
             return False

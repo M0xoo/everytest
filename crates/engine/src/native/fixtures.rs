@@ -101,6 +101,25 @@ pub struct Definition {
 /// The fixtures visible to a test, by name.
 pub type Table = Rc<IndexMap<Name, Rc<Definition>>>;
 
+/// Options that are the same for all tests of a worker, in Playwright.
+const WORKER_OPTIONS: &[&str] = &[
+    "browserName",
+    "channel",
+    "connectOptions",
+    "defaultBrowserType",
+    "headless",
+    "launchOptions",
+    "screenshot",
+    "trace",
+    "video",
+];
+
+/// Whether all of these are the same for all tests of a worker.
+pub fn are_shared(table: &Table, names: &[Name]) -> bool {
+    let is_shared = |name: &Name, item: &Definition| item.scope == Scope::Worker || WORKER_OPTIONS.contains(&&**name);
+    names.iter().all(|name| table.get(name).is_some_and(|item| is_shared(name, item)))
+}
+
 /// Tables made so far. The same layers give the same definitions, which is how tests share worker fixtures.
 #[derive(Default)]
 pub struct Tables {
@@ -366,7 +385,7 @@ impl Pool {
                     let factory = [
                         (Name::from("request"), Value::Host(Rc::new(RequestFactory)) as Value),
                         ("chromium".into(), Value::Host(Rc::new(BrowserType))),
-                        ("devices".into(), super::config::devices()),
+                        ("devices".into(), Value::clone(&world.devices)),
                     ];
                     (Value::object(factory.into_iter().collect()), Ending::None)
                 }

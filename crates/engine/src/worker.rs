@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, PluginError, SessionId, View, read_frame, write_frame};
+use everytest_protocol::{Json, Method, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -22,7 +22,8 @@ use tokio::{
 use crate::{
     Error, Filter, Result,
     door::{self, Door},
-    native,
+    event::Area,
+    native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
@@ -118,6 +119,8 @@ pub enum ToWorker {
         stage: Stage,
     },
     Stop {},
+    /// Ends the worker in the middle of a test. One in Node is killed instead.
+    Abort {},
 }
 
 /// What turns a waiting process into a worker of this run.
@@ -224,6 +227,9 @@ pub struct Collected {
     /// Files this worker cannot run.
     #[serde(skip)]
     pub left: Vec<LeftOver>,
+    /// How many tests Node found in each file it read, wanted or not.
+    #[serde(default)]
+    pub declared: HashMap<PathBuf, usize>,
 }
 
 impl Collected {
@@ -327,6 +333,8 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    /// The run was over before it was.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -382,6 +390,27 @@ pub struct TestResult {
     pub kept: bool,
 }
 
+impl TestResult {
+    fn clean(&mut self, mask: &Mask) {
+        fn clean_step(step: &mut Step, mask: &Mask) {
+            [&mut step.title].into_iter().chain(&mut step.error).for_each(|said| mask.clean(said));
+            step.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        }
+        self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        for Failure { message, snippet, .. } in &mut self.errors {
+            [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
+        }
+        self.page_errors.iter_mut().for_each(|said| mask.clean(said));
+        if let Some(PageView { url, title, similar, outline, .. }) = self.page.as_deref_mut() {
+            [url, title].into_iter().chain(similar).chain(outline).for_each(|said| mask.clean(said));
+        }
+        for SubjectView { view: View { title, lines, .. }, .. } in &mut self.views {
+            [title].into_iter().chain(lines).for_each(|said| mask.clean(said));
+        }
+        self.annotations.iter_mut().for_each(|said| mask.clean_json(said));
+    }
+}
+
 /// Attachments for a file that people and agents read, where a screenshot in base64 would drown the rest.
 fn without_bodies<S: Serializer>(attachments: &[serde_json::Value], serializer: S) -> std::result::Result<S::Ok, S::Error> {
     let short = attachments.iter().cloned().map(|mut attachment| {
@@ -414,6 +443,14 @@ pub struct PageView {
     pub outline: Vec<String>,
     /// The line of `outline` that matters most.
     pub focus: Option<usize>,
+    /// Where the elements of `outline` are, for those who watch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<Area>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub similar_areas: Vec<Option<Area>>,
+    /// The size of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// One entry of a test's timeline.
@@ -434,7 +471,7 @@ pub struct Step {
 }
 
 impl FromWorker {
-    /// Hands what a test printed to its result. This has to happen where the worker's messages come
+    /// Hands what a test printed to its result, and hides secrets in it. This has to happen where the worker's messages come
     /// from: once they reach the run, the worker may have printed more.
     pub fn with_output(mut self, console: &Console) -> Self {
         let result = match &mut self {
@@ -448,6 +485,7 @@ impl FromWorker {
         };
         if let Some(result) = result {
             result.said = console.take();
+            result.clean(&console.mask());
         }
         self
     }
@@ -465,8 +503,11 @@ pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
 pub struct Launcher {
     pub directory: PathBuf,
     pub plugins: Arc<Plugins>,
+    pub translated: Arc<native::Translated>,
     pub inbox: Inbox,
     pub console: Console,
+    /// The Node to start.
+    pub node: String,
 }
 
 /// What runs the tests of a worker.
@@ -494,22 +535,30 @@ enum Body {
 }
 
 impl Launcher {
-    pub fn launch(&self, id: WorkerId, runtime: Runtime) -> Result<Worker> {
+    /// `script`: what Node runs, if it is to run the tests.
+    pub fn launch(&self, id: WorkerId, runtime: Runtime, script: &str) -> Result<Worker> {
         if runtime == Runtime::Node {
-            return self.launch_node(id);
+            return self.launch_node(id, script);
         }
-        let (outbox, done) =
-            native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.of(id))
-                .map_err(Error::io("cannot start a worker"))?;
+        let (outbox, done) = native::launch(
+            id,
+            self.directory.clone(),
+            Arc::clone(&self.plugins),
+            Arc::clone(&self.translated),
+            self.inbox.clone(),
+            self.console.of(id),
+        )
+        .map_err(Error::io("cannot start a worker"))?;
         Ok(Worker { outbox, body: Body::Thread(done) })
     }
 
-    fn launch_node(&self, id: WorkerId) -> Result<Worker> {
+    fn launch_node(&self, id: WorkerId, script: &str) -> Result<Worker> {
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
-        let script = runtime::script("worker.mjs")?;
-        let mut process = Command::new("node")
+        let script = runtime::script(script)?;
+        let mut process = Command::new(&self.node)
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
+            .arg(runtime::script("start.cjs")?)
             .arg(script)
             .arg(door.place())
             .env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default())
@@ -519,7 +568,7 @@ impl Launcher {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(Error::io("cannot start node; EveryTest needs Node.js 22.15 or newer to run Playwright tests"))?;
+            .map_err(|_| Error::Setup(node::complaint(&self.node)))?;
 
         let mut printing = JoinSet::new();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
@@ -607,7 +656,7 @@ async fn receive(
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
             message => drop(inbox.send((id, Notice::Message(Box::new(message.with_output(console)))))),
         }
     }

@@ -2,6 +2,7 @@
 
 mod device;
 mod keys;
+mod permissions;
 mod pool;
 mod screen;
 mod simctl;
@@ -25,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    device::{Answer, Device, is_running},
+    device::{Answer, Device, Way, is_running},
     pool::{Pool, Wanted},
 };
 
@@ -56,7 +57,6 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
 
 /// The system takes its time to write about a crash.
 const REPORTED_WITHIN: Duration = Duration::from_secs(20);
-const ASKS_WITHIN: Duration = Duration::from_secs(2);
 
 /// The option `iosOptions`.
 #[derive(Debug, Default, Deserialize)]
@@ -179,7 +179,7 @@ impl Phone {
             is_closed: Mutex::default(),
         };
         // What the test before left unanswered would be in the way of this one.
-        device.answer_prompt(Answer::No, Duration::ZERO).await?;
+        device.answer_prompt(Answer::No).await?;
         if let Some(app) = &phone.app {
             phone.bundle = Some(device.install(app, !options.keep_data, phone.grants).await?);
         }
@@ -213,35 +213,16 @@ impl Phone {
         if wanted["clear"] == true {
             self.device.clear(bundle).await?;
         }
-        self.allow(bundle, &wanted["permissions"]).await;
+        permissions::set(&self.device.udid, bundle, &wanted["permissions"]).await?;
         let arguments = wanted["arguments"].as_object().into_iter().flatten().flat_map(|(name, value)| {
+            let is_named = value.is_boolean() || name.starts_with('-');
             let value = value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned);
-            [format!("-{name}"), value]
+            [if is_named { name.clone() } else { format!("-{name}") }, value]
         });
         let mut running = self.running.lock().await;
         *running = None;
         *running = Some(self.device.launch(bundle, wanted["stop"] != false, &arguments.collect::<Vec<_>>()).await?);
         Ok(())
-    }
-
-    /// Gives an app permissions, or takes them away: `{ all: 'allow', camera: 'deny' }`.
-    async fn allow(&self, bundle: &str, wanted: &Value) {
-        for (permission, state) in wanted.as_object().into_iter().flatten() {
-            let service = match permission.as_str() {
-                "medialibrary" => "media-library",
-                other => other,
-            };
-            let (action, service) = match state.as_str() {
-                Some("deny") => ("revoke", service),
-                Some("unset") => ("reset", service),
-                Some("inuse") => ("grant", "location"),
-                Some("always") => ("grant", "location-always"),
-                Some("limited") => ("grant", "photos-add"),
-                _ => ("grant", service),
-            };
-            // There are some that the simulator has no switch for.
-            let _ = simctl::run(&["privacy", &self.device.udid, action, service, bundle]).await;
-        }
     }
 
     /// Why the app is gone, if it crashed.
@@ -296,7 +277,7 @@ impl Phone {
                 }
                 self.launch().await?;
                 if let Some(url) = first["url"].as_str() {
-                    self.open(url).await?;
+                    self.open(url, Duration::from_millis(usage.timeout)).await?;
                 }
             }
             // Which fails if it does not run.
@@ -304,8 +285,12 @@ impl Phone {
             "stop" => self.stop().await,
             "clearData" => self.device.clear(text()?).await?,
             "clearKeychain" => drop(simctl::run(&["keychain", udid, "reset"]).await?),
-            "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await,
-            "openUrl" => self.open(text()?).await?,
+            "allow" => permissions::set(&self.device.udid, text()?, usage.args.get(1).unwrap_or(&Value::Null)).await?,
+            // Whether to open it is up to the test then.
+            "openUrl" if usage.args.get(1).is_some_and(|given| given["asks"] == true) => {
+                simctl::run(&["openurl", udid, text()?]).await?;
+            }
+            "openUrl" => self.open(text()?, Duration::from_millis(usage.timeout)).await?,
             "setOrientation" => {
                 // As `UIDeviceOrientation` counts them.
                 let orientation = match text()? {
@@ -347,13 +332,31 @@ impl Phone {
         Ok(Value::Null)
     }
 
-    async fn open(&self, url: &str) -> Result<()> {
-        simctl::run(&["openurl", &self.device.udid, url]).await?;
-        // The system asks whether the app may open it, unless the browser does.
-        if !url.starts_with("http") {
-            self.device.answer_prompt(Answer::Yes, ASKS_WITHIN).await?;
+    /// Opens a link, and waits until an app has it.
+    async fn open(&self, url: &str, limit: Duration) -> Result<()> {
+        let end = Instant::now() + limit;
+        if let Some(bundle) = &self.bundle {
+            self.device.approve(url, bundle).await;
         }
-        Ok(())
+        let mut link = self.device.follow(url, limit).await?;
+        simctl::run(&["openurl", &self.device.udid, url]).await?;
+        let mut was_asked = false;
+        loop {
+            // The system asks whether the app may open it if it does not know yet, and late when it is busy.
+            was_asked |= self.device.answer_prompt(Answer::Yes).await?;
+            link.follow().await?;
+            if link.way == Way::Arrived {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                let what = match link.way {
+                    Way::Given(bundle) => format!("the system gave it to {bundle}, which did not take it"),
+                    _ if was_asked => "the system asked whether to open it, and did not do so after the answer".to_owned(),
+                    _ => "the system did not open it".to_owned(),
+                };
+                return Err(PluginError::timeout(format!("{url} did not arrive: {what}")));
+            }
+        }
     }
 
     async fn logs(&self) -> Result<String> {

@@ -29,7 +29,8 @@
     <script>
       const dark = matchMedia("(prefers-color-scheme: dark)");
       const state = { taps: 0, doubles: 0, clicks: [], apart: 0, holds: 0, text: "", scrolled: 0, side: "", link: location.search, "is dark": dark.matches };
-      const tell = () => navigator.sendBeacon("/did", JSON.stringify({ ...state, at: performance.timeOrigin + performance.now() }));
+      const said = () => JSON.stringify({ ...state, at: performance.timeOrigin + performance.now() });
+      const tell = () => navigator.sendBeacon("/did", said());
       let began;
       const clicked = (event) => {
         state.apart = last ? Math.round(event.timeStamp - last) : 0;
@@ -42,7 +43,12 @@
       localStorage.starts = state.starts = Number(localStorage.starts || 0) + 1;
       rows.innerHTML = Array.from({ length: 60 }, (_, at) => `<div class="row">Row ${at + 1}</div>`).join("");
       onscroll = () => { state.scrolled = Math.round(scrollY); tell(); };
-      const tellDark = () => { state["is dark"] = dark.matches; darkness.textContent = dark.matches ? "It is dark" : ""; tell(); };
+      // A tool may close the browser as soon as it reads this, so what it tells has to be there by then.
+      const tellDark = async () => {
+        state["is dark"] = dark.matches;
+        await fetch("/did", { method: "POST", body: said(), keepalive: true });
+        darkness.textContent = dark.matches ? "It is dark" : "";
+      };
       dark.onchange = tellDark;
       tellDark();
     </script>

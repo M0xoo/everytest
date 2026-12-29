@@ -11,7 +11,7 @@ appId: com.apple.Preferences
     cropOn: "Accessibility"
 - takeScreenshot: before
 - tapOn: "Accessibility"
-- assertVisible: "VoiceOver.*"
+- assertVisible: "Display & Text Size"
 - assertScreenshot:
     path: before.png
     thresholdPercentage: 5

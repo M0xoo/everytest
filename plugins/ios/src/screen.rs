@@ -38,6 +38,8 @@ pub fn screen(told: &Value) -> Screen {
     let mut screen = Screen { changes: told["changes"].as_u64().unwrap_or_default(), ..Screen::default() };
     let root = &told["root"];
     root["label"].as_str().unwrap_or_default().trim().clone_into(&mut screen.title);
+    // What is further down in a list lies beyond it.
+    screen.size = Some(area(root)).filter(|area| !area.is_empty()).map(|area| Point { x: area.right, y: area.bottom });
     // The keyboard is the only thing that is in front of the app and not a part of it.
     if let Some(keyboard) = keyboard(root) {
         screen.windows.push(keyboard);
@@ -188,6 +190,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, shown: Area, elements
         is_selected: traits & traits::SELECTED != 0,
         is_focused: told["focus"] == true,
         is_editable,
+        is_secret: kind == kind::SECURE_TEXT_FIELD,
         is_scrollable,
         ..Element::default()
     });
@@ -221,6 +224,7 @@ mod tests {
         assert_eq!(by_text("General").role, "text");
         assert!(by_text("General").is_visible);
         assert!(!by_text("Privacy").is_visible);
+        assert_eq!(screen.whole(), Some(Area { left: 0.0, top: 0.0, right: 100.0, bottom: 200.0 }));
         assert!(screen.elements.iter().any(|element| element.role == "textbox" && element.text.is_empty()));
         assert_eq!(screen.windows.len(), 2);
         assert_eq!(screen.keyboard, Some(0));

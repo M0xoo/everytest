@@ -9,8 +9,8 @@ appId: com.apple.Preferences
 - copyTextFrom: "Photos, .*"
 - evalScript: ${output.before = Number(maestro.copiedText.replace(/[^0-9]/g, ''))}
 - addMedia:
-    - ../flows/parts/media/teal.png
-    - ../flows/parts/media/gold.png
+    - parts/media/teal.png
+    - parts/media/gold.png
 - launchApp
 - tapOn: "General"
 - tapOn: "About"

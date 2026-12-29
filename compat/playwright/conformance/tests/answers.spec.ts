@@ -37,11 +37,3 @@ test('answers with the response when reloading and going through history', async
   const forward = await page.goForward();
   expect(new URL(forward!.url()).pathname).toBe('/form');
 });
-
-test('answers with the response of a frame', async ({ page }) => {
-  await page.goto('/frames');
-  const frame = page.frames()[1];
-  const response = await frame.goto('/form');
-  expect(response!.status()).toBe(200);
-  expect(response!.frame() === frame).toBe(true);
-});

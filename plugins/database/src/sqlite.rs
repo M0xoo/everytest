@@ -1,6 +1,9 @@
 //! SQLite, which is a file or only in memory.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use everytest_plugin_sdk::{PluginError, Result};
 use rusqlite::{
@@ -54,6 +57,16 @@ impl Database {
         let connection = opened.map_err(|error| told(&error))?;
         connection.busy_timeout(BUSY_FOR).map_err(|error| told(&error))?;
         Ok(Self(connection))
+    }
+
+    /// The files that are open, which are none if it is only in memory.
+    pub fn files(&self) -> Result<Vec<PathBuf>> {
+        let list = |statement: &mut rusqlite::Statement<'_>| {
+            statement.query_map([], |row| row.get::<_, Option<String>>(2))?.collect::<rusqlite::Result<Vec<_>>>()
+        };
+        let files = self.0.prepare("PRAGMA database_list").and_then(|mut statement| list(&mut statement));
+        let files = files.map_err(|error| told(&error))?;
+        Ok(files.into_iter().flatten().filter(|file| !file.is_empty()).map(PathBuf::from).collect())
     }
 
     fn names(&self, kinds: &str) -> Result<Vec<(String, String)>> {

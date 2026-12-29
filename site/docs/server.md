@@ -1,0 +1,74 @@
+---
+title: A server for a team
+description: Run a server that knows who is in your team, and sign in to it.
+---
+
+> This is not in a release yet. So far people can sign in; projects, keys and runs come next.
+
+A server is one program and one file. Write `server.yml`:
+
+```yaml server.yml
+listen: 127.0.0.1:4300
+address: https://tests.acme.com
+store: { plugin: store, file: everytest.db }
+sign-in:
+  github:
+    plugin: oauth
+    title: GitHub
+    service: github
+    client-id: Iv1.0123456789
+    client-secret-env: GITHUB_SECRET
+```
+
+Then start it next to that file:
+
+```sh
+everytest server
+```
+
+| | |
+|---|---|
+| `listen` | The address and port on this computer. The server speaks HTTP, so put a proxy with a certificate in front of it |
+| `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
+| `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
+| `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
+
+## Signing in
+
+```sh
+everytest login --server https://tests.acme.com
+```
+
+Your browser opens, and the command waits for it. With several ways to sign in, add one of them: `--with github`. After the first time you can leave `--server` out. `everytest logout` ends the sign-in on the server too.
+
+A sign-in lasts 90 days. It is kept in `~/.config/everytest/servers.json`, which only you can read. The server keeps a hash of it, and no password.
+
+## Services to sign in with
+
+The `oauth` plugin knows `github`, `gitlab`, `google` and `microsoft`. Register an application there, with this address to come back to, where `github` is the name from your `server.yml`:
+
+```text
+https://tests.acme.com/v1/signed-in/github
+```
+
+The secret stays out of the file: `client-secret-env` names the variable that has it.
+
+For another service, leave `service` out and say where it is:
+
+```yaml
+sign-in:
+  acme:
+    plugin: oauth
+    client-id: everytest
+    client-secret-env: ACME_SECRET
+    authorize-url: https://id.acme.com/authorize
+    token-url: https://id.acme.com/token
+    person-url: https://id.acme.com/userinfo
+    scope: openid profile
+```
+
+`id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing.
+
+## Plugins of your own
+
+`store` and `sign-in` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs) and [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs); ours use nothing else.

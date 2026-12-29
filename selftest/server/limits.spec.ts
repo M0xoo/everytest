@@ -130,7 +130,7 @@ test('runs that come at once share the last minutes, and none gets one twice', a
   await expect.poll(() => log(server).map(line => line.split(' ')[2]).sort()).toEqual(['1', '2']);
   const waiting = [];
   for (const run of runs) if ((await run.state()).state === 'waiting') waiting.push(run);
-  await waiting[0].is('waiting', 'set aside');
+  for (const run of waiting) await run.is('waiting', 'set aside');
 
   // One minute of the two comes back, and one of those that wait gets it.
   const longer = log(server).find(line => line.endsWith(' 2'))!.split(' ')[1];

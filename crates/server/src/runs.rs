@@ -373,7 +373,6 @@ impl Accounts {
         }
     }
 
-    /// All that happened in a run, with `text` as the last of it.
     /// Has the loop look at once that gives out machines.
     fn wake(&self) {
         if let Some(machines) = &self.machines {
@@ -386,6 +385,7 @@ impl Accounts {
         Ok(self.store.list::<Kept>(&format!("run/{account}/")).await?.iter().map(|(_, run)| run.value.bytes).sum())
     }
 
+    /// All that happened in a run, with `text` as the last of it.
     async fn story(&self, id: &str, text: &str) -> Result<Story, PluginError> {
         let mut story = Story::default();
         for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {

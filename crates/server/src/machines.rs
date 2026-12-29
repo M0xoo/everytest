@@ -4,7 +4,7 @@
 //! that stops in between finds out later what is on, and ends what no run has.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::Arc,
     time::Duration,
 };
@@ -227,7 +227,7 @@ impl Accounts {
     /// Starts machines for those that wait, the first one first.
     async fn begin_waiting(self: &Arc<Self>, machines: &Machines) -> Result<(), PluginError> {
         // Who came later than somebody of the same account who has to wait, or than somebody who waits for what all share.
-        let mut blocked = HashSet::new();
+        let mut blocked = HashMap::new();
         let mut full = None;
         for (place, waiting) in self.store.list::<Waiting>(WAITING).await? {
             let id = place.split_once('/').map_or(place.as_str(), |(_, id)| id);
@@ -236,14 +236,16 @@ impl Accounts {
                 self.store.write(vec![removed(format!("{WAITING}{place}"), waiting.version)]).await?;
                 continue;
             };
-            if blocked.contains(&account) {
+            let ahead = blocked.get(&account).cloned();
+            if ahead.is_some() && ahead == run.why {
                 continue;
             }
             let month = Month::at(now());
             let (spent_version, mut spent) = self.spent(month).await?;
-            let answer = match &full {
-                Some(why) => Answer::Wait { why: String::clone(why), is_for_all: true },
-                None => self.decide(machines, month, &account, &run, &spent).await?,
+            let answer = match (ahead, &full) {
+                (Some(why), _) => Answer::Wait { why, is_for_all: false },
+                (None, Some(why)) => Answer::Wait { why: String::clone(why), is_for_all: true },
+                (None, None) => self.decide(machines, month, &account, &run, &spent).await?,
             };
             let mut changes = Vec::new();
             let mut news = None;
@@ -257,7 +259,7 @@ impl Accounts {
                     changes.push(put(spent_key(month), spent_version, &spent, month.forgotten()));
                 }
                 Answer::Wait { why, is_for_all } => {
-                    blocked.insert(account);
+                    blocked.insert(account, why.clone());
                     full = full.or_else(|| is_for_all.then(|| why.clone()));
                     if run.why.replace(why.clone()) == Some(why) {
                         continue;

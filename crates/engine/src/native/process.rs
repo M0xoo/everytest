@@ -78,6 +78,7 @@ pub fn process(directory: &Path, environment: Value) -> Value {
         ("platform", platform().into()),
         ("arch", architecture().into()),
         ("pid", f64::from(std::process::id()).into()),
+        #[cfg(unix)]
         ("ppid", f64::from(std::os::unix::process::parent_id()).into()),
         ("argv", Value::list([executable.clone(), executable.clone()])),
         ("execArgv", Value::list([])),

@@ -4,6 +4,7 @@ mod postgres;
 mod server;
 mod sqlite;
 mod tls;
+mod watch;
 
 use std::{
     fs,
@@ -18,9 +19,9 @@ use everytest_plugin_sdk::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tokio::time::{Instant, sleep};
+use tokio::time::Instant;
 
-use crate::sqlite::Database;
+use crate::{sqlite::Database, watch::Watch};
 
 type Row = Map<String, Value>;
 
@@ -42,9 +43,6 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Expect, "toContainRow", "One of the rows is like this; columns that are left out do not matter"),
     (ActionKind::Expect, "toHaveValue", "The only value is this, or fits a regular expression"),
 ];
-
-/// How long to wait before looking again.
-const PAUSE: Duration = Duration::from_millis(15);
 
 /// The option `databaseOptions`.
 #[derive(Default, Deserialize)]
@@ -141,7 +139,7 @@ impl Plugin for Databases {
                 Store::Sqlite { database, .. } => database.lock().unwrap().summary()?,
                 Store::Postgres(database) => database.summary().await?,
             };
-            return to_json(&View { title: "The database".into(), lines });
+            return to_json(&View { title: "The database".into(), lines, ..View::default() });
         }
         to_json(&session.answer(action, &usage).await?)
     }
@@ -238,11 +236,14 @@ impl Session {
 
     async fn expect(&self, matcher: &str, usage: &Usage) -> Result<()> {
         let end = Instant::now() + Duration::from_millis(usage.timeout);
-        let mut changes = match &self.database {
-            Store::Sqlite { .. } => None,
-            Store::Postgres(database) => Some(database.changes()),
+        let (mut watch, mut changes) = match &self.database {
+            Store::Sqlite { database, .. } => (Some(Watch::new(database.lock().unwrap().files()?)), None),
+            Store::Postgres(database) => (None, Some(database.changes())),
         };
         loop {
+            if let Some(watch) = &mut watch {
+                watch.until_due(end).await;
+            }
             let rows = self.rows(usage, end.saturating_duration_since(Instant::now())).await?;
             let Seen { pass, expected, received } = check(matcher, usage, &rows)?;
             if pass != usage.not {
@@ -254,9 +255,7 @@ impl Session {
             }
             if let Some(changes) = &mut changes {
                 changes.wait(end).await;
-                continue;
             }
-            sleep(PAUSE).await;
         }
     }
 }

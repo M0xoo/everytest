@@ -10,12 +10,14 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_remote as remote;
+use everytest_server as server;
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
-/// Tests anything, fast. Runs Playwright suites as they are.
+/// Tests web pages, programs, phone and desktop apps, APIs and databases. Runs Playwright test files too.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -23,26 +25,96 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Args)]
+struct ServerArgs {
+    /// Its address; can be left out if you use only one
+    #[arg(long, value_name = "URL", env = "EVERYTEST_SERVER")]
+    server: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; takes the options of `playwright test`
+    /// Run tests; has 26 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
     Mcp,
-    /// Stop the background sessions that make the next run start faster
-    Stop,
+    /// Stop the background session that is kept ready for the next run in this folder
+    Stop {
+        /// Stop those of every folder
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show the last run on another machine, and go on with it if it is not over
+    Attach,
+    /// Sign in to the server that your team shares, in the browser
+    Login {
+        #[command(flatten)]
+        server: ServerArgs,
+        /// How to sign in, if the server has several ways, such as `github`
+        #[arg(long, value_name = "WAY")]
+        with: Option<String>,
+    },
+    /// Sign out of a server
+    Logout {
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Run a server for a team
+    Server {
+        /// What it uses and where it listens
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+    },
+    /// Write plugins, and see whether they do what they have to
+    #[command(subcommand)]
+    Plugin(PluginCommand),
     #[command(hide = true)]
-    Session,
+    Session {
+        /// It runs tests for another computer
+        #[arg(long)]
+        afar: bool,
+    },
+    /// Runs tests for another computer, over stdin and stdout
+    #[command(hide = true)]
+    Agent {
+        #[arg(default_value = "serve")]
+        act: String,
+    },
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
+    #[command(hide = true)]
+    ForCypress { output: PathBuf, files: Vec<PathBuf> },
+}
+
+#[derive(Subcommand)]
+enum PluginCommand {
+    /// Write an example that works, to change from there
+    New {
+        /// What it is to be, such as `connection`
+        kind: String,
+        /// Where to put it, such as `tools/our-tunnel.mjs`
+        file: PathBuf,
+    },
+    /// Run what the plugins of EveryTest itself have to pass
+    Check {
+        /// Its name, or where its file is
+        plugin: String,
+        /// Its options, as they would be in `machines.yml`, such as `host=build-box`
+        #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
+        options: Vec<(String, String)>,
+    },
 }
 
 #[derive(Args)]
 struct CheckArgs {
     /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
+    /// Where to run them: a name in `machines.yml`, or an address such as `ssh://build-box`; on this computer if nothing is said
+    #[arg(long, value_name = "NAME")]
+    on: Option<String>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
     #[arg(short, long)]
     config: Option<PathBuf>,
@@ -100,7 +172,7 @@ struct CheckArgs {
     /// Stop after the first failure
     #[arg(short = 'x', conflicts_with = "max_failures")]
     fail_fast: bool,
-    /// Whether every test gets a new browser context. `false` resets one and shares it, which is faster
+    /// Whether every test gets a new browser context. `false` resets one and shares it
     #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
     isolate: Option<bool>,
     /// Whether a single test that fails waits where it stopped, for the next run to carry on from there.
@@ -131,6 +203,9 @@ struct CheckArgs {
     /// What to report, separated by commas: `list`, `line`, `dot`, `github`, `json`, `junit` or `null`
     #[arg(long, value_name = "NAMES")]
     reporter: Option<String>,
+    /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
+    #[arg(long)]
+    watch: bool,
     #[command(flatten)]
     flows: FlowArgs,
 }
@@ -154,15 +229,24 @@ impl CarryOn {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let directory = env::current_dir().unwrap_or_default();
     let passed = match Cli::parse().command {
         Command::Check(args) => check(*args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
-        Command::Stop => {
-            println!("  stopped {} sessions", session::stop_all().await);
-            Ok(true)
-        }
-        Command::Session => session::serve(env::current_dir().unwrap_or_default()).await.map(|()| true),
+        Command::Stop { all } => stop(all).await.map(|()| true),
+        Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
+        Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
+        Command::Server { config } => server::serve(&config).await.map(|()| true),
+        Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
+        Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
+        Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
+        Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::ForCypress { output, files } => {
+            let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
+            everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
+        }
     };
     match passed {
         Ok(true) => ExitCode::SUCCESS,
@@ -174,16 +258,45 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Whether a run on another machine passed. One that was interrupted ends as it would have here.
+fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
+    match ending? {
+        remote::Ending::Stopped => std::process::exit(130),
+        ending => Ok(ending == remote::Ending::Passed),
+    }
+}
+
+async fn stop(all: bool) -> Result<()> {
+    let directory = env::current_dir().unwrap_or_default();
+    let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
+    match (ended.len(), left.len()) {
+        (0, 0) => println!("  no session"),
+        (0, left) => println!("  no session in this folder; {left} in others, which --all stops"),
+        (count, _) => println!("  stopped {count} session{}:", if count == 1 { "" } else { "s" }),
+    }
+    for directory in ended {
+        println!("    {}", directory.display());
+    }
+    Ok(())
+}
+
 async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
+    let on = args.on.clone();
     let mut options = options(args, &directory);
-    if use_session && !options.list {
-        // A run that starts there can also leave a failed test there to carry on with.
-        session::ensure(&directory).await;
+    if let Some(on) = on {
+        // In CI nobody comes back for a failed test.
+        options.keep_after = options.keep_after.filter(|_| use_session);
+        return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
     }
-    if use_session && let Some(outcome) = session::run(&directory, &options, |output| output.print()).await {
-        return outcome;
+    if use_session {
+        // A run there can also leave a failed test there to carry on with.
+        match session::run(&directory, &options, |output| output.print()).await {
+            Ok(Some(outcome)) => return outcome,
+            Ok(None) => {}
+            Err(error) => eprintln!("  ! {error}"),
+        }
     }
     options.keep_after = None;
     run_here(directory, options, |output| output.print()).await
@@ -252,12 +365,14 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         no_deps: args.no_deps,
         last_failed: args.last_failed,
         only_changed: args.only_changed,
+        changed: None,
         pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
         keep_after: args.carry_on.keep_after(),
         live: None,
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        watch: args.watch,
     };
     args.flows.apply(&mut options, directory);
     options

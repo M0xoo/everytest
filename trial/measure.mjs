@@ -43,7 +43,7 @@ console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
 const BEFORE = 'owner_spares,batch,names';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
 Object.assign(STAND_IN, { before_with: 'with' });
-Object.assign(VARIANTS, { light_now: '', light_proxies: '', light_calm: '', light_text: '' });
+Object.assign(VARIANTS, { light_now: '', light_proxies: '', light_calm: '', light_still: '', light_text: '' });
 Object.assign(VARIANTS, { light_joint: '', light_moved: '', 'light_after-text': '', light_quiet: '', light_every: '' });
 const counts = {};
 const started = {};

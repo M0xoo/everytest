@@ -1,9 +1,22 @@
 // Stands in for a service that people sign in with, as OAuth 2 has it. The header `x-person` says who sits at the browser.
-import { createHash, randomUUID } from 'node:crypto';
+// `/came?person=…&at=…` says when somebody came to the service, which is long ago otherwise.
+// It also gives CI jobs their tokens, as GitHub does: what the address of a job has after `/job?` is what its token says.
+import { createHash, createSign, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 
 const codes = new Map();
 const tokens = new Map();
+const came = new Map();
+const [ours, theirs] = [1, 2].map(() => generateKeyPairSync('rsa', { modulusLength: 2048 }));
+
+const encoded = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+function tokenOf({ signedBy, alg = 'RS256', ...claims }) {
+  const now = Math.floor(Date.now() / 1000);
+  const said = `${encoded({ alg, kid: 'one', typ: 'JWT' })}.${encoded({ iss: address(), nbf: now, exp: now + 300, ...claims })}`;
+  if (alg === 'none') return `${said}.`;
+  return `${said}.${createSign('RSA-SHA256').update(said).sign((signedBy === 'others' ? theirs : ours).privateKey, 'base64url')}`;
+}
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost');
@@ -40,12 +53,24 @@ const server = createServer(async (request, response) => {
     const token = randomUUID();
     tokens.set(token, code.person);
     answer(200, { access_token: token, token_type: 'bearer' });
+  } else if (url.pathname === '/.well-known/openid-configuration') {
+    answer(200, { issuer: address(), jwks_uri: `${address()}/keys` });
+  } else if (url.pathname === '/keys') {
+    answer(200, { keys: [{ ...ours.publicKey.export({ format: 'jwk' }), kid: 'one', alg: 'RS256', use: 'sig' }] });
+  } else if (url.pathname === '/job') {
+    if (request.headers.authorization !== 'Bearer of-this-job') return answer(401, { message: 'whose job?' });
+    const { audience, exp, ...claims } = Object.fromEntries(url.searchParams);
+    answer(200, { value: tokenOf({ aud: audience, ...claims, ...(exp ? { exp: Number(exp) } : {}) }) });
+  } else if (url.pathname === '/came') {
+    came.set(url.searchParams.get('person'), url.searchParams.get('at'));
+    answer(200, {});
   } else if (url.pathname === '/person') {
     const person = tokens.get(request.headers.authorization?.replace('Bearer ', ''));
     if (!person) return answer(401, { message: 'who?' });
-    answer(200, { id: createHash('sha256').update(person).digest().readUInt32BE(), login: person });
+    answer(200, { id: createHash('sha256').update(person).digest().readUInt32BE(), login: person, created_at: came.get(person) ?? '2020-02-29T12:00:00Z' });
   } else {
     answer(404, { message: 'there is no such page' });
   }
 });
-server.listen(0, '127.0.0.1', () => console.log(`listening on http://127.0.0.1:${server.address().port}`));
+const address = () => `http://127.0.0.1:${server.address().port}`;
+server.listen(0, '127.0.0.1', () => console.log(`listening on ${address()}`));

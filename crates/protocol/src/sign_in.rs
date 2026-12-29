@@ -45,4 +45,7 @@ pub struct Person {
     pub id: String,
     /// For people to read.
     pub name: String,
+    /// When they came to the service, in seconds since 1970, if it says so. A server may give less to somebody who is new there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
 }

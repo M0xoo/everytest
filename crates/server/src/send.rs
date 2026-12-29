@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashSet,
+    env,
     fs::File,
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::PathBuf,
@@ -13,16 +14,17 @@ use std::{
 
 use everytest_protocol::event::{EVENTS, Event, PICTURES, Shown};
 use reqwest::{Method, RequestBuilder};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{
     fs,
     sync::{mpsc, watch},
     task::JoinHandle,
     time::sleep,
 };
+use url::Url;
 
 use crate::{
-    api::{Begun, Heard, NewRun, Refusal},
+    api::{Begun, Heard, JOBS, JobKey, NewJob, NewRun, Refusal},
     client::{Server, chosen, file, read},
 };
 
@@ -43,6 +45,27 @@ enum Failed {
     Unreachable(String),
 }
 
+/// How a command shows that it may send a run.
+pub enum Proof {
+    Key(String),
+    /// The CI service says which repository this is. The project is one such as `acme/shop`.
+    Job {
+        project: String,
+    },
+}
+
+impl Proof {
+    /// What the environment has, if it asks for a run to be sent.
+    pub fn from_env() -> Option<Self> {
+        let project = || variable("EVERYTEST_PROJECT").map(|project| Self::Job { project });
+        variable("EVERYTEST_KEY").map(Self::Key).or_else(project)
+    }
+}
+
+fn variable(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.is_empty())
+}
+
 /// Sends the run of this command.
 pub struct Sender {
     folder: mpsc::UnboundedSender<PathBuf>,
@@ -51,8 +74,8 @@ pub struct Sender {
 }
 
 impl Sender {
-    /// Sends with `key` to `server`, or to the only one that this user knows.
-    pub fn new(server: Option<String>, key: String) -> Self {
+    /// Sends to the server that `EVERYTEST_SERVER` names, or to the only one that this user knows.
+    pub fn new(proof: Proof) -> Self {
         let (folder, mut folders) = mpsc::unbounded_channel();
         let (over, mut is_over) = watch::channel(false);
         let sending = tokio::spawn(async move {
@@ -61,9 +84,9 @@ impl Sender {
                 Some(folder) = folders.recv() => folder,
                 _ = is_over.wait_for(|is_over| *is_over) => return Ok(None),
             };
-            let address = file().and_then(|file| chosen(server.as_deref(), &read(&file)?));
+            let address = file().and_then(|file| chosen(variable("EVERYTEST_SERVER").as_deref(), &read(&file)?));
             let server = address.and_then(|address| Server::at(&address)).map_err(|error| error.to_string())?;
-            send(Sending::new(server, key, folder), is_over).await
+            send(Sending::new(server, proof, folder), is_over).await
         });
         Self { folder, over, sending }
     }
@@ -111,7 +134,9 @@ async fn send(mut sending: Sending, mut over: watch::Receiver<bool>) -> Result<O
 
 struct Sending {
     server: Server,
-    key: String,
+    proof: Proof,
+    /// What it is asked with, once that is known.
+    key: Option<String>,
     folder: PathBuf,
     /// The id of the run there, once it has begun.
     id: Option<String>,
@@ -127,10 +152,11 @@ struct Sending {
 }
 
 impl Sending {
-    fn new(server: Server, key: String, folder: PathBuf) -> Self {
+    fn new(server: Server, proof: Proof, folder: PathBuf) -> Self {
         Self {
             server,
-            key,
+            proof,
+            key: None,
             folder,
             id: None,
             page: None,
@@ -198,8 +224,20 @@ impl Sending {
 
     async fn begin(&mut self) -> Result<String, Failed> {
         let first = self.waiting.first().and_then(|line| serde_json::from_str(line).ok());
+        self.key = Some(match &self.proof {
+            Proof::Key(key) => key.clone(),
+            Proof::Job { project } => self.job(project).await?,
+        });
         let Some(Event::Run(run)) = first else { return Err(Failed::Refused("nobody knows what ran".into())) };
-        let run = NewRun { id: run.id, branch: run.branch, commit: run.commit, person: run.person, agent: run.agent, ci: run.ci };
+        let run = NewRun {
+            id: run.id,
+            branch: run.branch,
+            commit: run.commit,
+            person: run.person,
+            agent: run.agent,
+            ci: run.ci,
+            machine: false,
+        };
         let run = serde_json::to_vec(&run).map_err(|error| Failed::Refused(error.to_string()))?;
         let request = self.server.request(Method::POST, "/v1/runs").header("content-type", "application/json").body(run);
         let Begun { id, lines, page } = self.ask(request).await?;
@@ -209,9 +247,42 @@ impl Sending {
         Ok(id)
     }
 
+    /// Shows the token of this CI job, and gets a key for it.
+    async fn job(&self, project: &str) -> Result<String, Failed> {
+        let token = self.token().await?;
+        let job = serde_json::to_vec(&NewJob { token, project: project.to_owned() });
+        let job = job.map_err(|error| Failed::Refused(error.to_string()))?;
+        let request = self.server.request(Method::POST, JOBS).header("content-type", "application/json").body(job);
+        Ok(self.ask::<JobKey>(request).await?.key)
+    }
+
+    /// GitHub gives a token to who asks for it, others put it into a variable.
+    async fn token(&self) -> Result<String, Failed> {
+        #[derive(Deserialize)]
+        struct Given {
+            value: String,
+        }
+        if let Some(token) = variable("EVERYTEST_ID_TOKEN") {
+            return Ok(token);
+        }
+        let (Some(url), Some(secret)) = (variable("ACTIONS_ID_TOKEN_REQUEST_URL"), variable("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
+        else {
+            let how = "GitHub does it for jobs with `permissions: id-token: write`, and not for pull requests from forks";
+            return Err(Failed::Refused(format!("nothing proves which repository this is. {how}. Elsewhere, set EVERYTEST_KEY")));
+        };
+        let odd = |_| Failed::Refused("ACTIONS_ID_TOKEN_REQUEST_URL is no address".into());
+        let mut url = Url::parse(&url).map_err(odd)?;
+        url.query_pairs_mut().append_pair("audience", &self.server.address);
+        let failed = |error: reqwest::Error| Failed::Unreachable(format!("GitHub gives no token: {}", error.without_url()));
+        let answer = self.server.http.get(url).bearer_auth(secret).send().await;
+        let body = answer.and_then(reqwest::Response::error_for_status).map_err(failed)?.bytes().await.map_err(failed)?;
+        let given: Given = serde_json::from_slice(&body).map_err(|_| Failed::Refused("GitHub gives no token".into()))?;
+        Ok(given.value)
+    }
+
     async fn tell(&mut self, id: &str, text: String) -> Result<(), Failed> {
         let path = format!("/v1/runs/{id}/events?from={}", self.sent);
-        let Heard { lines } = self.ask(self.server.request(Method::POST, &path).body(text)).await?;
+        let Heard { lines, .. } = self.ask(self.server.request(Method::POST, &path).body(text)).await?;
         self.said = Instant::now();
         self.has(lines)
     }
@@ -241,7 +312,11 @@ impl Sending {
     async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
         let address = &self.server.address;
         let unreachable = |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", error.without_url()));
-        let answer = request.bearer_auth(&self.key).send().await.map_err(unreachable)?;
+        let request = match &self.key {
+            Some(key) => request.bearer_auth(key),
+            None => request,
+        };
+        let answer = request.send().await.map_err(unreachable)?;
         let status = answer.status();
         let body = answer.bytes().await.map_err(unreachable)?;
         if status.is_success() {

@@ -11,7 +11,7 @@ jobs:
         with: { persist-credentials: false }
       - run: cargo clippy --all-targets --locked -- -D warnings
   often:
-    strategy: { fail-fast: false, matrix: { part: [1, 2] } }
+    strategy: { fail-fast: false, matrix: { part: [1, 2, 3] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -24,8 +24,7 @@ jobs:
       - run: |
           for build in before fixed; do
             git checkout -q HEAD -- crates plugins
-            [ $build = fixed ] || git checkout -q origin/main -- crates/engine/src/native/har.rs crates/engine/src/native/network.rs
-            python3 trial/late.py
+            [ $build = fixed ] || git checkout -q origin/main -- crates plugins
             cargo build --release --locked
             mkdir "$RUNNER_TEMP/$build"
             find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$RUNNER_TEMP/$build/" \;

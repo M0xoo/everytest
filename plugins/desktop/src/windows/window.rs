@@ -43,6 +43,8 @@ use super::keys::{Key, Stroke};
 
 /// How long a window may take for an answer.
 const PATIENCE: Duration = Duration::from_millis(200);
+/// How long an app may be busy before it drags what the mouse holds.
+const STARTS_DRAGGING_WITHIN: Duration = Duration::from_secs(5);
 /// One notch of a wheel, which moves three lines nearly everywhere.
 const NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 48.0;
@@ -411,6 +413,10 @@ impl Window {
         for (point, at) in path {
             thread::sleep(at.saturating_sub(began.elapsed()));
             window.post(WM_MOUSEMOVE, LEFT, window.point(*point))?;
+            // What the app makes of it shows once it has taken it.
+            let end = Instant::now() + STARTS_DRAGGING_WITHIN;
+            window.settle();
+            while !window.answers() && Instant::now() < end {}
             let caught = Self::from(window.thread_info().hwndCapture);
             if caught.exists() && caught.class() == "CLIPBRDWNDCLASS" {
                 caught.strike(VK_ESCAPE.0, false, false)?;

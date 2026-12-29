@@ -1,12 +1,15 @@
 import { test, expect } from 'everytest';
 
+// GTK 4 keeps test ids to itself.
+const isLinux = process.platform === 'linux';
+
 for (let note = 1; note <= 6; note++) {
   test(`writes note ${note}`, async ({ desktop }) => {
-    await desktop.getByTestId('title').type(`Note ${note}`);
+    await (isLinux ? desktop.getByRole('textbox', { name: 'Title' }) : desktop.getByTestId('title')).type(`Note ${note}`);
     await desktop.getByRole('checkbox', { name: 'Pinned' }).click();
     await desktop.getByRole('button', { name: 'Add' }).click();
     // An app writes some of it down only after what it was asked for, and ends with the test.
     await new Promise((done) => setTimeout(done, 300));
-    await expect(desktop.getByTestId('summary')).toBeVisible();
+    await expect(isLinux ? desktop.getByText('1 notes, yellow, size 12') : desktop.getByTestId('summary')).toBeVisible();
   });
 }

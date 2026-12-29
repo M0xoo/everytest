@@ -57,6 +57,7 @@ const most = (seen) => Math.max(...seen.map(({ running }) => running));
 
 await until('the bystander is in front', isInFront);
 const isMac = process.platform === 'darwin';
+const isLinux = process.platform === 'linux';
 const { mouse } = last();
 await run(bystander, ['move']);
 await until('it notices a mouse that moves', () => String(last().mouse) !== String(mouse));
@@ -70,7 +71,7 @@ await until('it is in front again', isInFront);
 const examples = new URL('../../examples/desktop/', import.meta.url);
 const byHand = isMac
   ? start('open', ['-n', fileURLToPath(new URL('app/build/Notes.app', examples))])
-  : start(fileURLToPath(new URL('windows/build/Notes.exe', examples)), []);
+  : start(fileURLToPath(isLinux ? new URL('recorder.py', import.meta.url) : new URL('windows/build/Notes.exe', examples)), []);
 await until('it notices an app that takes the front', () => last().running === 1 && !isInFront());
 const lost = start(bystander, ['keys']);
 await pause(500);
@@ -83,7 +84,8 @@ await until('that app is gone', () => last().running === 0);
 watcher.stdin.write('front\n');
 await until('the bystander is in front once more', isInFront);
 
-for (const [name, env] of [['', {}], ...(isMac ? [[', apps that are shown', { SHOWN: '1' }]] : [])]) {
+const others = isMac ? [[', apps that are shown', { SHOWN: '1' }]] : isLinux ? [[', apps on Wayland', { ON: 'wayland' }]] : [];
+for (const [name, env] of [['', {}], ...others]) {
   const before = last().text;
   const typist = start(bystander, ['keys']);
   const { code, said, logs, seen } = await use(everytest, 2, env);

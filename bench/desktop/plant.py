@@ -1,6 +1,6 @@
 """Puts mistakes into the sources of the desktop plugin: with PLANTED=<action>, that action does nothing and says that it went well.
 
-    python3 plant.py mac|windows
+    python3 plant.py mac|windows|linux
 
 Only for a copy that is thrown away.
 """
@@ -8,7 +8,7 @@ Only for a copy that is thrown away.
 import sys
 from pathlib import Path
 
-source = Path(__file__).parents[2] / "plugins/desktop/src" / {"mac": "app.rs", "windows": "windows/app.rs"}[sys.argv[1]]
+source = Path(__file__).parents[2] / "plugins/desktop/src" / {"mac": "app.rs", "windows": "windows/app.rs", "linux": "linux/app.rs"}[sys.argv[1]]
 PLANTS = {
     "async fn double_touch(&self, finger: &Finger) -> Result<bool> {": ("double", "Ok(true)"),
     "async fn touch(&self, finger: &Finger) -> Result<bool> {": ("click", "Ok(true)"),
@@ -21,6 +21,9 @@ PLANTS = {
     "pub async fn choose(&self, path: Vec<String>, end: Instant) -> Result<()> {": ("menu", "Ok(())"),
     "async fn drag(&self, finger: &Finger) -> Result<bool> {": ("drag", "Ok(true)"),
 }
+if sys.argv[1] == "linux":
+    # there the wheel is a part of touch
+    del PLANTS["async fn scroll(&self, from: Point, to: Point) -> Result<()> {"]
 text = source.read_text(encoding="utf-8")
 for line, (action, answer) in PLANTS.items():
     if text.count(line) != 1:

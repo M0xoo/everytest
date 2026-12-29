@@ -84,7 +84,7 @@ cd your-project
 everytest check
 ```
 
-EveryTest reads your `playwright.config.ts` and runs the tests as they are. See [Playwright suites](/docs/playwright/).
+EveryTest reads your `playwright.config.ts` and runs its tests. See [Playwright suites](/docs/playwright/) for what works and what does not yet.
 
 ## What you can ask for
 
@@ -96,7 +96,7 @@ EveryTest reads your `playwright.config.ts` and runs the tests as they are. See 
 | `terminal` | [A program](/docs/terminal/) in a terminal |
 | `android` | [An app](/docs/android/) on an Android emulator |
 | `ios` | [An app](/docs/ios/) in an iPhone or iPad simulator |
-| `desktop` | [A Mac app](/docs/desktop/), in the background |
+| `desktop` | [A Mac or Windows app](/docs/desktop/) |
 | your own | [A plugin](/docs/write-a-plugin/) you write |
 
 One test can ask for several, for example a `page` and an `android` app that talk to the same server.

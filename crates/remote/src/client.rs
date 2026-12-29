@@ -33,7 +33,7 @@ use crate::{
     machines::{self, Connection, Machine},
     paths::Folders,
     plugin::{Plugin, content, is_ours, locate},
-    stream::{Ends, SANDBOX, Way, target},
+    stream::{self, Ends, SANDBOX, Way, target},
     trust::{self, Named},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, receive},
 };
@@ -188,6 +188,21 @@ pub async fn check_here(directory: &Path, options: Options, given: Variables, sh
     run.options = Some(options);
     run.given = given;
     run.finish().await
+}
+
+/// Why this computer cannot start the sandbox, if its plugin says so. Starts none.
+pub async fn why_no_sandbox(plugin: String, options: Map<String, Value>, file: &Path) -> Result<Option<String>> {
+    let connection = Connection::Plugin { plugin, options };
+    let machine = Machine { name: String::new(), connection, is_windows: false };
+    let Way::Plugin { plugin, target } = way(&machine, Some(file)).await? else { return Ok(None) };
+    Ok(match stream::open(&plugin, &target).await {
+        Ok((ends, ..)) => {
+            let why = ends.check().await;
+            ends.close().await;
+            why
+        }
+        Err(error) => Some(error.message),
+    })
 }
 
 /// Runs tests in a sandbox that `plugin` starts for them alone, as `file` asks for. How it is after the setup is kept, so that

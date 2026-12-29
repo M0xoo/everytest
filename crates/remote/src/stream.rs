@@ -33,6 +33,8 @@ use crate::{
 pub const SANDBOX: &str = "sandbox";
 /// Later sandboxes with the name it gets as their option `from` begin as this one is now.
 const KEEP: &str = "keep";
+/// Says whether there can be a sandbox at all.
+const CHECK: &str = "check";
 /// How long a sandbox may take to end.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 /// How much is on its way inside of this process.
@@ -80,6 +82,13 @@ impl Ends {
     /// Whether the machine was started for this connection, and ends with it.
     pub fn is_sandbox(&self) -> bool {
         matches!(self, Self::Session { plugin, .. } if plugin.manifest.kinds.iter().any(|kind| kind == SANDBOX))
+    }
+
+    /// Why there can be no sandbox, if its plugin knows.
+    pub async fn check(&self) -> Option<String> {
+        let Self::Session { plugin, session } = self else { return None };
+        let checked = plugin.ask(Method::Call, Some(*session), Some(CHECK), &()).await;
+        checked.err().filter(|error| error.code != ErrorCode::Unsupported).map(|error| error.message)
     }
 
     /// Keeps the sandbox under a name, which ends it. Answers whether its plugin can do that.
@@ -140,19 +149,27 @@ impl Way {
                 Ok(through_process(agent, "everytest agent")?)
             }
             Self::Plugin { plugin, target } => {
-                let failed = |error: PluginError| Error::Setup(error.message);
-                let refused = |error: PluginError| match error.code {
-                    ErrorCode::Invalid => Trouble::Refused(failed(error)),
-                    _ => Trouble::Final(failed(error)),
-                };
-                let (session, events) = plugin.open(&**target).await.map_err(refused)?;
-                let ends = Ends::Session { plugin: Arc::clone(plugin), session };
+                let (ends, session, events) = open(plugin, target).await.map_err(refused)?;
                 let start = Start { command: command.to_owned() };
                 plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(refused)?;
                 Ok(through_plugin(Arc::clone(plugin), session, events, ends))
             }
         }
     }
+}
+
+/// Opens a session, which ends when what is answered first is dropped.
+pub async fn open(
+    plugin: &Arc<Plugin>,
+    target: &Target,
+) -> std::result::Result<(Ends, SessionId, mpsc::UnboundedReceiver<Event>), PluginError> {
+    let (session, events) = plugin.open(target).await?;
+    Ok((Ends::Session { plugin: Arc::clone(plugin), session }, session, events))
+}
+
+fn refused(error: PluginError) -> Trouble {
+    let said = Error::Setup(error.message);
+    if error.code == ErrorCode::Invalid { Trouble::Refused(said) } else { Trouble::Final(said) }
 }
 
 /// How `machine` is reached; `directory` is where its file is.

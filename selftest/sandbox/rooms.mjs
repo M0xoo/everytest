@@ -31,6 +31,10 @@ const methods = {
     if (!room) throw failure('closed', `session ${session} is closed`);
     if (action === 'start') return start(session, room, params.command);
     if (action === 'write') return new Promise(done => room.child.stdin.write(Buffer.from(params.data, 'base64'), () => done()));
+    if (action === 'check') {
+      if (room.without === 'kvm') throw failure('invalid', 'you may not use /dev/kvm');
+      return;
+    }
     if (action === 'keep' && room.without !== 'keep') {
       room.asked('keep');
       empty(room);

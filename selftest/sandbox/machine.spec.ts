@@ -96,6 +96,19 @@ test('says why there can be no sandbox, and runs nothing instead', async ({ shop
   expect(shop.servers()).toEqual([]);
 });
 
+test('`everytest sandbox` says why there can be no sandbox, and starts none', async ({ shop, asked }) => {
+  const fine = await shop.run(['sandbox']);
+  expect(fine.said).toContain('machine  ./rooms.mjs');
+  expect(fine.said).not.toContain('no such machine');
+  expect(fine.exitCode).toBe(0);
+  without(shop, 'kvm');
+  const { said, exitCode } = await shop.run(['sandbox']);
+  expect(said).toContain('There can be no such machine here, so no test would run: you may not use /dev/kvm');
+  expect(exitCode).toBe(1);
+  expect(asked()).toEqual(['open', 'closed', 'open', 'closed']);
+  expect(shop.setups()).toBe(0);
+});
+
 test('a plugin that only connects is no sandbox', async ({ shop }) => {
   const { said, exitCode } = await shop.run(['check'], { ROOMS_KINDS: 'connection' });
   expect(said).toContain('the plugin ./rooms.mjs is no sandbox');

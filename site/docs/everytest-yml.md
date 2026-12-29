@@ -74,7 +74,7 @@ sandbox:
       when: [package-lock.json]
 ```
 
-With `machine: vm`, every run gets a small Linux machine of its own, and nothing of it stays when the run ends. It works on Linux with an x86_64 processor and virtualization, which means that you may use `/dev/kvm`. Anywhere else the run stops and says why. It never goes on in a mere folder instead.
+With `machine: vm`, every run gets a small Linux machine of its own, and nothing of it stays when the run ends. It works on Linux with an x86_64 processor and virtualization, which means that you may use `/dev/kvm`. Anywhere else the run stops and says why. It never goes on in a mere folder instead. `everytest sandbox` tells you beforehand.
 
 The machine is a bare Ubuntu 24.04, so `setup` installs what you need, Node and browsers too. EveryTest does that once and keeps the result, until a file under `when` changes. The next runs start from there.
 

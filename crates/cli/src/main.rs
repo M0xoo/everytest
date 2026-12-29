@@ -208,7 +208,7 @@ async fn main() -> ExitCode {
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
-        Command::Sandbox => show_sandbox(&directory),
+        Command::Sandbox => show_sandbox(&directory).await,
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
@@ -234,7 +234,7 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
 }
 
 /// Whether a run has all that `everytest.yml` asks for.
-fn show_sandbox(directory: &Path) -> Result<bool> {
+async fn show_sandbox(directory: &Path) -> Result<bool> {
     let Some(recipe) = sandbox::find(directory)? else {
         println!("  there is no {} here or in a folder above, so tests run as they are", sandbox::FILE);
         return Ok(true);
@@ -242,7 +242,12 @@ fn show_sandbox(directory: &Path) -> Result<bool> {
     let (plan, is_complete) = sandbox::plan(&recipe, |name| env::var_os(name).is_some_and(|value| !value.is_empty()));
     println!("  {}\n", recipe.folder.join(sandbox::FILE).display());
     print!("{plan}");
-    Ok(is_complete)
+    let Some(sandbox::Machine { plugin, options }) = recipe.machine else { return Ok(is_complete) };
+    let why = remote::why_no_sandbox(plugin, options, &recipe.folder.join(sandbox::FILE)).await?;
+    if let Some(why) = &why {
+        println!("\n  ! There can be no such machine here, so no test would run: {why}");
+    }
+    Ok(is_complete && why.is_none())
 }
 
 async fn stop(all: bool) -> Result<()> {

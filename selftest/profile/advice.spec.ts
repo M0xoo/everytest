@@ -101,7 +101,7 @@ test('a long test at the end', async ({ project }) => {
   const long = `test('long', async ({ terminal }) => { await terminal.exec(['sleep', '3']); });`;
   // Long enough for both workers to get one of them.
   const short = times(2, `async () => { await new Promise((done) => setTimeout(done, 500)); }`);
-  const found = await findings(project, { 'a.spec.ts': short, 'b.spec.ts': long }, 2);
+  const found = await findings(project, { 'a.spec.ts': `${short}\n${long}` }, 2);
   expect(about(found, 'last-test', 1500).evidence).toContain('long');
 });
 

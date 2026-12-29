@@ -54,3 +54,35 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: compat/playwright/conformance
         run: node features.mjs "$(cygpath -m "$GITHUB_WORKSPACE")/target/release/everytest.exe"
+      - name: What a refused browser is told
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          everytest="$GITHUB_WORKSPACE/target/release/everytest.exe"
+          mkdir "$RUNNER_TEMP/refused" && cd "$RUNNER_TEMP/refused"
+          echo "import { test, expect } from 'everytest'; test('shows', async ({ page }) => { await page.goto('data:text/html,<h1>Hi</h1>'); await expect(page.locator('h1')).toHaveText('Hi'); });" > page.spec.ts
+          chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+          edge='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+          for browser in "$chrome" "$edge"; do EVERYTEST_CHROMIUM="$browser" "$everytest" check page.spec.ts; done
+          failed=0
+          refused() { code=0; said=$(EVERYTEST_CHROMIUM="$1" timeout 60 "$everytest" check page.spec.ts 2>&1) || code=$?; echo "$code: $said"; [ "$code" = 1 ] && grep -q "$2" <<< "$said" || failed=1; }
+          export MSYS2_ARG_CONV_EXCL='*'
+          reg add 'HKLM\SOFTWARE\Policies\Google\Chrome' /v RemoteDebuggingAllowed /t REG_DWORD /d 0 /f
+          reg add 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v RemoteDebuggingAllowed /t REG_DWORD /d 0 /f
+          refused "$chrome" 'a policy of this computer'
+          refused "$edge" 'a policy of this computer'
+          reg delete 'HKLM\SOFTWARE\Policies\Google\Chrome' /v RemoteDebuggingAllowed /f
+          reg delete 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v RemoteDebuggingAllowed /f
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/old" npx --yes playwright@1.37.0 install chromium
+          refused "$(cygpath -w "$(find "$RUNNER_TEMP/old" -name chrome.exe | head -1)")" 'only 117 and newer'
+          exit $failed
+      # what the new tests are worth: each has to fail without what it is there for
+      - name: Without the turn, without the job
+        if: ${{ !cancelled() }}
+        run: |
+          file=plugins/chromium/src/process.rs
+          sed -i 's/let _turn = STARTING.lock().unwrap();/let _ = STARTING.lock();/' $file && ! git diff --quiet
+          for round in 1 2 3; do cargo test -p everytest-chromium notices_the_end || true; done
+          git checkout $file
+          sed -i 's/LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;/LimitFlags = Default::default();/' $file && ! git diff --quiet
+          for round in 1 2 3; do cargo test -p everytest-chromium no_browser_outlives || true; done
+          git checkout $file

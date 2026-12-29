@@ -56,10 +56,10 @@ const NAMED = {
     'input.spec.ts › clicks at a place, by force, or not at all': ['passed', 'failed', 'moves of the mouse have a detail of 1'],
     'input.spec.ts › drags and drops': ['passed', 'failed', 'nothing can be dragged without a screen'],
     'input.spec.ts › drags by hand': ['passed', 'failed', 'nothing can be dragged without a screen'],
-    'session.spec.ts › reads, adds and clears cookies': ['failed', 'passed', 'TODO'],
-    'session.spec.ts › stores a session and starts another one with it': ['failed', 'passed', 'TODO'],
-    'settings.spec.ts › goes offline and back': ['failed', 'passed', 'TODO'],
-    'text.spec.ts › cuts, copies and pastes': ['failed', 'passed', 'TODO'],
+    'session.spec.ts › reads, adds and clears cookies': ['failed', 'passed', "Playwright's Firefox says None for cookies that set no SameSite"],
+    'session.spec.ts › stores a session and starts another one with it': ['failed', 'passed', "the first page is not in the history of Playwright's Firefox"],
+    'settings.spec.ts › goes offline and back': ['failed', 'passed', "Playwright's Firefox still reaches this computer when it is offline"],
+    'text.spec.ts › cuts, copies and pastes': ['failed', 'passed', "Playwright knows no clipboard permissions in Firefox"],
   },
 };
 const named = NAMED[process.env.COMPARED_DEVICE] ?? {};

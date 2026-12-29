@@ -1,0 +1,112 @@
+//! EveryTest Studio: the tests of a project, and what each of them does.
+//! `cargo run -- <folder>` opens the window; `cargo run -- --snap a.png --scene steps` draws it without one.
+
+mod code;
+mod model;
+mod panel;
+mod runner;
+mod saves;
+mod stage;
+mod state;
+#[cfg(all(test, unix))]
+mod tests;
+mod timeline;
+mod ui;
+mod view;
+mod words;
+
+use std::{env, path::PathBuf, time::Duration};
+
+use rune::{App, AppSpec, ColorScheme, ImageCache, Key, KeyEvent, MenuItem, Titlebar, Tx};
+
+use state::{Goal, State};
+
+fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let is = |key: char| event.is_command(key);
+    match &event.key {
+        _ if is('r') && event.mods.shift => state.start(&Goal::All),
+        _ if is('r') => state.start_selected(),
+        _ if is('.') => state.stop(),
+        _ if is('k') => {
+            state.hides_side = false;
+            tx.focus("find", false);
+        }
+        _ if is('e') => {
+            state.shows_code = !state.shows_code;
+            if state.shows_code {
+                tx.scroll_into_view("code-here");
+            }
+        }
+        _ if is('b') => state.hides_side = !state.hides_side,
+        _ if is('o') => state.ask_for_folder(tx),
+        Key::Escape if state.picks => state.toggle_picks(),
+        Key::Escape if state.is_choosing => state.is_choosing = false,
+        Key::Escape if tx.focused() == Some("find") => {
+            state.find = rune::TextEdit::new("");
+            tx.blur();
+        }
+        Key::Up | Key::Down if matches!(tx.focused(), None | Some("find")) => {
+            state.step_through(if event.key == Key::Up { -1 } else { 1 });
+        }
+        Key::Left | Key::Right if tx.focused().is_none() => state.step_by(if event.key == Key::Left { -1 } else { 1 }),
+        Key::Enter if tx.focused().is_none() => state.use_fix(),
+        _ => return false,
+    }
+    true
+}
+
+/// The folder that `EVERYTEST_SCENE` names, after a run of its tests.
+fn ran(state: &mut State) {
+    let Some(folder) = env::var_os("EVERYTEST_SCENE") else { return };
+    state.open(folder.into());
+    state.wait();
+    state.start(&Goal::All);
+    state.wait();
+    let failed = state.tests.iter().find(|test| test.status == model::Status::Failed).map(|test| test.listed.id.clone());
+    if let Some(failed) = failed {
+        state.select(&failed);
+    }
+}
+
+fn main() {
+    rune::set_app_id("dev.everytest.studio");
+    let spec = AppSpec::<State> {
+        min_size: Some((900.0, 560.0)),
+        setup: Some(|state, waker| state.images = Some(ImageCache::new(waker))),
+        scenes: &[
+            ("welcome", |state| state.root = None),
+            ("steps", ran),
+            ("terminal", |state| {
+                ran(state);
+                let terminal = state.tests.iter().find(|test| test.runs_on("terminal")).map(|test| test.listed.id.clone());
+                if let Some(terminal) = terminal {
+                    state.select(&terminal);
+                }
+            }),
+            ("code", |state| {
+                ran(state);
+                state.shows_code = true;
+            }),
+        ],
+        ..AppSpec::new("EveryTest Studio", (1440.0, 900.0), State::default, view::view)
+    };
+    let app = App::new(spec)
+        .color_scheme(ColorScheme::System)
+        .titlebar(Titlebar::new(view::TOP).traffic_lights(16.0, 15.0))
+        .settle_ready(Duration::from_secs(20), State::has_pictures);
+    let handle = app.handle();
+    let given = env::args().nth(1).filter(|given| !given.starts_with('-')).map(PathBuf::from);
+    app.init(move || {
+        let mut state = State::default();
+        state.handle = Some(handle);
+        state.remember();
+        let folder = given.and_then(|given| given.canonicalize().ok());
+        if let Some(folder) = folder.or_else(|| state.recent.first().cloned()) {
+            state.open(folder);
+        }
+        state
+    })
+    .on_key_capture(keys)
+    .menu_item(MenuItem::new("Open Folder…", |state: &mut State, tx: &mut Tx| state.ask_for_folder(tx)).menu("File"))
+    .run();
+}

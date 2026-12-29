@@ -12,11 +12,13 @@ pub struct Finger {
     pub held: Duration,
     /// Where it is, and when since it began to move. It comes down on the first of them.
     pub path: Vec<(Point, Duration)>,
+    /// The element it is meant for, as the last look counted them.
+    pub on: Option<usize>,
 }
 
 impl Finger {
     pub fn tap(point: Point) -> Self {
-        Self { held: Duration::ZERO, path: vec![(point, Duration::ZERO)] }
+        Self { held: Duration::ZERO, path: vec![(point, Duration::ZERO)], on: None }
     }
 }
 
@@ -81,7 +83,7 @@ pub fn line(from: Point, to: Point, duration: Duration) -> Finger {
         let part = f64::from(step) / f64::from(STEPS);
         (Point { x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part }, duration * step / STEPS)
     };
-    Finger { held: Duration::ZERO, path: (0..=STEPS).map(at).collect() }
+    Finger { held: Duration::ZERO, path: (0..=STEPS).map(at).collect(), on: None }
 }
 
 /// Moves a finger through the middle of an area, over a part of its size.
@@ -100,5 +102,5 @@ pub fn stroke(area: &Area, direction: Direction, distance: f64) -> Finger {
     };
     let mut path: Vec<_> = (0..=STEPS).map(at).collect();
     path.push((path[path.len() - 1].0, STEP * STEPS + REST));
-    Finger { held: Duration::ZERO, path }
+    Finger { held: Duration::ZERO, path, on: None }
 }

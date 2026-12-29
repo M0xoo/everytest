@@ -68,7 +68,6 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 ## What does not run yet
 
 - **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
-- **Reports:** `html` and `blob` are not there yet. A config that names them still runs. See [what there is](/docs/reports/).
 - **Commands:** `codegen` and `show-report` are Playwright's own. EveryTest does not have them.
 - **Options:** these are an error: `--add-reporter`, `--browser`, `--debug`, `--last-failed-file`, `--run-agents`, `--shuffle`, `--test-list`, `--test-list-invert`, `--trace`, `--tsconfig`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`.
 
@@ -80,6 +79,12 @@ Some things cannot be translated yet. They still work, if Node 22.15 or newer is
 - A test file that uses a part of Playwright that is not built in Rust yet runs in Node as a whole.
 
 A run says how many files Node had to run, and names the first five with the line and the reason.
+
+If your project uses an older Node, name another one for EveryTest:
+
+```sh
+EVERYTEST_NODE=/path/to/node everytest check
+```
 
 ### Choose where tests run
 

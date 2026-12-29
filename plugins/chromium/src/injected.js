@@ -661,11 +661,33 @@
 
   /** Elements came or went since the page was drawn. */
   let isTreeFresh = false;
-  new MutationObserver(() => {
+  /** Those that came. */
+  const added = new Set();
+  new MutationObserver((changes) => {
+    for (const { addedNodes } of changes) for (const node of addedNodes) added.add(node);
     if (isTreeFresh) return;
     isTreeFresh = true;
-    whenDrawn(() => (isTreeFresh = false));
+    whenDrawn(() => {
+      isTreeFresh = false;
+      added.clear();
+    });
   }).observe(document, { childList: true, subtree: true });
+
+  /** Does `attempt` once the element is there and was drawn: pages often give it its value and its listeners only then. */
+  async function onceDrawn(target, attempt, timeout, needsVisible = false) {
+    const end = performance.now() + timeout;
+    let attempts = 0;
+    let element;
+    const found = await until(() => {
+      attempts++;
+      element = one(target);
+      if (!element) return 'no element matches';
+      return needsVisible && !isVisible(controlOf(element)) ? `${describe(controlOf(element))} is not visible` : { value: null };
+    }, timeout);
+    if (!('ok' in found)) return found;
+    if (attempts > 1 || [...added].some((node) => node.contains(element))) await new Promise(whenDrawn);
+    return until(attempt, Math.max(end - performance.now(), 0));
+  }
 
   // --- pointer actions ---
 
@@ -1294,6 +1316,13 @@
     return `${role}${name ? ` ${JSON.stringify(name.slice(0, 120))}` : ''}${notes.map((note) => ` [${note}]`).join('')}`;
   }
 
+  /** Where an element is, unless it takes no room. Text right in a shadow root has none around it. */
+  function areaOf(element) {
+    if (!element) return null;
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return width && height ? [x, y, width, height] : null;
+  }
+
   /** The visible page as indented lines. Stops early on pages too large to describe quickly. */
   function outline() {
     const lines = [];
@@ -1428,7 +1457,7 @@
     /** Leaves what `target` finds in `__everytest.found` and answers how many that are. */
     find: ({ target, all, control }, timeout) => {
       if (all) return { ok: (__everytest.found = query(target)).length };
-      return until(() => {
+      return onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         __everytest.found = [control ? controlOf(element) : element];
@@ -1509,7 +1538,7 @@
     },
 
     select_text: (target, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1518,10 +1547,10 @@
         else getSelection().selectAllChildren(element);
         element.focus();
         return { value: null };
-      }, timeout),
+      }, timeout, true),
 
     dispatch_event: ({ target, type, init }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         const Kind = EVENT_KINDS.find(([names]) => names.test(type))?.[1] ?? Event;
@@ -1538,7 +1567,7 @@
     },
 
     prepare_fill: ({ target, text }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1557,11 +1586,11 @@
         else if (element.isContentEditable) getSelection().selectAllChildren(element);
         else throw new Invalid(`${describe(element)} is not an input, textarea or editable element`);
         return { value: true };
-      }, timeout),
+      }, timeout, true),
 
     /** Answers whether the page has yet to hear where the caret is, in a text it takes care of itself. */
     focus: (target, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         element.focus();
@@ -1577,7 +1606,7 @@
       }, timeout),
 
     select: ({ target, options }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1648,7 +1677,7 @@
         const element = one(target);
         return { ok: (element !== null && isVisible(element)) === (property === 'visible') };
       }
-      return until(() => {
+      return onceDrawn(target, () => {
         const element = one(target);
         return element ? { value: READ[property](element) } : 'no element matches';
       }, timeout);
@@ -1668,7 +1697,7 @@
       const focus = centre ? lines.findIndex(({ element }) => element && (element === centre || centre.contains(element) || element.contains(centre) && !element.children.length)) : -1;
       const missing = Boolean(target && !query(target).length);
       return {
-        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus },
+        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus, areas: lines.map(({ element }) => areaOf(element)), similar_areas: similar.map(({ element }) => areaOf(element)), size: [innerWidth, innerHeight] },
       };
     },
     title: () => ({ ok: document.title }),

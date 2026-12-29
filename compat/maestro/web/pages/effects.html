@@ -5,7 +5,9 @@
     <title>Effects</title>
     <style>
       body { font-family: sans-serif; margin: 20px }
+      body > button { display: block }
       .row { height: 60px }
+      .row:nth-child(odd) { background: #999 }
       #box { width: 200px; height: 100px }
       #pair { display: flex; width: 300px }
       #pair button { width: 100px }
@@ -22,6 +24,7 @@
     <div id="pair"><button onclick="state.side = 'near'; tell()">Near</button><button onclick="state.side = 'far'; tell()">Far</button></div>
     <div id="box">A box</div>
     <input placeholder="Write here" oninput="state.text = this.value; tell()">
+    <div id="darkness"></div>
     <div id="rows"></div>
     <script>
       const dark = matchMedia("(prefers-color-scheme: dark)");
@@ -39,8 +42,9 @@
       localStorage.starts = state.starts = Number(localStorage.starts || 0) + 1;
       rows.innerHTML = Array.from({ length: 60 }, (_, at) => `<div class="row">Row ${at + 1}</div>`).join("");
       onscroll = () => { state.scrolled = Math.round(scrollY); tell(); };
-      dark.onchange = () => { state["is dark"] = dark.matches; tell(); };
-      tell();
+      const tellDark = () => { state["is dark"] = dark.matches; darkness.textContent = dark.matches ? "It is dark" : ""; tell(); };
+      dark.onchange = tellDark;
+      tellDark();
     </script>
   </body>
 </html>

@@ -84,9 +84,13 @@ class Android:
         self.shell(f"pm clear {APP}")
         self.shell("cmd uimode night no; cmd connectivity airplane-mode disable")
         self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
-        self.adb("emu", "geo", "fix", "0", "0")
+        # Android takes no place that is 0, 0.
+        self.adb("emu", "geo", "fix", "1", "1")
         self.adb("logcat", "-c")
         self.pictures = self.gallery()
+        turned = self.shell("settings get system user_rotation").strip()
+        if turned != "0":
+            raise SystemExit(f"the phone does not turn back: user_rotation is {turned}")
 
     def state(self):
         lines = self.adb("logcat", "-d", "-v", "raw", "-s", "Effects:I").splitlines()
@@ -116,7 +120,7 @@ def without(commands, wanted):
     name, _, option = wanted.partition(".")
     left = []
     for command in copy.deepcopy(commands):
-        if command == name:
+        if command == name and not option:
             continue
         if isinstance(command, dict) and name in command:
             if not option:
@@ -192,11 +196,13 @@ def both_ways(options, phone):
     for at, check in enumerate(checks):
         wrong = []
         for tool, cases in said.items():
-            for way, is_right in (("holds", lambda why: why is None), ("not", lambda why: why is not None)):
+            fails = lambda why: why is not None
+            holds = fails if tool in check.get("never holds in", []) else lambda why: why is None
+            for way, is_right in (("holds", holds), ("not", fails)):
                 why = cases.get(f"{way}-{at}", ("it did not run",))[0]
                 if f"{way}-{at}" not in cases or not is_right(why):
                     wrong.append(f"{tool} {'fails where it holds: ' + ' '.join(why.split())[:200] if why else 'passes where it does not hold'}")
-        results.append({"proves": check["proves"], "wrong": wrong})
+        results.append({"proves": check["proves"], "wrong": wrong, "is alike": "never holds in" not in check})
     return results
 
 

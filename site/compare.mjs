@@ -45,10 +45,12 @@ const rounds = row => [row.total.tool.rounds, row.total.everytest.rounds].every(
 /** The tools of one race: the same tests on the same machine, in the same run. Another run is another race. */
 function raced(rows) {
   const same = row => JSON.stringify([row.race, row.tests, row.machine, row.run, row.commit, row.app, row.total.everytest]);
-  return [...Map.groupBy(rows, same).values()].map(rows => {
+  const groups = [...Map.groupBy(rows, same).values()];
+  return groups.map(rows => {
+    const [{ id, race }] = rows, title = groups.filter(group => group[0].race === race).length > 1 ? `${race}, with ${rows.map(row => row.tool).join(', ')}` : race;
     const digits = Math.min(...rows.map(row => sides(row).digits)), round = value => Math.round(value * 10 ** digits) / 10 ** digits;
     const parts = (row, us) => row.parts?.map(([test, tool, ours]) => [test, us ? ours : tool]);
-    return { id: rows[0].id, rows, digits, app: round(rows[0].app ?? 0), lanes: [
+    return { id, title, rows, digits, app: round(rows[0].app ?? 0), lanes: [
       { name: 'EveryTest', total: round(rows[0].total.everytest.median), us: true, parts: parts(rows[0], true) },
       ...rows.map(row => ({ name: row.tool, total: round(row.total.tool.median), settled: !!verdict(row).won, parts: parts(row) }))] };
   });
@@ -59,7 +61,7 @@ function lane(side, { app, digits, lanes }) {
   return `<div class="lane${side.us ? ' us' : ''}"${side.us ? '' : tag(side.name)} data-name="${side.name}" data-total="${side.total}"${side.settled ? ' data-settled' : ''}><div class="who"><b>${side.name}</b><span class="clock">${text(side.total - app)}</span><span class="of">${app ? `of ${text(side.total)} in total` : 'in total'}</span></div><div class="track">${blocks.map(([name, seconds, kind]) => `<i${kind ? ` class="${kind}"` : ''} style="--s:${+seconds.toFixed(3)}" title="${name}: ${text(seconds)}"></i>`).join('')}<em${side.total / full > .6 ? ' class="in"' : ''} style="--t:${side.total}">${label(side, lanes, digits)}</em></div></div>`;
 }
 function panel(race, isShown, chosen) {
-  const { id, rows, lanes, digits } = race, [{ race: title, about, parts }] = rows, full = Math.max(...lanes.map(side => side.total));
+  const { id, title, rows, lanes, digits } = race, [{ about, parts }] = rows, full = Math.max(...lanes.map(side => side.total));
   return `<div class="lanes" data-race="${id}" data-title="${title}" data-app="${race.app}" data-digits="${digits}" style="--full:${full}"${isShown ? '' : ' hidden'}>
 <h3 class="sr">${title}: ${ending(lanes, digits)}</h3>${lanes.map(side => lane(side, race)).join('')}
 <div class="axis" aria-hidden="true">${axis(full)}</div>
@@ -97,7 +99,7 @@ export function compare(data, template, github) {
     open: ending([]),
     choose: tools.map(({ name, results, losses }) => `<button type="button" aria-pressed="${!!results}" data-choose="${slug(name)}" data-name="${name}" data-results="${results}" data-losses="${losses}"${results ? '' : ' class="waits"'}>${name}${results ? '' : '<span class="sr">, not measured yet</span>'}</button>`).join(''),
     hidden: hidden(tools.filter(tool => !tool.results)),
-    races: races.map((race, i) => `<button type="button" aria-pressed="${!i}" data-pick="${race.id}">${race.rows[0].race}</button>`).join(''),
+    races: races.map((race, i) => `<button type="button" aria-pressed="${!i}" data-pick="${race.id}">${race.title}</button>`).join(''),
     panels: races.map((race, i) => panel(race, !i, chosen)).join('\n'),
     split: results.some(row => row.app !== null) ? `<section id="split"><div class="wrap head"><h2>The app’s time is not the tool’s time</h2><p>The app’s own time comes from the browser’s own record of when the page was loading and working, read the same way for both tools. We take it off the total, and the rest is the tool’s time.${open ? ' Where it is not measured yet, we show the total and say so.' : ''}</p></div></section>` : '',
     kinds: kinds.map(kind => `<tr data-holds><th scope="row"><b>${kind}</b><small>${placed('kinds').find(row => row.kind === kind).about}</small></th>${[['first', 'First run'], ['next', 'Next runs'], ['failure', 'After a failure']].map(([mode, name]) => `<td data-is="${name}">${cell(kind, mode)}</td>`).join('')}</tr>`).join('\n'),

@@ -1,7 +1,7 @@
 <main>
 <div class="wrap open"><h1 id="headline" data-open="{{open}}">{{headline}}</h1><p>The tools run the same tests on the same machine. The race takes 5 seconds and shows them on one scale. The numbers beside the bars are the seconds we measured.</p></div>
 <section class="race" aria-label="The race"><div class="wrap">
-<div class="tools" role="group" aria-labelledby="with"><p id="with">Compare EveryTest with</p>{{choose}}</div>
+<div class="tools"><p id="with">Compare EveryTest with</p><div role="group" aria-labelledby="with">{{choose}}</div></div>
 <p id="hidden" role="status">{{hidden}}</p>
 <div class="ways" role="group" aria-label="Choose a race">{{races}}</div>
 {{panels}}
@@ -38,7 +38,7 @@
 </tbody></table></div></section>
 
 <section id="how"><div class="wrap"><div class="head"><h2>How we measured</h2><p>One tool after the other on the same machine, timed from outside, from the start of the command to its end, unless the table says otherwise. Against Maestro, and with the to-do app, one round that does not count comes first.</p></div>
-<table class="every"><caption>Every result on this page. Lower is better. With several rounds it is the median, with the lowest and the highest under it.</caption><thead><tr><th scope="col">Tests</th><th scope="col">Other tool</th><th scope="col">EveryTest</th><th scope="col">The app’s own time</th><th scope="col">Rounds</th><th scope="col">When and where</th><th scope="col">Report</th></tr></thead><tbody>
+<table class="every" data-holds><caption>Every result on this page. Lower is better. With several rounds it is the median, with the lowest and the highest under it.</caption><thead><tr><th scope="col">Tests</th><th scope="col">Other tool</th><th scope="col">EveryTest</th><th scope="col">The app’s own time</th><th scope="col">Rounds</th><th scope="col">When and where</th><th scope="col">Report</th></tr></thead><tbody>
 {{results}}
 </tbody></table>
 <div class="again"><div data-tool="playwright"><h3>Against Playwright, yourself</h3><p>In the EveryTest repository, with an empty folder for the copies of the tests. It needs Rust, Node with npm, and Python. The 9 is the number of rounds.</p>

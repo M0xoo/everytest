@@ -20,7 +20,7 @@ test('waits', async ({ database, terminal }) => {
   let waited = 0;
   for (let i = 0; i < 8; i++) {
     const table = i % 2 ? 'later' : 'things';
-    const write = terminal.exec(['sh', '-c', \`sleep 0.1; psql "$URL" -c "INSERT INTO \${table} (id) VALUES (\${i + 10})"; date +%s%3N\`], { env });
+    const write = terminal.exec(['sh', '-c', \`sleep 0.1; psql "$URL" -c "INSERT INTO \${table} (id) VALUES (\${i + 10})"; perl -MTime::HiRes=time -e 'print int(time * 1000)'\`], { env });
     await expect(database.table(table, { id: i + 10 })).toHaveCount(1);
     const seen = Date.now();
     waited += seen - Number((await write).stdout.trim().split('\\n').at(-1));

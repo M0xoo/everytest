@@ -14,7 +14,16 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of iPhone and iPad apps, in simulators.
 - Tests of Mac apps, in the background.
 - Tests of SQLite databases.
-- Maestro's flows run as they are, on Android.
+- Flows of Maestro, on Android, on the web and in iPhone simulators. Compared with Maestro 2.14.0 from outside both tools, these
+  commands leave the same behind:
+  - on Android 16: `addMedia`, `back`, `clearState`, `copyTextFrom`, `eraseText`, `hideKeyboard`, `inputText`, the `inputRandom`
+    commands, `killApp`, `launchApp` with `arguments` and `permissions`, `longPressOn`, `openLink`, `pasteText`, `pressKey`,
+    `scrollUntilVisible`, `setAirplaneMode`, `setClipboard`, `setDarkMode`, `setPermissions`, `startRecording`, `swipe` from an
+    element, `takeScreenshot`, `tapOn`, `toggleAirplaneMode` and `toggleDarkMode`
+  - on the web: `clearState`, `copyTextFrom`, `eraseText`, `inputText`, the `inputRandom` commands, `launchApp`, `longPressOn`,
+    `pasteText`, `pressKey`, `setClipboard`, `startRecording`, `takeScreenshot` with `cropOn` and `tapOn`
+
+  The others are not proven yet, and neither is any on an iPhone.
 - Plugins, in any language, for everything else.
 - `screenshot` and `video` for apps on Android and iOS, with the same modes as for pages.
 - Failures with the closest matches, the steps so far and the page as text.

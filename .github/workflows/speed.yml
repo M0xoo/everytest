@@ -98,3 +98,4 @@ jobs:
 # Trial: with the steps.
 # Trial: with what the device was asked.
 # Trial: one look after a swipe.
+# Trial: each request of a swipe.

@@ -19,6 +19,13 @@ for (let round = 0; round < 21; round++) {
     const asked = readFileSync('/tmp/asked.txt', 'utf8').trim().split('\n').map((line) => line.split(' ')[2]);
     const count = (what) => asked.filter((name) => name === what).length;
     now[way] = step.duration;
+    let before = 0;
+    console.log(readFileSync('/tmp/asked.txt', 'utf8').trim().split('\n').map((line) => {
+      const [at, took, what] = line.split(' ').map((part, index) => (index < 2 ? Number(part) : part));
+      const gap = before ? at - before : 0;
+      before = at + took;
+      return `${gap > 5 ? `(${gap}) ` : ''}${what} ${took}`;
+    }).join(', '));
     console.log(round, way, step.duration.toFixed(0), 'ms', count('look'), 'looks', count('touch'), 'touches');
     if (round) seen[way].push(step.duration); // the first is a warm-up
   }

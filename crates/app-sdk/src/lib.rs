@@ -175,6 +175,7 @@ const LONGEST_WAIT: Duration = Duration::from_millis(250);
 /// Something that has not moved for this long can be hit.
 const SCROLLS_WITHIN: Duration = Duration::from_secs(1);
 const STILL_FOR: Duration = Duration::from_millis(20);
+const KEYBOARD_GOES_WITHIN: Duration = Duration::from_secs(1);
 /// A whole screen on which nothing has changed for this long is done with its animations.
 const STANDS_FOR: Duration = Duration::from_millis(200);
 
@@ -196,6 +197,27 @@ pub async fn until<T>(driver: &impl Driver, end: Instant, seen: impl Fn(&Screen)
         }
         driver.wait(screen.changes, left.min(LONGEST_WAIT)).await?;
     }
+}
+
+/// Many pages put the keyboard away as soon as they are dragged.
+async fn drag_keyboard_away(driver: &impl Driver) -> Result<()> {
+    for (across, down) in [(0.0, -0.03), (-0.03, 0.0)] {
+        let screen = driver.look().await?;
+        let Some(whole) = screen.whole().filter(|_| screen.keyboard.is_some()) else { return Ok(()) };
+        let line = gesture::line(whole.at(0.5, 0.5), whole.at(0.5 + across, 0.5 + down), Duration::from_millis(50));
+        driver.touch(&line).await?;
+        let end = Instant::now() + KEYBOARD_GOES_WITHIN;
+        while driver.look().await?.keyboard.is_some() {
+            if Instant::now() >= end {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+    if driver.look().await?.keyboard.is_none() {
+        return Ok(());
+    }
+    Err(PluginError::invalid("the keyboard stays, as only the app can put it away; tap what does that"))
 }
 
 fn nothing() -> String {
@@ -496,7 +518,11 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 driver.set_text(&text.chars().take(length.saturating_sub(count)).collect::<String>()).await?;
             }
         }
-        "hideKeyboard" => drop(driver.hide_keyboard().await?),
+        "hideKeyboard" => {
+            if !driver.hide_keyboard().await? {
+                drag_keyboard_away(driver).await?;
+            }
+        }
         "waitUntilStill" => {
             let limit = Instant::now() + Duration::from_millis(first["limit"].as_u64().unwrap_or(15_000));
             let still = first["still"].as_u64().map_or(STANDS_FOR, Duration::from_millis);

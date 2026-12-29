@@ -37,6 +37,16 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>The checks change this permission.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>The checks change this permission.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>The checks change this permission.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The checks change this permission.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>The checks change this permission.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>The checks change where the phone is.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>The checks change where the phone is.</string>
 	<key>UISupportedInterfaceOrientations</key>

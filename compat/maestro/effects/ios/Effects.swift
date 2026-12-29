@@ -1,4 +1,8 @@
+import AVFoundation
+import Contacts
 import CoreLocation
+import EventKit
+import Photos
 import Security
 import UIKit
 
@@ -7,7 +11,7 @@ enum Told {
     static let path = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("told.json")
     static var state: [String: Any] = [
         "taps": 0, "touches": 0, "apart": 0, "doubles": 0, "holds": 0, "returns": 0, "leaves": 0, "scrolled": 0,
-        "text": "", "side": "", "link": "", "keyboard": false,
+        "text": "", "side": "", "link": "", "keyboard": false, "was dark": false,
     ]
 
     static func tell(_ name: String, _ value: Any) {
@@ -31,6 +35,38 @@ func startsInKeychain() -> Int {
     return status == errSecSuccess ? starts + 1 : Int(status)
 }
 
+/// What the system says to an app that asks whether it may: 2 is no, and 3 is yes.
+func answers() -> [String: Int] {
+    [
+        "calendar": EKEventStore.authorizationStatus(for: .event).rawValue,
+        "camera": AVCaptureDevice.authorizationStatus(for: .video).rawValue,
+        "contacts": CNContactStore.authorizationStatus(for: .contacts).rawValue,
+        "microphone": AVCaptureDevice.authorizationStatus(for: .audio).rawValue,
+        "photos": PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue,
+    ]
+}
+
+/// Tells how a finger went: how many milliseconds it rested, moved and rested again before it was lifted.
+final class Watched: UIWindow {
+    private var began = 0.0
+    private var moves: [(at: Double, y: CGFloat)] = []
+
+    override func sendEvent(_ event: UIEvent) {
+        super.sendEvent(event)
+        guard let touch = event.allTouches?.first else { return }
+        let at = (touch.timestamp * 1000).rounded()
+        switch touch.phase {
+        case .began: (began, moves) = (at, [])
+        case .moved: moves.append((at, touch.location(in: nil).y))
+        case .ended:
+            guard let first = moves.first, let last = moves.last else { return }
+            Told.tell("finger", ["rests": first.at - began, "moves": last.at - first.at, "stays": at - last.at])
+            Told.tell("finger ends", Int(last.y))
+        default: break
+        }
+    }
+}
+
 @main
 final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate {
     var window: UIWindow?
@@ -44,6 +80,7 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
         Told.tell("starts", kept.integer(forKey: "starts"))
         Told.tell("starts in keychain", startsInKeychain())
         Told.tell("arguments", Array(CommandLine.arguments.dropFirst()))
+        Told.tell("answers", answers())
 
         let center = NotificationCenter.default
         center.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: nil) { _ in Told.tell("keyboard", true) }
@@ -53,8 +90,10 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
             Told.tell("held", UIDevice.current.orientation.rawValue)
         }
         places.delegate = self
+        Told.tell("may be found", places.authorizationStatus.rawValue)
+        places.startUpdatingLocation()
 
-        window = UIWindow(frame: UIScreen.main.bounds)
+        window = Watched(frame: UIScreen.main.bounds)
         window?.rootViewController = Page()
         window?.makeKeyAndVisible()
         return true
@@ -70,7 +109,7 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus) { manager.startUpdatingLocation() }
+        Told.tell("may be found", manager.authorizationStatus.rawValue)
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -119,6 +158,9 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (page: Page, _) in
+            if page.traitCollection.userInterfaceStyle == .dark { Told.tell("was dark", true) }
+        }
 
         let twice = Twice()
         twice.text = "Double me"
@@ -151,6 +193,9 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
         late.heightAnchor.constraint(equalToConstant: 24).isActive = true
         let never = button("Not now") {}
         never.isEnabled = false
+        let locked = UISwitch()
+        locked.accessibilityLabel = "Locked"
+        locked.isEnabled = false
 
         let near = button("Near") { Told.tell("side", "near") }
         near.isSelected = true
@@ -160,7 +205,8 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
         let pair = UIStackView(arrangedSubviews: [near, far])
         pair.accessibilityIdentifier = "pair"
 
-        let list = UIStackView(arrangedSubviews: [button("Tap me") { Told.count("taps") }, twice, hold, field, later, late, never, pair])
+        let list = UIStackView(arrangedSubviews: [button("Tap me") { Told.count("taps") }, twice, hold, field, later, late, never, locked, pair])
+        list.accessibilityIdentifier = "list"
         list.axis = .vertical
         list.alignment = .leading
         for row in 1...60 {
@@ -172,6 +218,7 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
 
         let page = UIScrollView()
         page.delegate = self
+        page.keyboardDismissMode = UserDefaults.standard.bool(forKey: "dismisses") ? .onDrag : .none
         for (inner, outer) in [(page, view!), (list, page)] as [(UIView, UIView)] {
             inner.translatesAutoresizingMaskIntoConstraints = false
             outer.addSubview(inner)

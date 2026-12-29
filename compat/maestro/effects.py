@@ -121,13 +121,11 @@ class Android:
         lines = self.adb("logcat", "-d", "-v", "raw", "-s", "Effects:I").splitlines()
         told = next((json.loads(line) for line in reversed(lines) if line.startswith("{")), {})
         granted = re.findall(r"(android\.permission\.\w+): granted=(\w+)", self.shell(f"dumpsys package {APP}"))
-        place = re.search(r"last location=Location\[gps (-?[\d.]+),(-?[\d.]+)", self.shell("dumpsys location"))
         front = re.search(r"ResumedActivity.*? (\S+)/", self.shell("dumpsys activity activities"))
         return {
             **told,
             "is running": bool(self.shell(f"pidof {APP}").strip()),
             "permissions": dict(sorted(granted)),
-            "place": place and [round(float(side), 4) for side in place.groups()],
             "in front": front and front[1],
             "is dark": "yes" in self.shell("cmd uimode night"),
             "is offline": "enabled" in self.shell("cmd connectivity airplane-mode"),

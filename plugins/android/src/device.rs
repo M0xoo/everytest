@@ -139,6 +139,11 @@ impl Device {
         }
     }
 
+    /// Returns once the gallery knows the picture or video at `path`.
+    pub async fn show_in_gallery(&self, path: &str) -> Result<()> {
+        self.ask(json!({ "do": "scan", "path": path })).await.map(drop)
+    }
+
     /// Sets it up for tests, until [`restore`](Self::restore).
     pub async fn prepare(&self) -> Result<()> {
         let mut hold = self.hold.lock().await;

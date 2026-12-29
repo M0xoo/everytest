@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result, Setup, Typed, View, from_json};
+use everytest_plugin_sdk::{PluginError, Result, Setup, Typed, View, from_json, types_into};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -214,6 +214,10 @@ impl Terminal {
         }
         // Only now: the last key may have made the program ask for a password.
         let echo = program.pty.echo();
+        // One that shows by itself what is typed has yet to do so.
+        if echo != Echo::Program && !text.is_empty() {
+            types_into(text, echo == Echo::Nobody);
+        }
         let before = self.count(text);
         program.pty.write(&bytes).await.map_err(PluginError::internal)?;
         *turn = bytes.iter().any(u8::is_ascii_control).then(Instant::now);

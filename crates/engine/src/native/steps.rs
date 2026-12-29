@@ -95,7 +95,7 @@ impl Typing {
 
     /// Hides `title`, which has the text in it. The step may never end, and a report still says it.
     fn hide(&self, title: &str) {
-        self.console.mask().hide(title, &self.title);
+        self.console.mask().hide(title, &self.title, Some(&self.text));
     }
 
     /// Settles that once the step has ended. Where the text was to go stays unknown when that failed.
@@ -106,6 +106,11 @@ impl Typing {
         if let Some(is_secret) = self.is_secret.get() {
             self.console.mask().know(title, is_secret);
         }
+    }
+
+    /// Whether everybody may see `title`, which the plugin may have said before the step failed.
+    fn is_plain(&self, title: &str) -> bool {
+        self.is_secret.get() != Some(true) && !self.console.mask().hides(title)
     }
 
     /// Takes in what the plugin said about where `text`, all of it or a part, went.
@@ -182,10 +187,10 @@ pub async fn record_typing<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
-    let is_plain = typing.is_some_and(|typing| typing.is_secret.get() == Some(false));
     if let Some(typing) = typing {
         typing.settle(&entry.title, outcome.is_ok());
     }
+    let is_plain = typing.is_some_and(|typing| typing.is_plain(&entry.title));
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),
         step: call,

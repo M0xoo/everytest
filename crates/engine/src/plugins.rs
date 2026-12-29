@@ -10,8 +10,8 @@ use std::{
 };
 
 use everytest_protocol::{
-    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, Typed, from_json, read_frame,
-    to_json, write_frame,
+    Destination, Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, TYPING_INTO, Typed,
+    from_json, read_frame, to_json, write_frame,
 };
 use serde::Deserialize;
 use tokio::{
@@ -30,7 +30,7 @@ use crate::{
 /// Who gets the answer to a request.
 enum Caller {
     Engine,
-    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Typing> },
+    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Typing>, console: Option<Console> },
 }
 
 /// What a worker in Node says about a call that types. Ours take care of that themselves.
@@ -59,7 +59,7 @@ impl Typing {
         }
         let Params { typing } = from_json(call.params.as_deref()).ok()?;
         let typing = Self { console: console.clone(), ..typing? };
-        console.mask().hide(&typing.title, &typing.hidden);
+        console.mask().hide(&typing.title, &typing.hidden, (!typing.goes_on).then_some(&typing.text));
         if call.action.as_deref() == Some("key_up") {
             // Nobody is going to say where that was typed.
             console.mask().know(&typing.title, true);
@@ -83,6 +83,7 @@ impl Typing {
 struct Owner {
     worker: WorkerId,
     outbox: Outbox,
+    console: Option<Console>,
 }
 
 #[derive(Default)]
@@ -215,7 +216,14 @@ impl Plugin {
         {
             routes.sessions.remove(&session);
         }
-        let caller = Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method, typing };
+        let caller = Caller::Worker {
+            worker,
+            outbox: outbox.clone(),
+            id: call.id,
+            method: call.method,
+            typing,
+            console: console.cloned(),
+        };
         self.request(&mut routes, caller, call.method, call.session, call.action, call.params);
     }
 
@@ -266,7 +274,7 @@ impl Plugin {
                 (None, result) => Ok(result),
             };
             match routes.callers.remove(&id) {
-                Some(Caller::Worker { worker, outbox, id, method, typing }) => {
+                Some(Caller::Worker { worker, outbox, id, method, typing, console }) => {
                     // The test may print it as soon as it has the answer.
                     if let (Some(typing), Ok(answer)) = (&typing, &outcome) {
                         typing.went(answer.as_deref());
@@ -275,7 +283,7 @@ impl Plugin {
                         && let Ok(session) = &outcome
                         && let Ok(session) = from_json(session.as_deref())
                     {
-                        routes.sessions.insert(session, Owner { worker, outbox: outbox.clone() });
+                        routes.sessions.insert(session, Owner { worker, outbox: outbox.clone(), console });
                     }
                     reply(&outbox, id, outcome);
                 }
@@ -291,6 +299,12 @@ impl Plugin {
         } else if let (Some(session), Some(event)) = (message.session, message.event)
             && let Some(owner) = routes.sessions.get(&session)
         {
+            if event == TYPING_INTO {
+                if let (Some(console), Ok(into)) = (&owner.console, from_json::<Destination>(message.data.as_deref())) {
+                    console.mask().found(&into.text, into.is_secret);
+                }
+                return;
+            }
             let _ = owner.outbox.send(ToWorker::Event { plugin: self.name.clone(), session, event, data: message.data });
         }
     }

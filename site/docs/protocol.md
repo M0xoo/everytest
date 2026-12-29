@@ -95,6 +95,14 @@ An action named `view` is called when a test fails, with a `timeout` of 0. Tests
 
 Actions named `type`, `fill`, `paste` and `submit` type their first argument. Answer `{"is_secret": true}` when it went where a password goes, and EveryTest leaves it out of the title of the step, reports, traces and everything else it writes.
 
+Say it earlier as well, as soon as you found the field, with the event `typing_into`:
+
+```json
+{"session": 1, "event": "typing_into", "data": {"text": "Ada", "is_secret": false}}
+```
+
+A step that hangs or fails after that shows an ordinary text in its report. Without the event EveryTest hides it, and says that the field was not found. `text` is all that the action was given. In Rust, call `types_into(text, is_secret)`.
+
 ## Leave pictures and videos
 
 The options `screenshot` and `video` of a test work with your plugin if you have these actions:

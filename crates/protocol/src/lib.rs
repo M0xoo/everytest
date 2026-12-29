@@ -179,6 +179,18 @@ pub struct Typed {
     pub is_secret: bool,
 }
 
+/// The event that says where a text is about to go, as soon as that is known. It has a [`Destination`].
+pub const TYPING_INTO: &str = "typing_into";
+
+/// A step that fails or hangs has no [`Typed`]. With this its report can still show what is no secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Destination {
+    /// All of what the action types.
+    pub text: String,
+    /// Whether that is where a password goes.
+    pub is_secret: bool,
+}
+
 /// What a session begins with when a test asked for the fixture.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]

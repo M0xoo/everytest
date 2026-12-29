@@ -138,6 +138,7 @@ pub enum Answer {
 struct App {
     bundle: String,
     built: SystemTime,
+    grants: bool,
     /// Whether it did not run since it was installed.
     is_untouched: bool,
 }
@@ -313,7 +314,7 @@ impl Device {
             newest(path).map_err(|error| PluginError::invalid(format!("cannot read the app {}: {error}", path.display())))?;
         let mut installed = self.installed.lock().await;
         let known = installed.get(path).filter(|app| app.built == built);
-        if let Some(app) = known.filter(|app| app.is_untouched || !clean) {
+        if let Some(app) = known.filter(|app| app.is_untouched && app.grants == grants || !clean) {
             return Ok(app.bundle.clone());
         }
         let bundle = match known {
@@ -327,8 +328,10 @@ impl Device {
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
             permissions::grant_all(&self.udid, &bundle).await?;
+        } else if clean {
+            permissions::take_all(&self.udid, &bundle).await?;
         }
-        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, is_untouched: true });
+        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: true });
         Ok(bundle)
     }
 

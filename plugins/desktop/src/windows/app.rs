@@ -171,17 +171,22 @@ impl App {
     /// Has the app do something, without waiting for what it does then. One that opens a dialog is busy until that is closed.
     async fn act<T: Send + 'static>(&self, act: impl FnOnce() -> T + Send + 'static) -> Result<Option<T>> {
         let before = windows_of(&self.process);
+        super::note("acts");
         let mut end = Instant::now() + ACTS_WITHIN;
         let mut acting = spawn_blocking(act);
         loop {
             tokio::select! {
-                done = &mut acting => return done.map(Some).map_err(PluginError::internal),
+                done = &mut acting => {
+                    super::note("has acted");
+                    return done.map(Some).map_err(PluginError::internal);
+                }
                 () = sleep(SHORT_PAUSE) => {}
             }
             if windows_of(&self.process) != before {
                 end = end.min(Instant::now() + ENDS_ACTING_WITHIN);
             }
             if Instant::now() >= end {
+                super::note("acts no longer, without an answer");
                 return Ok(None);
             }
         }
@@ -595,6 +600,7 @@ impl Driver for App {
 
     async fn look(&self) -> Result<Screen> {
         let used = self.used.lock().unwrap().clone();
+        let began = Instant::now();
         let look = |windows: Vec<Window>, used: Option<Node>| {
             let mut look = Look { used, windows, ..Look::default() };
             for window in look.windows.clone() {
@@ -621,6 +627,7 @@ impl Driver for App {
             }
             sleep(SHORT_PAUSE).await;
         };
+        super::note(&format!("looked for {} ms", began.elapsed().as_millis()));
         screen.title = screen.elements.first().map(|window| window.label.clone()).unwrap_or_default();
         *self.seen.lock().unwrap() = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
         Ok(screen)

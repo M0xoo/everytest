@@ -32,3 +32,12 @@ pub fn get_ready() -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Only for the trial: what we did when.
+pub fn note(what: &str) {
+    use std::{io::Write, time::UNIX_EPOCH};
+    let Some(to) = std::env::var_os("DESKTOP_TRACE") else { return };
+    let at = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis();
+    let file = std::fs::OpenOptions::new().append(true).create(true).open(to);
+    let _ = file.and_then(|mut file| file.write_all(format!("{at} we {} {what}\n", std::process::id()).as_bytes()));
+}

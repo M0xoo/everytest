@@ -257,7 +257,7 @@ impl Window {
 
     fn wait_for_mark(self) {
         let is_marked = || self.ask(WM_QUERYUISTATE, 0, LPARAM(0)).map(|state| state & UISF_ACTIVE != 0);
-        let Some(before) = is_marked() else { return };
+        let Some(before) = is_marked() else { return super::note("the app does not answer, and we go on") };
         let change = if before { UIS_CLEAR } else { UIS_SET };
         if self.post(WM_UPDATEUISTATE, change | UISF_ACTIVE << 16, LPARAM(0)).is_err() {
             return;
@@ -265,6 +265,9 @@ impl Window {
         let end = Instant::now() + PATIENCE;
         while is_marked() == Some(before) && Instant::now() < end {
             thread::sleep(Duration::from_micros(200));
+        }
+        if Instant::now() >= end {
+            super::note("waited for the app in vain, and goes on");
         }
     }
 

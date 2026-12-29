@@ -206,6 +206,7 @@ impl Accounts {
     pub async fn end_team(&self, me: &str, account: &str) -> Result<(), Refused> {
         loop {
             let found = self.enter_team(me, account).await?;
+            let held = changed(account_key(account), found.version, &found.value);
             let mut last = vec![removed(account_key(account), found.version)];
             let mut others = Vec::new();
             for (person, member) in self.store.list::<Membership>(&member_key(account, "")).await? {
@@ -230,7 +231,7 @@ impl Accounts {
                 somebody.made = None;
                 last.push(changed(maker, version, &somebody));
             }
-            if self.store.remove(others, last).await? {
+            if self.store.remove(others, last, held).await? {
                 return Ok(());
             }
         }
@@ -263,6 +264,7 @@ impl Accounts {
     pub async fn set_role(&self, me: &str, account: &str, person: &str, role: Role) -> Result<(), Refused> {
         loop {
             let Found { value: mut entry, version } = self.enter_team(me, account).await?;
+            let held = changed(account_key(account), version, &entry);
             let key = member_key(account, person);
             let member = self.store.read::<Membership>(key.clone()).await?;
             let member = member.ok_or_else(|| Refused::not_found(format!("they are not in {account}")))?;
@@ -272,7 +274,7 @@ impl Accounts {
             let last = vec![changed(key, member.version, &becomes), changed(account_key(account), version, &entry)];
             let is_out = role < Role::Member;
             let keys = self.without_keys(account, |key| is_out && key.by == person).await?;
-            if self.store.remove(keys, last).await? {
+            if self.store.remove(keys, last, held).await? {
                 return Ok(());
             }
         }
@@ -283,6 +285,7 @@ impl Accounts {
         loop {
             let needed = if me == person { Role::Viewer } else { Role::Owner };
             let Found { value: mut entry, version } = self.enter(me, account, needed).await?;
+            let held = changed(account_key(account), version, &entry);
             let member = self.store.read::<Membership>(member_key(account, person)).await?;
             let member = member.ok_or_else(|| Refused::not_found(format!("they are not in {account}")))?;
             entry.people -= 1;
@@ -294,7 +297,7 @@ impl Accounts {
                 last.push(removed(in_key(person, account), is_in.version));
             }
             let keys = self.without_keys(account, |key| key.by == person).await?;
-            if self.store.remove(keys, last).await? {
+            if self.store.remove(keys, last, held).await? {
                 return Ok(());
             }
         }

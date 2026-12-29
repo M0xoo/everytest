@@ -118,7 +118,8 @@ impl Accounts {
 
     pub async fn limit_project(&self, me: &str, account: &str, id: &str, minutes: Option<u32>) -> Result<Project, Refused> {
         loop {
-            self.enter(me, account, Role::Owner).await?;
+            let found = self.enter(me, account, Role::Owner).await?;
+            let held = changed(account_key(account), found.version, &found.value);
             let key = project_key(account, id);
             let project = self.store.read::<Kept>(key.clone()).await?.ok_or_else(|| no_project(account, id))?;
             if self.store.write(vec![changed(key, project.version, &Kept { minutes })]).await? {
@@ -137,7 +138,7 @@ impl Accounts {
             let keys = self.without_keys(account, |key| key.project == id).await?;
             // Before the project, as one with the same name may come after it. A run that begins now makes the write fail.
             self.forget_runs(account, Some(id)).await?;
-            if self.store.remove(keys, last).await? {
+            if self.store.remove(keys, last, held).await? {
                 return Ok(());
             }
         }

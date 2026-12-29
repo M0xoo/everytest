@@ -57,6 +57,8 @@ pub struct Report<'a> {
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// Whether the command that a failure names is all that was asked for.
+    pub is_plain: bool,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
 }
@@ -179,7 +181,19 @@ impl<'a> Report<'a> {
         interactive: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, interactive, began: SystemTime::now(), entries, done: 0, stopped: None }
+        Self {
+            config,
+            reporters,
+            env,
+            console,
+            color,
+            interactive,
+            began: SystemTime::now(),
+            entries,
+            done: 0,
+            is_plain: false,
+            stopped: None,
+        }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -435,7 +449,12 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
-            text += "\n    It is kept where it stopped: the same command again carries on from there.";
+            text.push_str("\n    It waits where it stopped, for ten minutes");
+            text.push_str(if self.is_plain {
+                ": this command carries on from there."
+            } else {
+                ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
+            });
         }
         text
     }

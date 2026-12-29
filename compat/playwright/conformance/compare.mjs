@@ -63,6 +63,9 @@ const NAMED = {
   },
 };
 const named = NAMED[process.env.COMPARED_DEVICE] ?? {};
+// Playwright looks by the clock and types without waiting for the drawing. If it looks in the few milliseconds between an element
+// and its drawing, it fails here and passes when it tries again.
+const isByChance = (name) => name.startsWith('late.spec.ts') && reference.get(name) === 'flaky' && verdicts.get(name) === 'passed';
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   if (onlyNative.some((start) => name.startsWith(start))) continue;
@@ -70,6 +73,10 @@ for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
   const [known, ours, reason] = named[name] ?? [theirs, theirs];
   if (theirs === known && mine === ours) {
     if (reason) console.log(`${name}\n    as known: ${reason}`);
+    continue;
+  }
+  if (isByChance(name)) {
+    console.log(`${name}: flaky in Playwright, which does not wait for the drawing`);
     continue;
   }
   differences++;

@@ -129,7 +129,7 @@ impl Page {
         argument: &RawValue,
         deadline: Instant,
     ) -> Result<Option<T>> {
-        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+        let left = milliseconds(deadline.saturating_duration_since(Instant::now()));
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
         let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
@@ -384,7 +384,7 @@ impl Page {
     pub async fn wait_for_function(&self, within: Option<&RawValue>, call: &Call<'_>, deadline: Instant) -> Result<Json> {
         loop {
             let frame = self.frame(within, deadline).await?;
-            let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+            let left = milliseconds(deadline.saturating_duration_since(Instant::now()));
             let handles = call.handles.iter().map(|object| json!({ "objectId": object }));
             let arguments = [json!({ "value": call.argument }), json!({ "value": left })].into_iter().chain(handles).collect();
             match self.run_kept(&frame, call, arguments, deadline).await? {
@@ -587,6 +587,11 @@ fn parse<'a, T: Deserialize<'a>>(value: &'a RawValue) -> Result<T> {
     serde_json::from_str(value.get()).map_err(|error| PluginError::invalid(format!("invalid target: {error}")))
 }
 
+/// What is left for the page. Cut to whole milliseconds, it would give up before its time.
+fn milliseconds(left: Duration) -> u64 {
+    u64::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+}
+
 fn navigated_away() -> PluginError {
     PluginError::internal("the page navigated away while the script was running")
 }
@@ -595,4 +600,16 @@ fn document_gone(message: &str) -> bool {
     ["Execution context was destroyed", "Cannot find context", "Inspected target navigated or closed", SESSION_GONE]
         .iter()
         .any(|gone| message.contains(gone))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_gets_all_of_its_time() {
+        assert_eq!(milliseconds(Duration::from_micros(899_200)), 900);
+        assert_eq!(milliseconds(Duration::from_millis(900)), 900);
+        assert_eq!(milliseconds(Duration::ZERO), 0);
+    }
 }

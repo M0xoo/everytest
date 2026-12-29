@@ -568,8 +568,8 @@ fn left(deadline: Instant) -> Value {
 }
 
 fn millis(time: Duration) -> Value {
-    // Larger numbers mean nothing to timers.
-    json!({ "type": "number", "value": (time.as_millis() as u64).min(u64::from(u32::MAX >> 1)) })
+    // Cut to whole ones, the page would give up before its time. Larger numbers mean nothing to timers.
+    json!({ "type": "number", "value": time.as_nanos().div_ceil(1_000_000).min(u128::from(u32::MAX >> 1)) as u64 })
 }
 
 /// How long to wait in the frame that `target` leads to, before looking again. Nothing in the main one, which stays.

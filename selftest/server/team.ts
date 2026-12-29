@@ -18,6 +18,8 @@ export type Shape = 'server' | 'calls' | 'aws';
 
 export interface Server {
   folder: string;
+  /** What it finds in its environment. */
+  env: Record<string, string>;
   address: string;
   /** Where people sign in, and CI jobs get their tokens. */
   service: string;
@@ -115,6 +117,7 @@ ${kept && !more.includes('files:') ? `${kept.files}\n` : ''}${more}`,
   });
   return {
     folder,
+    env,
     address: running.address,
     service: service.address,
     stop: () => ended(running.process),

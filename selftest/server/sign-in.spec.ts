@@ -87,13 +87,13 @@ test('refuses what no command sends', async ({ server, request }) => {
   expect(large.status()).toBe(400);
 });
 
-test('keeps people signed in when it starts again, and no secret in its files', async ({ server, person, request }) => {
+test('keeps people signed in when it starts again, and no secret in its files', async ({ shape, server, person, request }) => {
   const dorothy = person('dorothy');
   expect((await dorothy.run(['login'])).exitCode).toBe(0);
   const token = dorothy.token()!;
   await server.stop();
   const files = readdirSync(server.folder).filter(name => name.startsWith('everytest.db'));
-  expect(files).toContain('everytest.db');
+  expect(files.includes('everytest.db')).toBe(shape !== 'aws');
   for (const name of files) {
     const content = readFileSync(join(server.folder, name), 'latin1');
     expect(content.includes(token), `${name} has the token`).toBe(false);
@@ -112,7 +112,7 @@ test('says what is missing', async ({ server, person }) => {
   // On a port of its own, as the server that runs has the other one.
   const config = readFileSync(join(server.folder, 'server.yml'), 'utf8').replace(/listen: .*/, 'listen: 127.0.0.1:0');
   writeFileSync(join(alan.home, 'server.yml'), config);
-  const none = await alan.run(['server'], { STAND_IN_SECRET: '' });
+  const none = await alan.run(['server'], { ...server.env, STAND_IN_SECRET: '' });
   expect(none.stderr).toContain('the variable STAND_IN_SECRET is not set');
   expect(none.exitCode).toBe(1);
 });

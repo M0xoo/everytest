@@ -37,7 +37,7 @@ use crate::{
 /// The group of the entries of the runs that wait.
 const WAITING: &str = "waiting";
 /// What the store has the name under that this server has where the machines are.
-const OWNER: &str = "owner";
+const OWNER: &str = "server/owner";
 /// How often a server that is its own clock does the step.
 const PAUSE: Duration = Duration::from_secs(1);
 /// After how many times it also looks for machines that no run has.

@@ -51,7 +51,7 @@ const test = base.extend<{ open: (more?: { storage?: string }) => Promise<Plugin
       open.push(plugin);
       await plugin.ask('hello', { params: { protocol: 1 } });
       const options = at ? { table: at.name, endpoint: storage ?? new URL(process.env.SELFTEST_DYNAMODB!).origin } : { file: 'everytest.db' };
-      plugin.session = (await plugin.ask('open', { params: { directory, options } })).session;
+      plugin.session = await plugin.ask('open', { params: { directory, options } });
       return plugin;
     });
     for (const { child } of open) child.kill();
@@ -156,7 +156,7 @@ test('files come back as they were, until they are dropped or too old', async ({
   const plugin = await open();
   if (shape === 'aws') {
     const at = await place();
-    plugin.session = (await plugin.ask('open', { params: { directory: '/', options: { bucket: at.name, endpoint: new URL(process.env.SELFTEST_S3!).origin } } })).session;
+    plugin.session = await plugin.ask('open', { params: { directory: '/', options: { bucket: at.name, endpoint: new URL(process.env.SELFTEST_S3!).origin } } });
   }
   const keep = (name: string, bytes: Buffer, expires?: number) => plugin.call('keep', { name, bytes: bytes.toString('base64'), expires });
   const fetched = async (name: string) => {

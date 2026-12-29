@@ -1,6 +1,6 @@
 ---
 title: Command line
-description: The options of everytest check, which are those of playwright test.
+description: The options of everytest check. They have the names of those of playwright test.
 ---
 
 ## Choose tests
@@ -45,7 +45,7 @@ everytest check --grep "places an order"
 
 ## Stop the background session
 
-A session stays ready so that the next run starts faster. It ends after ten minutes without a run. To end it now, in the folder of the project:
+A session stays ready so that the next run does not start a browser again. [What that saves](/docs/speed/#what-we-measured) It ends after ten minutes without a run. To end it now, in the folder of the project:
 
 ```sh
 everytest stop

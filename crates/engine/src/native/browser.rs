@@ -28,6 +28,7 @@ use super::{
     events::{ConsoleMessage, Dialog, Emitter, FileChooser, Listeners, WebError},
     exposed::{self, Exposed, Source},
     frames::{self, Frame, FrameLocator, Frames},
+    glance,
     handles::{self, JsHandle, PageCall},
     har::{self, Plan, Recorder},
     history::{History, Storage},
@@ -184,6 +185,9 @@ impl Context {
             context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
         }
         artifacts::trace_context(world, &context).await?;
+        if world.console.is_watched() {
+            context.expect(world, "request")?;
+        }
         if is_whole {
             context.meet(world).await?;
         }
@@ -326,7 +330,7 @@ impl Context {
             _ => {
                 let Ok(Told { page, data }) = parsed(data) else { return };
                 if let Some(page) = self.page(page) {
-                    if matches!(event, "input" | "picture" | "snapshot") {
+                    if matches!(event, "browser" | "input" | "picture" | "snapshot") {
                         return self.tracing.take(&page, event, &data);
                     }
                     page.hear(world, event, data);
@@ -1397,6 +1401,9 @@ impl Page {
     /// Tells whoever listens to the page or its context; answers whether anyone did.
     fn emit(self: &Rc<Self>, world: &Rc<World>, event: &str, value: Value) -> bool {
         self.context.recorders.borrow().iter().for_each(|recorder| recorder.hear(world, self, event, &value));
+        if let ("requestfinished" | "requestfailed", Some(request)) = (event, value.as_host::<network::Request>()) {
+            glance::request(world, &request);
+        }
         self.context.tracing.hear(world, self, event, &value);
         self.history.note(event, &value);
         const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
@@ -1490,6 +1497,20 @@ impl Page {
         Ok(())
     }
 
+    /// Where the next document is told that it was opened from.
+    pub fn referer(&self, given: &Fields) -> Flow<Option<String>> {
+        let header = |headers: &RefCell<Fields>| {
+            let headers = headers.borrow();
+            headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("referer")).map(|(_, value)| value.to_text().to_string())
+        };
+        let header = header(&self.headers).or_else(|| header(&self.context.headers));
+        let given = given.get("referer").and_then(Value::as_text).map(|referer| referer.to_string());
+        if given.is_some() && header.is_some() && given != header {
+            return Err(Stop::error("\"referer\" is already specified as extra HTTP header"));
+        }
+        Ok(given.or(header))
+    }
+
     async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
         let mut headers = self.context.headers.borrow().clone();
         headers.extend(self.headers.borrow().clone());
@@ -1502,6 +1523,11 @@ impl Page {
     pub async fn look(&self, world: &World, target: Option<serde_json::Value>) -> Option<PageView> {
         let asked = json!({ "page": self.id, "target": target, "timeout": 1000 });
         parsed(self.context.ask(world, "look", &asked).await.ok()?.as_ref()).ok()
+    }
+
+    /// The window as it is right now, as a JPEG in base64.
+    pub async fn glance(&self, world: &World) -> Option<String> {
+        parsed(self.context.ask(world, "glance", &json!({ "page": self.id, "timeout": 1000 })).await.ok()?.as_ref()).ok()
     }
 
     pub fn url(&self) -> String {
@@ -1570,7 +1596,7 @@ impl Host for Page {
                 }
                 "goBack" | "goForward" => {
                     let delta = if &*method == "goBack" { -1 } else { 1 };
-                    let asked = params([("delta", delta.into())]);
+                    let asked = params([("delta", delta.into()), ("until", until.unwrap_or_default())]);
                     self.navigate(&world, None, || format!("page.{method}()"), "traverse", asked, limit).await?
                 }
                 "waitForTimeout" => {

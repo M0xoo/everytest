@@ -18,11 +18,15 @@ use super::{
     World,
     artifacts::Artifacts,
     browser::{Context, Page},
+    glance,
     plugin::Connection,
     tracing,
     value::{Flow, Place, Stop, Value},
 };
-use crate::worker::{Location, Step};
+use crate::{
+    Event,
+    worker::{Location, Step},
+};
 
 tokio::task_local! {
     /// The steps that whatever runs right now adds to.
@@ -150,6 +154,11 @@ impl Drop for Pauses {
     }
 }
 
+/// Does `work` at the same time as what a test does, whose time does not go on it.
+pub async fn aside<T>(work: impl Future<Output = T>) -> T {
+    STEPS.scope(Timeline::new(Instant::now(), 0), work).await
+}
+
 /// Notes what a time that is over went on.
 pub fn note(world: &World, kind: &str, began: Instant) {
     if let Some(timeline) = here(world) {
@@ -210,16 +219,38 @@ pub async fn record<T>(
     });
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
+    world.console.happened(|| Event::StepBegan {
+        test: test.id.clone(),
+        step: call,
+        parent: above.call,
+        title: entry.title.clone(),
+        kind: kind.to_owned(),
+        start: entry.start,
+        file: place.as_ref().map(|place| place.file.to_path_buf()),
+        line: place.as_ref().map(|place| place.position.line),
+    });
     world.tracers.begin(&tracing::Step { call, parent: above.call, title: &entry.title, kind, place });
     let was_replaying = world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let began = Instant::now();
-    let outcome = STEPS.scope(Rc::clone(&entry.steps), work).await;
+    let work = STEPS.scope(Rc::clone(&entry.steps), work);
+    let is_watched = world.console.is_watched();
+    let outcome = if is_watched && above.call == 0 { glance::during(world, &test, work).await } else { work.await };
     entry.duration.set(Some(tenths(began.elapsed())));
     // After the last kept call nothing is left to replay, but nothing real has happened either.
     let is_live = || world.journal.borrow().as_ref().is_none_or(|journal| journal.is_live());
     entry.is_kept.set(was_replaying && !is_live());
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
+    }
+    world.console.happened(|| Event::StepEnded {
+        test: test.id.clone(),
+        step: call,
+        duration: entry.duration.get().unwrap_or_default(),
+        error: entry.error.borrow().clone(),
+        kept: entry.is_kept.get(),
+    });
+    if is_watched && entry.steps.entries.borrow().is_empty() && is_live() {
+        spend(world, phase::EVIDENCE, None, glance::take(world, &test)).await;
     }
     spend(world, phase::EVIDENCE, None, world.tracers.end(world, call, outcome.as_ref().err())).await;
     outcome
@@ -238,6 +269,8 @@ pub struct LastCall {
 }
 
 pub struct RunningTest {
+    /// What Playwright calls it.
+    pub id: String,
     pub info: Value,
     pub timeline: Rc<Timeline>,
     pub started: Instant,
@@ -257,12 +290,15 @@ pub struct RunningTest {
     pub connections: RefCell<Vec<Rc<Connection>>>,
     pub last_call: RefCell<Option<LastCall>>,
     pub artifacts: Artifacts,
+    /// What stands for the last picture that those who watch got.
+    pub glanced: Cell<u64>,
 }
 
 impl RunningTest {
     pub fn new(info: Value, limit: Duration) -> Rc<Self> {
         let started = Instant::now();
         Rc::new(Self {
+            id: info.field("testId").to_text().to_string(),
             info,
             timeline: Timeline::new(started, 0),
             started,
@@ -278,6 +314,7 @@ impl RunningTest {
             connections: RefCell::default(),
             last_call: RefCell::default(),
             artifacts: Artifacts::default(),
+            glanced: Cell::default(),
         })
     }
 

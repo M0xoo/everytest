@@ -5,6 +5,7 @@
 //! routes calls without parsing what only the plugin understands.
 
 pub mod connection;
+pub mod event;
 
 use std::io::ErrorKind;
 
@@ -12,8 +13,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Bumped on any change an existing plugin could not handle.
+/// Goes up when something that is there already changes its meaning, and never for what is added: whoever does not know a field,
+/// an action, a kind, a method or a code does without it.
 pub const PROTOCOL_VERSION: u32 = 1;
+/// The oldest one that plugins can still speak.
+pub const OLDEST_PROTOCOL: u32 = 1;
 
 pub type Json = Box<RawValue>;
 pub type SessionId = u64;
@@ -33,6 +37,9 @@ pub enum Method {
     Close,
     /// End the plugin.
     Shutdown,
+    /// One that came later than this program. It is answered with `null`.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -157,6 +164,25 @@ pub struct Manifest {
     pub actions: Vec<Action>,
 }
 
+impl Manifest {
+    /// What of it this program can use, or why it can use nothing.
+    pub fn understood(mut self) -> Result<Self, String> {
+        let theirs = self.protocol;
+        if theirs > PROTOCOL_VERSION {
+            return Err(format!(
+                "it speaks version {theirs} of the protocol, and this EveryTest speaks {PROTOCOL_VERSION}. Update EveryTest"
+            ));
+        }
+        if theirs < OLDEST_PROTOCOL {
+            return Err(format!(
+                "it speaks version {theirs} of the protocol, and this EveryTest needs {OLDEST_PROTOCOL} or later. Update the plugin"
+            ));
+        }
+        self.actions.retain(|action| action.kind != ActionKind::Unknown);
+        Ok(self)
+    }
+}
+
 /// One thing a plugin can do. Agents and the typed test API are generated from these.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Action {
@@ -180,6 +206,9 @@ pub enum ActionKind {
     Select,
     /// Checks something, waiting for it. `expect(fixture)` has it as a method.
     Expect,
+    /// One that came later than this program.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The parameters of an action that a test called as a method.
@@ -219,6 +248,12 @@ pub struct Setup {
 pub struct View {
     pub title: String,
     pub lines: Vec<String>,
+    /// Where what the lines are about is on the screen: left, top, width and height.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<[f64; 4]>>,
+    /// The size of the screen, by the same measure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// An action by this name is called when a test fails.
@@ -256,7 +291,8 @@ pub enum ErrorCode {
     Unsupported,
     /// The session or what it drives is gone.
     Closed,
-    /// The plugin failed.
+    /// The plugin failed. A code that came later than this program counts as this one.
+    #[serde(other)]
     Internal,
 }
 
@@ -352,6 +388,35 @@ mod tests {
         assert_eq!((back.id, back.method, back.session), (7, Method::Call, Some(3)));
         assert_eq!(back.params.unwrap().get(), payload);
         assert!(read_frame::<Request, _>(&mut reader, &mut buffer).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn what_came_later_ends_nothing() {
+        let request: Request = serde_json::from_str(r#"{"id":1,"method":"pause","reason":"new"}"#).unwrap();
+        assert_eq!(request.method, Method::Unknown);
+        let message: Message = serde_json::from_str(r#"{"id":1,"error":{"code":"busy","message":"later","after":5}}"#).unwrap();
+        let error = message.error.unwrap();
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::Internal, "later"));
+        for (code, text) in [(ErrorCode::Internal, r#""internal""#), (ErrorCode::Timeout, r#""timeout""#)] {
+            assert_eq!(serde_json::to_string(&code).unwrap(), text);
+            assert_eq!(serde_json::from_str::<ErrorCode>(text).unwrap(), code);
+        }
+    }
+
+    #[test]
+    fn a_manifest_is_used_as_far_as_it_is_known() {
+        let read = |protocol: u32| {
+            let text = format!(
+                r#"{{"name":"a","version":"1","protocol":{protocol},"kinds":["later"],"icon":"new","actions":[
+                    {{"name":"rows","kind":"read","description":"","since":2}},{{"name":"watch","kind":"stream","description":""}}]}}"#
+            );
+            serde_json::from_str::<Manifest>(&text).unwrap().understood()
+        };
+        let names: Vec<_> = read(PROTOCOL_VERSION).unwrap().actions.into_iter().map(|action| action.name).collect();
+        assert_eq!(names, ["rows"]);
+        assert!(read(OLDEST_PROTOCOL).is_ok());
+        assert!(read(PROTOCOL_VERSION + 1).unwrap_err().ends_with("Update EveryTest"));
+        assert!(read(OLDEST_PROTOCOL - 1).unwrap_err().ends_with("Update the plugin"));
     }
 
     #[tokio::test]

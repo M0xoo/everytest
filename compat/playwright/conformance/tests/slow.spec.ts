@@ -11,5 +11,8 @@ test('waits after what it does, not after what it reads', async ({ page }) => {
   };
   expect(await time(() => page.keyboard.type('hello'))).toBeGreaterThanOrEqual(58);
   expect(await time(() => page.getByLabel('Name').press('a'))).toBeGreaterThanOrEqual(58);
-  expect(await time(() => page.getByLabel('Name').inputValue())).toBeLessThan(50);
+  // A busy computer can hold up any one of them, but slowMo would hold up all.
+  const reads: number[] = [];
+  for (let i = 0; i < 5; i++) reads.push(await time(() => page.getByLabel('Name').inputValue()));
+  expect(Math.min(...reads)).toBeLessThan(50);
 });

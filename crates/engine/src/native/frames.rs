@@ -150,7 +150,8 @@ impl Frame {
         Ok(Some(match &**method {
             "goto" => {
                 let url = page.context.resolve(&shown);
-                let asked = params([("url", url.into()), ("until", until.unwrap_or_default())]);
+                let referrer = page.referer(&given)?;
+                let asked = params([("url", url.into()), ("referrer", referrer.into()), ("until", until.unwrap_or_default())]);
                 page.navigate(world, self.id.as_ref(), about, "goto", self.within(asked), limit).await?
             }
             "waitForLoadState" => {

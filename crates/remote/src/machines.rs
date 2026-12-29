@@ -43,17 +43,31 @@ pub fn find(on: &str, directory: &Path) -> Result<Place> {
     if let Some((plugin, host)) = on.split_once("://") {
         return Ok(Place { machines: vec![machine(host, plugin, host)], file: None });
     }
-    let file = directory.ancestors().map(|folder| folder.join(FILE)).find(|file| file.is_file());
-    let Some(file) = file else {
+    let Some(file) = file(directory) else {
         return Err(Error::Setup(format!(
             "there is no {FILE} here or in a folder above that says what \"{on}\" is. It could be\n\n    {on}:\n      machines:\n        \
              linux: {{ ssh: build-box }}\n\n  An address needs no file: --on ssh://build-box"
         )));
     };
-    let text =
-        fs::read_to_string(&file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })?;
-    let machines = read(&text, on).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))?;
+    let machines = content(&file)?;
+    let machines = read(&machines, on).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))?;
     Ok(Place { machines, file: Some(file) })
+}
+
+/// Whether `machines.yml` has a group called `on`.
+pub fn names(on: &str, directory: &Path) -> Result<bool> {
+    let Some(file) = file(directory) else { return Ok(false) };
+    let groups = groups(&content(&file)?).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))?;
+    Ok(groups.iter().any(|(name, _)| name.text() == Some(on)))
+}
+
+/// The `machines.yml` of `directory`, or of the closest folder above.
+fn file(directory: &Path) -> Option<PathBuf> {
+    directory.ancestors().map(|folder| folder.join(FILE)).find(|file| file.is_file())
+}
+
+fn content(file: &Path) -> Result<String> {
+    fs::read_to_string(file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })
 }
 
 /// A machine that a plugin reaches by its address alone.
@@ -62,10 +76,14 @@ fn machine(name: &str, plugin: &str, host: &str) -> Machine {
     Machine { name: name.to_owned(), connection: Connection::Plugin { plugin: plugin.to_owned(), options }, is_windows: false }
 }
 
+fn groups(text: &str) -> std::result::Result<Vec<(Node, Node)>, String> {
+    let documents = yaml::read(text).map_err(|error| format!(":{}: {}", error.at.line, error.message))?;
+    Ok(documents.first().map(|document| document.entries().to_vec()).unwrap_or_default())
+}
+
 fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
     let at = |node: &Node, problem: String| format!(":{}: {problem}", node.at.line);
-    let documents = yaml::read(text).map_err(|error| format!(":{}: {}", error.at.line, error.message))?;
-    let groups = documents.first().map(Node::entries).unwrap_or_default();
+    let groups = groups(text)?;
     let Some((_, group)) = groups.iter().find(|(name, _)| name.text() == Some(on)) else {
         let known: Vec<_> = groups.iter().filter_map(|(name, _)| name.text()).collect();
         return Err(format!(" has no \"{on}\"; it has {}", known.join(", ")));
@@ -86,6 +104,9 @@ fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
     let Some((kind, places)) = kind else {
         return Err(at(machines, "`machines` has to be like `linux: { ssh: build-box }`".to_owned()));
     };
+    if let Some((other, _)) = kinds.iter().find(|(kind, _)| !matches!(kind.text(), Some("linux" | "mac" | "windows"))) {
+        return Err(at(other, "what `machines` has must be called `linux`, `mac` or `windows`".to_owned()));
+    }
     let is_windows = kind.text() == Some("windows");
     let places = if places.items().is_empty() { std::slice::from_ref(places) } else { places.items() };
     let read_place = |place: &Node| {
@@ -183,9 +204,24 @@ team:
     }
 
     #[test]
+    fn knows_which_groups_a_file_has() {
+        let folder = std::env::temp_dir().join(format!("everytest-machines-{}", std::process::id()));
+        let inside = folder.join("app");
+        fs::create_dir_all(&inside).unwrap();
+        assert!(!names("office", &inside).unwrap());
+        fs::write(folder.join(FILE), TEXT).unwrap();
+        assert!(names("office", &inside).unwrap() && names("team", &inside).unwrap());
+        assert!(!names("everytest", &inside).unwrap());
+        fs::write(folder.join(FILE), "a: [").unwrap();
+        assert!(names("office", &inside).unwrap_err().to_string().contains(FILE));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn says_what_is_wrong() {
         assert_eq!(read(TEXT, "ofice").unwrap_err(), " has no \"ofice\"; it has office, tunnel, mini, team");
         assert!(read(TEXT, "team").unwrap_err().starts_with(":12: "));
+        assert!(read("a:\n  machines:\n    ubuntu: { ssh: box }", "a").unwrap_err().starts_with(":3: "));
         assert!(read("a:\n  machines:\n    linux: { type: m8i.xlarge, up-to: 6 }", "a").unwrap_err().contains("rent"));
     }
 }

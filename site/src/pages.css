@@ -47,6 +47,7 @@ article :is(h2,h3) a{text-decoration:none}article :is(h2,h3) a:hover{text-decora
 article>p,article>ul,article>ol{margin-top:16px;max-width:68ch}article li{margin-top:7px}article ul,article ol{padding-left:1.3em}
 article .lede+p{margin-top:34px}
 article .facts{margin:26px 0}
+article table{width:100%;margin:26px 0;border-collapse:collapse;border-bottom:1px solid var(--line)}article :is(th,td){padding:12px 24px 12px 0;border-top:1px solid var(--line);text-align:left;vertical-align:top}article th{font-weight:600}article td+td{color:var(--soft)}article :is(th,td):last-child{padding-right:0}
 article aside{background:color-mix(in srgb,var(--plug) 22%,transparent);border-radius:14px;padding:16px 22px;margin:26px 0}article aside code{background:none;padding:0;font-weight:500}
 .next{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:72px 0 90px;max-width:46rem}
 .next a{background:var(--lift);border-radius:14px;padding:16px 20px;text-decoration:none;font-weight:600}.next a:last-child{text-align:right}.next a:hover{background:var(--plug);color:#17191d}
@@ -109,4 +110,5 @@ input::placeholder{color:var(--soft)}
  .ideas li pre{grid-column:1;grid-row:auto;font-size:.82rem}.intro .pic{order:-1}.card{padding:0 22px 24px}.card .pic{margin:0 -22px 8px}
  .own .btn{justify-self:start}article h2{margin-top:46px}
 }
-@media(max-width:380px){nav.top{gap:10px}.brand{font-size:1.05rem;gap:7px}.find,.theme{width:34px}}
+@media(max-width:559px){nav.top{gap:12px}.brand span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+@media(max-width:380px){nav.top{gap:10px;font-size:1rem}.find,.theme{width:34px}}

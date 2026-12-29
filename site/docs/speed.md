@@ -1,6 +1,6 @@
 ---
 title: Speed
-description: What makes runs fast, and how to make them faster.
+description: What saves time in a run, and what we measured.
 ---
 
 To see what your own tests spend their time on, [profile a run](/docs/profile/).
@@ -11,7 +11,7 @@ EveryTest keeps a session ready in the background, so the next run does not star
 
 ## Share a browser context
 
-Every test gets a fresh browser context. Tests can share one that is reset in between, which is faster:
+Every test gets a fresh browser context. Tests can share one that is reset in between, which saves time, as [the numbers](#what-we-measured) show:
 
 ```ts everytest.config.ts
 import { defineConfig } from 'everytest';

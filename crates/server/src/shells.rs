@@ -21,7 +21,7 @@ use tokio::{
 
 use crate::{
     accounts::Accounts,
-    api::{KeyFor, State},
+    api::{KeyFor, OnMachine, State},
     http::Refused,
     machines::Machines,
     runs::Kept,
@@ -82,6 +82,15 @@ impl Accounts {
             (State::Running, ..) => Err(Refused::conflict("this run has no machine")),
             _ => Err(Refused::conflict(run.why.unwrap_or_else(|| "this run is over".into()))),
         }
+    }
+
+    /// How to get onto the machine of a run.
+    pub async fn reach(&self, key: &KeyFor, id: &str) -> Result<OnMachine, Refused> {
+        self.step().await;
+        let (machines, name) = self.machine_of(key, id).await?;
+        let is_on = self.is_on(&name).await?;
+        let reach = if is_on { machines.reach(name).await.map_err(refused)? } else { None };
+        Ok(OnMachine { is_on, reach })
     }
 
     /// Starts `command` on the machine of a run, and answers the lines that tell what it does. The first one has the name under

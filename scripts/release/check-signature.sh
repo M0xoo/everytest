@@ -5,7 +5,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 # The SHA-1 of our certificate, as `security find-identity -v -p codesigning` shows it. A new certificate changes it.
-ours=F99BD564CF4DD5ABB4D6F280DF18DB0893F8A328
+ours=9661224DD9AD49CC538E192E6023C6F5BE74F4DC
 notarized=1
 [ "${1:-}" != --no-notarize ] || { notarized=; shift; }
 work=$(mktemp -d)

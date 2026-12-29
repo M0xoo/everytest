@@ -2,26 +2,23 @@
 //!
 //! A session is one such place, and `open` gets [`Target`](crate::connection::Target)
 //! with what `server.yml` has for it. The actions are [`READ`], [`LIST`] and
-//! [`WRITE`], and for files, such as pictures, [`KEEP`], [`FETCH`] and [`DROP`].
+//! [`WRITE`]. Files, such as pictures, are for the kind in [`files`](crate::files).
+//!
+//! A key is a group, a `/` and a name that has no `/`, such as `run/acme/17` for `17` in the group `run/acme`. Only a whole group
+//! is ever listed. A value has at most 300 KB, and one write at most 100 changes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// What such a plugin has among the `kinds` of its manifest.
-pub const KIND: &str = "store";
+pub const KIND: &str = "storage";
 
 /// Gets [`Read`], answers the [`Entry`] or `null`.
 pub const READ: &str = "read";
-/// Gets [`List`], answers a list of [`Entry`], sorted by the bytes of their keys.
+/// Gets [`List`], answers a list of [`Entry`], sorted by the bytes of their names.
 pub const LIST: &str = "list";
 /// Gets [`Write`], answers whether it was done. It does all of the changes or none, also when others write at the same time.
 pub const WRITE: &str = "write";
-/// Gets [`Keep`], answers `null` once the file is safe. One with the same name is replaced.
-pub const KEEP: &str = "keep";
-/// Gets [`Fetch`], answers the bytes of the file in base64, or `null`.
-pub const FETCH: &str = "fetch";
-/// Gets [`Drop`], answers `null` once the files are gone for good.
-pub const DROP: &str = "drop";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Read {
@@ -30,9 +27,8 @@ pub struct Read {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct List {
-    /// What the keys begin with.
-    pub prefix: String,
-    /// Only those that come later than this key.
+    pub group: String,
+    /// Only those that come later than this name.
     #[serde(default)]
     pub after: Option<String>,
     pub limit: usize,
@@ -61,25 +57,4 @@ pub struct Change {
     /// From when on it counts as gone, in seconds since 1970.
     #[serde(default)]
     pub expires: Option<u64>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Keep {
-    pub name: String,
-    /// In base64.
-    pub bytes: String,
-    /// From when on it counts as gone, in seconds since 1970.
-    #[serde(default)]
-    pub expires: Option<u64>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Fetch {
-    pub name: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Drop {
-    /// What the names begin with.
-    pub prefix: String,
 }

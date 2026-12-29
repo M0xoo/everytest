@@ -281,6 +281,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("answer_dialog", "Accept or dismiss the open dialog"),
     ("title", "The document title"),
     ("content", "The document's HTML"),
+    ("rest", "Wait until `timeout` is over, and say since when the document has not changed"),
     (
         "evaluate",
         "Run a JavaScript `function` in the page with `argument`, the elements of `target` and `handles`; `keep` its answer there",
@@ -540,7 +541,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
         "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
-        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
+        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" | "rest" => {
             if matches!(action, "read" | "select" | "dispatch_event") {
                 page.let_draw().await;
             }

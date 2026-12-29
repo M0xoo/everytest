@@ -27,6 +27,7 @@ pub fn whole(action: &str) -> &'static str {
         | "set_files" | "tap" | "tap_at" => phases::INPUT,
         "evaluate" => phases::HANDLE,
         "wait_for_function" => phases::CONDITION,
+        "rest" => phases::SLEEP,
         "screenshot" | "pdf" | "trace" | "film" | "save_film" => phases::EVIDENCE,
         "new_page" | "begin_page" => phases::START,
         "close_page" => phases::CLOSE,

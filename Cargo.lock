@@ -595,6 +595,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-cloud"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "everytest-cypress"
 version = "0.0.1"
 dependencies = [
@@ -822,7 +833,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "everytest-store"
+name = "everytest-storage"
 version = "0.0.1"
 dependencies = [
  "base64",

@@ -1,7 +1,9 @@
 //! Gives machines to the runs that wait for one, and takes them back.
 //!
-//! One loop does all of it, in the order in which the runs came. What it decides is written before a machine starts, so a server
-//! that stops in between finds out later what is on, and ends what no run has.
+//! All of it is one step, which goes through the runs in the order in which they came. Whoever begins, asks for or ends a run
+//! does it before the answer, and a clock does it for what nobody asks for. Nothing is kept in between except in the store, so
+//! it does not matter which of several servers does it, or whether one stops in the middle: what is decided is written before a
+//! machine starts, and whoever comes next goes on from there.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -9,15 +11,15 @@ use std::{
     time::Duration,
 };
 
-use everytest_engine::{Error, Result as Started};
+use everytest_engine::{Error, Result as Opening};
 use everytest_protocol::{
-    PluginError,
-    machines::{KIND, LIST, OFFER, Offer, START, STOP, Start, Stop, Stopped},
-    store::Change,
+    ErrorCode, PluginError,
+    machines::{KIND, LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
+    storage::Change,
 };
 use futures_util::future::join_all;
-use serde::{Deserialize, Serialize, de::IgnoredAny};
-use tokio::{sync::Notify, time::timeout};
+use serde::{Deserialize, Serialize};
+use tokio::time::sleep;
 
 use crate::{
     accounts::{Accounts, now},
@@ -26,13 +28,17 @@ use crate::{
     http::Refused,
     limits::{Going, Left, Month, Part, Spent, Used, left, millionths, minutes, most},
     runs::{Kept, Known, SILENCE, clock},
-    store::{Found, Opened, changed, new, removed},
+    secret::random,
+    shells::Shells,
+    store::{Found, Opened, Store, changed, new, removed},
     teams::milliseconds,
 };
 
-/// What the names of all entries of runs begin with that wait.
-const WAITING: &str = "waiting/";
-/// How often the loop looks, if nothing wakes it.
+/// The group of the entries of the runs that wait.
+const WAITING: &str = "waiting";
+/// What the store has the name under that this server has where the machines are.
+const OWNER: &str = "owner";
+/// How often a server that is its own clock does the step.
 const PAUSE: Duration = Duration::from_secs(1);
 /// After how many times it also looks for machines that no run has.
 const ROUNDS: u32 = 60;
@@ -40,21 +46,44 @@ const ROUNDS: u32 = 60;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// How often a write is tried that others are faster than.
 const TRIES: usize = 20;
+/// How long whoever starts or ends a machine has for it, in milliseconds. After that they stopped in the middle.
+const BUSY: u64 = 60_000;
+/// How long it is waited before a machine that is not on yet is asked for again, in milliseconds.
+const AGAIN: u64 = 2_000;
+/// How often a machine may not start.
+const FAILS: u32 = 3;
 
 pub struct Machines {
-    opened: Opened,
+    pub opened: Opened,
     pub offer: Offer,
-    /// Something ended, or came.
-    pub news: Notify,
+    owner: String,
+    pub shells: Shells,
 }
 
 impl Machines {
-    pub async fn open(chosen: Chosen, directory: &std::path::Path) -> Started<Self> {
+    pub async fn open(chosen: Chosen, directory: &std::path::Path, store: &Store) -> Opening<Self> {
         let name = chosen.plugin.clone();
         let opened = Opened::open(chosen, KIND, directory).await?;
         let offer = opened.ask::<Offer>(OFFER, &()).await;
         let offer = offer.map_err(|error| Error::Setup(format!("the plugin {name} does not say what it has: {error}")))?;
-        Ok(Self { opened, offer, news: Notify::new() })
+        let unread = |error: PluginError| Error::Setup(format!("the store cannot be read: {error}"));
+        let owner = loop {
+            if let Some(found) = store.read::<String>(OWNER.into()).await.map_err(unread)? {
+                break found.value;
+            }
+            store.write(vec![new(OWNER.into(), &random()?, None)]).await.map_err(unread)?;
+        };
+        Ok(Self { opened, offer, owner, shells: Shells::default() })
+    }
+
+    async fn start(&self, name: String, going: &Going, wants: Wants) -> Result<bool, PluginError> {
+        let start = Start { owner: self.owner.clone(), name, minutes: going.minutes, wants };
+        Ok(self.opened.ask::<Started>(START, &start).await?.is_on)
+    }
+
+    async fn stop(&self, name: String) -> Result<Option<u64>, PluginError> {
+        let Stopped { cost } = self.opened.ask(STOP, &Stop { owner: self.owner.clone(), name }).await?;
+        Ok(cost.map(millionths))
     }
 }
 
@@ -65,24 +94,24 @@ struct Waiting {}
 /// What becomes of a run that waits.
 enum Answer {
     Begin {
-        going: Going,
-        version: Option<u64>,
-        used: Used,
+        /// Each of its machines.
+        going: Vec<(String, Going)>,
+        /// What its account used, and where that is kept.
+        used: (String, Option<u64>, Used),
+        /// Why there are fewer than it wanted.
+        why: Option<String>,
     },
     /// It may begin later.
-    Wait {
-        why: String,
-        is_for_all: bool,
-    },
+    Wait { why: String, is_for_all: bool },
     /// It never will.
-    Refuse {
-        why: String,
-        is_broke: bool,
-    },
+    Refuse { why: String, is_broke: bool },
 }
 
+/// The machines of a run that begins, and the month in which it does.
+type Begun = (Month, Vec<(String, Going)>);
+
 fn waiting_key(started: u64, id: &str) -> String {
-    format!("{WAITING}{started:015}/{id}")
+    format!("{WAITING}/{started:015}:{id}")
 }
 
 fn spent_key(month: Month) -> String {
@@ -101,21 +130,16 @@ impl Accounts {
         Ok(put(key, version, &Waiting {}, now() + SILENCE / 1000))
     }
 
-    /// Goes on as long as the server does.
+    /// Does the step again and again, for as long as the server goes on.
     pub async fn tend(self: Arc<Self>) {
-        let Some(machines) = &self.machines else { return };
-        let mut round = 0;
+        if self.machines.is_none() {
+            return;
+        }
         // Said once, and not every second.
         let mut problem = String::new();
+        let mut round = 0;
         loop {
-            let tended = async {
-                if round % ROUNDS == 0 {
-                    self.end_lost(machines).await?;
-                }
-                self.end_over(machines).await?;
-                self.begin_waiting(machines).await
-            };
-            match tended.await {
+            match self.tick(round == 0).await {
                 Ok(()) => problem.clear(),
                 Err(error) if error.to_string() == problem => {}
                 Err(error) => {
@@ -123,8 +147,28 @@ impl Accounts {
                     eprintln!("  ! machines: {problem}");
                 }
             }
-            round += 1;
-            let _ = timeout(PAUSE, machines.news.notified()).await;
+            round = (round + 1) % ROUNDS;
+            sleep(PAUSE).await;
+        }
+    }
+
+    /// What a clock does. `is_whole` also looks for machines that no run has.
+    pub async fn tick(&self, is_whole: bool) -> Result<(), PluginError> {
+        let Some(machines) = &self.machines else { return Ok(()) };
+        if is_whole {
+            self.end_lost(machines).await?;
+        }
+        let this = Month::at(now());
+        for month in [this.before(), this] {
+            self.look_after(machines, month).await?;
+        }
+        self.begin_waiting(machines).await
+    }
+
+    /// Does the step for a run that is asked for. What goes wrong with the machines is not the fault of who asks.
+    pub async fn step(&self) {
+        if let Err(error) = self.tick(false).await {
+            eprintln!("  ! machines: {error}");
         }
     }
 
@@ -138,102 +182,211 @@ impl Accounts {
         Ok(found.map_or_else(|| (None, Used::default()), |found| (Some(found.version), found.value)))
     }
 
-    /// Ends the machines that are on for no run, as after the server stopped at a bad moment.
+    /// Ends the machines of this server that are on for no run, as after it stopped at a bad moment.
     async fn end_lost(&self, machines: &Machines) -> Result<(), PluginError> {
-        // In this order, as a run is written down before its machine starts.
-        let on: Vec<String> = machines.opened.ask(LIST, &()).await?;
+        // In this order, as a machine is written down before it starts.
+        let on: Vec<String> = machines.opened.ask(LIST, &List { owner: machines.owner.clone() }).await?;
         let month = Month::at(now());
         let (now, before) = (self.spent(month).await?.1, self.spent(month.before()).await?.1);
         for name in on.into_iter().filter(|name| !now.going.contains_key(name) && !before.going.contains_key(name)) {
-            machines.opened.ask::<Stopped>(STOP, &Stop { name }).await?;
+            machines.stop(name).await?;
         }
         Ok(())
     }
 
-    /// Ends the machines of the runs that are over.
-    async fn end_over(&self, machines: &Machines) -> Result<(), PluginError> {
-        let this = Month::at(now());
-        for month in [this.before(), this] {
-            let going = self.spent(month).await?.1.going;
-            let ended = join_all(going.iter().map(|(id, going)| self.stop_if_over(machines, id, going))).await;
-            // One after the other, as all of them write the same entry.
-            for ((id, going), ended) in going.iter().zip(ended) {
-                if let Some((took, cost)) = ended? {
-                    self.settle(month, id, going, took, cost).await?;
-                }
-            }
+    /// Ends the machines of the runs that are over, and starts again those that are not on yet.
+    async fn look_after(&self, machines: &Machines, month: Month) -> Result<(), PluginError> {
+        let (mut over, mut off) = (Vec::new(), Vec::new());
+        for (name, going, is_over) in self.take(month).await? {
+            if is_over { over.push((name, going)) } else { off.push((name, going)) }
         }
-        Ok(())
+        let (ended, started) = tokio::join!(self.end_all(machines, month, over, None), self.start_all(machines, month, off));
+        ended.and(started)
     }
 
-    /// Ends the machine of a run that is over. Answers how many minutes it had it, and what that cost.
-    async fn stop_if_over(&self, machines: &Machines, id: &str, going: &Going) -> Result<Option<(u32, u64)>, PluginError> {
-        let deadline = going.since + milliseconds(u64::from(going.minutes) * 60);
-        let run = self.known(id).await?.map(|known| known.run.value);
-        let state = run.as_ref().map(Kept::state);
-        if state == Some(State::Running) && clock() < deadline {
-            return Ok(None);
-        }
-        let name = id.to_owned();
-        let Stopped { cost } = machines.opened.ask(STOP, &Stop { name }).await?;
-        let took = match (&run, state) {
-            // Its machine never came.
-            (_, Some(State::Refused)) => 0,
-            (Some(run), Some(State::Passed | State::Failed)) => minutes(going.since, run.heard).min(going.minutes),
-            _ => minutes(going.since, clock()).min(going.minutes),
-        };
-        Ok(Some((took, cost.map_or_else(|| most(&machines.offer, took), millionths))))
-    }
-
-    /// Counts what a run used, and gives back what was set aside for it.
-    async fn settle(&self, month: Month, id: &str, going: &Going, took: u32, cost: u64) -> Result<(), PluginError> {
+    /// The machines with which there is something to do, and whether that is to end them. Nobody else gets them for a while.
+    async fn take(&self, month: Month) -> Result<Vec<(String, Going, bool)>, PluginError> {
         for _ in 0..TRIES {
             let (version, mut spent) = self.spent(month).await?;
-            if spent.going.remove(id).is_none() {
+            let mut taken = Vec::new();
+            for (name, going) in spent.going.iter_mut().filter(|(_, going)| going.busy < clock()) {
+                let is_over = self.is_over(going).await?;
+                if is_over || !going.is_on {
+                    going.busy = clock() + BUSY;
+                    taken.push((name.clone(), going.clone(), is_over));
+                }
+            }
+            if taken.is_empty() || self.store.write(vec![put(spent_key(month), version, &spent, month.forgotten())]).await? {
+                return Ok(taken);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    async fn is_over(&self, going: &Going) -> Result<bool, PluginError> {
+        let Some(run) = self.known(&going.run).await?.map(|known| known.run.value) else { return Ok(true) };
+        let is_needed = match run.state() {
+            State::Running => true,
+            // Whoever began it may still fetch what the tests left there.
+            State::Passed | State::Failed => !run.is_let_go && run.heard + SILENCE >= clock(),
+            _ => false,
+        };
+        Ok(!is_needed || clock() >= going.deadline())
+    }
+
+    /// Whether this machine can be used by now.
+    pub async fn is_on(&self, name: &str) -> Result<bool, PluginError> {
+        let this = Month::at(now());
+        for month in [this.before(), this] {
+            if let Some(going) = self.spent(month).await?.1.going.get(name) {
+                return Ok(going.is_on);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Starts machines that are written down already. One that does not start costs its run no minutes.
+    async fn start_all(&self, machines: &Machines, month: Month, all: Vec<(String, Going)>) -> Result<(), PluginError> {
+        let started = join_all(all.into_iter().map(|(name, mut going)| async move {
+            let wants = self.known(&going.run).await?.map(|known| known.run.value.wants).unwrap_or_default();
+            let mut why = None;
+            match machines.start(name.clone(), &going, wants).await {
+                Ok(is_on) => (going.is_on, going.busy) = (is_on, if is_on { 0 } else { clock() + AGAIN }),
+                Err(error) => {
+                    eprintln!("  ! machines: {name} does not start: {error}");
+                    going.failed += 1;
+                    going.busy = clock() + AGAIN;
+                    if matches!(error.code, ErrorCode::Invalid | ErrorCode::Unsupported) {
+                        why = Some(format!("there is no such machine: {error}"));
+                    } else if going.failed >= FAILS {
+                        why = Some("no machine could be started, which is not your fault. Try again".into());
+                    }
+                }
+            }
+            Ok::<_, PluginError>((name, going, why))
+        }));
+        let (mut kept, mut given_up) = (Vec::new(), Vec::new());
+        for started in started.await {
+            let (name, going, why) = started?;
+            match why {
+                Some(why) => given_up.push((name, going, why)),
+                None => kept.push((name, going)),
+            }
+        }
+        self.note(month, kept).await?;
+        for (name, going, why) in given_up {
+            self.end_all(machines, month, vec![(name, going)], Some(why)).await?;
+        }
+        Ok(())
+    }
+
+    /// Writes down how machines are.
+    async fn note(&self, month: Month, all: Vec<(String, Going)>) -> Result<(), PluginError> {
+        for _ in 0..TRIES {
+            let (version, mut spent) = self.spent(month).await?;
+            let mut is_new = false;
+            for (name, going) in &all {
+                if let Some(known) = spent.going.get_mut(name) {
+                    known.clone_from(going);
+                    is_new = true;
+                }
+            }
+            if !is_new || self.store.write(vec![put(spent_key(month), version, &spent, month.forgotten())]).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends machines and counts what they were used. `why` says why they never came.
+    async fn end_all(
+        &self,
+        machines: &Machines,
+        month: Month,
+        all: Vec<(String, Going)>,
+        why: Option<String>,
+    ) -> Result<(), PluginError> {
+        let ended = join_all(all.iter().map(|(name, _)| machines.stop(name.clone()))).await;
+        let mut problem = None;
+        // One after the other, as all of them write the same entry.
+        for ((name, going), ended) in all.iter().zip(ended) {
+            match ended {
+                Ok(cost) => self.settle(machines, month, name, going, cost, why.as_deref()).await?,
+                Err(error) => problem = Some(error),
+            }
+        }
+        problem.map_or(Ok(()), Err)
+    }
+
+    /// Counts what a machine was used, and gives back what was set aside for it.
+    async fn settle(
+        &self,
+        machines: &Machines,
+        month: Month,
+        name: &str,
+        going: &Going,
+        cost: Option<u64>,
+        why: Option<&str>,
+    ) -> Result<(), PluginError> {
+        for _ in 0..TRIES {
+            let (version, mut spent) = self.spent(month).await?;
+            if spent.going.remove(name).is_none() {
                 return Ok(());
             }
-            spent.cost += cost;
+            let known = self.known(&going.run).await?;
+            let took = match known.as_ref().map(|known| (&known.run.value, known.run.value.state())) {
+                _ if !going.is_on => 0,
+                Some((run, State::Passed | State::Failed)) => minutes(going.since, run.heard).min(going.minutes),
+                _ => minutes(going.since, clock()).min(going.minutes),
+            };
+            spent.cost += cost.unwrap_or_else(|| most(&machines.offer, took));
             let news = spent.news(self.limits.budget, false);
             spent.told = news.unwrap_or(spent.told);
-            let known = self.known(id).await?;
             let (used_version, mut used) = self.used(going.used.clone()).await?;
-            used.end(id, took, known.is_some());
+            used.end(name, took, known.is_some());
             let mut changes = vec![
                 put(spent_key(month), version, &spent, month.forgotten()),
                 put(going.used.clone(), used_version, &used, month.forgotten()),
             ];
             if let Some(Known { key, run: Found { value: mut run, version }, .. }) = known {
+                run.machines.retain(|machine| machine != name);
                 if run.state == State::Running {
-                    let whole = going.minutes == self.limits.longest;
-                    let its = if whole { "one run may take" } else { "were left this month" };
-                    run.why = Some(if run.state() == State::Stopped {
-                        "nothing was heard of it for a minute".into()
-                    } else {
-                        format!("it was not done after the {} min that {its}", going.minutes)
-                    });
-                    run.state = State::Stopped;
+                    run.lost(going, why, self.limits.longest);
                 }
-                run.is_on = false;
                 changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
             }
             if self.store.write(changes).await? {
-                self.tell(month, news);
+                self.tell(month, news).await;
                 return Ok(());
             }
         }
         Ok(())
     }
 
-    /// Starts machines for those that wait, the first one first.
-    async fn begin_waiting(self: &Arc<Self>, machines: &Machines) -> Result<(), PluginError> {
+    /// Gives machines to those that wait, the first one first.
+    async fn begin_waiting(&self, machines: &Machines) -> Result<(), PluginError> {
+        let mut begun = Vec::new();
+        for _ in 0..TRIES {
+            if self.begin_some(machines, &mut begun).await? {
+                break;
+            }
+        }
+        for started in join_all(begun.into_iter().map(|(month, all)| self.start_all(machines, month, all))).await {
+            started?;
+        }
+        Ok(())
+    }
+
+    /// Writes down which runs begin, with their machines. Answers whether it got to the last one before something else was faster.
+    async fn begin_some(&self, machines: &Machines, begun: &mut Vec<Begun>) -> Result<bool, PluginError> {
         // Who came later than somebody of the same account who has to wait, or than somebody who waits for what all share.
         let mut blocked = HashMap::new();
         let mut full = None;
         for (place, waiting) in self.store.list::<Waiting>(WAITING).await? {
-            let id = place.split_once('/').map_or(place.as_str(), |(_, id)| id);
+            let id = place.split_once(':').map_or(place.as_str(), |(_, id)| id);
             let known = self.known(id).await?.filter(|known| known.run.value.state() == State::Waiting);
             let Some(Known { account, key, run: Found { value: mut run, version }, .. }) = known else {
-                self.store.write(vec![removed(format!("{WAITING}{place}"), waiting.version)]).await?;
+                self.store.write(vec![removed(format!("{WAITING}/{place}"), waiting.version)]).await?;
                 continue;
             };
             let ahead = blocked.get(&account).cloned();
@@ -249,14 +402,15 @@ impl Accounts {
             };
             let mut changes = Vec::new();
             let mut news = None;
-            let mut minutes = None;
+            let mut its = Vec::new();
             match answer {
-                Answer::Begin { going, version, used } => {
-                    minutes = Some(going.minutes);
-                    (run.state, run.is_on, run.why) = (State::Running, true, None);
-                    changes.push(put(going.used.clone(), version, &used, month.forgotten()));
-                    spent.going.insert(run.id.clone(), going);
+                Answer::Begin { going, used: (its_key, its_version, used), why } => {
+                    (run.state, run.why) = (State::Running, why);
+                    run.machines = going.iter().map(|(name, _)| name.clone()).collect();
+                    changes.push(put(its_key, its_version, &used, month.forgotten()));
+                    spent.going.extend(going.iter().cloned());
                     changes.push(put(spent_key(month), spent_version, &spent, month.forgotten()));
+                    its = going;
                 }
                 Answer::Wait { why, is_for_all } => {
                     blocked.insert(account, why.clone());
@@ -276,19 +430,18 @@ impl Accounts {
             }
             changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
             if run.state != State::Waiting {
-                changes.push(removed(format!("{WAITING}{place}"), waiting.version));
+                changes.push(removed(format!("{WAITING}/{place}"), waiting.version));
             }
             if !self.store.write(changes).await? {
-                // Something was faster. All is looked at again at once, so that nobody who came later goes first.
-                machines.news.notify_one();
-                return Ok(());
+                // All is looked at again, so that nobody who came later goes first.
+                return Ok(false);
             }
-            self.tell(month, news);
-            if let Some(minutes) = minutes {
-                tokio::spawn(Arc::clone(self).start(run.id, minutes));
+            self.tell(month, news).await;
+            if !its.is_empty() {
+                begun.push((month, its));
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn decide(
@@ -318,7 +471,16 @@ impl Accounts {
             None => None,
         };
         let project_limit = self.project_limit(account, &run.project).await?;
-        let mut granted = self.limits.longest;
+        // Fewer than it wanted are better than none, if there can never be more.
+        let mut count = run.wanted;
+        let mut fewer = None;
+        let bounds = [(self.limits.runs, format!("{account} may have")), (self.limits.machines, "this server has".into())];
+        for (most, who) in bounds {
+            if let Some(most) = most.map(|most| most.max(1)).filter(|most| *most < count) {
+                (count, fewer) = (most, Some(format!("{who} {most} at once")));
+            }
+        }
+        let mut granted = self.limits.longest.saturating_mul(u32::try_from(count).unwrap_or(u32::MAX));
         let who = [
             (of, (used.minutes, held), account.to_owned()),
             (project_limit, its_project, format!("the project {}", run.project)),
@@ -339,28 +501,55 @@ impl Accounts {
             }
         }
         let before = self.used(used_key(&purse, month.before())).await?.1;
-        if let Some(most) = self.limits.runs.filter(|most| used.held.len() + before.held.len() >= *most) {
-            return wait(format!("{account} has {most} going on already, which is as many as it may have at once"), false);
+        if let Some(most) = self.limits.runs.filter(|most| used.held.len() + before.held.len() + count > (*most).max(1)) {
+            return wait(format!("{account} has as many machines as it may have at once, which is {most}"), false);
         }
         let on = spent.going.len() + self.spent(month.before()).await?.1.going.len();
-        if self.limits.machines.is_some_and(|most| on >= most) {
+        if self.limits.machines.is_some_and(|most| on + count > most.max(1)) {
             return wait("all machines are busy".into(), true);
         }
-        let cost = most(&machines.offer, granted);
+        // Each has at least a minute.
+        let minutes_left = usize::try_from(granted).unwrap_or(usize::MAX);
+        if minutes_left < count {
+            (count, fewer) = (minutes_left, Some(format!("only {granted} min were left this month")));
+        }
+        let mut each = granted / u32::try_from(count).unwrap_or(u32::MAX);
+        let mut cost = most(&machines.offer, each);
         if let Some(budget) = self.limits.budget.map(millionths) {
-            if spent.cost + cost > budget {
+            let rest = budget.saturating_sub(spent.cost);
+            while cost * count as u64 > rest && count > 1 {
+                (count, fewer) = (count - 1, Some("the budget of this server is almost used".into()));
+                each = self.limits.longest.min(granted / u32::try_from(count).unwrap_or(u32::MAX));
+                cost = most(&machines.offer, each);
+            }
+            if cost > rest {
                 let why =
                     format!("this server has used its budget for {}. It starts again on 1 {}", month.name(), month.next().name());
                 return refuse(format!("{why}. {instead}"), true);
             }
-            if spent.cost + spent.held() + cost > budget {
+            if spent.held() + cost * count as u64 > rest {
                 return wait("the rest of this month's budget is set aside for runs that go on".into(), true);
             }
         }
-        let part = Part { key: run.key.clone(), by: run.by.clone(), project: run.project.clone(), minutes: granted };
-        used.held.insert(run.id.clone(), part);
-        let going = Going { used: key, since: clock(), minutes: granted, most: cost };
-        Ok(Answer::Begin { going, version, used })
+        let machine = |number| {
+            let part = Part { key: run.key.clone(), by: run.by.clone(), project: run.project.clone(), minutes: each };
+            let name = format!("{}-{number}", run.id);
+            used.held.insert(name.clone(), part);
+            let going = Going {
+                run: run.id.clone(),
+                used: key.clone(),
+                since: clock(),
+                minutes: each,
+                most: cost,
+                is_on: false,
+                failed: 0,
+                busy: clock() + BUSY,
+            };
+            (name, going)
+        };
+        let going = (1..=count).map(machine).collect();
+        let why = fewer.map(|fewer| format!("it has {count} of the {} machines it wanted: {fewer}", run.wanted));
+        Ok(Answer::Begin { going, used: (key.clone(), version, used), why })
     }
 
     /// What somebody can do to get more minutes.
@@ -371,46 +560,23 @@ impl Accounts {
         Some(format!(". With an account at {} that is at least 30 days old it is {most} minutes", ways.join(" or ")))
     }
 
-    async fn start(self: Arc<Self>, id: String, minutes: u32) {
-        let Some(machines) = &self.machines else { return };
-        let started = machines.opened.ask::<IgnoredAny>(START, &Start { name: id.clone(), minutes }).await;
-        let Err(problem) = started else { return };
-        eprintln!("  ! machines: the one for {id} does not start: {problem}");
-        for _ in 0..TRIES {
-            // The loop gives back what was set aside, and ends whatever came of it.
-            let Ok(Some(Known { key, run: Found { value: mut run, version }, .. })) = self.known(&id).await else { return };
-            if run.state != State::Running {
-                return;
-            }
-            (run.state, run.why) =
-                (State::Refused, Some("no machine could be started, which is not your fault. Try again".into()));
-            let change = Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) };
-            if !matches!(self.store.write(vec![change]).await, Ok(false)) {
-                break;
-            }
-        }
-        machines.news.notify_one();
-    }
-
     /// Tells whoever looks after this server how much of the budget is used.
-    fn tell(&self, month: Month, news: Option<u8>) {
+    async fn tell(&self, month: Month, news: Option<u8>) {
         let (Some(percent), Some(budget)) = (news, self.limits.budget) else { return };
         let then =
             if percent >= 100 { "No new run gets a machine until the next one" } else { "At 100 % no new run gets a machine" };
         let text = format!("{}: {percent} % of the ${budget} for {} are used. {then}.", self.address, month.name());
         eprintln!("  ! {text}");
         let Some(url) = self.limits.tell.clone() else { return };
-        tokio::spawn(async move {
-            let sent = async {
-                let http = reqwest::Client::builder().timeout(PATIENCE).build()?;
-                let body = serde_json::json!({ "text": text }).to_string();
-                http.post(url).header("content-type", "application/json").body(body).send().await?.error_for_status()
-            };
-            if let Err(error) = sent.await {
-                // The address is as good as a password at some services.
-                eprintln!("  ! nobody could be told: {}", error.without_url());
-            }
-        });
+        let sent = async {
+            let http = reqwest::Client::builder().timeout(PATIENCE).build()?;
+            let body = serde_json::json!({ "text": text }).to_string();
+            http.post(url).header("content-type", "application/json").body(body).send().await?.error_for_status()
+        };
+        if let Err(error) = sent.await {
+            // The address is as good as a password at some services.
+            eprintln!("  ! nobody could be told: {}", error.without_url());
+        }
     }
 
     /// The minutes that an account used in this month, and how many it has.

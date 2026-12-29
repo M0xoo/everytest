@@ -6,8 +6,9 @@
 use std::{
     env, fs,
     fs::File,
-    io::{BufRead, BufReader as Lines, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader as Lines, ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -22,7 +23,7 @@ use tokio::{
 
 use crate::{
     files::{compare, left, pack, unpack, write},
-    wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, receive, send},
+    wire::{Answer, Entry, GREETING, Hello, Kind, Left, Order, Project, Telling, Tells, receive, send},
 };
 
 /// How often it says that it is there.
@@ -108,6 +109,7 @@ impl Home {
         for log in logs.iter().skip(REMEMBERED - 1).filter(|log| !session::is_going_on(log)) {
             let _ = fs::remove_file(session::mark(log));
             let _ = fs::remove_file(stopped(log));
+            let _ = fs::remove_file(told(log));
             let _ = fs::remove_file(log);
         }
     }
@@ -302,9 +304,13 @@ impl Agent {
                 let written = unpack(&bytes).and_then(|content| write(&home.root, &entry.path, entry.kind, &content));
                 written.map_err(|source| Error::Io { context: format!("cannot write {}", entry.path), source })?;
             }
-            Order::Run { run, from, options } => {
+            Order::Run { run, from, options, tells } => {
                 let home = self.home()?;
                 start(&home, &run, *options).await?;
+                if let Some(tells) = tells {
+                    tell(tells, home.log(&run))
+                        .map_err(|source| Error::Io { context: "nothing can tell the server about this run".into(), source })?;
+                }
                 tokio::spawn(follow(home.log(&run), from, self.outbox.clone()));
             }
             Order::Follow { run, from } => {
@@ -360,6 +366,23 @@ async fn start(home: &Home, run: &str, options: Options) -> Result<()> {
         sleep(Duration::from_millis(200)).await;
     }
     Ok(())
+}
+
+/// Is there once something tells a server about the run with this log.
+fn told(log: &Path) -> PathBuf {
+    log.with_extension("told")
+}
+
+/// Starts what tells a server about a run, unless an earlier connection did. It goes on when this connection ends.
+fn tell(tells: Tells, log: PathBuf) -> io::Result<()> {
+    match File::create_new(told(&log)) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
+        begun => begun?,
+    };
+    let mut command = Command::new(env::current_exe()?);
+    let mut process = session::detached(command.arg("tell").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()))?;
+    let telling = serde_json::to_vec(&Telling { tells, log })?;
+    process.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(&telling))
 }
 
 /// Tells what a run said and says, without the first `from` replies.

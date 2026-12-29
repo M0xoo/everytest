@@ -1,6 +1,7 @@
 name: Electron
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - crates/engine/src/native/electron.rs
       - plugins/chromium/**
@@ -11,10 +12,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: electron-${{ github.ref }}
+  group: electron-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   electron:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

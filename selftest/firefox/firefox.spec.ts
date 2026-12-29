@@ -7,6 +7,10 @@ const test = base.extend<{ place: { url: string; asked: string[] } }>({
     const asked: string[] = [];
     const server = createServer((request, response) => {
       asked.push(request.url!);
+      if (request.url === '/endless') {
+        response.writeHead(200, { 'content-disposition': 'attachment; filename="endless.bin"' });
+        return void response.write('the beginning');
+      }
       const type = request.url === '/kept.js' ? 'text/javascript' : 'text/html';
       response.writeHead(200, { 'content-type': type, 'cache-control': 'max-age=3600' });
       response.end(type === 'text/html' ? '<title>place</title><script src="/kept.js"></script><p>here</p>' : 'window.kept = true;');
@@ -66,6 +70,24 @@ test('two contexts', async ({ page, browser }) => {
   expect(await other.evaluate(() => document.cookie + localStorage.length)).toBe('0');
   await context.close();
   expect(await page.evaluate(() => document.cookie + localStorage.length)).toBe('who=me1');
+});`,
+  });
+  const { said, exitCode } = await project.check();
+  expect(exitCode, said).toBe(0);
+});
+
+test('stops a download', async ({ project, place }) => {
+  project.write({
+    'everytest.config.ts': CONFIG,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('download', async ({ page }) => {
+  await page.goto('${place.url}');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => { location.href = '/endless'; })]);
+  expect(download.suggestedFilename()).toBe('endless.bin');
+  await download.cancel();
+  expect(await download.failure()).toBe('canceled');
+  await expect(download.path()).rejects.toThrow('canceled');
+  await expect(page.getByText('here')).toBeVisible();
 });`,
   });
   const { said, exitCode } = await project.check();

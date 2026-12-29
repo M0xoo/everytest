@@ -15,6 +15,7 @@ mod tab;
 
 use std::{
     collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -88,8 +89,8 @@ struct Config {
     /// Every session has a browser of its own anyway.
     #[serde(rename = "owner")]
     _owner: Option<String>,
-    #[serde(rename = "downloads")]
-    _downloads: Option<std::path::PathBuf>,
+    /// Where the files go that its pages download; without one they get none.
+    downloads: Option<PathBuf>,
     /// Which browser it is and how it is started.
     launch: Launch,
 }
@@ -101,7 +102,7 @@ impl Default for Config {
             settings: Settings::default(),
             holds_windows: false,
             _owner: None,
-            _downloads: None,
+            downloads: None,
             launch: Launch::default(),
         }
     }
@@ -190,6 +191,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
     ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
+    ("cancel_download", "Stop the download `id`"),
     ("cookies", "The cookies of every page of the session"),
     ("add_cookie", "Add or replace `cookie`"),
     ("goto", "Load `url`, until `until`"),
@@ -277,7 +279,7 @@ impl Plugin for Firefox {
     }
 
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
-        let Config { settings, holds_windows, launch, .. } =
+        let Config { settings, holds_windows, downloads, launch, .. } =
             if config.is_some() { from_json(config)? } else { Config::default() };
         let Idle { browser, prepared } = self.idle(&launch).await?;
         let bidi = &browser.bidi;
@@ -287,6 +289,7 @@ impl Plugin for Firefox {
             None => prepare(bidi, accepts_insecure).await?,
         };
         let Prepared { user, page, .. } = prepared;
+        keep_downloads(bidi, &user, downloads.as_deref()).await?;
         page.apply(&settings, Some(&user)).await?;
         bidi.focus(&page.tab.root).await?;
         let pages = Arc::<Pages>::default();
@@ -352,6 +355,15 @@ impl Plugin for Firefox {
             browser.stop().await;
         }
     }
+}
+
+/// Has the browser keep what the pages of `user` download in `directory`.
+async fn keep_downloads(bidi: &Bidi, user: &str, directory: Option<&Path>) -> Result<()> {
+    let behavior = match directory {
+        Some(directory) => json!({ "type": "allowed", "destinationFolder": directory }),
+        None => json!({ "type": "denied" }),
+    };
+    bidi.send("browser.setDownloadBehavior", json!({ "downloadBehavior": behavior, "userContexts": [user] })).await.map(drop)
 }
 
 async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Instant) -> Result<Json> {
@@ -604,6 +616,13 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 patterns: Vec<String>,
             }
             to_json(&page.hold_requests(&from_json::<Hold>(params)?.patterns).await?)
+        }
+        "cancel_download" => {
+            #[derive(Deserialize)]
+            struct Unwanted {
+                id: String,
+            }
+            to_json(&page.cancel_download(&from_json::<Unwanted>(params)?.id).await?)
         }
         "decide_request" => {
             #[derive(Deserialize)]

@@ -26,6 +26,12 @@ use crate::{
 const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long nothing may be asked of the network before a page counts as idle.
 const QUIET: Duration = Duration::from_millis(500);
+/// No two files that are on their way have the same name.
+const CANCEL: &str = "async (page, name) => {
+  const { Downloads } = ChromeUtils.importESModule('resource://gre/modules/Downloads.sys.mjs');
+  const all = await (await Downloads.getList(Downloads.ALL)).getAll();
+  await all.find(({ stopped, target }) => !stopped && PathUtils.filename(target.path) === name)?.finalize(true);
+}";
 
 pub struct Page {
     pub tab: Arc<Tab>,
@@ -247,6 +253,11 @@ impl Page {
             Ok(Ok(state)) if !state.is_closed => Ok(()),
             Ok(_) => Err(PluginError::closed("the page is closed")),
         }
+    }
+
+    pub async fn cancel_download(&self, id: &str) -> Result<()> {
+        let Some(name) = self.tab.state.borrow().downloads.get(id).cloned() else { return Ok(()) };
+        self.chrome(CANCEL, &name.into()).await
     }
 
     /// Makes the current document the only one in the history.

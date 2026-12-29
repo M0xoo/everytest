@@ -34,6 +34,7 @@ const ANNOUNCEMENT: Duration = Duration::from_secs(60);
 /// Firefox adds those that every automated browser needs on its own.
 const PREFERENCES: &[(&str, &str)] = &[
     ("browser.chrome.site_icons", "false"),
+    ("browser.download.folderList", "2"),
     ("browser.link.open_newwindow", "2"),
     ("browser.link.open_newwindow.restriction", "0"),
     ("browser.sessionhistory.max_total_viewers", "0"),
@@ -81,7 +82,10 @@ impl Browser {
         let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
         let profile = env::temp_dir().join(format!("everytest-firefox-{}-{number}", std::process::id()));
         fs::create_dir_all(&profile).map_err(PluginError::internal)?;
-        let preferences: String = PREFERENCES.iter().map(|(name, value)| format!("user_pref(\"{name}\", {value});\n")).collect();
+        let mut preferences: String =
+            PREFERENCES.iter().map(|(name, value)| format!("user_pref(\"{name}\", {value});\n")).collect();
+        // What nobody accepts begins there before it is refused.
+        preferences += &format!("user_pref(\"browser.download.dir\", {});\n", json!(profile));
         fs::write(profile.join("user.js"), preferences).map_err(PluginError::internal)?;
         let mut process = spawn(&executable, launch, &profile)
             .map_err(|error| PluginError::internal(format!("{}: {error}", executable.display())))?;

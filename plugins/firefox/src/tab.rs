@@ -3,6 +3,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    fs,
+    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -71,6 +73,8 @@ pub struct State {
     /// Requests that have no answer yet, and since when there are none.
     pub requests: BTreeSet<String>,
     pub quiet_since: Option<Instant>,
+    /// The names of the files that are on their way, by the id of the download.
+    pub downloads: HashMap<String, String>,
 }
 
 impl State {
@@ -295,8 +299,25 @@ impl Tab {
                 state.moves += u64::from(context == self.root);
                 news.push(state.describe_frame(context));
             }
-            "browsingContext.navigationFailed" | "browsingContext.navigationAborted" | "browsingContext.downloadWillBegin" => {
+            "browsingContext.navigationFailed" | "browsingContext.navigationAborted" => {
                 frame.navigating.take_if(|navigation| *navigation == params["navigation"])?;
+            }
+            "browsingContext.downloadWillBegin" => {
+                let (id, name) = (text("download"), text("suggestedFilename"));
+                news.push(("download", json!({ "data": { "id": id, "url": params["url"], "name": name } })));
+                state.downloads.insert(id, name);
+                frame.navigating.take_if(|navigation| *navigation == params["navigation"])?;
+            }
+            "browsingContext.downloadEnd" => {
+                let id = text("download");
+                state.downloads.remove(&id);
+                // The engine looks for it under its id.
+                let kept = params["filepath"]
+                    .as_str()
+                    .map(Path::new)
+                    .is_some_and(|file| fs::rename(file, file.with_file_name(&id)).is_ok());
+                news.push(("download_over", json!({ "id": id, "completed": kept })));
+                return None;
             }
             "browsingContext.fragmentNavigated" | "browsingContext.historyUpdated" => {
                 frame.navigating.take_if(|navigation| *navigation == params["navigation"]);

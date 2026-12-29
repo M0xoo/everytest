@@ -1,0 +1,105 @@
+name: Against Hurl
+# The branch faster-than-hurl, main and Hurl: seven rows, 20 rounds in turns, the same requests.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-against-hurl.yml]
+permissions:
+  contents: read
+jobs:
+  api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: build
+        run: |
+          git config --global user.name bench; git config --global user.email bench@users.noreply.github.com
+          git fetch -q --unshallow origin main faster-than-hurl
+          git worktree add -q --detach ../main "$(git merge-base origin/main origin/faster-than-hurl)"
+          git worktree add -q --detach ../all origin/faster-than-hurl
+          for which in main all; do git -C "../$which" log -1 --format="$which is %H"; done
+          for which in main all; do
+            # Cargo goes by the time of the files, and these are older than what was just built from the others
+            git -C "../$which" ls-files -z | (cd "../$which" && xargs -0 touch)
+            (cd "../$which" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
+            mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
+          done
+          sha256sum {main,all}/everytest
+          test "$(sha256sum {main,all}/everytest | cut -d' ' -f1 | sort -u | wc -l)" = 2
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          lscpu | grep -E 'Model name|Thread|Core|^CPU\(s\)'
+          version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
+          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
+          echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
+          tar -xzf hurl.tar.gz; echo "HURL=$PWD/$name/bin/hurl" >> "$GITHUB_ENV"
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cat > profile.mjs <<'END'
+          import { spawn, spawnSync } from 'node:child_process';
+          import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+          import { join, resolve } from 'node:path';
+          const suites = resolve('bench/suites/api'), builds = Object.fromEntries(['main', 'all'].map((name) => [name, resolve(name, 'everytest')])), hurl = process.env.HURL;
+          const effects = resolve('fx'); mkdirSync(effects);
+          const env = { ...process.env, EFFECTS: effects, NO_COLOR: '1' }; delete env.CI; delete env.GITHUB_ACTIONS;
+          const server = spawn('node', [join(suites, 'server.mjs')], { env, stdio: 'ignore' });
+          await new Promise((done) => setTimeout(done, 500));
+          for (const copies of [1, 25, 125]) for (const [folder, end] of [['playwright', '.spec.ts'], ['hurl', '.hurl']]) {
+            const at = `${folder}-${copies}`; cpSync(join(suites, folder), at, { recursive: true });
+            for (const file of readdirSync(at).filter((file) => file.endsWith(end)))
+              for (let i = 2; i <= copies; i++) writeFileSync(join(at, file.replace(end, `-${i}${end}`)), readFileSync(join(at, file)));
+          }
+          const serverTicks = () => { const f = readFileSync(`/proc/${server.pid}/stat`, 'utf8').split(' '); return (Number(f[13]) + Number(f[14])) * 10; };
+          const opened = () => { const [names, values] = readFileSync('/proc/net/snmp', 'utf8').split('\n').filter((l) => l.startsWith('Tcp:')).map((l) => l.split(' ')); return Number(values[names.indexOf('PassiveOpens')]); };
+          const cases = {};
+          const tools = { ...Object.fromEntries(Object.entries(builds).map(([name, e]) => [name, (copies, j) => [`playwright-${copies}`, [e, 'check', '--no-session', '-j', String(j)]]])),
+            hurl: (copies, j) => [`hurl-${copies}`, ['sh', '-c', `exec ${hurl} --test --jobs ${j} *.hurl`]] };
+          for (const [name, e] of Object.entries(builds)) cases[`1 test | ${name}`] = ['playwright-1', [e, 'check', '--no-session', '-g', 'answers in JSON']];
+          cases['1 test | hurl'] = ['hurl-1', [hurl, '--test', 'answers-in-json.hurl']];
+          for (const [copies, j] of [[1, 4], [25, 1], [25, 4], [125, 1], [125, 2], [125, 4]])
+            for (const [name, how] of Object.entries(tools)) cases[`${copies * 8} tests, ${j} at once | ${name}`] = how(copies, j);
+          for (const [name, e] of Object.entries(builds)) cases[`1000 tests, list only | ${name}`] = ['playwright-125', [e, 'check', '--no-session', '--list']];
+          const did = {}, differ = new Set(), failed = [];
+          const seen = {};
+          const all = Object.entries(cases);
+          for (let round = 0; round <= 20; round++) for (const [name, [cwd, [command, ...args]]] of round % 2 ? all : all.toReversed()) {
+            writeFileSync('fx/log', '');
+            await fetch('http://127.0.0.1:4311/forget');
+            const before = [serverTicks(), opened()], began = performance.now();
+            const run = spawnSync('/usr/bin/time', ['-f', '%U %S', '-o', '/tmp/time', command, ...args], { cwd, env, stdio: 'ignore' });
+            const wall = performance.now() - began;
+            if (run.status !== 0) { failed.push(`${name}, round ${round}`); continue; }
+            const [user, system] = readFileSync('/tmp/time', 'utf8').trim().split(' ').map(Number);
+            const [what, tool] = name.split(' | '), log = readFileSync('fx/log', 'utf8').split('\n').filter((line) => line && !line.includes('/forget')).sort().join('\n');
+            did[what] ??= log; if (did[what] !== log) differ.add(name);
+            if (round) (seen[name] ??= []).push([wall, (user + system) * 1000, serverTicks() - before[0], opened() - before[1]]);
+          }
+          if (failed.length) console.log(`\nFAILED: ${failed.join('; ')}\n`);
+          console.log(differ.size ? `\nDID SOMETHING ELSE: ${[...differ].join('; ')}\n` : '');
+          console.log('| Medians of 20 rounds | tool | wall ms | fastest | slowest | processor of the tool ms | processor of the server ms | connections |\n|---|---|---|---|---|---|---|---|');
+          const middle = (values) => { const sorted = values.toSorted((a, b) => a - b); return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2; };
+          for (const [name, runs] of Object.entries(seen)) {
+            const walls = runs.map(([wall]) => wall);
+            console.log(`| ${name} | ${[middle(walls), Math.min(...walls), Math.max(...walls), ...[1, 2, 3].map((i) => middle(runs.map((run) => run[i])))].map((value) => value.toFixed(1)).join(' | ')} |`);
+          }
+          for (const what of new Set(Object.keys(seen).map((name) => name.split(' | ')[0]).filter((what) => seen[`${what} | hurl`]))) {
+            const [ours, theirs] = ['all', 'hurl'].map((tool) => seen[`${what} | ${tool}`].map(([wall]) => wall));
+            const within = (value, runs) => value >= Math.min(...runs) && value <= Math.max(...runs);
+            const isClear = !within(middle(ours), theirs) && !within(middle(theirs), ours);
+            console.log(`\n${what}: ${!isClear ? 'NOT CLEAR' : middle(ours) < middle(theirs) ? 'faster' : 'LOSS'}, ${(middle(ours) / middle(theirs)).toFixed(2)} of Hurl's time, ${(middle(ours) / middle(seen[`${what} | main`].map(([wall]) => wall))).toFixed(2)} of main's`);
+          }
+          process.exitCode = differ.size || failed.length ? 1 : 0;
+          server.kill();
+          END
+          node profile.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

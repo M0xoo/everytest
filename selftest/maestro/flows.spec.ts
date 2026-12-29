@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { test as base, expect } from 'everytest';
+import { test as base, expect, type TestInfo } from 'everytest';
 
 const FLOWS = join(__dirname, 'flows');
 
@@ -96,14 +96,13 @@ test('a page with a service worker', async ({ check }, info) => {
   }
 });
 
-test('a page goes back as far as it went', async ({ check }, info) => {
-  const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
+/** Runs a flow on a page of its own. */
+async function on(page: string, commands: string, info: TestInfo, check: (...given: string[]) => Promise<{ exitCode: number; said: string }>) {
   const server = createServer((_, answer) => void answer.setHeader('Content-Type', 'text/html').end(page));
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const { port } = server.address() as AddressInfo;
-  const path = info.outputPath('back.yaml');
-  const swipes = ['UP', 'UP', 'DOWN', 'DOWN'].map((direction) => `- swipe:\n    direction: ${direction}\n`).join('');
-  writeFileSync(path, `url: http://127.0.0.1:${port}/\n---\n- launchApp\n${swipes}- assertVisible: At 0\n`);
+  const path = info.outputPath('page.yaml');
+  writeFileSync(path, `url: http://127.0.0.1:${port}/\n---\n- launchApp\n${commands}`);
   try {
     const { exitCode, said } = await check(path);
     expect(said).toContain('1 passed');
@@ -111,6 +110,22 @@ test('a page goes back as far as it went', async ({ check }, info) => {
   } finally {
     server.close();
   }
+}
+
+test('a page goes back as far as it went', async ({ check }, info) => {
+  const page = `<body style="height: 9000px" onscroll="at.textContent = 'At ' + scrollY"><p id="at" style="position: fixed">At 0</p>`;
+  const swipes = ['UP', 'UP', 'DOWN', 'DOWN'].map((direction) => `- swipe:\n    direction: ${direction}\n`).join('');
+  await on(page, `${swipes}- assertVisible: At 0\n`, info, check);
+});
+
+test('a page hears of two clicks, and of no double click', async ({ check }, info) => {
+  const page = `<button onclick="clicks.textContent += ' ' + event.detail" ondblclick="clicks.textContent += ' double'">Press</button><p id="clicks">Clicks</p>`;
+  await on(page, '- doubleTapOn: Press\n- assertVisible: Clicks 1 1\n', info, check);
+});
+
+test('a place in percent is a whole pixel', async ({ check }, info) => {
+  const page = `<body style="height: 600px" onpointerdown="at.textContent = innerHeight + ' ' + event.clientX + ' ' + event.clientY"><p id="at">Nowhere</p>`;
+  await on(page, '- tapOn:\n    point: "50%,50%"\n- assertVisible: 625 512 312\n', info, check);
 });
 
 test('a flow that records, up to its end at the latest', async ({ check }) => {

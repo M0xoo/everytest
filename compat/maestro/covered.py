@@ -50,7 +50,7 @@ KNOWN = [name for command, options in COMMANDS.items() for name in [command, *(f
 KNOWN += [f"{group}.{option}" for group, options in GROUPS.items() for option in options.split()]
 
 CLOUD = "missing: it asks Maestro's paid cloud, and is an error here"
-DOUBLE = "a real double tap or click; Maestro 2.14.0 leaves too much time between its two for one"
+DOUBLE = "on the web two clicks and no double click, as with Maestro 2.14.0; on a phone it depends on the time between the two"
 ENABLED = "on the web, Maestro 2.14.0 knows of nothing whether it is enabled, and never finds anything with it"
 NOTES = {
     "assertNoDefectsWithAI": CLOUD, "assertWithAI": CLOUD, "assertWithAI.assertion": CLOUD,

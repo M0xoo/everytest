@@ -147,7 +147,7 @@ A mistake in a flow is reported with its line before anything runs.
 
 Not supported: the commands that ask Maestro's paid cloud (`assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI`) are an
 error. On the web, commands that only phones know are skipped with a warning, `startRecording` writes WebM instead of MP4,
-and `doubleTapOn` is a real double click, which Maestro's two slower taps are not.
+and `doubleTapOn` clicks twice, which is no double click for the page, as with Maestro.
 
 ## Documentation
 

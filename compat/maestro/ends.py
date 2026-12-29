@@ -3,17 +3,20 @@
     ends.py --workspaces MAESTRO/e2e/workspaces --maestro PATH --everytest PATH [--only TEXT]
 
 No time is taken here. Every flow runs by itself with each tool. For each page that was open, in turn, the texts, the fields, what
-the page stored and how far it was scrolled have to be the same at the end. A flow that leaves its pages as they were when they
-opened proves nothing, and is named. It also says which browser each tool started, as the system tells it. Linux only.
+the page stored, how far it was scrolled and what was clicked, pressed, touched and switched to dark have to be the same at the end.
+A flow that only looks has opened the same page and done nothing to it in both; whether it looks well is what effects.py shows.
+What is in a frame of another site cannot be read here, so such a flow proves nothing. It also says which browser each tool started, as the system tells it. Linux only.
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,25 +27,42 @@ import server
 # Pixels that a finger moves a page by are never quite the same twice.
 ABOUT = 0.1
 BLANK = "/blank.html"
-# Flows that type something else every time.
-RANDOM = {"random"}
+# Flows that type something else every time, and what each of the texts has to be like: as many letters, and of that kind.
+WORDS = r"[A-Z][\w .,'()-]{2,}"
+RANDOM = {"random": [r"[a-z]{12}", WORDS, WORDS, WORDS, r"[a-z][\w ]{2,}"]}
 # What starts a browser may be a script.
 SHELLS = {"bash", "dash", "sh"}
 TELLS = """<script>{
   const page = `${performance.timeOrigin} ${Math.random()}`;
   const send = navigator.sendBeacon.bind(navigator);
+  const did = [], typed = [], last = new Map();
   let before, number = 0;
   const tell = () => {
     const fields = [...document.querySelectorAll("input, textarea, select")].map((field) => (/^(checkbox|radio)$/.test(field.type) ? field.checked : field.value));
     const state = { path: location.pathname + location.search + location.hash, title: document.title, text: document.body?.innerText ?? "", fields,
-      stored: { ...localStorage }, session: { ...sessionStorage }, scrolled: Math.round(scrollY) };
+      stored: { ...localStorage }, session: { ...sessionStorage }, scrolled: Math.round(scrollY), did, typed: [...typed, ...last.values()].filter(Boolean),
+      foreign: [...document.querySelectorAll("iframe")].filter((frame) => !frame.contentDocument).length };
     const now = JSON.stringify(state);
     if (now === before) return;
     before = now;
     send("/how-it-is", JSON.stringify({ page, number: number++, state }));
   };
   new MutationObserver(tell).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
-  for (const kind of ["load", "input", "change", "scroll", "click", "pagehide"]) addEventListener(kind, () => setTimeout(tell));
+  for (const kind of ["load", "input", "change", "scroll", "click"]) addEventListener(kind, () => setTimeout(tell));
+  addEventListener("pagehide", tell);
+  const note = (kind, about) => (did.push([kind, ...about].join(" ")), setTimeout(tell));
+  const named = ({ target }) => target.id || target.localName || "page";
+  for (const kind of ["click", "dblclick", "contextmenu"]) addEventListener(kind, (event) => note(kind, [named(event), event.detail]), true);
+  for (const kind of ["touchstart", "touchend"]) addEventListener(kind, (event) => note(kind, [named(event)]), true);
+  addEventListener("keydown", (event) => note("key", [event.key]), true);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", ({ matches }) => note(matches ? "dark" : "light", []));
+  // A text is whole when the next letter to go is taken out of it.
+  addEventListener("input", ({ target }) => {
+    const was = last.get(target) ?? "", is = String(target.value ?? "");
+    if (is.length < was.length && !target.isShrinking) typed.push(was);
+    target.isShrinking = is.length < was.length;
+    last.set(target, target.isShrinking ? "" : is);
+  }, true);
   setInterval(tell, 50);
 }</script>"""
 
@@ -128,6 +148,17 @@ def is_same(one, other):
     return {**one, "scrolled": 0} == {**other, "scrolled": 0} and abs(far[0] - far[1]) <= ABOUT * max(far)
 
 
+def without_chance(ends, wanted):
+    """What the pages say but for the texts by chance, and what is wrong with those."""
+    texts = [text for _, end in ends for text in end["typed"]]
+    wrong = len(texts) != len(wanted) or [text for text, like in zip(texts, wanted) if not re.fullmatch(like, text)]
+    fields = [field for _, end in ends for field in end["fields"]]
+    if wrong or texts[-1] not in fields:
+        return ends, f"typed {json.dumps(texts)}, and the fields have {json.dumps(fields)}"
+    left = {"text": None, "fields": None, "typed": None}
+    return [(first, {**end, **left, "did": [did for did in end["did"] if not did.startswith("key ")]}) for first, end in ends], None
+
+
 def difference(theirs, ours):
     if len(theirs) != len(ours):
         return f"Maestro opened {[end['path'] for _, end in theirs]}, EveryTest {[end['path'] for _, end in ours]}"
@@ -174,14 +205,26 @@ def main():
                 ends[tool] = TOLD.ends()
                 said[tool] = {name: why for name, (why, _) in (cases or {}).items() if name != "blank"}
             verdicts = [[why is None for why in cases.values()] for cases in said.values()]
-            why = "the tools do not agree on it" if verdicts[0] != verdicts[1] or not verdicts[0] else difference(*ends.values())
-            is_moved = any(first != last for first, last in ends["EveryTest"]) or len(ends["EveryTest"]) > 1
-            state = "random" if why and flow.stem in RANDOM and verdicts[0] == verdicts[1] else "differs" if why else "same" if is_moved else "nothing to see"
+            compared = ends
+            if verdicts[0] != verdicts[1] or not verdicts[0]:
+                why = "the tools do not agree on it"
+            elif flow.stem in RANDOM:
+                known = {tool: without_chance(told, RANDOM[flow.stem]) for tool, told in ends.items()}
+                wrong = [f"{tool} {said}" for tool, (_, said) in known.items() if said]
+                compared = {tool: told for tool, (told, _) in known.items()}
+                why = "; ".join(wrong) or difference(*compared.values())
+            else:
+                why = difference(*ends.values())
+            pages = ends["EveryTest"]
+            is_moved = len(pages) > 1 or any(first != last for first, last in pages)
+            is_foreign = any(last["foreign"] for _, last in pages)
+            state = "differs" if why else "cannot be read" if is_foreign else "same" if is_moved else "only looks" if pages else "no page"
             results.append({"group": group, "flow": flow.stem, "end": state, "why": why, "ends": ends, "said": said})
             print(f"| {flow.stem} | {state}{': ' + why.replace('|', '/') if why else ''} |".replace("\n", " "), flush=True)
             versions = {tool: {path: subprocess.run([path, "--version"], capture_output=True, text=True).stdout.strip() for path in paths} for tool, paths in looks.items()}
             options.output.write_text(json.dumps({"browsers": versions, "flows": results}, indent=1))
-    print(f"\n{sum(result['end'] == 'same' for result in results)} of {len(results)} flows leave the same\n")
+    counts = Counter(result["end"] for result in results)
+    print(f"\nOf {len(results)} flows: {', '.join(f'{count} {end}' for end, count in counts.items())}\n")
     for tool, found in versions.items():
         print(f"- {tool} started {', '.join(f'{path} ({version})' for path, version in found.items())}")
 

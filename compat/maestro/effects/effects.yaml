@@ -58,10 +58,9 @@
 - {name: tap-twice, platforms: [ios], reads: [touches, doubles], proves: [doubleTapOn], commands: [launchApp, doubleTapOn: Double me]}
 - name: tap-twice
   platforms: [web]
-  reads: [clicks, doubles, apart]
+  reads: [clicks, doubles]
   proves: [doubleTapOn]
   commands: [launchApp, doubleTapOn: Double me]
-  on purpose: {Maestro: {clicks: [1, 1], doubles: 0}, EveryTest: {clicks: [1, 2], doubles: 1}}
 - {name: hold, platforms: [android, ios, web], reads: [holds], proves: [longPressOn], commands: [launchApp, longPressOn: Hold me]}
 - name: type
   platforms: [android, ios, web]

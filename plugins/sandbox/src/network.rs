@@ -151,7 +151,7 @@ impl Network {
 
     fn spend(&self, count: u64) -> io::Result<()> {
         let Some(left) = &self.left else { return Ok(()) };
-        let spent = left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(count));
+        let spent = left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(count));
         spent.map(drop).map_err(|_| io::Error::other("no more bytes may leave"))
     }
 

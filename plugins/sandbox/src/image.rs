@@ -103,6 +103,7 @@ impl<W: Write> Files<W> {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     pub fn add_program(&mut self, path: &str, content: &[u8]) -> io::Result<()> {
         self.add(path, &About { mode: FILE | 0o755, owner: (0, 0), links: 1, device: (0, 0) }, content)
     }

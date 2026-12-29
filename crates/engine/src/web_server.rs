@@ -177,14 +177,15 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::address_of;
+    use std::collections::HashMap;
+
+    use crate::output::Console;
+
+    use super::{WebServer, accepts, address_of};
 
     #[cfg(unix)]
     #[tokio::test]
     async fn waits_for_what_the_shell_started() {
-        use super::{WebServer, accepts};
-        use crate::output::Console;
-
         // The shell ends at once; the server takes its time.
         let server = "import os, signal, socket, time
 def leave(*_):
@@ -199,7 +200,7 @@ while True: listener.accept()";
             url: Some("http://127.0.0.1:47319".to_owned()),
             reuse: false,
             timeout: 10_000,
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             name: "WebServer".to_owned(),
             shows_stdout: false,
             shows_stderr: false,
@@ -211,9 +212,6 @@ while True: listener.accept()";
     #[cfg(windows)]
     #[tokio::test]
     async fn ends_what_the_shell_started() {
-        use super::{WebServer, accepts};
-        use crate::output::Console;
-
         let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
         let server = WebServer {
             command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
@@ -221,7 +219,7 @@ while True: listener.accept()";
             url: Some("http://127.0.0.1:47319".to_owned()),
             reuse: false,
             timeout: 20_000,
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             name: "WebServer".to_owned(),
             shows_stdout: false,
             shows_stderr: false,

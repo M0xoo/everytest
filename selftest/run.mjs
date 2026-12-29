@@ -25,6 +25,8 @@ if (realpathSync(runner) === realpathSync(tested) || readFileSync(runner).equals
 }
 
 const env = { ...process.env, EVERYTEST_UNDER_TEST: tested };
+// Who names a part wants it tested: then what it needs has to be there.
+if (end) env.SELFTEST_NAMED = '1';
 delete env.EVERYTEST_RUNTIME;
 console.log(`${version(runner)} tests ${version(tested)}`);
 const outcomes = parts.map((part) => {

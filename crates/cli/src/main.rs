@@ -235,6 +235,10 @@ struct CheckArgs {
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
     #[arg(long)]
     watch: bool,
+    /// Whether to keep the run in `.everytest/runs`, for EveryTest Studio to open later. `pictures` keeps the screen after
+    /// every step too, and not only of a failure, which takes longer. The default is `false` when `CI` is set
+    #[arg(long, value_name = "WHICH", value_parser = ["true", "false", "pictures"])]
+    record: Option<String>,
     #[command(flatten)]
     flows: FlowArgs,
 }
@@ -443,6 +447,8 @@ fn options(args: CheckArgs, directory: &Path) -> Result<Options> {
         color: in_color(&|name| env::var(name).unwrap_or_default(), std::io::stdout().is_terminal()),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
+        record: args.record.as_ref().map_or_else(|| env::var_os("CI").is_none(), |record| record != "false"),
+        pictures: args.record.as_deref() == Some("pictures"),
     };
     args.flows.apply(&mut options, directory);
     Ok(options)

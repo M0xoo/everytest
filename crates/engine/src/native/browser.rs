@@ -185,7 +185,7 @@ impl Context {
             context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
         }
         artifacts::trace_context(world, &context).await?;
-        if world.console.is_watched() {
+        if world.console.is_followed() {
             context.expect(world, "request")?;
         }
         if is_whole {

@@ -477,7 +477,11 @@ while True: listener.accept()";
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("localhost:{}", server.local_addr().unwrap().port());
         assert!(accepts(&address).await);
-        drop(server);
+
+        // Taken, so that nobody else opens it meanwhile.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = format!("localhost:{}", closed.local_addr().unwrap().port());
         let asked = std::time::Instant::now();
         assert!(!accepts(&address).await);
         assert!(asked.elapsed().as_millis() < 500, "{:?}", asked.elapsed());

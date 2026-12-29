@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     io,
+    mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     path::Path,
     process::{ExitStatus, Stdio},
@@ -10,7 +11,7 @@ use everytest_plugin_sdk::{PluginError, Result};
 pub use tokio::process::Child;
 use tokio::{io::unix::AsyncFd, process::Command};
 
-use super::{Line, Size, describe};
+use super::{Echo, Line, Size, describe};
 
 pub const SHELL: &str = "/bin/sh";
 
@@ -138,6 +139,23 @@ impl Pty {
             }
         }
         Ok(())
+    }
+
+    /// Who shows what is typed right now.
+    pub fn echo(&self) -> Echo {
+        let mut settings = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: the descriptor is open, the pointer is valid, and what it points to is only read once it is written.
+        let settings = unsafe {
+            if libc::tcgetattr(self.end.as_raw_fd(), settings.as_mut_ptr()) != 0 {
+                return Echo::Terminal;
+            }
+            settings.assume_init()
+        };
+        match settings.c_lflag {
+            flags if flags & libc::ECHO != 0 => Echo::Terminal,
+            flags if flags & libc::ICANON != 0 => Echo::Nobody,
+            _ => Echo::Program,
+        }
     }
 
     pub fn resize(&self, size: Size) -> io::Result<()> {

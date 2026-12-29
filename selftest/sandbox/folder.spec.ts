@@ -283,11 +283,14 @@ test('a failed test waits in its folder and carries on there', async ({ shop }) 
   shop.edit('a.spec.ts', "toBe('xx')", 'toMatch(/^x+$/)');
   const second = await shop.check('a.spec.ts');
   expect(second.said).toContain('Carried on');
+  expect(second.said).not.toContain('was changed here and by the tests');
   expect(second.exitCode).toBe(0);
 });
 
 test('a failed test goes on with the app as it was changed', async ({ shop }) => {
   shop.edit('server.mjs', "readFileSync('orders', 'utf8')", "'old'");
+  // What came before the last request that changes something is not done again.
+  shop.edit('a.spec.ts', '1500));\n', '1500));\n  await request.post(url);\n  await request.post(url);\n');
   shop.edit('a.spec.ts', "toBe('x')", "toBe('new')");
   expect((await shop.check('a.spec.ts')).exitCode).toBe(1);
   shop.edit('server.mjs', "'old'", "'new'");

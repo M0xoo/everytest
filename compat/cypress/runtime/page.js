@@ -361,6 +361,7 @@ parent('visit', async function (url, options = {}) {
       win.location.hash = target.hash;
       page.moved(win);
     } else {
+      if (page.hasVisited) await requests.arrive();
       await call('visitWith', { url: target.href, method, headers, body, auth: options.auth, isFirst });
       let isLed = false;
       // The server sent the first visit to another origin, where the tests belong then.

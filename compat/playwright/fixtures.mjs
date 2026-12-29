@@ -12,9 +12,9 @@ const BUILT_IN = {
     [
       'acceptDownloads', 'baseURL', 'bypassCSP', 'clientCertificates', 'colorScheme', 'deviceScaleFactor', 'extraHTTPHeaders', 'geolocation',
       'hasTouch', 'httpCredentials', 'ignoreHTTPSErrors', 'isMobile', 'javaScriptEnabled', 'locale', 'offline', 'permissions', 'proxy',
-      'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
+      'serviceWorkers', 'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
       // Recording is always on in our own timeline, so these change nothing a test can see.
-      'trace', 'video', 'screenshot', 'launchOptions', 'headless', 'channel', 'serviceWorkers',
+      'trace', 'video', 'screenshot', 'launchOptions', 'headless', 'channel',
     ].map((name) => [name, option(undefined)]),
   ),
   // Ours: `false` lets tests share a browser context that is reset in between.

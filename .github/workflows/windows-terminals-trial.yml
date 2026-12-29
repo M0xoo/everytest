@@ -53,7 +53,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -p everytest-chromium -- -D warnings
       - name: With the change
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p everytest-chromium --bin everytest-chromium -- process::
+        run: cargo test --locked -p everytest-chromium --bin everytest-chromium -- process
       - name: Without it the test has to fail
         if: ${{ !cancelled() }}
         run: |

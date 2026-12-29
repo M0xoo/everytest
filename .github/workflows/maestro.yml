@@ -117,6 +117,50 @@ jobs:
             --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
             --rounds "$ROUNDS" --only "$ONLY" --output android.json | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - name: Where the time went before
+        if: always()
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          cat > "$RUNNER_TEMP/parts.py" <<'END'
+          import statistics, subprocess, sys, time
+          from pathlib import Path
+
+          def adb(*given):
+              begun = time.monotonic()
+              done = subprocess.run(["adb", "-s", "emulator-5554", *given], capture_output=True, text=True)
+              if done.returncode:
+                  sys.exit(f"adb {given}: {done.stdout}{done.stderr}")
+              return (time.monotonic() - begun) * 1000, done.stdout
+
+          files = [Path(file) for file in sys.argv[1:]]
+          spent = {}
+          listed = asked = 0
+          for turn in range(11):
+              for file in files:
+                  name = f"part-{turn}-{file.name}"
+                  path = f"/sdcard/Pictures/{name}"
+                  listing = "content query --uri content://media/external/images/media --projection _display_name --where"
+                  parts = {
+                      "nothing (adb alone)": ["shell", "true"],
+                      "what is there (ls)": ["shell", "ls -a /sdcard/Movies /sdcard/Pictures"],
+                      "copying the file": ["push", str(file), path],
+                      "a program that asks the gallery next to nothing": ["shell", f"{listing} '_id=0'"],
+                      "a program that tells the gallery, until it knows": ["shell", f"content call --uri content://media --method scan_file --arg {path}"],
+                  }
+                  for part, given in parts.items():
+                      took, _ = adb(*given)
+                      if turn:
+                          spent.setdefault(part, []).append(took)
+                  _, answer = adb("shell", f"{listing} \"_display_name='{name}'\"")
+                  asked += 1
+                  listed += name in answer
+          print("| part, for one picture | median ms | lowest | highest |\n| --- | --- | --- | --- |")
+          for part, took in spent.items():
+              print(f"| {part} | {statistics.median(took):.0f} | {min(took):.0f} | {max(took):.0f} |")
+          print(f"\nListed at the first look after the answer: {listed} of {asked}")
+          END
+          python3 "$RUNNER_TEMP/parts.py" compat/maestro/flows/parts/media/*.png | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
       - name: The same before
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$PATH"

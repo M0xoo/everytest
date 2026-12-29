@@ -51,6 +51,13 @@ jobs:
         run: |
           [ "$GITHUB_REF_NAME" = "v$VERSION" ] || { echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml has $VERSION"; exit 1; }
           node scripts/release/workspace.mjs notes "$VERSION"
+      - name: The comparison with others is no draft any more
+        run: |
+          [ "$(node -p 'Boolean(require("./site/src/compare.json").draft)')" = true ] || exit 0
+          why='site/src/compare.json still says "draft": true: its rows are not proven yet'
+          [ "$GITHUB_REF_TYPE" = tag ] || { echo "::warning::$why, and a release would stop here"; exit 0; }
+          echo "::error::$why. Set it to false in a pull request, then tag again."
+          exit 1
 
   build:
     needs: plan

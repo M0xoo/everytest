@@ -5,9 +5,10 @@
 2. Merge it, then push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
    [release.yml](../../.github/workflows/release.yml) builds, packs and tries everything and leaves a draft of the release, in
    which the Mac programs are not signed yet.
-3. On a Mac with our Developer ID in its keychain, from the source of the tag: `scripts/release/sign-draft.sh v0.1.0`. It signs
-   the Mac programs of that run, has Apple notarize them and puts them into the draft. It builds nothing and takes a minute or
-   so. [sign.sh](sign.sh) says how to name the key for the notarization.
+3. On a Mac with our Developer ID in its keychain, from the source of the tag:
+   `NOTARY_PROFILE=everytest scripts/release/sign-draft.sh v0.1.0`. It signs the Mac programs of that run, has Apple notarize
+   them and puts them into the draft. It builds nothing and takes a minute or so. [sign.sh](sign.sh) says how it chooses the
+   certificate and how else to name the key for the notarization.
 4. `gh workflow run publish.yml --ref v0.1.0`. [publish.yml](../../.github/workflows/publish.yml) checks that the Mac programs
    are signed by us, notarized and otherwise what was built. Then it publishes to npm, the release on GitHub, and the site.
 

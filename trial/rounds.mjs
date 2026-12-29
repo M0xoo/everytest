@@ -54,6 +54,12 @@ for (let round = 0; round < Number(rounds) && Date.now() - start < 65 * 60_000; 
     }
     console.log(`round ${round} ${arm.name}: ${arm.passed} passed, ${arm.failed} failed so far, ${arm.seconds.at(-1)} s`);
   }
+  const own = arms.find(({ binary }) => binary === 'playwright');
+  const broken = round === 0 && own ? arms.filter(({ passed }) => passed < own.passed / 2) : [];
+  if (broken.length) {
+    console.log(`stopped after the first round: ${broken.map(({ name }) => name).join(' and ')} passed less than half of what Playwright passes`);
+    break;
+  }
 }
 const middle = (list) => [...list].map(Number).sort((a, b) => a - b)[Math.floor(list.length / 2)];
 console.log('| | passed | failed | resets | median s | seconds of each round |\n|---|---|---|---|---|---|');

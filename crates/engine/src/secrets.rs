@@ -49,6 +49,10 @@ impl Secrets {
                 if folder.len() >= SHORTEST {
                     written.insert(folder);
                 }
+                // As text of a page, in its attributes, and in reports in XML.
+                let page = value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let attribute = page.replace('"', "&quot;");
+                written.extend([attribute.replace('\'', "&apos;"), attribute.replace('\'', "&#39;"), attribute, page]);
                 written.extend([value.to_owned(), json, twice, address.replace('+', "%20"), address]);
             }
         }
@@ -176,7 +180,7 @@ fn find(content: &[u8], wanted: &[u8], from: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    const VALUE: &str = "p\"ss wörd/47";
+    const VALUE: &str = "p\"s's& wörd/47";
 
     #[test]
     fn hides_every_way_to_write_a_value() {
@@ -185,9 +189,10 @@ mod tests {
         let json = serde_json::json!({ "a": VALUE });
         let nested = serde_json::json!({ "body": json.to_string() }).to_string();
         let address = url::Url::parse_with_params("http://a/", [("q", VALUE)]).unwrap().to_string();
-        for text in
-            [VALUE.to_owned(), json.to_string(), nested, address, "x second line".to_owned(), "a-p-ss-wörd-47-b".to_owned()]
-        {
+        let xml = "<a b=\"p&quot;s&apos;s&amp; wörd/47\">".to_owned();
+        let page = "<p>p\"s's&amp; wörd/47</p>".to_owned();
+        let folder = "a-p-s-s-wörd-47-b".to_owned();
+        for text in [VALUE.to_owned(), json.to_string(), nested, address, "x second line".to_owned(), folder, xml, page] {
             let hidden = secrets.hide(&text).into_owned();
             assert!(hidden.contains("***") && !hidden.contains("rd") && !hidden.contains("second"), "{text} became {hidden}");
         }

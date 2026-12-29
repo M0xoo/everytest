@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{self, Read},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant, SystemTime},
 };
@@ -23,6 +23,8 @@ use crate::{
     web_server::{Group, WebServer, shell},
 };
 
+/// How many setups of a folder are remembered.
+const REMEMBERED: usize = 100;
 /// How much of what a failed step printed is shown.
 const SHOWN: usize = 40;
 /// How long the output of a step that ended may still take to arrive.
@@ -93,6 +95,21 @@ impl Ground {
 
     /// Does the steps whose files have changed.
     pub(crate) async fn set_up(&self, env: &HashMap<String, String>, console: &Console) -> Result<()> {
+        let began = SystemTime::now();
+        let done = self.do_steps(env, console).await;
+        if !self.steps.is_empty()
+            && let Some(file) = times_file(&self.folder)
+        {
+            let mut times = setups(&self.folder);
+            times.push((began, SystemTime::now()));
+            let last = times.len().saturating_sub(REMEMBERED);
+            let _ = file.parent().map(fs::create_dir_all);
+            let _ = serde_json::to_vec(&times[last..]).map(|text| fs::write(file, text));
+        }
+        done
+    }
+
+    async fn do_steps(&self, env: &HashMap<String, String>, console: &Console) -> Result<()> {
         // What a step makes can be what the next one starts from, so a change goes on to those after it.
         let mut before = String::new();
         for step in &self.steps {
@@ -175,17 +192,32 @@ impl Ground {
         Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    /// Where the state is kept that a step was last done for. A folder that was deleted and made again is another one.
+    /// Where the state is kept that a step was last done for.
     fn mark(&self, step: &Step) -> Option<PathBuf> {
-        let made = fs::metadata(&self.folder).and_then(|about| about.created()).unwrap_or(SystemTime::UNIX_EPOCH);
-        let place = format!("{} {made:?} {}", self.folder.display(), step.run);
-        let name: String = Sha256::digest(place.as_bytes()).iter().take(12).map(|byte| format!("{byte:02x}")).collect();
-        Some(cache()?.join("setup").join(name))
+        note(&self.folder, &step.run)
     }
 
     pub(crate) fn web_servers(&self, env: &HashMap<String, String>) -> Vec<WebServer> {
         self.servers.iter().map(|server| WebServer::of_ground(server, &self.folder, env)).collect()
     }
+}
+
+/// A file for what is known about a folder. One that was deleted and made again is another one.
+fn note(folder: &Path, about: &str) -> Option<PathBuf> {
+    let made = fs::metadata(folder).and_then(|about| about.created()).unwrap_or(SystemTime::UNIX_EPOCH);
+    let place = format!("{} {made:?} {about}", folder.display());
+    let name: String = Sha256::digest(place.as_bytes()).iter().take(12).map(|byte| format!("{byte:02x}")).collect();
+    Some(cache()?.join("setup").join(name))
+}
+
+fn times_file(folder: &Path) -> Option<PathBuf> {
+    note(folder, "").map(|file| file.with_extension("times"))
+}
+
+/// When the setup of `folder` began and ended, each time. What was made then is no work of a test.
+pub fn setups(folder: &Path) -> Vec<(SystemTime, SystemTime)> {
+    let text = times_file(folder).and_then(|file| fs::read(file).ok());
+    text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
 }
 
 async fn gather(output: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>) -> io::Result<()> {

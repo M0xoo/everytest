@@ -20,7 +20,7 @@ sandbox:
   secrets: [STRIPE_TEST_KEY]
 ```
 
-`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project. Your own `node_modules` and what is running already are not touched.
+`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project, and files that tests wrote. What `setup` made stays there. Your own `node_modules` and what is running already are not touched.
 
 Tests find the app with the variable you named:
 

@@ -92,7 +92,7 @@ async function run(tool, name) {
   const report = join(output, name);
   rmSync(report, { recursive: true, force: true });
   mkdirSync(report);
-  const cypress = [join(project, 'node_modules/.bin/cypress'), 'run', '--browser', process.env.BROWSER ?? 'chrome', '--config', 'video=false', '--spec', folders.map((folder) => `${folder}**/*`).join(','), '--reporter', 'junit', '--reporter-options', `mochaFile=${join(report, '[hash].xml')},toConsole=false`];
+  const cypress = [join(project, 'node_modules/.bin/cypress'), 'run', '--browser', process.env.BROWSER ?? 'chrome', '--config', 'video=false', '--spec', folders.map((folder) => `${folder}**/*`).join(','), '--reporter', 'junit', '--reporter-options', `mochaFile=${join(report, '[hash].xml')},toConsole=false,includePending=true`];
   const everytest = [binary, 'check', ...folders, '--no-session', '--reporter', 'list,json'];
   const [command, ...args] = tool === 'cypress' ? cypress : everytest;
   const env = { ...process.env, NO_COLOR: '1', PLAYWRIGHT_JSON_OUTPUT_FILE: join(output, `${name}.json`), XDG_CACHE_HOME: join(output, 'cache') };

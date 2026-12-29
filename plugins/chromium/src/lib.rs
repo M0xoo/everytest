@@ -30,7 +30,9 @@ use std::{
 
 use browser::{Browser, Launch, Proxy};
 use cdp::{Cdp, ContextId, News, SERVICE_WORKER};
-use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, to_json};
+use everytest_plugin_sdk::{
+    Action, ActionKind, ErrorCode, Events, Forecast, Json, Plugin, PluginError, Result, from_json, to_json,
+};
 use film::Film;
 use input::{Button, ClickOptions, Point, one};
 use network::{Decision, Topic};
@@ -230,7 +232,17 @@ impl Desk {
     }
 
     async fn open(self: &Arc<Self>, config: Config, events: Events) -> Result<Session> {
-        let cdp = self.connection().await?;
+        let opened = async { self.open_in(self.connection().await?, config, events).await }.await;
+        if let Err(error) = &opened
+            && error.code == ErrorCode::Closed
+            && let Some(trouble) = self.launch.trouble().await
+        {
+            return Err(trouble);
+        }
+        opened
+    }
+
+    async fn open_in(self: &Arc<Self>, cdp: Arc<Cdp>, config: Config, events: Events) -> Result<Session> {
         if config.whole {
             if self.launch.is_public {
                 // No context has this name, so all it hears is that the browser is gone.
@@ -507,7 +519,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("film", "Make a video of the page, `width` by `height`"),
     ("trace", "Begin the trace `recording` of the page, with `snapshots` and `pictures`; without a `recording`, end it"),
     ("snapshot", "Tell what the page looks like in the `phase` before or after `call`"),
-    ("save_film", "Write the video of a page to `path`, also when the page is closed"),
+    ("save_film", "Write the video of a page to `path`, also when the page is closed; with `stays` it goes on"),
     ("screenshot", "A picture of the page or of `target`, base64 encoded"),
 ];
 
@@ -591,11 +603,15 @@ impl Plugin for Chromium {
             struct Save {
                 page: PageId,
                 path: PathBuf,
+                /// Whether filming goes on.
+                #[serde(default)]
+                stays: bool,
             }
-            let Save { page, path } = from_json(params)?;
+            let Save { page, path, stays } = from_json(params)?;
             let (film, page) = {
                 let mut pages = session.pages.lock().unwrap();
-                (pages.films.remove(&page), pages.open.get(&page).cloned())
+                let film = if stays { pages.films.get(&page).cloned() } else { pages.films.remove(&page) };
+                (film, pages.open.get(&page).cloned())
             };
             let film = film.ok_or_else(|| PluginError::invalid("this page is not filmed"))?;
             if let Some(page) = page {
@@ -603,7 +619,7 @@ impl Plugin for Chromium {
                 // The page may close meanwhile, and its film is there all the same.
                 let _ = page.end_film().await;
             }
-            return to_json(&film.save(&session.cdp, &path).await?);
+            return to_json(&film.save(&session.cdp, &path, stays).await?);
         }
         if action == "cookies" {
             let scope = session.context.of(json!({}));

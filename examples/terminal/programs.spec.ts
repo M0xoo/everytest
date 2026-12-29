@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { test, expect } from 'everytest';
 
 test('a command and what it printed', async ({ terminal }) => {
@@ -23,8 +24,9 @@ test('a shell, with colours', async ({ terminal }) => {
   await terminal.submit(String.raw`printf '\033[1;31mred\033[0m \033[38;2;1;2;3mexact\033[0m\n'`);
   await expect(terminal.getByText(/^red/)).toHaveStyle({ color: 'red', bold: true });
   await expect(terminal.getByText('exact').last()).toHaveStyle({ color: '#010203', bold: false });
-  await terminal.type('sleep 100');
+  await terminal.type("sh -c 'echo started; exec sleep 100'");
   await terminal.press('Enter');
+  await expect(terminal.getByText(/^started$/)).toBeVisible();
   await terminal.press('Control+c');
   await terminal.submit('echo code $?');
   await expect(terminal.getByText('code 130')).toBeVisible();
@@ -81,4 +83,22 @@ test('says what is wrong', async ({ terminal }) => {
   await expect(terminal.getByText('a').click()).rejects.toThrow('it is there 2 times');
   await expect(expect(terminal.getByText('b')).toBeVisible({ timeout: 50 })).rejects.toThrow('nothing on the screen matches');
   await expect(expect(terminal).toHaveExitCode(1, { timeout: 50 })).rejects.toThrow('Expected: 1\nReceived: 0');
+});
+
+test.describe('evidence', () => {
+  test.describe.configure({ mode: 'serial' });
+  test.use({ screenshot: 'on', video: 'on' });
+  let folder: string;
+
+  test('is left behind', async ({ terminal }, info) => {
+    folder = info.outputDir;
+    await terminal.run("printf '\\033[32mready\\033[0m'");
+    await expect(terminal).toHaveExitCode(0);
+  });
+
+  test('can be looked at', () => {
+    expect(fs.readFileSync(`${folder}/test-finished-1.png`, 'base64')).toMatch(/^iVBORw0KGgo/);
+    expect(fs.readFileSync(`${folder}/video.gif`, 'base64')).toMatch(/^R0lGODlh/);
+    expect(fs.readFileSync(`${folder}/video.cast`, 'utf8')).toContain('ready');
+  });
 });

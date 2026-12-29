@@ -558,8 +558,7 @@ impl Worker {
         let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
         let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
         let title = titles.join(" ");
-        let mut shown = title.clone();
-        self.world.console.mask().clean(&mut shown);
+        let mut shown = self.world.for_a_name(&title);
         if shown != title {
             // Without what is hidden, it could be the title of another test.
             shown += &format!(" {}", &hash(&title)[..5]);

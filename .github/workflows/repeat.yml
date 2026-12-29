@@ -1,4 +1,4 @@
-name: Five projects, with and without the pauses
+name: One project, looked at closely
 on:
   push:
     branches: [projects-trial]
@@ -8,45 +8,26 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy:
-      matrix:
-        include:
-          - { name: train, commit: 4235617bea0885141d0ab58b0e52a253e8575682 }
-          - { name: pauses, commit: 9630c57cfbf9b3fcb36b5959a44bc01788c06e15 }
-    name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ matrix.commit }}
+          ref: 1fa310b6cd44304a73540e3e91d5cee9ddaba5c2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: |
           cargo build --release --locked
-          mkdir -p built/$NAME
-          find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} built/$NAME/ \;
-          tar -cf built-$NAME.tar built
-        env:
-          NAME: ${{ matrix.name }}
+          mkdir -p built
+          find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} built/ \;
+          tar -cf built.tar built
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: built-${{ matrix.name }}
-          path: built-${{ matrix.name }}.tar
+          name: built
+          path: built.tar
           retention-days: 3
-  project:
+  actual:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include:
-          - { name: epic-stack, node: 22 }
-          - { name: quill, node: 22 }
-          - { name: bulletproof-react, node: 22 }
-          - { name: uptime-kuma, node: 26 }
-          - { name: actual, node: 24 }
-    name: ${{ matrix.name }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,18 +37,9 @@ jobs:
       - run: mv ours/trial . && rm -rf ours
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
+          name: built
+      - run: tar -xf built.tar
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: ${{ matrix.node }}
-      - run: node trial/rounds.mjs "trial/projects/$NAME.json" 10 playwright=playwright train=built/train/everytest pauses=built/pauses/everytest | tee -a "$GITHUB_STEP_SUMMARY"
-        env:
-          NAME: ${{ matrix.name }}
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.name }}
-          path: results
-          retention-days: 14
+          node-version: 24
+      - run: node trial/look.mjs trial/projects/actual.json built/everytest "accounts.mobile -g 'opens the accounts page'" "help-menu" "web-manifest"

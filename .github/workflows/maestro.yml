@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [effects]
+        part: [effects, planted]
     env:
       IMAGE: system-images;android-36;google_apis;x86_64
       ANDROID_AVD_HOME: /home/runner/.android/avd
@@ -52,12 +52,9 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME_17_X64/bin:$PATH"
           pip install --quiet --break-system-packages pyyaml==6.0.3
           compat/maestro/effects/app/build.sh "$RUNNER_TEMP/effects.apk"
-          for only in place; do
-            python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
-              --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-              --only "$only" || true
-            adb logcat -d -v raw -s Effects:I | tail -1
-          done
+          python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
+            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - name: Bugs put in on purpose
         if: matrix.part == 'planted'

@@ -1,0 +1,38 @@
+diff --git a/crates/engine/src/native/request.rs b/crates/engine/src/native/request.rs
+index efbf785..28b05aa 100644
+--- a/crates/engine/src/native/request.rs
++++ b/crates/engine/src/native/request.rs
+@@ -168,6 +168,10 @@ impl Jar {
+ 
+ // --- sending ---
+ 
++fn planted(fault: &str) -> bool {
++    std::env::var("PLANTED").is_ok_and(|planted| planted == fault)
++}
++
+ /// The connections of a worker, which its requests share.
+ #[derive(Default)]
+ pub struct Clients {
+@@ -178,7 +182,7 @@ impl Clients {
+     fn get(&self, url: &Url, is_trusting: bool, proxy: &Value) -> Flow<Client> {
+         let failed = |error: reqwest::Error| Stop::error(format!("cannot send requests: {error}"));
+         // The certificates of the system are many files, which nobody asks for on the way to a plain address.
+-        let is_plain = url.scheme() == "http" && proxy.is_nothing();
++        let is_plain = (url.scheme() == "http" || planted("no-certificates")) && proxy.is_nothing();
+         let key = (is_plain, is_trusting, proxy.show());
+         if let Some(client) = self.known.borrow().get(&key) {
+             return Ok(client.clone());
+@@ -443,10 +447,11 @@ impl Requests {
+         }
+ 
+         let allowed = super::builtins::index(&self.option(options, "maxRedirects")).unwrap_or(20);
+-        let is_trusting = self.option(options, "ignoreHTTPSErrors").is_true();
++        let is_trusting = planted("trusts-all") || self.option(options, "ignoreHTTPSErrors").is_true() && !planted("trusts-none");
++        let first = url.clone();
+         let proxy = super::settings::proxy(&self.option(options, "proxy"));
+         for redirects in 0.. {
+-            let client = &world.clients.get(&url, is_trusting, &proxy)?;
++            let client = &world.clients.get(if planted("first-client") { &first } else { &url }, is_trusting, &proxy)?;
+             let mut answer = self.ask(world, client, &url, &method, &headers, &body, None).await?;
+             if answer.status == 401
+                 && headers.get("authorization").is_none()

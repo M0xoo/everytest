@@ -1,0 +1,50 @@
+name: Planted
+# The certificate tests keep a behaviour that main has too, so what shows that they see something is a planted fault.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-planted.yml]
+permissions:
+  contents: read
+jobs:
+  certificates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          git fetch -q --depth 1 origin http-without-certificates
+          git worktree add -q --detach ../fixed FETCH_HEAD
+          git -C ../fixed log -1 --format='http-without-certificates is %H'
+          git -C ../fixed apply "$PWD/bench/trial/planted-certificates.patch"
+          (cd ../fixed && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
+          for which in runner tested; do
+            mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
+          done
+      - run: |
+          here=$PWD; cd ../fixed; code=0
+          echo '| Planted fault | tests that must fail | failed | passed |' > "$here/table"; echo '|---|---|---|---|' >> "$here/table"
+          while read -r fault expected; do
+            echo "== $fault"
+            PLANTED=$fault EVERYTEST_RUNNER=$here/runner/everytest EVERYTEST_UNDER_TEST=$here/tested/everytest node selftest/run.mjs core -- certificates < /dev/null > "$here/said" 2>&1 || true
+            cat "$here/said"
+            failed=$(grep -oE '^ +[0-9]+ failed' "$here/said" | grep -oE '[0-9]+' || echo 0)
+            passed=$(grep -oE '[0-9]+ passed' "$here/said" | tail -1 | grep -oE '[0-9]+' || echo 0)
+            echo "| $fault | $expected | $failed | $passed |" >> "$here/table"
+            [ "$failed" = "$expected" ] && [ $((failed + passed)) = 9 ] || code=1
+          done <<'END'
+          none 0
+          no-certificates 3
+          first-client 1
+          trusts-all 3
+          trusts-none 3
+          END
+          tee -a "$GITHUB_STEP_SUMMARY" < "$here/table"
+          exit $code
+        shell: bash

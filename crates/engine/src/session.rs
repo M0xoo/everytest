@@ -189,28 +189,34 @@ fn start(directory: &Path, is_afar: bool) -> io::Result<Child> {
     let mut command = Command::new(env::current_exe()?);
     command.arg("session").args(is_afar.then_some("--afar")).current_dir(directory);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    detach(&mut command);
-    command.spawn()
+    spawn(&mut command)
 }
 
-/// Keeps a process alive when this terminal closes.
+/// Starts a process that stays alive when this terminal closes.
 #[cfg(unix)]
-fn detach(command: &mut Command) {
+fn spawn(command: &mut Command) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     // SAFETY: `setsid` is async-signal-safe.
     unsafe {
         command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
     }
+    command.spawn()
 }
 
-/// Keeps a process alive when this console or this SSH connection closes.
+/// Starts a process that stays alive when this console or this SSH connection closes.
 #[cfg(windows)]
-fn detach(command: &mut Command) {
+fn spawn(command: &mut Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x8;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+        // Some jobs let nobody leave, such as those around the steps of a GitHub runner. It ends with the job then.
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => command.creation_flags(flags).spawn(),
+        started => started,
+    }
 }
 
 /// The folders of sessions, by what `everytest stop` did.

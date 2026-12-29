@@ -17,7 +17,13 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
 - Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test web pages or terminals yet.
 - Tests of Linux apps made with GTK, Qt or a web view, on X11 and on Wayland, on a display of their own that nobody sees.
-- Tests of SQLite databases.
+- Tests of SQLite, Postgres, MySQL and MariaDB databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
+- Tests of what an app keeps in Redis or Valkey, with an empty database for every test.
+- Tests of what an app keeps in MongoDB, with a database for every test.
+- Tests of what an app sends through RabbitMQ, with a virtual host for every test.
+- Tests of what an app sends through Kafka, with a broker without topics for every test.
+- Tests of the mails an app sends, with a mail server for every test that delivers nothing.
+- Tests of the files an app keeps in S3 or a server that speaks like it, with a bucket for every test.
 - Maestro's flows run as they are, on Android.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.

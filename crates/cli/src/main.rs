@@ -305,14 +305,12 @@ async fn check(args: CheckArgs) -> Result<bool> {
 async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + Send + 'static) -> Result<bool> {
     let mut engine = Engine::new(directory)?;
     let (sender, mut output) = mpsc::unbounded_channel::<Output>();
-    let printer = tokio::spawn(async move {
+    let print = async {
         while let Some(output) = output.recv().await {
             show(output);
         }
-    });
-    let outcome = engine.run(options, sender).await;
-    let _ = printer.await;
-    outcome
+    };
+    tokio::join!(engine.run(options, sender), print).0
 }
 
 fn shard(text: &str) -> std::result::Result<Shard, String> {

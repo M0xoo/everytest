@@ -27,6 +27,7 @@ use crate::{
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
+    schedule::{Group, Queue},
     web_server::WebServer,
 };
 
@@ -70,6 +71,9 @@ pub enum FromWorker {
         failed: bool,
         kept: bool,
     },
+    /// All tests are over and passed, and the worker goes on with these.
+    #[serde(skip)]
+    GoesOn(Group),
     CarriedOn(CarriedOn),
     GlobalDone {
         env: HashMap<String, String>,
@@ -112,6 +116,9 @@ pub enum ToWorker {
         tests: Vec<Turn>,
         /// Whether to leave a test that fails where it stopped.
         keep: bool,
+        /// Where one of our own workers finds what comes after these.
+        #[serde(skip)]
+        queue: Queue,
     },
     /// Runs the kept test again, from where it stopped.
     CarryOn {},

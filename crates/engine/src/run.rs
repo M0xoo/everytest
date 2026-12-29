@@ -19,7 +19,7 @@ use crate::{
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
     runtime,
-    schedule::{Group, Schedule},
+    schedule::{Group, Left, Queue, Schedule},
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
     worker::{
@@ -693,10 +693,10 @@ struct Work<'r> {
 
 /// Runs the tests to the end and prints the report.
 async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
-    let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
+    let Work { mut idle, config, tests, for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
-    let mut schedule = Schedule::new(tests, &config.projects)?;
+    let schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
     let count = worker_count(config.workers.as_deref())?.min(schedule.width());
@@ -712,53 +712,54 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     if let Some(run) = &mut crew.run {
         run.plugins = plugins.into_keys().cloned().collect();
     }
+    let queue = Queue::new(schedule, for_node, has_goal);
+    // However this ends, as when somebody interrupts it.
+    let _end = Ending(&queue);
     let mut busy: HashMap<WorkerId, Assignment> = HashMap::new();
     let mut starting: HashSet<WorkerId> = HashSet::new();
     let mut failures = 0;
     let mut kept = None;
 
     loop {
-        for worker in std::mem::take(&mut idle) {
-            let runtime = crew.runtime(worker);
-            let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(&for_node, file))) else {
-                idle.push(worker);
-                continue;
-            };
-            let Group { project, file, tests } = group.clone();
-            let allowed = |index: usize| known.get(&(project, file.as_path(), index)).map_or(0, |test| test.retries);
-            // The last attempt at the last test: nothing else will want this worker or what it uses.
-            let keep =
-                has_goal && busy.is_empty() && schedule.is_last() && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
-            crew.send(worker, ToWorker::Run { project, file, tests, keep });
-            busy.insert(
-                worker,
-                Assignment {
-                    group,
-                    running: None,
-                    has_ended: false,
-                    began: SystemTime::now(),
-                    failed: None,
-                    ended: HashSet::new(),
-                },
-            );
-        }
-        if schedule.is_done() {
-            break;
-        }
-        let at_work = busy.len() + idle.len() + starting.len();
-        let mut leaving = crew.testing().saturating_sub(at_work);
-        for runtime in [Runtime::Node, Runtime::Native] {
-            let waiting = schedule.waiting(|file| runtime_for(&for_node, file) == runtime);
-            let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
-            let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
-            for _ in on_the_way..waiting.min(share) {
-                if crew.testing() < count {
-                    starting.insert(crew.hire(runtime)?);
-                } else if leaving > 0 {
-                    // Its successor starts once it is gone, as that one takes over its index and whatever tests keep there.
-                    leaving -= 1;
-                } else if let Some(unfit) = idle.pop() {
-                    crew.send(unfit, ToWorker::Stop {});
+        {
+            let mut left = queue.left();
+            let Left { schedule, for_node, .. } = &mut *left;
+            for worker in std::mem::take(&mut idle) {
+                let runtime = crew.runtime(worker);
+                let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(for_node, file))) else {
+                    idle.push(worker);
+                    continue;
+                };
+                let Group { project, file, tests } = group.clone();
+                let allowed = |index: usize| known.get(&(project, file.as_path(), index)).map_or(0, |test| test.retries);
+                // The last attempt at the last test: nothing else will want this worker or what it uses.
+                let keep = has_goal
+                    && busy.is_empty()
+                    && schedule.is_last()
+                    && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
+                crew.send(worker, ToWorker::Run { project, file, tests, keep, queue: queue.clone() });
+                busy.insert(worker, Assignment::new(group));
+            }
+            if schedule.is_done() {
+                break;
+            }
+            let at_work = busy.len() + idle.len() + starting.len();
+            let mut leaving = crew.testing().saturating_sub(at_work);
+            // With everybody at work there is nobody to start or to stop.
+            let is_settled = crew.testing() >= count && idle.is_empty();
+            for runtime in [Runtime::Node, Runtime::Native].into_iter().filter(|_| !is_settled) {
+                let waiting = schedule.waiting(|file| runtime_for(for_node, file) == runtime);
+                let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
+                let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
+                for _ in on_the_way..waiting.min(share) {
+                    if crew.testing() < count {
+                        starting.insert(crew.hire(runtime)?);
+                    } else if leaving > 0 {
+                        // Its successor starts once it is gone, as that one takes over its index and whatever tests keep there.
+                        leaving -= 1;
+                    } else if let Some(unfit) = idle.pop() {
+                        crew.send(unfit, ToWorker::Stop {});
+                    }
                 }
             }
         }
@@ -799,6 +800,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     }
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
                     failures += 1;
+                    let schedule = &mut queue.left().schedule;
                     if !is_retried {
                         schedule.abandon_dependents(assignment.group.project);
                     }
@@ -862,6 +864,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 }
                 assignment.left_out(&remaining, failed, &known).for_each(|test| report.leave_out(test));
                 let (again, is_retried) = assignment.again(remaining, failed, &known);
+                let schedule = &mut queue.left().schedule;
                 if failed && !is_retried {
                     failures += 1;
                     schedule.abandon_dependents(assignment.group.project);
@@ -878,6 +881,12 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     crew.send(worker, ToWorker::Stop {});
                 }
             }
+            FromWorker::GoesOn(group) => {
+                let Some(assignment) = busy.insert(worker, Assignment::new(group)) else { continue };
+                for test in assignment.lost(&[], &known) {
+                    console.error_line(format_args!("  ! {} ended without a result", report.title(test)));
+                }
+            }
             FromWorker::Broken(failure) => return Err(Error::Setup(describe(&failure, &config.root))),
             FromWorker::Untranslatable { reasons } => {
                 let Some(assignment) = busy.remove(&worker) else { return Err(Error::Setup(reasons.join("\n"))) };
@@ -887,8 +896,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     &crew.launcher.directory,
                     &console,
                 );
-                for_node.insert(assignment.group.file.clone());
-                schedule.finish(Some(assignment.rest(&known)));
+                let mut left = queue.left();
+                left.for_node.insert(assignment.group.file.clone());
+                left.schedule.finish(Some(assignment.rest(&known)));
                 crew.send(worker, ToWorker::Stop {});
             }
             FromWorker::Call(_) | FromWorker::Collected(_) | FromWorker::GlobalDone { .. } | FromWorker::CarriedOn(_) => {}
@@ -903,6 +913,15 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
 /// The tests by where they are.
 type Known<'a> = HashMap<(usize, &'a Path, TestIndex), &'a Test>;
 
+/// Ends a queue once nobody looks after the run any more.
+struct Ending<'q>(&'q Queue);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// What a worker is doing.
 struct Assignment {
     group: Group,
@@ -915,6 +934,10 @@ struct Assignment {
 }
 
 impl Assignment {
+    fn new(group: Group) -> Self {
+        Self { group, running: None, has_ended: false, began: SystemTime::now(), failed: None, ended: HashSet::new() }
+    }
+
     fn test<'k>(&self, index: TestIndex, known: &'k Known) -> Option<&'k Test> {
         known.get(&(self.group.project, self.group.file.as_path(), index)).copied()
     }

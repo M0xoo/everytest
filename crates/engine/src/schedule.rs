@@ -1,8 +1,9 @@
 //! Which tests run next.
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use crate::{
@@ -19,6 +20,7 @@ pub struct Group {
 }
 
 /// The groups of one file that nobody took yet.
+#[derive(Debug)]
 struct Batch {
     groups: VecDeque<Group>,
     /// Who took the first of them, and so has read the file.
@@ -31,7 +33,48 @@ impl Batch {
     }
 }
 
+/// What is left of a run, for those who hand it out and for workers that go on by themselves.
+#[derive(Debug, Clone)]
+pub struct Queue(Arc<Mutex<Left>>);
+
+#[derive(Debug)]
+pub struct Left {
+    pub schedule: Schedule,
+    /// The files that only Node can run.
+    pub for_node: HashSet<PathBuf>,
+    /// Whether the last test may have to be kept, which is not for a worker to decide.
+    keeps_last: bool,
+}
+
+impl Queue {
+    pub fn new(schedule: Schedule, for_node: HashSet<PathBuf>, keeps_last: bool) -> Self {
+        Self(Arc::new(Mutex::new(Left { schedule, for_node, keeps_last })))
+    }
+
+    pub fn left(&self) -> MutexGuard<'_, Left> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the next group for one of our own workers, whose last one is over and passed. Without one, that is still
+    /// to be reported with [`Schedule::finish`].
+    pub fn go_on(&self, worker: WorkerId) -> Option<Group> {
+        let Left { schedule, for_node, keeps_last } = &mut *self.left();
+        if *keeps_last && schedule.waiting(|_| true) <= 1 {
+            return None;
+        }
+        let group = schedule.next(worker, |file| !for_node.contains(file))?;
+        schedule.finish(None);
+        Some(group)
+    }
+
+    /// Ends the run for workers that would go on.
+    pub fn close(&self) {
+        self.left().schedule.phases.clear();
+    }
+}
+
 /// Groups in phases; a phase starts once everything its projects depend on has passed.
+#[derive(Debug)]
 pub struct Schedule {
     phases: VecDeque<VecDeque<Batch>>,
     /// The projects that wait for each project, however indirectly.
@@ -269,5 +312,46 @@ mod tests {
     fn refuses_impossible_dependencies() {
         assert!(Schedule::new(&[], &[project("a", &["b"]), project("b", &["a"])]).is_err());
         assert!(Schedule::new(&[], &[project("a", &["nobody"])]).is_err());
+    }
+
+    fn queue(files: &[(usize, &str)], keeps_last: bool) -> Queue {
+        let tests: Vec<_> =
+            files.iter().enumerate().map(|(i, (project, file))| test(*project, file, i, &i.to_string())).collect();
+        let projects = [project("setup", &[]), project("main", &["setup"])];
+        Queue::new(Schedule::new(&tests, &projects).unwrap(), HashSet::from(["node".into()]), keeps_last)
+    }
+
+    #[test]
+    fn a_worker_goes_on_until_the_phase_is_over() {
+        let queue = queue(&[(0, "a"), (0, "a"), (0, "b"), (1, "c")], false);
+        let start = |worker| queue.left().schedule.next(worker, |_| true).map(|group| group.file);
+        let go_on = |worker| queue.go_on(worker).map(|group| group.file);
+        assert_eq!([start(1), start(2)], [Some("a".into()), Some("b".into())]);
+        assert_eq!(go_on(1), Some("a".into()));
+        // What waits for these has to wait for the other worker too.
+        assert_eq!(go_on(1), None);
+        queue.left().schedule.finish(None);
+        assert_eq!(start(1), None);
+        queue.left().schedule.finish(None);
+        assert_eq!(start(1), Some("c".into()));
+        assert!(!queue.left().schedule.is_done());
+        queue.left().schedule.finish(None);
+        assert!(queue.left().schedule.is_done());
+    }
+
+    #[test]
+    fn a_worker_leaves_to_others_what_is_theirs() {
+        let start = |queue: &Queue| queue.left().schedule.next(0, |_| true).unwrap();
+        let for_node = queue(&[(0, "a"), (0, "node")], false);
+        start(&for_node);
+        assert_eq!(for_node.go_on(0), None);
+        let kept = queue(&[(0, "a"), (0, "b"), (0, "c")], true);
+        start(&kept);
+        assert_eq!(kept.go_on(0).unwrap().file, PathBuf::from("b"));
+        assert_eq!(kept.go_on(0), None);
+        let closed = queue(&[(0, "a"), (0, "b")], false);
+        start(&closed);
+        closed.close();
+        assert_eq!(closed.go_on(0), None);
     }
 }

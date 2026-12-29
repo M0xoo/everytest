@@ -488,6 +488,8 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
 }
 
 /// Containers give it 64 MB, and a page can be much slower with it.
+/// The flags are what a test can see: a page that is only shown keeps nothing there, and how much slower it gets depends on
+/// the machine.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_browser_does_without_dev_shm() {

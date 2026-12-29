@@ -151,9 +151,10 @@ impl Launch {
     }
 }
 
-/// Many Linux systems, containers above all, do not let Chromium build its sandbox. Other test tools leave it out too.
+/// Many Linux systems, containers above all, do not let Chromium build its sandbox, and have little room in /dev/shm, which
+/// also makes some pages much slower. Other test tools leave both out too.
 #[cfg(target_os = "linux")]
-const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
+const PLATFORM_FLAGS: &[&str] = &["--no-sandbox", "--disable-dev-shm-usage"];
 #[cfg(not(target_os = "linux"))]
 const PLATFORM_FLAGS: &[&str] = &[];
 

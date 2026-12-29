@@ -132,6 +132,36 @@ test('waits', async ({ page }) => {
   expect(exitCode).toBe(0);
 });
 
+for (const [name, server] of [
+  // As a program does that looks for a free port while it is still busy with its start.
+  ['opens its port for a moment first', `createServer().listen(port, function () {
+  for (const until = Date.now() + 300; Date.now() < until; );
+  this.close(() => pages.listen(port));
+});`],
+  ['never closes a connection', 'createServer({ allowHalfOpen: true }, (socket) => pages.emit("connection", socket)).listen(port);'],
+]) {
+  test(`a server that ${name}`, async ({ project }) => {
+    const port = await freePort();
+    project.write({
+      'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port} } };`,
+      'server.mjs': `import { createServer } from 'node:net';
+import http from 'node:http';
+const port = ${port};
+const pages = http.createServer((_, response) => response.end('<h1>Tea</h1>'));
+pages.httpAllowHalfOpen = true;
+${server}`,
+      'a.spec.ts': `import { test, expect } from '@playwright/test';
+test('opens', async ({ page }) => {
+  await page.goto('http://localhost:${port}/');
+  await expect(page.locator('h1')).toHaveText('Tea');
+});`,
+    });
+    const { said, exitCode } = await project.run([everytest, 'check', '--no-session']);
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  });
+}
+
 test.describe('what a server prints', () => {
   /** What the run says of it: on stdout, then on stderr. */
   const heard = async (project: Project, options: string, ...given: string[]) => {
@@ -186,4 +216,24 @@ test('everytest stop ends the sessions of this folder, and --all those of every 
   const all = [project.at('one/inside'), project.at('two')].map((folder) => `    ${folder}\n`);
   expect((await within('one', 'stop --all')).stdout).toBe(`  stopped 2 sessions:\n${all.join('')}`);
   expect((await within('one', 'stop --all')).stdout).toBe('  no session\n');
+});
+
+test.describe('with a long path to the folder for temporary files', () => {
+  test.beforeEach(({ project }) => {
+    project.env.TMPDIR = project.at('long/'.repeat(30));
+    project.write({
+      [`${'long/'.repeat(30)}file`]: '',
+      'node_modules/twice/index.js': 'module.exports = (number) => 2 * number;',
+      'a.spec.ts': `import { expect, test } from '@playwright/test';
+import twice from 'twice';
+test('counts', () => expect(twice(2)).toBe(4));`,
+    });
+  });
+
+  for (const runtime of ['native', 'node']) {
+    test(runtime === 'node' ? 'tests run in Node' : 'Node helps tests in Rust', async ({ project }) => {
+      project.env.EVERYTEST_RUNTIME = runtime;
+      expect((await project.check()).said).toContain('1 passed');
+    });
+  }
 });

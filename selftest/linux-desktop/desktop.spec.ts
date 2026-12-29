@@ -1,11 +1,17 @@
 // Tests apps of Linux with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 
 const EXAMPLES = join(__dirname, '../../examples/desktop/linux');
 const SUITES = join(__dirname, 'suites');
+
+const has = (command: string, ...given: string[]) => spawnSync(command, given).status === 0;
+const canRun =
+  process.platform === 'linux' &&
+  has('sway', '--version') &&
+  ['3.0', '4.0'].every((version) => has('/usr/bin/python3', '-c', `import gi; gi.require_version("Gtk", "${version}")`));
 
 type Run = { exitCode: number; said: string };
 type Fixtures = { temporary: string; records: () => string[][]; env: Record<string, string>; check: (folder: string, ...given: string[]) => Promise<Run> };
@@ -23,7 +29,7 @@ const test = base.extend<Fixtures>({
     await use(() => readdirSync(env.RECORDS).map((name) => readFileSync(join(env.RECORDS, name), 'utf8').trim().split('\n')).sort());
   },
   check: async ({ terminal, env }, use, info) => {
-    test.skip(process.platform !== 'linux', 'these apps are for Linux');
+    test.skip(!canRun, 'these apps need Linux with GTK and Sway');
     const everytest = process.env.EVERYTEST_UNDER_TEST;
     if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
     if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');
@@ -106,7 +112,7 @@ for (const display of ['x11', 'wayland']) {
 
   for (const killed of ['run', 'plugin']) {
     test(`a ${killed} on ${display} that is killed leaves no program behind`, async ({ env, temporary }) => {
-      test.skip(process.platform !== 'linux', 'these apps are for Linux');
+      test.skip(!canRun, 'these apps need Linux with GTK and Sway');
       const given = ['check', '--no-session', `--project=${display}`, 'waits.spec.ts'];
       const run = spawn(process.env.EVERYTEST_UNDER_TEST!, given, { cwd: SUITES, env: { ...process.env, ...env }, stdio: 'ignore' });
       const runs = () => left(temporary).filter((line) => line.includes('notes.py')).length;

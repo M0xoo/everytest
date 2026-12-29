@@ -4,6 +4,7 @@ use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
 
 use serde::Deserialize;
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     process::{Child, Command},
     task::JoinSet,
@@ -145,7 +146,7 @@ impl WebServer {
         let mut running = Running { process, printing, address: address.clone() };
         let Some(address) = address else { return Ok(Some(running)) };
         let deadline = Instant::now() + Duration::from_millis(self.timeout);
-        while !accepts(&address).await {
+        while !serves(&address).await {
             if let Ok(Some(status)) = running.process.try_wait() {
                 return Err(Error::Setup(format!("`{}` stopped before it was ready ({status})", self.command)));
             }
@@ -160,6 +161,14 @@ impl WebServer {
 
 async fn accepts(address: &str) -> bool {
     matches!(timeout(Duration::from_secs(1), TcpStream::connect(address)).await, Ok(Ok(_)))
+}
+
+/// Whether somebody is behind the port. A program that only looks whether it is free opens it for a moment, too, and
+/// all connections of that moment break. Servers end theirs at once when we end ours; few keep them.
+async fn serves(address: &str) -> bool {
+    let limit = Duration::from_secs(1);
+    let Ok(Ok(mut stream)) = timeout(limit, TcpStream::connect(address)).await else { return false };
+    stream.shutdown().await.is_ok() && !matches!(timeout(limit, stream.read(&mut [0])).await, Ok(Err(_)))
 }
 
 /// `host:port` of a URL.
@@ -177,14 +186,15 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::address_of;
+    use std::collections::HashMap;
+
+    use crate::output::Console;
+
+    use super::{WebServer, accepts, address_of};
 
     #[cfg(unix)]
     #[tokio::test]
     async fn waits_for_what_the_shell_started() {
-        use super::{WebServer, accepts};
-        use crate::output::Console;
-
         // The shell ends at once; the server takes its time.
         let server = "import os, signal, socket, time
 def leave(*_):
@@ -199,7 +209,7 @@ while True: listener.accept()";
             url: Some("http://127.0.0.1:47319".to_owned()),
             reuse: false,
             timeout: 10_000,
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             name: "WebServer".to_owned(),
             shows_stdout: false,
             shows_stderr: false,
@@ -211,9 +221,6 @@ while True: listener.accept()";
     #[cfg(windows)]
     #[tokio::test]
     async fn ends_what_the_shell_started() {
-        use super::{WebServer, accepts};
-        use crate::output::Console;
-
         let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
         let server = WebServer {
             command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
@@ -221,7 +228,7 @@ while True: listener.accept()";
             url: Some("http://127.0.0.1:47319".to_owned()),
             reuse: false,
             timeout: 20_000,
-            env: std::collections::HashMap::new(),
+            env: HashMap::new(),
             name: "WebServer".to_owned(),
             shows_stdout: false,
             shows_stderr: false,

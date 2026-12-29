@@ -42,6 +42,23 @@ jobs:
       - run: ../../../target/release/everytest check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/desktop/windows
+      # a window under that of another test must not lose the click
+      - run: ../../../target/release/everytest check --reporter=line --repeat-each=40 --workers=4 --grep 'double clicks' notes.spec.ts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: examples/desktop/windows
+      # as on a computer of one's own, where the second run finds the session of the first
+      - name: The same in a background session
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: examples/desktop/windows
+        shell: bash
+        run: |
+          unset CI
+          # started by hand, as nothing here may outlive its step, which is what a session asks for
+          ../../../target/release/everytest session &
+          for _ in 1 2; do ../../../target/release/everytest check 2>&1 | tee "$RUNNER_TEMP/said"; done
+          if grep 'no session could start' "$RUNNER_TEMP/said"; then exit 1; fi
+          ../../../target/release/everytest stop | tee "$RUNNER_TEMP/stopped"
+          grep 'stopped 1 session' "$RUNNER_TEMP/stopped"
       # with a server that has to be started and ended
       - run: ../../target/release/everytest check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

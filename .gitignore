@@ -1,4 +1,5 @@
 /target
+/studio/target
 node_modules
 .everytest
 *-snapshots

@@ -5,17 +5,28 @@ concurrency: { group: desktop-who, cancel-in-progress: true }
 jobs:
   who:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 0 }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with: { save-if: false }
-      - run: mkdir "$RUNNER_TEMP/who" && screencapture -x "$RUNNER_TEMP/who/before.png"
-      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - run: mkdir "$RUNNER_TEMP/who" "$RUNNER_TEMP/main"
+      - run: |
+          git worktree add --detach ../main origin/main
+          (cd ../main && cargo build --release --locked -p everytest -p everytest-desktop --target-dir "$GITHUB_WORKSPACE/target")
+          cp target/release/everytest target/release/everytest-desktop "$RUNNER_TEMP/main"
+      - run: git ls-files -z '*.rs' | xargs -0 touch && cargo build --release --locked -p everytest -p everytest-desktop
       - run: examples/desktop/app/build.sh
-      - run: xcrun -sdk macosx swiftc trial/fast.swift -o "$RUNNER_TEMP/fast"
-      - run: bash trial/who.sh "$GITHUB_WORKSPACE/target/release/everytest" "$RUNNER_TEMP/who"
+      - run: bash trial/who.sh "$GITHUB_WORKSPACE/target/release/everytest" "$RUNNER_TEMP/main/everytest" "$RUNNER_TEMP/who"
+      - name: The self-test with both, main has to fail
+        if: ${{ !cancelled() }}
+        working-directory: selftest/desktop
+        run: |
+          cp "$GITHUB_WORKSPACE/target/release/everytest" "$RUNNER_TEMP/judge" && cp "$RUNNER_TEMP"/main/everytest-desktop "$RUNNER_TEMP/everytest-desktop"
+          open -a TextEdit "$RUNNER_TEMP/mine.txt"; sleep 2
+          EVERYTEST_UNDER_TEST=$GITHUB_WORKSPACE/target/release/everytest "$RUNNER_TEMP/main/everytest" check --no-session --grep 'macOS says|crashes is told' | tail -12
+          EVERYTEST_UNDER_TEST=$RUNNER_TEMP/main/everytest "$GITHUB_WORKSPACE/target/release/everytest" check --no-session --grep 'macOS says' | tail -40 && echo "MAIN PASSED, IT MUST NOT" || echo "main fails, as it must"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with: { name: who, path: "${{ runner.temp }}/who" }

@@ -109,7 +109,7 @@ impl Kept {
     /// Whether `options` ask for the same run again.
     fn is_for(&self, options: &Options) -> bool {
         let essence = |options: &Options| {
-            let mut options = Options { color: false, ..options.clone() };
+            let mut options = Options { color: false, kept_back: Vec::new(), ..options.clone() };
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };

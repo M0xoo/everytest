@@ -1,5 +1,6 @@
 //! What a run says: lines for people as tests finish, and a file agents can read.
 
+mod blob;
 mod json;
 mod junit;
 mod reporters;
@@ -9,6 +10,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -18,7 +20,9 @@ use serde::Serialize;
 
 use crate::{
     Error, Result,
+    event::{Event, Problem},
     output::{Console, Output},
+    runtime,
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
 
@@ -52,6 +56,8 @@ pub struct Report<'a> {
     done: usize,
     /// How many tests may run at once.
     pub workers: usize,
+    /// Why the run ended before its tests did, as Playwright says it.
+    pub stopped: Option<String>,
 }
 
 struct Entry<'a> {
@@ -75,11 +81,28 @@ impl Run {
         let is_expected_to_fail = self.result.expected == "failed";
         match self.result.status {
             Status::Skipped => "skipped",
+            Status::Interrupted => "interrupted",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
             Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
+        }
+    }
+
+    pub fn event(&self, test: &Test) -> Event {
+        let problem = |error: &Failure| Problem {
+            message: error.message.clone(),
+            file: error.location.as_ref().map(|at| at.file.clone()),
+            line: error.location.as_ref().map(|at| at.line),
+        };
+        Event::Ended {
+            test: test.id.clone(),
+            status: self.status().to_owned(),
+            duration: self.result.duration,
+            kept: self.result.kept,
+            errors: self.errors().iter().map(problem).collect(),
+            page_errors: self.result.page_errors.clone(),
         }
     }
 
@@ -97,6 +120,7 @@ enum Verdict {
     Failed,
     Skipped,
     DidNotRun,
+    Interrupted,
 }
 
 #[derive(Default, Serialize)]
@@ -106,11 +130,14 @@ struct Totals {
     failed: usize,
     skipped: usize,
     did_not_run: usize,
+    interrupted: usize,
 }
 
 impl Entry<'_> {
     fn result(&self) -> Option<&TestResult> {
-        self.runs.last().map(|run| &run.result)
+        // An earlier try says more than one that was interrupted.
+        let whole = self.runs.iter().rfind(|run| run.result.status != Status::Interrupted);
+        whole.or(self.runs.last()).map(|run| &run.result)
     }
 
     /// Those of its last run, or what is known of a test that never ran.
@@ -123,6 +150,7 @@ impl Entry<'_> {
         match self.result().map(|result| result.status) {
             None => Verdict::DidNotRun,
             Some(Status::Skipped) => Verdict::Skipped,
+            Some(Status::Interrupted) => Verdict::Interrupted,
             Some(Status::Failed) => Verdict::Failed,
             Some(Status::Passed) if self.runs.iter().any(|run| run.result.status == Status::Failed) => Verdict::Flaky,
             Some(Status::Passed) => Verdict::Passed,
@@ -149,7 +177,7 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, workers: 1 }
+        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, workers: 1, stopped: None }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -180,6 +208,7 @@ impl<'a> Report<'a> {
                     Status::Passed => ("✓", "32"),
                     Status::Failed => ("✗", "31"),
                     Status::Skipped => ("-", "36"),
+                    Status::Interrupted => ("!", "33"),
                 };
                 let duration = self.paint("2", &milliseconds(duration));
                 self.console.line(format_args!("  {} {title}{retry} {duration}", self.paint(style, mark)));
@@ -198,6 +227,7 @@ impl<'a> Report<'a> {
                     Verdict::Failed if !is_over => ("×", "2"),
                     Verdict::Failed => ("F", "31"),
                     Verdict::Flaky => ("±", "33"),
+                    Verdict::Interrupted => ("!", "33"),
                     Verdict::Passed => ("·", "32"),
                 };
                 let runs: usize = self.entries.iter().map(|entry| entry.runs.len()).sum();
@@ -229,10 +259,12 @@ impl<'a> Report<'a> {
                 Verdict::Failed => &mut totals.failed,
                 Verdict::Skipped => &mut totals.skipped,
                 Verdict::DidNotRun => &mut totals.did_not_run,
+                Verdict::Interrupted => &mut totals.interrupted,
             } += 1;
         }
         let parts = [
             (totals.failed, "failed", "31"),
+            (totals.interrupted, "interrupted", "33"),
             (totals.flaky, "flaky", "33"),
             (totals.did_not_run, "did not run", "33"),
             (totals.skipped, "skipped", "36"),
@@ -252,8 +284,45 @@ impl<'a> Report<'a> {
             self.console.line(format_args!("::notice title=EveryTest::{}", for_github(&summary)));
         }
         self.write_file(&totals, elapsed)?;
-        self.write_documents(&totals, elapsed)?;
-        Ok(totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0))
+        let passed = totals.failed == 0 && totals.did_not_run == 0 && !(fails_on_flaky && totals.flaky > 0);
+        self.write_documents(&totals, elapsed, passed)?;
+        Ok(self.report_elsewhere(elapsed, passed)? && passed)
+    }
+
+    /// Gives the run to the reporters that Playwright has to do, and answers whether they are content with it.
+    fn report_elsewhere(&self, elapsed: Duration, passed: bool) -> Result<bool> {
+        if self.reporters.elsewhere.is_empty() {
+            return Ok(true);
+        }
+        let folder = std::env::temp_dir().join(format!("everytest-{}-reports", std::process::id()));
+        let known = serde_json::json!({
+            "root": self.config.root, "testDir": self.config.test_root, "reporters": self.reporters.elsewhere,
+        });
+        fs::create_dir_all(&folder)
+            .and_then(|()| fs::write(folder.join("reporters.json"), known.to_string()))
+            .and_then(|()| fs::write(folder.join("report.zip"), blob::write(self, elapsed, passed)))
+            .map_err(Error::io(format!("cannot write to {}", folder.display())))?;
+        let done = Command::new("node")
+            .arg("--disable-warning=ExperimentalWarning")
+            .arg(runtime::script("reports.mjs")?)
+            .current_dir(&self.config.root)
+            .env_clear()
+            .envs(self.env)
+            .env("EVERYTEST_REPORTS", &folder)
+            .env("PLAYWRIGHT_HTML_OPEN", "never")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(Error::io("cannot start Node, which reporters of Playwright need"))?;
+        let _ = fs::remove_dir_all(&folder);
+        for (text, is_error) in [(done.stdout, false), (done.stderr, true)] {
+            let text = String::from_utf8_lossy(&text);
+            match text.trim_end() {
+                "" => {}
+                text if is_error => self.console.error_line(text),
+                text => self.console.line(text),
+            }
+        }
+        Ok(done.status.success())
     }
 
     /// Messages for GitHub to show next to the code.
@@ -272,20 +341,26 @@ impl<'a> Report<'a> {
         }
     }
 
-    fn write_documents(&self, totals: &Totals, elapsed: Duration) -> Result<()> {
+    fn write_documents(&self, totals: &Totals, elapsed: Duration, passed: bool) -> Result<()> {
         for document in &self.reporters.documents {
             let text = match document.format {
                 Format::Json => {
                     let report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
-                    serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?
+                    serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?.into_bytes()
                 }
-                Format::Junit => junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()),
+                Format::Junit => {
+                    junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()).into_bytes()
+                }
+                Format::Blob => blob::write(self, elapsed, passed),
             };
             let Some(file) = &document.file else {
-                self.console.line(text);
+                self.console.line(String::from_utf8_lossy(&text));
                 continue;
             };
             let folder = file.parent().unwrap_or(&self.config.root);
+            if document.format == Format::Blob && !document.has_own_file(self.env) {
+                forget_blobs(folder);
+            }
             let written = fs::create_dir_all(folder).and_then(|()| fs::write(file, text));
             written.map_err(Error::io(format!("cannot write {}", file.display())))?;
         }
@@ -355,7 +430,7 @@ impl<'a> Report<'a> {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
     }
 
-    fn title(&self, test: &Test) -> String {
+    pub fn title(&self, test: &Test) -> String {
         let file = test.file.strip_prefix(&self.config.root).unwrap_or(&test.file);
         self.title_at(test, &format!("{}:{}", file.display(), test.line))
     }
@@ -456,8 +531,22 @@ fn day(time: SystemTime) -> String {
     jiff::Timestamp::try_from(time).map_or_else(|_| String::new(), |time| format!("{time:.3}"))
 }
 
+/// Test files that could not be read, as text. A reason that all of them share is said once.
+pub fn load_errors(errors: &[LoadError], root: &Path) -> String {
+    let (first, others) = match errors {
+        [first, others @ ..] if !others.is_empty() => (&first.failure, others),
+        _ => return errors.iter().map(|error| load_error(error, root)).collect(),
+    };
+    let is_shared = |error: &LoadError| error.failure.location.is_none() && error.failure.message == first.message;
+    if first.location.is_some() || !others.iter().all(is_shared) {
+        return errors.iter().map(|error| load_error(error, root)).collect();
+    }
+    let files = errors.iter().map(|error| format!("\n  ✗ {}", relative(&error.file, root)));
+    format!("{}\n{}", files.collect::<String>(), describe(first, root))
+}
+
 /// A test file that could not be read, as text.
-pub fn load_error(error: &LoadError, root: &Path) -> String {
+fn load_error(error: &LoadError, root: &Path) -> String {
     let file = error.file.strip_prefix(root).unwrap_or(&error.file);
     format!("\n  ✗ {} could not be loaded\n{}", file.display(), describe(&error.failure, root))
 }
@@ -544,6 +633,14 @@ fn flatten<'a>(steps: &'a [Step], depth: usize, into: &mut Vec<(usize, &'a Step)
 fn indent(text: &str, by: usize) -> String {
     let space = " ".repeat(by);
     text.lines().map(|line| if line.is_empty() { String::new() } else { format!("{space}{line}") }).collect::<Vec<_>>().join("\n")
+}
+
+/// Removes reports of earlier runs, which would be merged with this one.
+fn forget_blobs(folder: &Path) {
+    let old = fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    for file in old.filter(|file| file.extension().is_some_and(|ending| ending == "zip")) {
+        let _ = fs::remove_file(file);
+    }
 }
 
 fn milliseconds(value: f64) -> String {

@@ -4,7 +4,10 @@ import { _electron as electron, expect, test } from '@playwright/test';
 
 test('an app that is closed ends by itself, and is not waited for in vain', async () => {
   const app = await electron.launch({ args: [join(__dirname, '../example/app')] });
-  await app.firstWindow();
+  const window = await app.firstWindow();
+  // macOS holds only apps whose window got another size.
+  await (await app.browserWindow(window)).evaluate((own) => own.setSize(500, 400));
+  await expect.poll(() => window.evaluate(() => innerWidth)).toBe(500);
   const start = Date.now();
   await app.close();
   expect(Date.now() - start).toBeLessThan(5_000);

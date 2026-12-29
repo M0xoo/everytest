@@ -113,6 +113,7 @@ impl Context {
                 return Err(Stop::gap(format_args!("the option \"{name}\"")));
             }
         }
+        browser.start(world).await?;
         let is_isolated = options.get("isolate").is_none_or(Value::is_true);
         let downloads = accepts_downloads(&options).then(|| windows::downloads_of(world));
         let settings = settings::from_options(&options);

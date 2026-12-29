@@ -102,6 +102,8 @@ pub struct Launch {
     pub number: Option<u64>,
     /// Others use it too, and what they do in it is none of our business.
     pub is_public: bool,
+    /// Tells it from others that are started the same way.
+    start: Option<u64>,
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.

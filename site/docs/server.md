@@ -10,14 +10,14 @@ A server is one program and one file. Write `server.yml`:
 ```yaml server.yml
 listen: 127.0.0.1:4300
 address: https://tests.acme.com
-store: { plugin: store, file: everytest.db }
+storage: { plugin: storage, file: everytest.db }
 sign-in:
   github:
     plugin: oauth
     title: GitHub
     service: github
     client-id: Iv1.0123456789
-    client-secret-env: GITHUB_SECRET
+    client-secret: { secret: GITHUB_SECRET }
 ```
 
 Then start it next to that file:
@@ -32,7 +32,7 @@ everytest server
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
 | `on` | What `--on` calls this server; `everytest` if you say nothing |
 | `keep-runs` | For how many days runs are kept; 30 if you say nothing |
-| `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
+| `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file |
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
@@ -135,7 +135,7 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 |---|---|
 | `minutes` | How many an account has in a calendar month, by the clock of UTC. A minute that has begun counts |
 | `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
-| `runs` | How many runs of an account go on at once. Others wait, in the order in which they came |
+| `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |
@@ -145,6 +145,10 @@ Whatever you leave out has no limit, except `longest`. A project and a key can h
 
 What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
 
+A run can have several machines. Each counts for itself, with its own minutes. If a limit never allows as many as the run wants, it gets fewer and says why.
+
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
+
 ## Services to sign in with
 
 The `oauth` plugin knows `github`, `gitlab`, `google` and `microsoft`. Register an application there, with this address to come back to, where `github` is the name from your `server.yml`:
@@ -153,7 +157,7 @@ The `oauth` plugin knows `github`, `gitlab`, `google` and `microsoft`. Register 
 https://tests.acme.com/v1/signed-in/github
 ```
 
-The secret stays out of the file: `client-secret-env` names the variable that has it.
+The secret stays out of the file: `{ secret: NAME }` stands for the variable `NAME`, wherever a plugin gets something.
 
 For another service, leave `service` out and say where it is:
 
@@ -162,7 +166,7 @@ sign-in:
   acme:
     plugin: oauth
     client-id: everytest
-    client-secret-env: ACME_SECRET
+    client-secret: { secret: ACME_SECRET }
     authorize-url: https://id.acme.com/authorize
     token-url: https://id.acme.com/token
     person-url: https://id.acme.com/userinfo
@@ -173,4 +177,4 @@ sign-in:
 
 ## Plugins of your own
 
-`store`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.

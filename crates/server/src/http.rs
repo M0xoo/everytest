@@ -23,18 +23,16 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
-    config,
+    api::{self, ABOUT, About, CLOCK, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
+    config::{self, Clock},
     jobs::JOB,
     machines::Machines,
     projects::KEY,
     store::{Opened, Store},
 };
 
-/// How large a request may be.
+/// How large a request may be that has no events and no picture.
 const LARGEST: usize = 64 * 1024;
-/// The same for events of a run and for a picture.
-const LARGEST_PART: usize = 10 << 20;
 /// How long somebody may take to say what they want.
 const PATIENCE: Duration = Duration::from_secs(20);
 const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
@@ -100,7 +98,7 @@ pub async fn serve(config: &Path) -> Result<()> {
             return Err(Error::Setup("`address` has to say how others reach this server, such as https://tests.acme.com".into()));
         }
     };
-    let store = Store::open(config.store, &config.directory).await?;
+    let store = Store::open(config.storage, config.files, &config.directory).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
@@ -111,12 +109,14 @@ pub async fn serve(config: &Path) -> Result<()> {
         ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
     }
     let machines = match config.machines {
-        Some(chosen) => Some(Machines::open(chosen, &config.directory).await?),
+        Some(chosen) => Some(Machines::open(chosen, &config.directory, &store).await?),
         None => None,
     };
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
-    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines });
-    tokio::spawn(Arc::clone(&accounts).tend());
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
+    if config.clock == Clock::Own {
+        tokio::spawn(Arc::clone(&accounts).tend());
+    }
     println!("  listening on {here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
@@ -195,6 +195,10 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
+        ("POST", CLOCK) if accounts.clock == Clock::Outside => {
+            accounts.tick(true).await?;
+            Ok(json(StatusCode::OK, &()))
+        }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;
@@ -372,7 +376,7 @@ async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> std::result::R
 
 /// Events or a picture of a run.
 async fn part(request: Request<Incoming>) -> std::result::Result<Bytes, Refused> {
-    read(request, LARGEST_PART, PATIENCE_FOR_PART).await
+    read(request, api::LARGEST, PATIENCE_FOR_PART).await
 }
 
 async fn read(request: Request<Incoming>, largest: usize, patience: Duration) -> std::result::Result<Bytes, Refused> {

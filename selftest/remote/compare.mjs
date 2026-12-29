@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { filmed } from './film.mjs';
 
 const [everytest, machine, ...folders] = process.argv.slice(2);
 const repository = resolve(import.meta.dirname, '../..');
@@ -68,13 +69,6 @@ function shown(content) {
   delete head.timestamp;
   const of = kind => events.filter(event => event[1] === kind).map(event => event[2]);
   return [JSON.stringify(head), ...of('r'), ...of('o').join('').split('\n')].join('\n');
-}
-
-/** A video has a head and pictures. How many depends on how long things took. */
-function filmed(content) {
-  const pictures = content.indexOf(Buffer.from([0x1f, 0x43, 0xb6, 0x75]));
-  const isWhole = content.readUInt32BE(0) === 0x1a45dfa3 && pictures > 0 && content.includes(Buffer.from([0xa0, 0x01]), pictures);
-  return isWhole ? 'a video' : `a broken video of ${content.length} bytes`;
 }
 
 /** What a trace tells: its steps, its requests and which files it has. Pictures of the moment and times are its own. */

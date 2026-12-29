@@ -248,7 +248,9 @@ impl WebServer {
                     self.command
                 )
             } else {
-                "stop that server or set reuseExistingServer".to_owned()
+                "if a failed test still waits there with its server, `everytest stop --all` ends it. If not, stop that server or \
+                 set reuseExistingServer"
+                    .to_owned()
             };
             return Err(Error::Setup(format!("{address} is already in use{place}; {help}")));
         }

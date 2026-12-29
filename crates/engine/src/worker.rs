@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -91,6 +91,8 @@ pub enum ToWorker {
         result: Option<Json>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<PluginError>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        phases: Vec<Phase>,
     },
     Event {
         plugin: String,
@@ -367,6 +369,9 @@ pub struct TestResult {
     pub duration: f64,
     pub errors: Vec<Failure>,
     pub steps: Vec<Step>,
+    /// What the time between its steps went on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub page_errors: Vec<String>,
     /// The page the test used last, as it was when the test failed.
     #[serde(default)]
@@ -378,6 +383,9 @@ pub struct TestResult {
     pub annotations: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", serialize_with = "without_bodies")]
     pub attachments: Vec<serde_json::Value>,
+    /// When the videos among them begin, in milliseconds since the test did.
+    #[serde(skip)]
+    pub video_starts: Vec<(PathBuf, f64)>,
     /// What it printed.
     #[serde(skip)]
     pub said: Vec<Output>,
@@ -397,11 +405,16 @@ pub struct TestResult {
 
 impl TestResult {
     fn clean(&mut self, mask: &Mask) {
+        fn clean_phases(phases: &mut [Phase], mask: &Mask) {
+            phases.iter_mut().filter_map(|phase| phase.detail.as_mut()).for_each(|said| mask.clean(said));
+        }
         fn clean_step(step: &mut Step, mask: &Mask) {
             [&mut step.title].into_iter().chain(&mut step.error).for_each(|said| mask.clean(said));
+            clean_phases(&mut step.phases, mask);
             step.steps.iter_mut().for_each(|step| clean_step(step, mask));
         }
         self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        clean_phases(&mut self.phases, mask);
         for Failure { message, snippet, .. } in &mut self.errors {
             [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
         }
@@ -463,6 +476,9 @@ pub struct PageView {
 pub struct Step {
     pub title: String,
     pub kind: String,
+    /// The line of the test that did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     pub start: f64,
     pub duration: f64,
     pub error: Option<String>,
@@ -472,6 +488,9 @@ pub struct Step {
     /// Still going when the test was given up on.
     #[serde(default)]
     pub unfinished: bool,
+    /// What its time went on, as far as no step inside of it says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub steps: Vec<Step>,
 }
 
@@ -666,4 +685,27 @@ async fn receive(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_the_time_went_on_shows_no_secret() {
+        let phases = json!([{ "kind": "request", "at": 0, "ms": 5, "detail": "/reset/hunter22" }]);
+        let step =
+            json!({ "title": "a", "kind": "expect", "start": 0, "duration": 5, "error": null, "phases": phases, "steps": [] });
+        let result = json!({
+            "index": 0, "status": "passed", "duration": 5, "errors": [], "steps": [step], "phases": phases, "page_errors": []
+        });
+        let mut result: TestResult = serde_json::from_value(result).unwrap();
+        let mut mask = Mask::default();
+        mask.add("hunter22");
+        result.clean(&mask);
+        let shown = serde_json::to_string(&result).unwrap();
+        assert_eq!(shown.matches("/reset/•••").count(), 2, "{shown}");
+    }
 }

@@ -97,6 +97,10 @@ jobs:
             const within = (value, runs) => value >= Math.min(...runs) && value <= Math.max(...runs);
             const isClear = !within(middle(ours), theirs) && !within(middle(theirs), ours);
             console.log(`\n${what}: ${!isClear ? 'NOT CLEAR' : middle(ours) < middle(theirs) ? 'faster' : 'LOSS'}, ${(middle(ours) / middle(theirs)).toFixed(2)} of Hurl's time, ${(middle(ours) / middle(seen[`${what} | main`].map(([wall]) => wall))).toFixed(2)} of main's`);
+            // One test at a time: what is left of the total when the server's work is taken off, the lower one of both tools.
+            const app = Math.min(...['all', 'hurl'].map((tool) => middle(seen[`${what} | ${tool}`].map((run) => run[2]))));
+            const [own, its] = [ours, theirs].map((walls) => middle(walls) - app);
+            if (what.endsWith(' 1 at once')) console.log(`without the server's ${app.toFixed(1)} ms: ${own.toFixed(1)} against ${its.toFixed(1)} ms, ${(own / its).toFixed(2)}, ${own <= its / 2 ? 'at most half' : 'MORE THAN HALF'}`);
           }
           process.exitCode = differ.size || failed.length ? 1 : 0;
           server.kill();

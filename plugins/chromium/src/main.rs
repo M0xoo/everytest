@@ -324,7 +324,6 @@ impl Desk {
             let spare = spares.ready.pop_front();
             // Later sessions that share a tab need no new ones.
             spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
-            spares.stock(&cdp);
             spare
         };
         let prepared = match spare {

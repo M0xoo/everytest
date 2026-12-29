@@ -11,7 +11,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: before, commit: 8e92a540088a52cb91ee714562582130ff25e586 }
           - { name: after, commit: 54b2f0407655d0504426b89a0ba71731e16ee149 }
     name: build ${{ matrix.name }}
     steps:
@@ -36,6 +35,13 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: actual ${{ matrix.part }}
+    env:
+      SHARD: ${{ matrix.part }}/4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +61,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: actual
+          name: actual-${{ matrix.part }}
           path: results
           retention-days: 14
   spec:
@@ -78,8 +84,8 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: |
-          echo "== Playwright"; npx playwright test background --workers=1 --reporter=list || true
-          for build in before after; do for runtime in native node; do
-            echo "== $build $runtime"; EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check background --workers=1 --no-session --reporter=list || true
-          done; done
+          # every file, also those the comparison leaves out for Node
+          sed -i "s/? \[.*\.map((name) => .*)$/? []/" compare.mjs
+          grep -n -A3 "const onlyNative" compare.mjs
+          EVERYTEST_RUNTIME=node node compare.mjs ../../../built/after/everytest || true
         working-directory: compat/playwright/conformance

@@ -31,9 +31,9 @@ for (let round = 0; round < Number(rounds) && Date.now() - start < 65 * 60_000; 
   for (const arm of [...arms.slice(round % arms.length), ...arms.slice(0, round % arms.length)]) {
     const [command, ...before] = arm.binary === 'playwright' ? ['playwright', 'test'] : [resolve(arm.binary), 'check', '--no-session'];
     const file = `${results}/${arm.name}-${round}.json`;
-    const args = [...before, ...(recipe.projects ?? []).map((project) => `--project=${project}`), '--retries=0', '--workers=1', '--reporter=json'];
+    const args = [...before, ...(recipe.projects ?? []).map((project) => `--project=${project}`), '--retries=0', '--workers=1', '--reporter=json', ...(process.env.SHARD ? [`--shard=${process.env.SHARD}`] : [])];
     const began = Date.now();
-    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 25 * 60_000, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: file } });
+    const { stdout, stderr, status } = spawnSync(command, args, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 30 * 60_000, killSignal: 'SIGINT', env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: file } });
     arm.seconds.push(((Date.now() - began) / 1000).toFixed(1));
     let report;
     try {

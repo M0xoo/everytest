@@ -30,7 +30,7 @@ jobs:
       - name: The real thing
         timeout-minutes: 4
         working-directory: .github/trial
-        run: ../../target/debug/everytest.exe test
+        run: ../../target/debug/everytest.exe test --repeat-each=5
       - if: ${{ !cancelled() }}
         timeout-minutes: 4
         run: cargo test --locked -p everytest-terminal --no-fail-fast -- --test-threads=2

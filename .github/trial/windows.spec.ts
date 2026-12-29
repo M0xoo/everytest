@@ -21,6 +21,8 @@ test('powershell', async ({ terminal }) => {
   await expect(terminal.getByText(/^Reply from/).first()).toBeVisible();
   await terminal.press('Control+c');
   await expect(terminal.getByText('Control-C')).toBeVisible();
+  // PowerShell forgets what was typed before it asks again.
+  await expect(terminal.getByText(/^PS .*>$/)).toBeVisible();
   await terminal.submit('exit 4');
   await expect(terminal).toHaveExitCode(4);
 });
@@ -52,4 +54,12 @@ test.describe('evidence', () => {
     expect(fs.readFileSync(`${folder}/video.gif`, 'base64')).toMatch(/^R0lGODlh/);
     expect(fs.readFileSync(`${folder}/video.cast`, 'utf8')).toContain('ready');
   });
+});
+
+test('typed ahead of the prompt', async ({ terminal }) => {
+  await terminal.run(['powershell', '-NoProfile', '-NoLogo']);
+  await expect(terminal.getByText(/^PS .*>/)).toBeVisible();
+  await terminal.submit('Start-Sleep 2');
+  await terminal.submit('exit 4');
+  await expect(terminal).toHaveExitCode(4);
 });

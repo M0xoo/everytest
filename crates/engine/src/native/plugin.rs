@@ -84,13 +84,14 @@ impl Connection {
             _ => HashMap::new(),
         };
         let options = options.to_json().map(|options| everytest_protocol::to_json(&options)).transpose();
+        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
         let setup = json!(Setup {
             directory: world.directory.clone(),
             env,
             options: options.map_err(|error| failed("reading the options", &error))?,
+            timeout: limit.map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)),
         });
         // Waiting for a device that others use, or for one to start, says nothing about the test.
-        let limit = world.test().map(|test| test.limit()).filter(|limit| !limit.is_zero());
         let extend = |by| {
             if let (Some(test), Some(limit)) = (world.test(), limit) {
                 test.set_limit(limit + by);

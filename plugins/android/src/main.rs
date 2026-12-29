@@ -6,7 +6,7 @@ mod keys;
 mod pool;
 mod settings;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use device::Device;
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
@@ -16,7 +16,7 @@ use everytest_plugin_sdk::{
 use pool::{Pool, Wanted};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::timeout};
 
 /// What only Android has.
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
@@ -111,7 +111,7 @@ impl Plugin for Android {
         let wanted =
             Wanted { serial: options.serial.as_deref(), avd: options.avd.as_deref(), at_most: options.devices.unwrap_or(1) };
         let device = self.pool.take(&wanted).await?;
-        let phone = Phone::begin(&device, &self.pool, setup.directory, options).await;
+        let phone = Phone::begin(&device, &self.pool, setup.directory, options, setup.timeout.map(Duration::from_millis)).await;
         if phone.is_err() {
             self.pool.give_back(&device).await;
         }
@@ -168,7 +168,13 @@ fn quoted(text: &str) -> String {
 }
 
 impl Phone {
-    async fn begin(device: &Arc<Device>, pool: &Arc<Pool>, directory: PathBuf, options: Options) -> Result<Self> {
+    async fn begin(
+        device: &Arc<Device>,
+        pool: &Arc<Pool>,
+        directory: PathBuf,
+        options: Options,
+        limit: Option<Duration>,
+    ) -> Result<Self> {
         device.prepare().await?;
         let package = match &options.app {
             Some(app) => Some(device.install(&directory.join(app), !options.ask_permissions).await?),
@@ -188,13 +194,24 @@ impl Phone {
             is_closed: Mutex::default(),
         };
         if phone.package.is_some() && !options.waits {
-            phone.launch(!options.keep_data, None).await?;
+            phone.launch_within(limit, !options.keep_data).await?;
         }
         Ok(phone)
     }
 
     fn package(&self) -> Result<&str> {
         self.package.as_deref().ok_or_else(|| PluginError::invalid("androidOptions needs an `app` or a `package` for this"))
+    }
+
+    /// Starts the app for a test that has this much time. Android itself waits for ever for an app that gets no process.
+    async fn launch_within(&self, limit: Option<Duration>, clear: bool) -> Result<()> {
+        let start = self.launch(clear, None);
+        let Some(limit) = limit else { return start.await };
+        timeout(limit, start).await.unwrap_or_else(|_| {
+            let package = self.package()?;
+            let limit = limit.as_millis();
+            Err(PluginError::timeout(format!("the app {package} did not start within {limit} ms, the time the test has")))
+        })
     }
 
     async fn launch(&self, clear: bool, url: Option<&str>) -> Result<()> {

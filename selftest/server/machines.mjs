@@ -1,5 +1,7 @@
 // Pretends to have machines. It writes down in `machines.log` what it was told, and has a file in `on/<owner>` for each that is on.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// Each is a folder of this computer, which is the home of what runs on it.
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -7,6 +9,41 @@ let folder, options;
 const file = (...name) => join(folder, ...name);
 
 class Never extends Error {}
+let last = 1;
+/** What runs over a connection, by its session. */
+const programs = new Map();
+const machines = new Map();
+const isOn = name => existsSync(file('on')) && readdirSync(file('on')).some(owner => existsSync(file('on', owner, name)));
+
+const say = message => process.stdout.write(`${JSON.stringify(message)}\n`);
+
+/** Where a machine is, also after this program was started again. The way there has to be short, for the sockets in it. */
+function home(name) {
+  const known = file(`${name}.home`);
+  if (!existsSync(known)) writeFileSync(known, mkdtempSync('/tmp/em-'));
+  return readFileSync(known, 'utf8');
+}
+
+function connect(session, name, command) {
+  const at = home(name);
+  mkdirSync(join(at, '.cache'), { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: at, XDG_CACHE_HOME: join(at, '.cache'), XDG_CONFIG_HOME: join(at, '.config') };
+  const program = spawn('sh', ['-c', command], { cwd: at, env });
+  programs.set(session, program);
+  program.stdout.on('data', data => say({ session, event: 'data', data: { data: data.toString('base64') } }));
+  program.stderr.on('data', data => say({ session, event: 'said', data: { text: String(data) } }));
+  program.stdin.on('error', () => {});
+  program.on('close', code => say({ session, event: 'ended', data: { code } }));
+  return null;
+}
+
+const connection = {
+  start: ({ command }, session) => connect(session, machines.get(session), command),
+  write({ data }, session) {
+    programs.get(session).stdin.write(Buffer.from(data, 'base64'));
+    return null;
+  },
+};
 
 const actions = {
   offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0 }),
@@ -29,6 +66,8 @@ const actions = {
   },
   stop({ owner, name }) {
     if (!existsSync(file('on', owner, name))) return {};
+    // Whatever runs there, runs from there.
+    if (existsSync(file(`${name}.home`))) spawnSync('pkill', ['-9', '-f', home(name)]);
     appendFileSync(file('machines.log'), `stop ${name}\n`);
     rmSync(file('on', owner, name), { force: true });
     return options.cost === undefined ? {} : { cost: options.cost };
@@ -37,24 +76,30 @@ const actions = {
 };
 
 const methods = {
-  hello: () => ({ name: 'machines', version: '1.0.0', protocol: 1, kinds: ['machines'], actions: [] }),
+  hello: () => ({ name: 'machines', version: '1.0.0', protocol: 1, kinds: ['machines', 'connection'], actions: [] }),
   open({ directory, options: given }) {
-    [folder, options] = [given.place ?? directory, given];
-    return 1;
+    if (!given.machine) {
+      [folder, options] = [given.place ?? directory, given];
+      return 1;
+    }
+    if (!isOn(given.machine)) throw new Never('there is no such machine');
+    machines.set(++last, given.machine);
+    return last;
   },
-  call: (params, action) => actions[action](params),
-  close: () => null,
+  call: (params, action, session) => (machines.has(session) ? connection : actions)[action](params, session),
+  close(_, __, session) {
+    programs.get(session)?.kill();
+    return null;
+  },
 };
 
 async function answer(line) {
-  const { id, method, action, params } = JSON.parse(line);
-  let said;
+  const { id, method, action, params, session } = JSON.parse(line);
   try {
-    said = { id, result: await methods[method](params, action) };
+    say({ id, result: await methods[method](params, action, session) });
   } catch (error) {
-    said = { id, error: { code: error instanceof Never ? 'invalid' : 'internal', message: error.message } };
+    say({ id, error: { code: error instanceof Never ? 'invalid' : 'internal', message: error.message } });
   }
-  process.stdout.write(`${JSON.stringify(said)}\n`);
 }
 
 for await (const line of createInterface({ input: process.stdin })) answer(line);

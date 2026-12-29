@@ -280,6 +280,8 @@ pub struct JobKey {
     pub key: String,
 }
 
+/// `POST /v1/runs/{id}/token` answers a [`JobKey`] that can only tell what happens in this run.
+///
 /// Asked with a key: `POST /v1/runs` begins a run, or goes on with the one that has this id already.
 #[derive(Serialize, Deserialize)]
 pub struct NewRun {

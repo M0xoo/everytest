@@ -38,3 +38,18 @@ test('what was typed is replaced, not added to, and goes when it is cleared', as
   }
   expect(wrong).toEqual([]);
 });
+
+test('an empty field gets what is filled in, and nothing else', async ({ ios }) => {
+  const field = ios.getByPlaceholder('What to buy');
+  const wrong: string[] = [];
+  for (let start = 1; start <= 20; start++) {
+    await ios.launch();
+    await field.fill('Bread');
+    try {
+      await expect(field).toHaveValue('Bread', { timeout: 3_000 });
+    } catch {
+      wrong.push(`${start}: ${await field.textContent()}`);
+    }
+  }
+  expect(wrong).toEqual([]);
+});

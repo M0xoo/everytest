@@ -25,8 +25,11 @@ pub fn projects_named(names: &[String], projects: &[Project]) -> Result<BTreeSet
         let fits = |project: &Project| is_like(&name.to_lowercase(), &project.name.to_lowercase());
         found.extend((0..projects.len()).filter(|index| fits(&projects[*index])));
         if !projects.iter().any(fits) {
-            let known: Vec<_> = projects.iter().map(|project| format!("\"{}\"", project.name)).collect();
-            return Err(Error::Setup(format!("there is no project \"{name}\"; there is {}", known.join(", "))));
+            let named = projects.iter().filter(|project| !project.name.is_empty());
+            let known: Vec<_> = named.map(|project| format!("\"{}\"", project.name)).collect();
+            let known =
+                if known.is_empty() { ", as none has a name".to_owned() } else { format!("; there is {}", known.join(", ")) };
+            return Err(Error::Setup(format!("there is no project \"{name}\"{known}")));
         }
     }
     Ok(found)
@@ -60,7 +63,7 @@ pub fn failed_last(root: &Path) -> Option<HashSet<String>> {
 }
 
 pub fn keep_failed(tests: &mut Vec<Test>, failed: &HashSet<String>, projects: &[Project], root: &Path) {
-    tests.retain(|test| failed.contains(&identity(test, projects, root)));
+    tests.retain(|test| failed.contains(&identity(test, projects, root)) || failed.contains(&test.id));
 }
 
 /// The files under `root` that changed since `reference`.

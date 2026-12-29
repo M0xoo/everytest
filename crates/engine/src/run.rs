@@ -11,13 +11,15 @@ use std::{
 
 use everytest_protocol::Json;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Result,
+    Error, Event, Result, event, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
+    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
+    runtime,
     schedule::{Group, Schedule},
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
@@ -50,6 +52,9 @@ impl From<&str> for Filter {
     }
 }
 
+/// The milliseconds a test has to take to its failure to be kept, if nothing else is said.
+pub const KEEP_AFTER: u32 = 1000;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Options {
     pub config: Option<PathBuf>,
@@ -65,6 +70,9 @@ pub struct Options {
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
     pub changed: Option<Vec<PathBuf>>,
+    /// Scripts that were not sent to where the tests run, as Git ignores them.
+    #[serde(default)]
+    pub kept_back: Vec<PathBuf>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -77,6 +85,42 @@ pub struct Options {
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
+    /// Whether somebody is at the terminal, to open a report for.
+    #[serde(default)]
+    pub interactive: bool,
+    /// Whether to tell everything that happens, with pictures.
+    #[serde(default)]
+    pub watch: bool,
+    /// Whether to keep the same on disk, but of pages and apps only a picture of a failure.
+    #[serde(default)]
+    pub record: bool,
+    /// Keeps a picture after every step as well, which steps wait for.
+    #[serde(default)]
+    pub pictures: bool,
+    /// Whether to tell which folder that is.
+    #[serde(default)]
+    pub tells_where: bool,
+}
+
+impl Options {
+    /// The same, for all tests.
+    fn anywhere(&self) -> Self {
+        Self { filters: Vec::new(), grep: None, grep_invert: None, last_failed: false, only_changed: None, ..self.clone() }
+    }
+
+    /// Whether they only choose tests, so that a command with the place of a test asks for the same.
+    fn is_plain(&self) -> bool {
+        let plain = Self {
+            overrides: json!({}),
+            keep_after: Some(KEEP_AFTER),
+            env: self.env.clone(),
+            color: self.color,
+            interactive: self.interactive,
+            record: true,
+            ..Self::default()
+        };
+        self.anywhere() == plain
+    }
 }
 
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.
@@ -93,20 +137,52 @@ struct Kept {
     worker: WorkerId,
     /// The worker that did the global setup.
     global: Option<WorkerId>,
+    /// The files of its servers when it stopped. A clock would not do: the time of a file can be a little behind it.
+    files: HashMap<PathBuf, (SystemTime, u64)>,
+    /// When it began. The servers wrote what is newer, so that says nothing about a change.
+    began: SystemTime,
 }
 
-/// Variables that differ from one command to the next without meaning anything to a test.
-const PASSING_VARIABLES: &[&str] = &["_", "COLUMNS", "LINES", "OLDPWD", "SHLVL"];
+/// Variables that differ from one command or terminal window to the next without meaning anything to a test.
+const PASSING_VARIABLES: &[&str] = &[
+    "_",
+    "COLUMNS",
+    "GPG_TTY",
+    "ITERM_SESSION_ID",
+    "KITTY_WINDOW_ID",
+    "LINES",
+    "OLDPWD",
+    "SHLVL",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "STY",
+    "TERM_SESSION_ID",
+    "TMUX",
+    "TMUX_PANE",
+    "WEZTERM_PANE",
+    "WINDOW",
+    "WINDOWID",
+];
 
 impl Kept {
-    /// Whether `options` ask for the same run again.
+    /// Whether `options` ask for the same run again, or for the test by the place that the report names.
     fn is_for(&self, options: &Options) -> bool {
+        let place = Filter { file: self.file().display().to_string(), line: Some(self.test.line) };
+        let is_by_place = Options { filters: vec![place], ..options.anywhere() } == *options;
         let essence = |options: &Options| {
-            let mut options = Options { color: false, ..options.clone() };
+            let mut options = if is_by_place { options.anywhere() } else { options.clone() };
+            options.color = false;
+            options.interactive = false;
+            options.kept_back = Vec::new();
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
         essence(&self.options) == essence(options)
+    }
+
+    fn file(&self) -> &Path {
+        self.test.file.strip_prefix(&self.config.root).unwrap_or(&self.test.file)
     }
 }
 
@@ -118,7 +194,14 @@ enum Outcome {
 impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
-        let launcher = Launcher { directory, plugins: Arc::new(Plugins::new()), inbox, console: Console::default() };
+        let launcher = Launcher {
+            directory,
+            plugins: Arc::new(Plugins::new()),
+            translated: Arc::default(),
+            inbox,
+            console: Console::default(),
+            node: node::program(None),
+        };
         Ok(Self {
             crew: Crew {
                 launcher,
@@ -157,15 +240,48 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
+        console.mask().begin(self.kept.is_some(), &options.env);
+        let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
+        if !goes_on && let Some(kept) = self.kept.take() {
+            console.leave(&options);
+            if kept.options.live.is_none() && options.keep_after.is_some() {
+                console.error_line(format_args!(
+                    "  This run is from the start, and {}:{} no longer waits: only what was run then, in the same way and with the \
+                     same options, carries on from there.",
+                    kept.file().display(),
+                    kept.test.line
+                ));
+            }
+            self.crew.let_go(kept).await;
+            console.mask().begin(false, &options.env);
+        }
+        let directory = &self.crew.launcher.directory;
+        let config = options.config.as_ref().map(|config| directory.join(config));
+        let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
+        console.begin(root, &options, goes_on).await;
+        let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        console.finish(&outcome, self.kept.is_some()).await;
+        console.connect(None);
+        outcome
+    }
+
+    async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
+        let mut has_passed_from_there = false;
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         if let Some(kept) = self.kept.take() {
-            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
-                self.kept = Some(kept);
-                console.connect(None);
-                return Ok(false);
+            match carry_on(&mut self.crew, &kept, &options).await? {
+                Went::Further => {
+                    self.kept = Some(kept);
+                    return Ok(false);
+                }
+                Went::ToTheEnd => has_passed_from_there = true,
+                Went::Nowhere => {}
             }
             self.crew.let_go(kept).await;
         }
+        // Files may have come or gone, and with them where imports lead.
+        self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run {
             config: options.config.clone(),
             overrides: options.overrides.clone(),
@@ -193,7 +309,12 @@ impl Engine {
                 Err(error)
             }
         };
-        console.connect(None);
+        if has_passed_from_there && matches!(passed, Ok(false)) {
+            self.crew.launcher.console.line(
+                "  The run from the start counts, so this is a failure. It passed when it was carried on: look for what an \
+                 earlier run left behind, such as data.",
+            );
+        }
         passed
     }
 
@@ -216,41 +337,131 @@ impl Engine {
     }
 }
 
-/// Runs a kept test on from where it stopped, and answers whether it stopped again, further on.
-async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
+/// How far a kept test got when it was carried on.
+enum Went {
+    /// It has to start over.
+    Nowhere,
+    /// It stopped again, and waits there.
+    Further,
+    ToTheEnd,
+}
+
+/// Runs a kept test on from where it stopped.
+async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Went> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    crew.send(kept.worker, ToWorker::CarryOn {});
-    let attempt =
-        crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
+    let has_changed = kept.config.web_servers.iter().any(|server| {
+        server.files(&kept.test.file).is_none_or(|files| {
+            files.iter().any(|(path, now)| kept.files.get(path).is_none_or(|before| before != now && before.0 <= kept.began))
+        })
+    });
+    let mut has_restarted = false;
+    let mut has_test_changed = false;
+    let mut is_further = false;
+    let attempt = loop {
+        console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
+        crew.send(kept.worker, ToWorker::CarryOn {});
+        let attempt = crew
+            .expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(*attempt) } else { None })
+            .await;
+        match &attempt {
+            // The worker knows the changed test by now, so next it takes the app for what changed.
+            Ok(CarriedOn { stuck: true, repeated: None, .. }) => has_test_changed = true,
+            // It failed on the page from before the app changed, which says nothing about the app.
+            Ok(CarriedOn { result: Some(result), repeated: None, .. })
+                if has_changed && options.live.is_none() && result.kept && result.status == Status::Failed =>
+            {
+                is_further = true;
+            }
+            Ok(CarriedOn { stuck: true, .. }) if has_changed && !has_restarted && !crew.servers.is_empty() => {
+                let commands: Vec<_> = crew.servers.iter().map(|server| format!("`{}`", server.command())).collect();
+                console.line(format_args!("  It stopped at the same step again, so {} is restarted.", commands.join(" and ")));
+                match crew.restart_servers(options.color).await {
+                    Ok(true) => has_restarted = true,
+                    Ok(false) => {
+                        break Err(Error::Setup("the server was restarted, and gives the tests other variables now".into()));
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
+            _ => break attempt,
+        }
+    };
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), .. }) if options.live.is_some() => {
             console.line(live(&result, &kept.config.root));
-            return Ok(true);
+            return Ok(Went::Further);
         }
-        Ok(CarriedOn { result: Some(result), saved, .. }) => {
-            console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
+        // Steps done twice can be what makes a later one fail, so only a run from the start can tell.
+        Ok(CarriedOn { result: Some(result), repeated, .. })
+            if result.status == Status::Failed && repeated.map_or(has_changed, |steps| steps > 0) =>
+        {
+            let problem = match repeated {
+                None => "it fails further on, and the app has changed too".to_owned(),
+                Some(1) => "it fails further on, after 1 step was done again".to_owned(),
+                Some(steps) => format!("it fails further on, after {steps} steps were done again"),
+            };
+            if has_restarted { format!("the server was restarted, and {problem}") } else { problem }
+        }
+        Ok(CarriedOn { result: Some(result), saved, repeated, .. }) => {
+            let how = match repeated {
+                None => "from where the test stopped".to_owned(),
+                Some(1) => "with the app as it is now, and 1 step done again".to_owned(),
+                Some(steps) => format!("with the app as it is now, and {steps} steps done again"),
+            };
+            console.line(format_args!("  Carried on {how}, which saved {:.1}s:", saved / 1000.0));
             let (goes_on, passed) = (result.kept, result.status == Status::Passed);
             let tests = std::slice::from_ref(&kept.test);
-            let reporters = Reporters::read(&kept.config.reporter, &options.env, &kept.config.root, &crew.launcher.directory);
-            let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
+            let reporters = Reporters::read(
+                &kept.config.reporter,
+                &options.env,
+                &kept.config.root,
+                &crew.launcher.directory,
+                kept.config.shard,
+            );
+            let mut report =
+                Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
+            report.is_plain = options.is_plain();
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
+            console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
             if passed {
-                console.line("  It passes from there on. To be sure, once more from the start:");
-                return Ok(false);
+                console.line("  It passes from there on. Now the whole test from the start, which is the run that counts:");
+                return Ok(Went::ToTheEnd);
             }
             report.finish(started.elapsed(), false)?;
             if goes_on {
-                return Ok(true);
+                console.line(
+                    "  This was not a run from the start: its page and data are those of the runs before. If the failure looks \
+                     wrong, add `--continue never`, or `from_start` to a call, to run all of it from the start.",
+                );
+                return Ok(Went::Further);
             }
             "it cannot be carried on again".to_owned()
         }
-        Ok(CarriedOn { problem, .. }) => problem.unwrap_or_default(),
+        Ok(CarriedOn { problem, stuck, .. }) => {
+            for server in kept.config.web_servers.iter().filter(|_| stuck && has_changed) {
+                if let Some(url) = server.url().filter(|_| !crew.servers.iter().any(|running| running.is(server))) {
+                    console.line(format_args!(
+                        "  The server at {url} was already running, so it was not restarted. If it does not show changes by itself, restart it."
+                    ));
+                }
+            }
+            let is_same = !has_changed && !has_test_changed && !kept.config.web_servers.is_empty();
+            match problem.unwrap_or_default() {
+                problem if has_restarted => format!("the server was restarted, and {problem}"),
+                problem if stuck && is_same => format!("{problem}, and no file has changed since"),
+                // Why it could not be tried another way matters less.
+                _ if has_test_changed => "it stopped at the same step again".to_owned(),
+                _ if is_further && !stuck => "it fails further on, and the app has changed too".to_owned(),
+                problem => problem,
+            }
+        }
         Err(error) => error.to_string(),
     };
-    console.line(format_args!("  Starting over: {problem}."));
-    Ok(false)
+    let end = if problem.ends_with('?') { "" } else { "." };
+    console.line(format_args!("  Starting over: {problem}{end}"));
+    Ok(Went::Nowhere)
 }
 
 /// A run that knows its config and its tests.
@@ -272,6 +483,7 @@ struct Wanted {
     filters: Vec<Filter>,
     grep: Option<String>,
     grep_invert: Option<String>,
+    kept_back: Vec<PathBuf>,
 }
 
 /// Reads the config and finds the tests. Node does what our own runtime cannot.
@@ -279,7 +491,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
-    let mut first = crew.hire(if asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
+    let is_cypress = runtime::is_cypress(&directory, options.config.as_deref());
+    let mut first = crew.hire(if is_cypress || asked == Some("node") { Runtime::Node } else { Runtime::Native })?;
     let mut idle = Vec::new();
     let mut config = crew.ready(first).await?;
     if let Err(reasons) = config {
@@ -312,12 +525,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         }
     }
 
-    let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
+    let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory, config.shard);
     if let Some(run) = &mut crew.run {
         run.leaves = leaves(&config, &reporters);
-    }
-    for name in &reporters.unknown {
-        console.error_line(format_args!("  ! there is no \"{name}\" reporter yet"));
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.
@@ -328,6 +538,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         filters: options.filters.clone(),
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
+        kept_back: options.kept_back.clone(),
     };
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
@@ -397,7 +608,7 @@ impl Finder<'_> {
         let projects = &config.projects;
         let is_all = wanted.filters.is_empty() && wanted.grep.is_none() && wanted.grep_invert.is_none();
         let asked_for = wanted.projects.clone();
-        let collected = self.find(wanted).await?;
+        let collected = self.find(wanted.clone()).await?;
         if collected.has_only && config.forbid_only {
             return Err(Error::Setup("test.only is forbidden, and a test uses it".into()));
         }
@@ -439,7 +650,8 @@ impl Finder<'_> {
         let is_wanted = |test: &Test| test.round == 0 || !needed.contains(&test.project);
         if !needed.is_empty() && !(is_all && needed.is_subset(&asked_for)) {
             tests.retain(|test| !needed.contains(&test.project));
-            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None };
+            let kept_back = options.kept_back.clone();
+            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None, kept_back };
             let mut others = usable(self.find(all).await?, config, console)?;
             divide(&mut others, workers);
             tests.extend(others);
@@ -448,9 +660,27 @@ impl Finder<'_> {
         tests.retain(is_wanted);
         let is_fine = options.pass_with_no_tests || options.only_changed.is_some() || config.shard.is_some();
         if tests.is_empty() && !is_fine {
-            return Err(Error::Setup("no tests found".into()));
+            return Err(Error::Setup(self.nothing_found(wanted, config).await?));
         }
         Ok(tests)
+    }
+
+    /// Lines move when a file is edited, so whoever asked for one is told where the tests are.
+    async fn nothing_found(&mut self, wanted: Wanted, config: &Config) -> Result<String> {
+        const SHOWN: usize = 5;
+        let [Filter { file, line: Some(line) }] = &wanted.filters[..] else { return Ok("no tests found".to_owned()) };
+        let mut problem = format!("no tests found at {file}:{line}");
+        let filters = vec![Filter { file: file.clone(), line: None }];
+        let there = self.find(Wanted { filters, ..wanted }).await?.tests;
+        let places: BTreeSet<_> = there.iter().map(|test| (&test.file, test.line)).collect();
+        if !places.is_empty() {
+            let place =
+                |(file, line): &(&PathBuf, u32)| format!("{}:{line}", file.strip_prefix(&config.root).unwrap_or(file).display());
+            let more = if places.len() > SHOWN { ", ..." } else { "" };
+            let shown: Vec<_> = places.iter().take(SHOWN).map(place).collect();
+            problem += &format!(". There are tests at {}{more}", shown.join(", "));
+        }
+        Ok(problem)
     }
 
     /// The tests in the files, of which Node reads those that our own runtime cannot.
@@ -462,10 +692,20 @@ impl Finder<'_> {
                 files.entry(left.file).or_default().extend(left.reasons);
             }
             let filters = files.keys().flat_map(|file| narrowed(&wanted.filters, file)).collect();
+            let handed: Vec<_> = files.keys().cloned().collect();
             files.retain(|file, _| self.for_node.insert(file.clone()));
             self.explain(&files)?;
             let node = self.node().await?;
-            collected.add(self.crew.collect(node, Wanted { filters, ..wanted }).await?);
+            let found = self.crew.collect(node, Wanted { filters, ..wanted }).await?;
+            let is_silent = |file: &&PathBuf| {
+                found.declared.get(*file).is_none_or(|count| *count == 0)
+                    && !found.errors.iter().any(|error| error.file == **file)
+            };
+            if let Some(file) = handed.iter().find(is_silent) {
+                let file = file.strip_prefix(&self.crew.launcher.directory).unwrap_or(file).display();
+                return Err(Error::Setup(format!("EveryTest left ./{file} to Node, which found no tests in it")));
+            }
+            collected.add(found);
         }
         if self.crew.runtime(self.first) == Some(Runtime::Node) {
             self.for_node.extend(collected.tests.iter().map(|test| test.file.clone()));
@@ -528,9 +768,13 @@ fn explain(title: &str, reasons: &[String], directory: &Path, console: &Console)
 }
 
 async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
+    let began = SystemTime::now();
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     let Opened { mut idle, config, reporters, servers, tests, for_node } = open(crew, &options).await?;
+    console.happened(|| Event::Found {
+        tests: tests.iter().map(|test| event::listed(test, &config.projects[test.project].name)).collect(),
+    });
     if options.list {
         for test in &tests {
             let file = test.file.strip_prefix(&config.root).unwrap_or(&test.file);
@@ -549,6 +793,16 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     if let Some(Err(error)) = failed.into_iter().next() {
         return Err(error);
     }
+    let told = crew.told();
+    if !told.is_empty() {
+        // Workers that are there already do not know what the servers said.
+        for worker in idle.drain(..) {
+            crew.dismiss(worker).await;
+        }
+        if let Some(run) = &mut crew.run {
+            run.env.extend(told);
+        }
+    }
     let goal =
         options.keep_after.filter(|_| !reporters.is_for_a_program()).and_then(|_| only_goal(&tests, &config.projects)).cloned();
     let global = if config.global_setup || config.global_teardown { Some(crew.set_up(&mut idle).await?) } else { None };
@@ -564,7 +818,8 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     };
     let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
-        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global })));
+        let files = config.web_servers.iter().filter_map(|server| server.files(&test.file)).flatten().collect();
+        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, files, began })));
     }
     if let Some(global) = global {
         crew.global(global, Stage::Teardown).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
@@ -586,7 +841,7 @@ fn start_servers(servers: &[WebServer], console: &Console, color: bool) -> JoinS
 /// The tests found, without those for browsers that are not driven yet.
 fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Vec<Test>> {
     if !collected.errors.is_empty() {
-        let errors: String = collected.errors.iter().map(|error| load_error(error, &config.root)).collect();
+        let errors = load_errors(&collected.errors, &config.root);
         return Err(Error::Setup(format!("some test files could not be loaded\n{errors}")));
     }
     let mut unsupported = BTreeSet::new();
@@ -604,7 +859,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     Ok(tests)
 }
 
-fn worker_count(asked: Option<&str>) -> Result<usize> {
+pub fn worker_count(asked: Option<&str>) -> Result<usize> {
     let processors = available_parallelism().map_or(1, usize::from);
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {
@@ -637,7 +892,8 @@ struct Work<'r> {
 async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
-    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
+    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
+    report.is_plain = options.is_plain();
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
@@ -662,7 +918,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     loop {
         for worker in std::mem::take(&mut idle) {
             let runtime = crew.runtime(worker);
-            let Some(group) = schedule.next(|group| runtime == Some(runtime_for(&for_node, &group.file))) else {
+            let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(&for_node, file))) else {
                 idle.push(worker);
                 continue;
             };
@@ -672,7 +928,17 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             let keep =
                 has_goal && busy.is_empty() && schedule.is_last() && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
             crew.send(worker, ToWorker::Run { project, file, tests, keep });
-            busy.insert(worker, Assignment { group, running: None, began: SystemTime::now(), failed: None });
+            busy.insert(
+                worker,
+                Assignment {
+                    group,
+                    running: None,
+                    has_ended: false,
+                    began: SystemTime::now(),
+                    failed: None,
+                    ended: HashSet::new(),
+                },
+            );
         }
         if schedule.is_done() {
             break;
@@ -680,7 +946,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
         let at_work = busy.len() + idle.len() + starting.len();
         let mut leaving = crew.testing().saturating_sub(at_work);
         for runtime in [Runtime::Node, Runtime::Native] {
-            let waiting = schedule.waiting(|group| runtime_for(&for_node, &group.file) == runtime);
+            let waiting = schedule.waiting(|file| runtime_for(&for_node, file) == runtime);
             let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
             let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
             for _ in on_the_way..waiting.min(share) {
@@ -700,10 +966,16 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             None => Ok(crew.next().await),
         };
         let Ok(next) = next else {
-            console.error_line(format_args!(
-                "  ! The run took longer than its {} s, and was stopped",
-                config.global_timeout as f64 / 1000.0
-            ));
+            let seconds = config.global_timeout as f64 / 1000.0;
+            console.error_line(format_args!("  ! The run took longer than its {seconds} s, and was stopped"));
+            for (worker, assignment) in &busy {
+                if let Some(result) = assignment.interrupted(console.of(*worker).take()) {
+                    let tried = Tried { result, place: crew.place(*worker), began: assignment.began };
+                    report.record(assignment.group.project, &assignment.group.file, tried, true);
+                }
+                crew.abort(*worker);
+            }
+            report.stopped = Some(format!("Timed out waiting {seconds}s for the test suite to run"));
             report.finish(started.elapsed(), false)?;
             return Ok((false, None));
         };
@@ -720,6 +992,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     assignment.left_out(&remaining, true, &known).for_each(|test| report.leave_out(test));
                     let (again, is_retried) = assignment.again(remaining, true, &known);
                     let tried = Tried { result, place, began: assignment.began };
+                    if let Some(test) = assignment.test(tried.result.index, &known) {
+                        console.happened(|| tried.event(test));
+                    }
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
                     failures += 1;
                     if !is_retried {
@@ -736,18 +1011,29 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 idle.push(worker);
             }
             FromWorker::Begin { index } => {
+                let runtime = crew.runtime(worker);
                 if let Some(assignment) = busy.get_mut(&worker) {
                     assignment.running = Some(index);
+                    assignment.has_ended = false;
                     assignment.began = SystemTime::now();
+                    // Our own workers say so themselves, before the first step.
+                    if runtime == Some(Runtime::Node)
+                        && let Some(test) = assignment.test(index, &known)
+                    {
+                        let attempt = assignment.turn(index).map_or(0, |turn| turn.attempt);
+                        console.began(&test.id, attempt, false, crew.place(worker).1);
+                    }
                 }
             }
             FromWorker::End(result) => {
                 let Some(assignment) = busy.get_mut(&worker) else { continue };
+                assignment.ended.insert(result.index);
                 if options.live.is_some() && result.kept {
                     console.line("  Started from the beginning.");
                     console.line(live(&result, &config.root));
                     continue;
                 }
+                assignment.has_ended = true;
                 if result.status == Status::Failed && !result.is_final {
                     assignment.failed = assignment.turn(result.index);
                 }
@@ -755,11 +1041,23 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     .get(&(assignment.group.project, assignment.group.file.as_path(), result.index))
                     .map_or(0, |test| test.retries);
                 let is_over = assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
-                let tried = Tried { result: *result, place: crew.place(worker), began: assignment.began };
+                let mut result = *result;
+                // Node leaves it to us to tell what was on the page.
+                let seen = result.page.as_deref_mut().map(event::of_page).filter(|seen| !seen.areas.is_empty());
+                let tried = Tried { result, place: crew.place(worker), began: assignment.began };
+                if let Some(test) = assignment.test(tried.result.index, &known) {
+                    if let Some(view) = seen {
+                        console.happened(|| Event::Seen { test: test.id.clone(), view });
+                    }
+                    console.happened(|| tried.event(test));
+                }
                 report.record(assignment.group.project, &assignment.group.file, tried, is_over);
             }
             FromWorker::Done { remaining, failed, kept: is_kept } => {
                 let Some(assignment) = busy.remove(&worker) else { continue };
+                for test in assignment.lost(&remaining, &known) {
+                    console.error_line(format_args!("  ! {} ended without a result", report.title(test)));
+                }
                 assignment.left_out(&remaining, failed, &known).for_each(|test| report.leave_out(test));
                 let (again, is_retried) = assignment.again(remaining, failed, &known);
                 if failed && !is_retried {
@@ -807,11 +1105,25 @@ type Known<'a> = HashMap<(usize, &'a Path, TestIndex), &'a Test>;
 struct Assignment {
     group: Group,
     running: Option<TestIndex>,
+    /// Whether the result of that test is known.
+    has_ended: bool,
     began: SystemTime,
     failed: Option<Turn>,
+    ended: HashSet<TestIndex>,
 }
 
 impl Assignment {
+    fn test<'k>(&self, index: TestIndex, known: &'k Known) -> Option<&'k Test> {
+        known.get(&(self.group.project, self.group.file.as_path(), index)).copied()
+    }
+
+    /// The tests that the worker says are over, without having said how they went.
+    fn lost<'k>(&self, remaining: &[Turn], known: &'k Known) -> impl Iterator<Item = &'k Test> {
+        let is_open = |turn: &&Turn| !self.ended.contains(&turn.index) && !remaining.iter().any(|left| left.index == turn.index);
+        let find = |turn: &Turn| known.get(&(self.group.project, self.group.file.as_path(), turn.index)).copied();
+        self.group.tests.iter().filter(is_open).filter_map(find)
+    }
+
     /// The tests after a failed one that build on it, and so do not run this time.
     fn left_out<'k>(&self, remaining: &[Turn], failed: bool, known: &'k Known) -> impl Iterator<Item = &'k Test> {
         let find = |index| known.get(&(self.group.project, self.group.file.as_path(), index)).copied();
@@ -849,25 +1161,16 @@ impl Assignment {
         let index = turn.index;
         let message = "the worker process stopped while this test was running".to_owned();
         let failure = crate::worker::Failure { message, location: None, snippet: None };
-        let result = TestResult {
-            index,
-            status: Status::Failed,
-            duration: 0.0,
-            errors: vec![failure],
-            steps: Vec::new(),
-            page_errors: Vec::new(),
-            page: None,
-            views: Vec::new(),
-            annotations: Vec::new(),
-            attachments: Vec::new(),
-            said,
-            timeout: None,
-            expected: "passed".to_owned(),
-            is_final: false,
-            kept: false,
-        };
+        let result = TestResult { errors: vec![failure], ..untold(index, Status::Failed, said) };
         let remaining = self.group.tests.iter().copied().skip_while(|other| *other != turn).skip(1).collect();
         (result, remaining)
+    }
+
+    /// The result of the test that was running when the run had to end.
+    fn interrupted(&self, said: Vec<Output>) -> Option<TestResult> {
+        let index = self.running.filter(|_| !self.has_ended)?;
+        let duration = self.began.elapsed().unwrap_or_default().as_secs_f64() * 1000.0;
+        Some(TestResult { duration, ..untold(index, Status::Interrupted, said) })
     }
 
     /// The tests still to run when the worker turns out to be the wrong one.
@@ -884,6 +1187,29 @@ impl Assignment {
 
     fn turn(&self, index: TestIndex) -> Option<Turn> {
         self.group.tests.iter().copied().find(|turn| turn.index == index)
+    }
+}
+
+/// A result that the worker could not tell.
+fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
+    TestResult {
+        index,
+        status,
+        duration: 0.0,
+        errors: Vec::new(),
+        steps: Vec::new(),
+        phases: Vec::new(),
+        page_errors: Vec::new(),
+        page: None,
+        views: Vec::new(),
+        annotations: Vec::new(),
+        attachments: Vec::new(),
+        video_starts: Vec::new(),
+        said,
+        timeout: None,
+        expected: "passed".to_owned(),
+        is_final: false,
+        kept: false,
     }
 }
 
@@ -930,7 +1256,9 @@ impl Crew {
     fn launch(&mut self, runtime: Runtime) -> Result<(WorkerId, Worker)> {
         let id = self.next;
         self.next += 1;
-        Ok((id, self.launcher.launch(id, runtime)?))
+        let config = self.run.as_ref().and_then(|run| run.config.as_deref());
+        let is_cypress = runtime::is_cypress(&self.launcher.directory, config);
+        Ok((id, self.launcher.launch(id, runtime, if is_cypress { "cypress/worker.mjs" } else { "worker.mjs" })?))
     }
 
     fn launch_node(&mut self) -> Result<()> {
@@ -980,6 +1308,12 @@ impl Crew {
         self.workers.values().filter(|hired| hired.parallel_index.is_some()).count()
     }
 
+    /// Ends a worker without waiting for its test.
+    fn abort(&mut self, worker: WorkerId) {
+        self.send(worker, ToWorker::Abort {});
+        self.workers.remove(&worker);
+    }
+
     async fn dismiss(&mut self, worker: WorkerId) {
         if let Some(hired) = self.workers.remove(&worker) {
             hired.worker.stop().await;
@@ -997,8 +1331,8 @@ impl Crew {
     }
 
     async fn collect(&mut self, worker: WorkerId, wanted: Wanted) -> Result<Collected> {
-        let Wanted { projects, filters, grep, grep_invert } = wanted;
-        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert });
+        let Wanted { projects, filters, grep, grep_invert, kept_back } = wanted;
+        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert, kept_back });
         self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
     }
 
@@ -1056,9 +1390,7 @@ impl Crew {
                 Ok(None) => return Err(Error::Setup("every worker is gone".into())),
                 // One that dies before connecting would otherwise be waited for forever.
                 Err(_) if self.workers.values_mut().any(|hired| hired.worker.has_exited()) => {
-                    return Err(Error::Setup(
-                        "a worker stopped before it could connect; is Node.js 22.15 or newer installed?".into(),
-                    ));
+                    return Err(Error::Setup(node::complaint(&self.launcher.node)));
                 }
                 Err(_) => {}
             }
@@ -1096,6 +1428,7 @@ impl Crew {
             Err(reasons) => return Ok(Err(reasons)),
         };
         if let Some(run) = &mut self.run {
+            self.launcher.console.mask().read_env(&env);
             run.env = env;
         }
         Ok(Ok(()))
@@ -1112,6 +1445,22 @@ impl Crew {
             self.launcher.console.error_line(format_args!("  ! {error}"));
         }
         self.stop().await;
+    }
+
+    /// Answers whether what the servers print gives the tests the same variables as before.
+    async fn restart_servers(&mut self, color: bool) -> Result<bool> {
+        let console = &self.launcher.console;
+        let before = self.told();
+        let restarting: JoinSet<_> = self.servers.drain(..).map(|server| server.restart(console.clone(), color)).collect();
+        for restarted in restarting.join_all().await {
+            self.servers.extend(restarted?);
+        }
+        Ok(self.told() == before)
+    }
+
+    /// The variables that what the servers printed gives to the tests.
+    fn told(&self) -> HashMap<String, String> {
+        self.servers.iter().flat_map(|server| server.told.clone()).collect()
     }
 
     /// Stops the workers, then the servers. The next run may need their ports at once.
@@ -1140,6 +1489,20 @@ mod tests {
         assert!(worker_count(Some("many")).is_err());
     }
 
+    #[test]
+    fn a_terminal_is_no_option() {
+        let options = Options {
+            overrides: json!({}),
+            keep_after: Some(KEEP_AFTER),
+            interactive: true,
+            color: true,
+            record: true,
+            ..Options::default()
+        };
+        assert!(options.is_plain());
+        assert!(!Options { no_deps: true, ..options }.is_plain());
+    }
+
     fn turn(index: TestIndex, attempt: u32) -> Turn {
         Turn { index, attempt }
     }
@@ -1166,9 +1529,19 @@ mod tests {
         Assignment {
             group: Group { project: 0, file: "a".into(), tests },
             running: None,
+            has_ended: false,
             began: SystemTime::now(),
             failed: Some(turn(failed, 0)),
+            ended: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn names_the_tests_without_a_result() {
+        let tests = tests(&[None; 4], 0);
+        let assignment = Assignment { ended: HashSet::from([0, 2]), ..assignment(&tests, 2) };
+        let lost: Vec<_> = assignment.lost(&[turn(3, 0)], &known(&tests)).map(|test| test.index).collect();
+        assert_eq!(lost, [1]);
     }
 
     #[test]

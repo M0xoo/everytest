@@ -1,9 +1,11 @@
 #!/bin/sh
-# Builds Notes.app, without a project.
+# Builds the apps, without a project.
 set -eu
 cd "$(dirname "$0")"
 [ -d "$(xcode-select -p)/Platforms" ] || export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-mkdir -p build/Notes.app/Contents/MacOS
-xcrun -sdk macosx swiftc -parse-as-library Notes.swift -o build/Notes.app/Contents/MacOS/Notes
-cp Info.plist build/Notes.app/Contents/
-codesign --force --sign - build/Notes.app
+for app in Notes Workbench; do
+  mkdir -p build/$app.app/Contents/MacOS
+  xcrun -sdk macosx swiftc -parse-as-library $app.swift Effects.swift -o build/$app.app/Contents/MacOS/$app
+  sed "s/Notes/$app/g; s/notes/$(echo $app | tr '[:upper:]' '[:lower:]')/g" Info.plist > build/$app.app/Contents/Info.plist
+  codesign --force --sign - build/$app.app
+done

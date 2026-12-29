@@ -1,0 +1,343 @@
+//! What the server and the command say to each other, as JSON over HTTP.
+
+use serde::{Deserialize, Serialize};
+
+use crate::story::Reason;
+
+/// Answers [`About`].
+pub const ABOUT: &str = "/v1";
+/// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,
+/// otherwise at the path `page` of this server, with a cookie that it is signed in by.
+pub const SIGN_IN: &str = "/v1/sign-in/";
+/// Followed by a way to sign in, which sends the browser back here.
+pub const SIGNED_IN: &str = "/v1/signed-in/";
+/// `POST` gets [`Claim`] and answers [`Token`]; `DELETE` ends the token that it is asked with.
+pub const TOKENS: &str = "/v1/tokens";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct About {
+    pub version: String,
+    /// What `--on` calls this server.
+    pub on: String,
+    pub sign_in: Vec<Way>,
+}
+
+/// A way to sign in.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Way {
+    pub id: String,
+    /// For people to read.
+    pub name: String,
+}
+
+/// The command listens on `port` of this computer, and has a secret that only it knows.
+#[derive(Serialize, Deserialize)]
+pub struct Leaving {
+    pub port: u16,
+    /// The SHA-256 of the secret.
+    pub challenge: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Claim {
+    /// What the browser brought to the command.
+    pub code: String,
+    /// What [`Leaving::challenge`] was made of.
+    pub secret: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Token {
+    pub token: String,
+    pub name: String,
+}
+
+/// What somebody may do in an account, each also what the ones before it may.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Sees everything.
+    Viewer,
+    /// Also runs tests, and makes projects and keys.
+    Member,
+    /// Also decides who is in it.
+    Owner,
+}
+
+/// Who asks: `GET /v1/me`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    pub id: String,
+    pub name: String,
+    pub accounts: Vec<Mine>,
+    /// One person makes one team, so that new teams do not give new free minutes.
+    pub can_make_team: bool,
+}
+
+/// A name that projects are under: somebody's own, or that of a team.
+#[derive(Serialize)]
+pub struct Mine {
+    pub id: String,
+    pub name: String,
+    /// Whether it is their own and not a team.
+    pub own: bool,
+    pub role: Role,
+    pub people: usize,
+}
+
+/// `POST /v1/accounts`
+#[derive(Deserialize)]
+pub struct NewTeam {
+    pub id: String,
+    /// For people to read, if it is not the id.
+    pub name: Option<String>,
+}
+
+/// `GET /v1/accounts/{account}/members`
+#[derive(Serialize)]
+pub struct People {
+    pub members: Vec<Member>,
+    /// Only owners see them.
+    pub invitations: Vec<Invitation>,
+}
+
+#[derive(Serialize)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    /// In milliseconds since 1970, as all times.
+    pub since: u64,
+    /// The keys they made, which stop with them. Only owners see them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<Key>,
+}
+
+/// `GET` and `POST /v1/accounts/{account}/projects`
+#[derive(Serialize)]
+pub struct Project {
+    pub id: String,
+    /// How many minutes a month it may use, if that is less than the account has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub struct NewProject {
+    pub id: String,
+}
+
+/// `PATCH /v1/accounts/{account}/projects/{id}`
+#[derive(Deserialize)]
+pub struct ProjectLimit {
+    pub minutes: Option<u32>,
+}
+
+/// `GET` and `POST /v1/accounts/{account}/keys`
+#[derive(Clone, Serialize)]
+pub struct Key {
+    pub id: String,
+    pub name: String,
+    pub project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// The name of who made it.
+    pub by: String,
+    pub made: u64,
+    pub ends: u64,
+    /// When it was last used, give or take a minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct NewKey {
+    pub name: String,
+    pub project: String,
+    pub minutes: Option<u32>,
+    pub ends: Option<u64>,
+}
+
+/// The only answer that has the key itself.
+#[derive(Serialize)]
+pub struct MadeKey {
+    pub key: String,
+    #[serde(flatten)]
+    pub about: Key,
+}
+
+/// What a key is for: `GET /v1/key`, asked with it.
+#[derive(Serialize)]
+pub struct KeyFor {
+    pub name: String,
+    pub account: String,
+    pub project: String,
+    pub ends: u64,
+}
+
+/// `PATCH /v1/accounts/{account}/members/{id}`
+#[derive(Deserialize)]
+pub struct NewRole {
+    pub role: Role,
+}
+
+/// `POST /v1/accounts/{account}/invitations`
+#[derive(Deserialize)]
+pub struct Invite {
+    /// Their name at `how`.
+    pub who: String,
+    /// A way to sign in of this server, or `mail`.
+    pub how: String,
+    pub role: Role,
+}
+
+#[derive(Serialize)]
+pub struct Invitation {
+    pub id: String,
+    pub who: String,
+    pub how: String,
+    pub role: Role,
+    pub made: u64,
+    pub ends: u64,
+    /// To hand on. Only the answer to [`Invite`] has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// What somebody sees who was invited: `GET /v1/invitations/{account}/{secret}`. `POST` there accepts it.
+#[derive(Serialize)]
+pub struct Invited {
+    pub account: String,
+    pub name: String,
+    pub by: String,
+    pub who: String,
+    pub how: String,
+    pub role: Role,
+}
+
+/// Asked with a key: `POST /v1/runs` begins a run, or goes on with the one that has this id already.
+#[derive(Serialize, Deserialize)]
+pub struct NewRun {
+    /// What the command calls it.
+    pub id: String,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub person: Option<String>,
+    pub agent: Option<String>,
+    pub ci: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Begun {
+    pub id: String,
+    /// How many lines of its events are here already.
+    pub lines: usize,
+    /// Where people see it.
+    pub page: String,
+}
+
+/// The answer to `POST /v1/runs/{id}/events?from=…`, whose body are the lines of `events.jsonl` from there on. Lines that are
+/// here already are not taken again.
+#[derive(Serialize, Deserialize)]
+pub struct Heard {
+    pub lines: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Person,
+    Agent,
+    Ci,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct By {
+    pub name: String,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Running,
+    Passed,
+    Failed,
+    /// Nothing was heard of it any more.
+    Stopped,
+}
+
+/// `GET /v1/runs/{id}`
+#[derive(Serialize)]
+pub struct Run {
+    pub id: String,
+    pub number: u64,
+    pub account: String,
+    pub project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    pub by: By,
+    pub started: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    pub state: State,
+    pub tests: usize,
+    pub done: usize,
+    pub failed: usize,
+}
+
+/// `GET /v1/accounts/{account}/runs?before=…&limit=…&project=…`, the newest first.
+#[derive(Serialize)]
+pub struct Runs {
+    pub runs: Vec<Run>,
+    pub more: bool,
+}
+
+/// `GET /v1/accounts/{account}/fixes`: what the newest finished run of each project and branch says.
+#[derive(Serialize)]
+pub struct Fixes {
+    pub tests: usize,
+    pub failing: usize,
+    pub fixes: Vec<Fix>,
+    pub projects: Vec<Tested>,
+}
+
+/// Tests that fail for the same reason.
+#[derive(Serialize)]
+pub struct Fix {
+    pub project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub run: String,
+    #[serde(flatten)]
+    pub reason: Reason,
+    /// When the first run began that failed for it, with no other in between.
+    pub since: u64,
+    /// The run that tries it now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub again: Option<Again>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Again {
+    pub run: String,
+    pub by: By,
+    pub since: u64,
+}
+
+#[derive(Serialize)]
+pub struct Tested {
+    pub id: String,
+    pub tests: usize,
+    pub failing: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Refusal {
+    /// For people to read.
+    pub error: String,
+}

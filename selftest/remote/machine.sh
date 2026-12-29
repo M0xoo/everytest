@@ -30,7 +30,12 @@ StrictModes no
 MaxStartups 100
 SetEnv "HOME=$folder/my home" "XDG_CACHE_HOME=$folder/my home/.cache" "XDG_CONFIG_HOME=$folder/my home/.config" "ZDOTDIR=$folder/my home" "PATH=$PATH"
 END
-    "$(command -v sshd || echo /usr/sbin/sshd)" -f "$folder/sshd_config" -E "$folder/log" && break
+    "$(command -v sshd || echo /usr/sbin/sshd)" -f "$folder/sshd_config" -E "$folder/log" || continue
+    # It takes the port only after it went to the background, and writes this file when it has it.
+    for _ in $(seq 20); do
+      [ -s "$folder/pid" ] && break 2
+      sleep 0.1
+    done
   done
   echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$folder/host.pub")" > "$folder/known"
   cat > "$folder/ssh_config" <<END
@@ -47,6 +52,22 @@ Host locked
   HostName 127.0.0.1
   Port $port
   IdentityFile $folder/host
+Host behind
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+  ProxyJump locked
+Host asking
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+  ProxyJump curious
+Host curious
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+  UserKnownHostsFile /dev/null
+  StrictHostKeyChecking ask
 Host nobody
   HostName 127.0.0.1
   Port 1

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { shelfOf, timesRead } from './support/archive';
 import * as store from './support/store';
 import { Account, createUser, digest, LIMITS, settings } from './support/store';
 
@@ -33,10 +34,24 @@ test('keeps things that are more than data', async () => {
   expect(account).toBe(account);
 });
 
+test('asks a proxy with methods instead of copying it', async () => {
+  const { users } = store.client;
+  expect(users.size).toBe(0);
+  users.add('Ada');
+  expect(users.size).toBe(1);
+  expect(store.client.users.size).toBe(1);
+});
+
 test('lets work go on while something else happens', async () => {
   const letter = store.nextLetter();
   store.sendLetter('hello');
   expect(await letter).toBe('hello');
+});
+
+test('leaves alone what a module exports and nobody imports', () => {
+  expect(shelfOf('Ada')).toHaveLength(2);
+  expect(shelfOf('Grace')).toHaveLength(2);
+  expect(timesRead()).toBe(0);
 });
 
 test('hands asynchronous functions over', async () => {

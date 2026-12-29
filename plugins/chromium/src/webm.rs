@@ -66,13 +66,21 @@ pub fn file(width: u64, height: u64, parts: &[Part], length: u64) -> Vec<u8> {
     while let Some(first) = rest.first() {
         let count = rest.iter().take_while(|part| part.at - first.at < CLUSTER).count();
         let mut cluster = number(&[0xE7], first.at);
-        for part in &rest[..count] {
+        for (index, part) in rest[..count].iter().enumerate() {
             let after = u16::try_from(part.at - first.at).unwrap_or(u16::MAX);
             let mut block = vec![0x81];
             block.extend(after.to_be_bytes());
-            block.push(if part.is_key { 0x80 } else { 0 });
+            block.push(0);
             block.extend(&part.data);
-            cluster.extend(element(&[0xA3], &block));
+            // Players that jump to a moment look for the picture that lasts until then.
+            let next = rest.get(index + 1).map_or(length, |next| next.at);
+            let mut group = element(&[0xA1], &block);
+            group.extend(number(&[0x9B], next.saturating_sub(part.at).max(1)));
+            if !part.is_key {
+                // One that builds on another says so; which one does not matter to anybody.
+                group.extend(element(&[0xFB], &(-1_i64).to_be_bytes()));
+            }
+            cluster.extend(element(&[0xA0], &group));
         }
         segment.extend(element(&[0x1F, 0x43, 0xB6, 0x75], &cluster));
         rest = &rest[count..];
@@ -93,6 +101,8 @@ mod tests {
         assert!(file.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]));
         let count = |id: &[u8]| file.windows(id.len()).filter(|here| *here == id).count();
         assert_eq!(count(&[0x1F, 0x43, 0xB6, 0x75]), 2);
+        let lasts = |duration| count(&number(&[0x9B], duration));
+        assert_eq!([lasts(40), lasts(39_960), lasts(1000)], [1, 1, 1]);
         assert_eq!(number(&[0xE7], 0x1234), [0xE7, 1, 0, 0, 0, 0, 0, 0, 2, 0x12, 0x34]);
     }
 }

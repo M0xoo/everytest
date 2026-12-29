@@ -54,6 +54,11 @@ async function decode(page, { path, contentType }) {
     }
     const context = canvas.getContext('2d')!;
     context.drawImage(shown, 0, 0);
+    // On a busy computer there is nothing to draw yet right after `seeked`, and no event that always says when there is.
+    while (contentType.startsWith('video/') && context.getImageData(0, 0, 1, 1).data[3] === 0) {
+      await new Promise(requestAnimationFrame);
+      context.drawImage(shown, 0, 0);
+    }
     const pixels = new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
     const middle = [...context.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
     return { width: canvas.width, height: canvas.height, colors: new Set(pixels).size, middle, seconds: shown.duration };
@@ -164,7 +169,7 @@ for (const kind of ['browser', 'terminal']) {
     try {
       fs.writeFileSync(spec, source(fails));
       const first = await check();
-      expect(first.stdout).toContain('carries on from there');
+      expect(first.stdout).toContain('It waits where it stopped');
       const before = await look(videos[0]);
 
       fs.writeFileSync(spec, source(failsLater));

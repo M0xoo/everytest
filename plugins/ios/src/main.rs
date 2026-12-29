@@ -1,7 +1,9 @@
 //! Apps on iPhones and iPads, in simulators.
 
+mod ahead;
 mod device;
 mod keys;
+mod permissions;
 mod pool;
 mod screen;
 mod simctl;
@@ -15,7 +17,7 @@ use std::{
 
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, phases, serve, to_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,7 +28,7 @@ use tokio::{
 };
 
 use crate::{
-    device::{Answer, Device},
+    device::{Answer, Device, Way},
     pool::{Pool, Wanted},
 };
 
@@ -56,7 +58,6 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
 
 /// The system takes its time to write about a crash.
 const REPORTED_WITHIN: Duration = Duration::from_secs(20);
-const ASKS_WITHIN: Duration = Duration::from_secs(2);
 
 /// The option `iosOptions`.
 #[derive(Debug, Default, Deserialize)]
@@ -93,6 +94,7 @@ struct Phone {
     directory: PathBuf,
     grants: bool,
     began: SystemTime,
+    events: Events,
     /// The process of the app, unless it was stopped.
     running: Mutex<Option<u64>>,
     is_closed: Mutex<bool>,
@@ -118,7 +120,7 @@ impl Plugin for Ios {
         actions().into_iter().chain(film_actions()).chain(ACTIONS.iter().map(action)).collect()
     }
 
-    async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Phone> {
+    async fn open(&self, config: Option<&serde_json::value::RawValue>, events: Events) -> Result<Phone> {
         if !cfg!(target_os = "macos") {
             return Err(PluginError::invalid("iOS simulators only run on a Mac"));
         }
@@ -130,7 +132,7 @@ impl Plugin for Ios {
             return Err(PluginError::invalid(format!("there is no app at {}", app.display())));
         }
         let device = self.pool.take(&wanted).await?;
-        let phone = Phone::begin(&device, &self.pool, setup.directory, options).await;
+        let phone = Phone::begin(&device, &self.pool, setup.directory, options, events).await;
         if phone.is_err() {
             self.pool.give_back(&device).await;
         }
@@ -138,6 +140,8 @@ impl Plugin for Ios {
     }
 
     async fn call(&self, phone: &Phone, action: &str, params: Option<&serde_json::value::RawValue>) -> Result<Json> {
+        // Of the start of the fixture too: nobody listens to a session before it is open.
+        phone.tell_remark();
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
         if action == VIEW {
             let mut seen = view(&*phone.device, "The phone").await?;
@@ -145,7 +149,9 @@ impl Plugin for Ios {
             return to_json(&seen);
         }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {
-            return to_json(&phone.answer(action, &usage).await?);
+            let answer = phases::spend(phases::START, phone.answer(action, &usage)).await;
+            phone.tell_remark();
+            return to_json(&answer?);
         }
         to_json(&answer(&*phone.device, action, &usage, &phone.directory).await?)
     }
@@ -166,7 +172,7 @@ impl Plugin for Ios {
 }
 
 impl Phone {
-    async fn begin(device: &Arc<Device>, pool: &Arc<Pool>, directory: PathBuf, options: Options) -> Result<Self> {
+    async fn begin(device: &Arc<Device>, pool: &Arc<Pool>, directory: PathBuf, options: Options, events: Events) -> Result<Self> {
         let mut phone = Self {
             device: Arc::clone(device),
             pool: Arc::clone(pool),
@@ -175,11 +181,12 @@ impl Phone {
             directory,
             grants: !options.ask_permissions,
             began: SystemTime::now(),
+            events,
             running: Mutex::default(),
             is_closed: Mutex::default(),
         };
         // What the test before left unanswered would be in the way of this one.
-        device.answer_prompt(Answer::No, Duration::ZERO).await?;
+        device.answer_prompt(Answer::No).await?;
         if let Some(app) = &phone.app {
             phone.bundle = Some(device.install(app, !options.keep_data, phone.grants).await?);
         }
@@ -187,6 +194,15 @@ impl Phone {
             phone.launch().await?;
         }
         Ok(phone)
+    }
+
+    /// Puts what the test should know about the last start of the app into its trace.
+    fn tell_remark(&self) {
+        if let Some(text) = self.device.take_remark()
+            && let Ok(note) = to_json(&json!({ "text": text }))
+        {
+            self.events.emit("note", note);
+        }
     }
 
     fn bundle(&self) -> Result<&str> {
@@ -298,7 +314,7 @@ impl Phone {
                 }
                 self.launch().await?;
                 if let Some(url) = first["url"].as_str() {
-                    self.open(url).await?;
+                    self.open(url, Duration::from_millis(usage.timeout)).await?;
                 }
             }
             // Which fails if it does not run.
@@ -307,7 +323,7 @@ impl Phone {
             "clearData" => self.device.clear(text()?).await?,
             "clearKeychain" => drop(simctl::run(&["keychain", udid, "reset"]).await?),
             "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await,
-            "openUrl" => self.open(text()?).await?,
+            "openUrl" => self.open(text()?, Duration::from_millis(usage.timeout)).await?,
             "setOrientation" => {
                 // As `UIDeviceOrientation` counts them.
                 let orientation = match text()? {
@@ -343,13 +359,31 @@ impl Phone {
         Ok(Value::Null)
     }
 
-    async fn open(&self, url: &str) -> Result<()> {
-        simctl::run(&["openurl", &self.device.udid, url]).await?;
-        // The system asks whether the app may open it, unless the browser does.
-        if !url.starts_with("http") {
-            self.device.answer_prompt(Answer::Yes, ASKS_WITHIN).await?;
+    /// Opens a link, and waits until an app has it.
+    async fn open(&self, url: &str, limit: Duration) -> Result<()> {
+        let end = Instant::now() + limit;
+        if let Some(bundle) = &self.bundle {
+            self.device.approve(url, bundle).await;
         }
-        Ok(())
+        let mut link = self.device.follow(url, limit).await?;
+        simctl::run(&["openurl", &self.device.udid, url]).await?;
+        let mut was_asked = false;
+        loop {
+            // The system asks whether the app may open it if it does not know yet, and late when it is busy.
+            was_asked |= self.device.answer_prompt(Answer::Yes).await?;
+            link.follow().await?;
+            if link.way == Way::Arrived {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                let what = match link.way {
+                    Way::Given(bundle) => format!("the system gave it to {bundle}, which did not take it"),
+                    _ if was_asked => "the system asked whether to open it, and did not do so after the answer".to_owned(),
+                    _ => "the system did not open it".to_owned(),
+                };
+                return Err(PluginError::timeout(format!("{url} did not arrive: {what}")));
+            }
+        }
     }
 
     async fn logs(&self) -> Result<String> {

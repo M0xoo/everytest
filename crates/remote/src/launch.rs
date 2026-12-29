@@ -3,6 +3,7 @@
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
+    pin::pin,
     time::{Duration, SystemTime},
 };
 
@@ -11,19 +12,23 @@ use everytest_engine::{Error, Result, cache};
 use flate2::{Compression, write::GzEncoder};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
-    time::timeout,
+    time::{Instant, sleep, sleep_until, timeout},
 };
 
 use crate::{
     agent::Act,
+    client::{Attempt, Trouble},
     hash,
     plugin::beside,
+    programs::{fetched, named},
     stream::{Stream, Told, Way},
     wire::{GREETING, Hello, WANTS},
 };
 
 /// How long a machine may take to say its first word, and to take the next piece.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long it waits before it shows what the connection says.
+const QUIET: Duration = Duration::from_secs(3);
 /// How much is sent at once.
 const PIECE: usize = 64 * 1024;
 
@@ -35,7 +40,7 @@ pub struct Agent {
 }
 
 /// Starts the agent of this very version over there. `say` tells what takes long.
-pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn Fn(String)) -> Result<Agent> {
+pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn Fn(String)) -> Attempt<Agent> {
     let build = build()?;
     let mut scripts = [for_unix(&build, act.name()), for_windows(&build, act.name())];
     if is_windows {
@@ -57,30 +62,56 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn
         }
     }
     let said = if problem.is_empty() { "the connection ended without a word".to_owned() } else { problem };
-    Err(Error::Setup(format!("cannot reach {name}:\n    {said}")))
+    Err(Error::Setup(format!("cannot connect to {name}:\n    {said}")).into())
 }
 
 /// The agent, or what the machine said instead.
-async fn attempt(way: &Way, script: &str, name: &str, say: &dyn Fn(String)) -> Result<std::result::Result<Agent, String>> {
-    let silent = |_| Error::Setup(format!("{name} did not answer within {} s", PATIENCE.as_secs()));
-    let mut stream = timeout(PATIENCE, way.start(script)).await.map_err(silent)??;
+async fn attempt(way: &Way, script: &str, name: &str, say: &dyn Fn(String)) -> Attempt<std::result::Result<Agent, String>> {
+    let silent = |said: String| {
+        let said = if said.is_empty() { said } else { format!(". What came instead:\n    {said}") };
+        Error::Setup(format!("{name} did not answer within {} s{said}", PATIENCE.as_secs()))
+    };
+    let mut stream = timeout(PATIENCE, way.start(script)).await.map_err(|_| silent(String::new()))??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
-    let mut other = String::new();
+    let (mut other, mut shown) = (String::new(), String::new());
+    let mut is_reached = false;
+    let mut deadline = Instant::now() + PATIENCE;
     loop {
         let mut line = Vec::new();
-        let read = timeout(PATIENCE, reader.read_until(b'\n', &mut line)).await.map_err(silent)?;
+        let read = {
+            let mut reading = pin!(reader.read_until(b'\n', &mut line));
+            loop {
+                tokio::select! {
+                    read = &mut reading => break read,
+                    () = sleep_until(deadline) => return Err(silent(said(&stream.told, &other)).into()),
+                    () = sleep(QUIET) => {
+                        // It may want something from the user, such as a visit to a page.
+                        let told = stream.told.text();
+                        if !told.is_empty() && told != shown {
+                            say(format!("Waiting for {name}. Its connection says:\n    {told}"));
+                            shown = told;
+                        }
+                    }
+                }
+            }
+        };
         if !matches!(read, Ok(1..)) {
             // What it says about its end may come a moment later.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            return Ok(Err(said(&stream.told, &other)));
+            sleep(Duration::from_millis(100)).await;
+            let said = said(&stream.told, &other);
+            if is_reached {
+                return Err(not_set_up(name, &said));
+            }
+            return Ok(Err(said));
         }
         let line = String::from_utf8_lossy(&line);
-        if let Some(hello) = line.strip_prefix(GREETING) {
+        // What a shell prints when it starts may have no end of a line.
+        if let Some((_, hello)) = line.split_once(GREETING) {
             let hello = serde_json::from_str(hello).map_err(|_| Error::Setup(format!("{name} garbles what it is sent back")))?;
             return Ok(Ok(Agent { reader, stream, hello }));
         }
         if let Some(system) = line.strip_prefix(WANTS) {
-            let programs = programs_for(system.trim(), name)?;
+            let programs = programs_for(system.trim(), name, say).await?;
             say(format!("Setting up EveryTest on {name}, once for each version"));
             let pack =
                 tokio::task::spawn_blocking(move || pack(&programs)).await.map_err(|error| Error::Setup(error.to_string()))?;
@@ -93,12 +124,20 @@ async fn attempt(way: &Way, script: &str, name: &str, say: &dyn Fn(String)) -> R
                 stream.writer.flush().await
             };
             if let Err(error) = sent.await {
-                return Ok(Err(format!("{}\n    ({error} while EveryTest was sent)", said(&stream.told, &other))));
+                sleep(Duration::from_millis(100)).await;
+                let said = said(&stream.told, &other);
+                return Err(not_set_up(name, &if said.is_empty() { error.to_string() } else { said }));
             }
+            is_reached = true;
+            deadline = Instant::now() + PATIENCE;
         } else if other.len() < 2000 {
             other += &line;
         }
     }
+}
+
+fn not_set_up(name: &str, said: &str) -> Trouble {
+    Error::Setup(format!("{name} answers, but EveryTest cannot be set up there:\n    {said}")).into()
 }
 
 fn said(told: &Told, other: &str) -> String {
@@ -118,7 +157,8 @@ fn for_unix(build: &str, act: &str) -> String {
          mv \"$b.$$\" \"$b\" 2>/dev/null || rm -rf \"$b.$$\"; \
          find \"$c\" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {{}} +; \
          fi; \
-         cd; exec \"${{SHELL:-/bin/sh}}\" -lc \"exec \\\"$b/everytest\\\" agent {act}\"'"
+         case \"$SHELL\" in *csh) l=-c;; *) l=-lc;; esac; \
+         cd; exec \"${{SHELL:-/bin/sh}}\" $l \"exec \\\"$b/everytest\\\" agent {act}\"'"
     )
 }
 
@@ -211,25 +251,14 @@ fn programs_in(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// The programs for a machine that calls itself, for example, `Linux x86_64`.
-fn programs_for(system: &str, name: &str) -> Result<Vec<PathBuf>> {
-    let (system, processor) = system.split_once(' ').unwrap_or((system, ""));
-    let system = if system == "Darwin" { "macos".to_owned() } else { system.to_lowercase() };
-    let processor = match processor.to_lowercase().as_str() {
-        "arm64" => "aarch64".to_owned(),
-        "amd64" => "x86_64".to_owned(),
-        other => other.to_owned(),
-    };
-    let folder = beside().unwrap_or_default();
-    let is_ours = (system.as_str(), processor.as_str()) == (env::consts::OS, env::consts::ARCH);
-    let folder = if is_ours { folder } else { folder.join(format!("{system}-{processor}")) };
-    let programs = programs_in(&folder);
-    if programs.is_empty() {
-        return Err(Error::Setup(format!(
-            "{name} runs {system} on {processor}, and there is no EveryTest for that here. Its programs belong in {}",
-            folder.display()
-        )));
+async fn programs_for(system: &str, name: &str, say: &dyn Fn(String)) -> Result<Vec<PathBuf>> {
+    let (system, folder) = (named(system), beside().unwrap_or_default());
+    if system == named(&format!("{} {}", env::consts::OS, env::consts::ARCH)) {
+        return Ok(programs_in(&folder));
     }
-    Ok(programs)
+    let folder = folder.join(&system);
+    let programs = programs_in(&folder);
+    Ok(if programs.is_empty() { programs_in(&fetched(&system, name, &folder, say).await?) } else { programs })
 }
 
 fn pack(programs: &[PathBuf]) -> io::Result<Vec<u8>> {

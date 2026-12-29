@@ -2,7 +2,7 @@
 //! loaded, and which of the browser's processes shows it.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -10,19 +10,25 @@ use std::{
 };
 
 use everytest_plugin_sdk::{Events, Json, Result, to_json};
+use everytest_web::{
+    BINDING, INJECTED, WORLD,
+    params::{LoadState, Topic},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, sleep_until},
+};
 
 use crate::{
-    cdp::{Cdp, Event, LET_GO, Line, Pending},
+    cdp::{Cdp, Event, Heard, LET_GO, Line, Pending},
     film::Film,
-    network::{Gate, Topic, translate},
+    network::{Gate, refuse, translate},
+    order::Order,
     trace::{self, Trace},
 };
 
-const INJECTED: &str = include_str!("injected.js");
-const WORLD: &str = "everytest";
 /// The fonts that Chrome itself starts with. Without a window it knows none of them, and texts get other widths.
 static FONTS: LazyLock<Value> = LazyLock::new(|| {
     let all: Value = serde_json::from_str(include_str!("fonts.json")).unwrap_or_default();
@@ -32,20 +38,8 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
 const WORKER: &str = "worker";
-/// What pages call to reach the test.
-pub const BINDING: &str = "__everytest_call";
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
 const FRAME_GONE: &str = "everytest.frameGone";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LoadState {
-    Commit,
-    DomContentLoaded,
-    #[default]
-    Load,
-    NetworkIdle,
-}
 
 /// Where scripts run: our isolated world, or the page's own.
 #[derive(Clone, Copy)]
@@ -363,23 +357,20 @@ impl Tab {
 
     /// Sends a command to every process that shows a part of the tab, now or later. It takes the place of an
     /// earlier one with the same method.
-    pub async fn send_to_all(&self, method: &'static str, params: Value) -> Result<Json> {
+    pub fn send_to_all(&self, method: &'static str, params: Value) -> Pending {
         self.shared.lock().unwrap().commands.retain(|(earlier, _)| *earlier != method);
-        self.add_to_all(method, params).await
+        self.add_to_all(method, params)
     }
 
     /// Like [`Self::send_to_all`], next to earlier ones with the same method.
-    pub async fn add_to_all(&self, method: &'static str, params: Value) -> Result<Json> {
-        let reply = {
-            let mut shared = self.shared.lock().unwrap();
-            for session in &shared.others {
-                drop(self.cdp.send(Some(session), method, &params));
-            }
-            let reply = self.send(method, &params);
-            shared.commands.push((method, params));
-            reply
-        };
-        reply.await
+    pub fn add_to_all(&self, method: &'static str, params: Value) -> Pending {
+        let mut shared = self.shared.lock().unwrap();
+        for session in &shared.others {
+            drop(self.cdp.send(Some(session), method, &params));
+        }
+        let reply = self.send(method, &params);
+        shared.commands.push((method, params));
+        reply
     }
 
     /// Later processes are told nothing but what comes from now on.
@@ -422,9 +413,30 @@ impl Tab {
 
     /// Keeps the tab's [`State`] current from its event stream.
     async fn track(self: Arc<Self>, mut events: Line) {
-        while let Some(event) = events.recv().await {
-            self.notice(&event);
+        let mut order = Order::default();
+        // Nobody goes on before what happened earlier is known.
+        let mut answers = VecDeque::new();
+        loop {
+            let deadline = order.deadline();
+            let next = tokio::select! {
+                heard = events.next() => match heard {
+                    Some(Heard::Event(event)) => order.hear(event),
+                    Some(Heard::Reply(answer)) => {
+                        answers.push_back((Instant::now(), answer));
+                        Vec::new()
+                    }
+                    None => break,
+                },
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => order.overdue(Instant::now()),
+            };
+            for event in next {
+                self.notice(&event);
+            }
+            while let Some((_, answer)) = answers.pop_front_if(|(then, _)| order.is_told(*then)) {
+                answer.tell();
+            }
         }
+        answers.into_iter().for_each(|(_, answer)| answer.tell());
         self.state.send_modify(|state| state.closed = true);
         self.report("page_gone", &());
     }
@@ -453,6 +465,15 @@ impl Tab {
             "Runtime.bindingCalled" => self.called(event).map(|data| ("call", data)),
             _ => translate(event, &self.topics.lock().unwrap()),
         };
+        if told.is_none()
+            && let Some((method, params)) = refuse(event)
+        {
+            if let Some(reporter) = &*reporter {
+                reporter.emit("page_error", &"EveryTest could not read a request that a route holds, so the request failed");
+            }
+            drop(self.cdp.send(Some(&event.session), method, params));
+            return;
+        }
         if let Some((name, mut data)) = told
             && let Some(reporter) = &*reporter
         {
@@ -710,7 +731,10 @@ impl Tab {
                 let ContextCreated { context } = event.parse().ok()?;
                 let Some(id) = context.aux_data.frame_id else {
                     let mut workers = state.workers.values_mut().chain(state.frames.values_mut());
-                    workers.find(|worker| worker.session == event.session)?.main = Some(context.id);
+                    let worker = workers.find(|worker| worker.session == event.session)?;
+                    if context.aux_data.is_default || worker.main.is_none() {
+                        worker.main = Some(context.id);
+                    }
                     return Some(());
                 };
                 let frame = state.frames.get_mut(&id).filter(|frame| frame.session == event.session)?;

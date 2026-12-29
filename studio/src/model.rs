@@ -184,9 +184,12 @@ impl Test {
                 self.duration = self.duration.max(start);
                 self.steps.push(Step { id: step, parent, title, start, duration: None, error: None, line });
             }
-            Event::StepEnded { step, duration, error, kept, .. } => {
+            Event::StepEnded { step, duration, title, error, kept, .. } => {
                 let Some(at) = self.steps.iter().position(|known| known.id == step) else { return };
                 let known = &mut self.steps[at];
+                if let Some(title) = title {
+                    known.title = title;
+                }
                 known.duration = Some(duration);
                 known.error = error;
                 if kept && let Some(before) = self.before.iter().find(|before| before.title == known.title) {

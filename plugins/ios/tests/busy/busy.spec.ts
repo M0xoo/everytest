@@ -1,5 +1,14 @@
 // An app that is busy can miss a quick finger or a key. Often enough to see it, on a Mac that has other things to do.
+import { spawn, type ChildProcess } from 'node:child_process';
 import { test, expect } from 'everytest';
+
+let others: ChildProcess[] = [];
+
+// Only once the app runs: a new simulator that boots on a busy Mac can hang for minutes.
+test.beforeEach(({ ios: _ }) => {
+  others = Array.from({ length: 8 }, () => spawn('yes', { stdio: 'ignore' }));
+});
+test.afterEach(() => others.forEach((other) => other.kill()));
 
 test('no tap right after a start is lost', async ({ ios }) => {
   const urgent = ios.getByRole('switch', { name: 'Urgent' });

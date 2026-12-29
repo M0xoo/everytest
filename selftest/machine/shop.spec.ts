@@ -21,6 +21,8 @@ test('sets up once, and brings back what the browser left', async ({ project, ch
   expect(first.said).toContain('1 passed');
   expect(first.said).toContain('Set up in');
   expect(JSON.parse(project.read('report.json')).stats.expected).toBe(1);
+  // The setup made it and the test changed it, so it is no work of the test.
+  expect(project.has('stock.txt')).toBe(false);
   await expect.poll(() => machines.left()).toEqual([]);
   const second = await check('shop.spec');
   expect(second.said).toContain('1 passed');
@@ -30,6 +32,8 @@ test('sets up once, and brings back what the browser left', async ({ project, ch
 test('two at once see neither each other nor this computer', async ({ project, check }) => {
   project.write({ decoy: '', 'decoy.txt': project.at('decoy') });
   project.env.NOT_NAMED = '1';
+  // So that both start from what was kept, and neither finds what the other brought back.
+  expect((await check('shop.spec')).said).toContain('1 passed');
   const both = await Promise.all(['one', 'two'].map((key) => project.run([everytest, 'check', 'apart.spec'], { SHOP_KEY: `${key}-for-this-test` })));
   for (const { said, exitCode } of both) {
     expect(said).toContain('1 passed');
@@ -61,7 +65,7 @@ for (const signal of ['SIGINT', 'SIGKILL'] as const) {
 }
 
 test('a setup that fails says what it printed', async ({ project, check }) => {
-  project.edit('everytest.yml', '    - run: apt-get', '    - run: echo the disk of the shop is broken; exit 3\n    - run: apt-get');
+  project.edit('everytest.yml', '    - run: apt-get', '    - run: echo the disk of the shop is broken; exit 3\n      when: always\n    - run: apt-get');
   const { said, exitCode } = await check('shop.spec');
   expect(said).toContain('the disk of the shop is broken');
   expect(exitCode).toBe(1);

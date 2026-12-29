@@ -254,7 +254,11 @@ fn coloured(paint: Paint, code: &str, parts: &[(usize, usize, Part)], opacity: f
 
 fn code(state: &State, paint: Paint, test: &Test, wide: f32) -> El {
     let Some(source) = state.sources.get(&test.listed.file) else {
-        return col().padding(16.0).child(label("The file cannot be read", BODY, paint.faint));
+        return col().padding(16.0).child(label(
+            if state.opened.is_some() { "The code of this run was not kept" } else { "The file cannot be read" },
+            BODY,
+            paint.faint,
+        ));
     };
     let now = state.now(test);
     let mut took: HashMap<u32, (f64, f64)> = HashMap::new();

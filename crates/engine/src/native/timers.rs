@@ -3,7 +3,11 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use everytest_language::Name;
-use tokio::{sync::Notify, time::sleep};
+use everytest_protocol::phase;
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep},
+};
 
 use super::{
     World,
@@ -52,6 +56,7 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
         let delay = Duration::try_from_secs_f64(delay / 1000.0).unwrap_or_default();
         let delay = if repeats { delay.max(Duration::from_millis(1)) } else { delay };
         let running = Rc::clone(&timer);
+        let began = Instant::now();
         super::steps::spawn(async move {
             loop {
                 tokio::select! {
@@ -62,6 +67,9 @@ fn starter(name: &'static str, has_delay: bool, repeats: bool) -> (&'static str,
                     return;
                 }
                 running.is_over.set(!repeats);
+                if !repeats && has_delay {
+                    super::steps::note(&world, phase::SLEEP, began);
+                }
                 if let Err(stop) = call_and_wait(&world, &body, arguments.clone()).await {
                     world.blame(stop);
                 }

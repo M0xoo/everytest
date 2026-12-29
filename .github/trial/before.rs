@@ -501,14 +501,14 @@ while True: listener.accept()";
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn ends_what_the_shell_is_about_to_start() {
+    async fn ends_what_the_shell_starts_meanwhile() {
         use tokio::time::{sleep, timeout};
 
         let folder = std::env::temp_dir().join(format!("everytest-early-{}", std::process::id()));
-        for delay in 0..60 {
+        for delay in (100..300).step_by(20) {
             std::fs::create_dir_all(&folder).unwrap();
             let server = WebServer {
-                command: "ping -n 60 127.0.0.119".to_owned(),
+                command: "for /L %i in (1,1,200) do start /b ping -n 60 127.0.0.119".to_owned(),
                 cwd: folder.clone(),
                 timeout: 20_000,
                 env: std::env::vars().collect(),

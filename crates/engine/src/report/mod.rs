@@ -60,6 +60,8 @@ pub struct Report<'a> {
     done: usize,
     /// How many tests may run at once.
     pub workers: usize,
+    /// Whether the command that a failure names is all that was asked for.
+    pub is_plain: bool,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
 }
@@ -193,6 +195,7 @@ impl<'a> Report<'a> {
             entries,
             done: 0,
             workers: 1,
+            is_plain: false,
             stopped: None,
         }
     }
@@ -450,7 +453,12 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
-            text += "\n    It is kept where it stopped: the same command again carries on from there.";
+            text.push_str("\n    It waits where it stopped, for ten minutes");
+            text.push_str(if self.is_plain {
+                ": this command carries on from there."
+            } else {
+                ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
+            });
         }
         text
     }

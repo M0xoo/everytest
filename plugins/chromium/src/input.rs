@@ -400,13 +400,13 @@ impl Page {
         self.let_draw().await;
     }
 
-    /// Editors put the caret behind what was typed once they have drawn it, so a key that types nothing itself comes after that.
+    /// Editors put the caret behind what was typed once they have drawn it, so a key that moves the caret comes after that.
     pub async fn catch_up_for(&self, key: &str, modifiers: u8) {
-        let types = keys::lookup(key, false).is_some_and(|key| key.text.is_some());
         {
             let mut held = self.held();
-            let is_command = !types || (held.modifiers | modifiers) & !keys::SHIFT != 0;
-            held.is_fresh |= held.has_typed && is_command && keys::modifier_bit(key).is_none();
+            let moves_caret =
+                keys::lookup(key, false).is_some_and(|key| keys::moves_caret(held.modifiers | modifiers, &key.code));
+            held.is_fresh |= held.has_typed && moves_caret;
         }
         self.catch_up().await;
     }

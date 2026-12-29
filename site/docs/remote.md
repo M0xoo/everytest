@@ -65,7 +65,7 @@ The output names the files that look like secrets and were not sent. If a test f
 
 EveryTest knows secrets only by these names. **Every other file that Git does not ignore is sent**, such as `service-account.json`: put it in `.gitignore` to keep it here. In a folder without Git, everything goes except `node_modules` and files with these names.
 
-What tests need of all this has to be on the machine: put a file such as `.env` into the folder of the project there, where it stays, and set a variable in the profile of the login shell, such as `~/.profile`. EveryTest there sees a changed variable only after it has had nothing to do for 15 minutes.
+What tests need of all this has to be on the machine: put a file such as `.env` into the folder of the project there, where it stays, and set a variable in the profile of the login shell, such as `~/.profile`.
 
 Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. In CI, all jobs of a repository share one folder there, and wait for each other. A project that has not run there for 30 days is removed. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
 

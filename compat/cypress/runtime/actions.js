@@ -28,6 +28,11 @@ const send = (element, kind, type, init) => {
   return { event, isPrevented: !element.dispatchEvent(event) };
 };
 
+const sayMoved = (element, type, bubbling) => {
+  const view = element.ownerDocument.defaultView;
+  element.dispatchEvent(new FocusEvent(type, { view }));
+  element.dispatchEvent(new FocusEvent(bubbling, { view, bubbles: true }));
+};
 /** A window that does not have the focus gets no events when it moves. Cypress sends them itself then, also when the page moves it. */
 const sayFocus = (win) => {
   const { document: doc } = win;
@@ -42,22 +47,18 @@ const sayFocus = (win) => {
     element.removeEventListener(type, hear, { capture: true });
     return isHeard;
   };
-  const say = (element, type, bubbling) => {
-    element.dispatchEvent(new FocusEvent(type, { view: win }));
-    element.dispatchEvent(new FocusEvent(bubbling, { view: win, bubbles: true }));
-  };
   const focused = () => (activeOf(doc) === doc.body ? null : activeOf(doc));
   for (const { prototype } of [win.HTMLElement, win.SVGElement]) {
     const { focus, blur } = prototype;
     prototype.blur = function () {
       const isIt = focused() === this;
-      if (!hears(this, 'blur', () => blur.call(this)) && isIt) say(this, 'blur', 'focusout');
+      if (!hears(this, 'blur', () => blur.call(this)) && isIt) sayMoved(this, 'blur', 'focusout');
     };
     prototype.focus = function (...options) {
       const before = focused();
       if (hears(this, 'focus', () => focus.apply(this, options)) || before === this || focused() !== this) return;
-      if (before) say(before, 'blur', 'focusout');
-      say(this, 'focus', 'focusin');
+      if (before) sayMoved(before, 'blur', 'focusout');
+      sayMoved(this, 'focus', 'focusin');
     };
   }
 };
@@ -273,7 +274,11 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, isForced = f
   // A click is for what holds both ends of the press.
   let clicked = element;
   while (clicked && !isInside(release, clicked)) clicked = parentOf(clicked);
-  if (clicked) send(clicked, 'PointerEvent', 'click', { ...init, buttons: 0 });
+  if (!clicked) return;
+  const click = eventOf(clicked.ownerDocument.defaultView, 'PointerEvent', 'click', { ...init, buttons: 0, detail: 0 });
+  // The browser does not see this, and sends the field of a label a click with 0.
+  Object.defineProperty(click, 'detail', { value: detail });
+  clicked.dispatchEvent(click);
 };
 /** A press puts the caret at the end, as nothing says between which letters it was. */
 const placeCaret = (element, before) => {
@@ -444,7 +449,7 @@ action('focus', async function (subject, options = {}) {
     const isThere = element.getRootNode().activeElement === element;
     focusOn(element);
     // It is said again of what has the focus already.
-    if (isThere) for (const [type, bubbles] of [['focus', false], ['focusin', true]]) send(element, 'FocusEvent', type, { bubbles, cancelable: false });
+    if (isThere) sayMoved(element, 'focus', 'focusin');
     if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
   }, options.timeout ?? setting('defaultCommandTimeout'));
   await settle();

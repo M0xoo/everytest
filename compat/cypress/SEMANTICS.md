@@ -55,6 +55,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   once. `Cypress.dom.isVisible` asks for all of them in 16, and for the first before.
 - `wrap`, `then`, a command of the project and `cy.now` hand on an element as jQuery, also a list of elements and what a promise
   gives. `its` and `invoke` hand on the element itself, and `should` gives its callback the element that was wrapped.
+- `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
 - `{enter}` presses a button that has the focus before `keyup`, a space after it, each once.
 - A press on a `label` reaches its field as a second click with `detail` 0.
 - A field that is typed into says `change` when it is left within the same test. The next test knows nothing of it.

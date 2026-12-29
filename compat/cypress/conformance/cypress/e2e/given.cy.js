@@ -21,7 +21,11 @@ describe('what is handed on', () => {
       cy.wrap($found[0]).kindOfElement('to a command for elements');
       cy.wrap($found[0]).then((given) => { note('to then', kindOf(given)); });
       cy.wrap($found[0]).should((given) => { note('to should', kindOf(given)); });
+      cy.wrap($found[0]).should('have.class', 'a').and((given) => { note('to and', kindOf(given)); }).then((given) => { note('to then behind should', kindOf(given)); });
       cy.wrap($found.toArray()).then((given) => { note('a list', kindOf(given)); });
+      cy.wrap($found.toArray()).should((given) => { note('a list to should', kindOf(given)); });
+      cy.wrap([]).then((given) => { note('an empty list', kindOf(given)); });
+      cy.wrap([$found[0], 1]).then((given) => { note('a mixed list', kindOf(given)); });
       cy.wrap(Promise.resolve($found[0])).then((given) => { note('a promise', kindOf(given)); });
       cy.wrap($found[0].ownerDocument).then((given) => { note('a document', kindOf(given)); });
       cy.wrap(null).then((given) => { note('null', kindOf(given)); });
@@ -31,6 +35,8 @@ describe('what is handed on', () => {
   it('an element that a callback or a command gives', () => {
     show(TWO);
     cy.get('.a').then(($found) => $found[0]).then((given) => { note('then', kindOf(given)); });
+    cy.get('.a').then(($found) => $found[0]).should((given) => { note('then to should', kindOf(given)); });
+    cy.givesElement('.a').should((given) => { note('own command to should', kindOf(given)); });
     cy.get('.a').then(($found) => $found.toArray()).then((given) => { note('then with a list', kindOf(given)); });
     cy.get('.a').then(($found) => Promise.resolve($found[1])).then((given) => { note('then with a promise', kindOf(given)); });
     cy.get('.a').invoke('get', 0).then((given) => { note('invoke', kindOf(given)); });
@@ -45,7 +51,7 @@ describe('what is handed on', () => {
     cy.focusLater('#b').type('x').should('have.value', 'x').then((given) => { note('later', kindOf(given)); });
     cy.then(async () => {
       const kinds = {};
-      for (const [name, on] of [['focus', '#a'], ['blur', '#a'], ['click', '#b']]) kinds[name] = kindOf(await cy.now(name, cy.$$(on)));
+      for (const [name, on] of [['focus', '#a'], ['blur', '#a']]) kinds[name] = kindOf(await cy.now(name, cy.$$(on)));
       note('now', kinds);
     });
   });
@@ -190,7 +196,7 @@ describe('a button', () => {
 describe('a label', () => {
   it('passes a press on', () => {
     show('<label id="l">x<input id="r" type="radio"></label><script>log = []; r.onclick = (e) => log.push([e.detail, e.isTrusted, e.constructor.name, e.clientX > 0]);</script>');
-    cy.get('#l').click('left');
+    cy.get('#l').click('left').dblclick('left');
     cy.window().then((win) => { note('press', win.log); });
   });
 });

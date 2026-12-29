@@ -289,7 +289,7 @@ const MIXED = (name, value) =>
 
 /** Runs a command that does something once, with whatever it puts in line itself. */
 /** An element never goes on as it is. */
-const handedOn = (value) => (isElement(value) ? $(value) : value);
+const handedOn = (value) => (isElement(value) || (Array.isArray(value) && value.length && value.every(isElement)) ? $(value) : value);
 
 const runAction = async (command, list, at) => {
   const { definition, name, args } = command;
@@ -340,10 +340,14 @@ const runAction = async (command, list, at) => {
     if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
   } else if (!command.keepsChain) {
     if (gives instanceof Chainer) state.subjects.set(command.chain, [...chainOf(gives.chainerId)]);
-    else state.subjects.set(command.chain, [handedOn(command.keeps !== undefined ? command.keeps : gives === undefined ? subject : gives)]);
+    else {
+      const given = command.keeps !== undefined ? command.keeps : gives === undefined ? subject : gives;
+      state.subjects.set(command.chain, [definition.isBareToAssertions ? given : handedOn(given)]);
+    }
   }
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   if (open.length) await runAssertions(command, open);
+  if (definition.isBareToAssertions) state.subjects.set(command.chain, [handedOn(subjectOf(chainOf(command.chain)))]);
 };
 
 /** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a callback or a command of the project. */

@@ -13,3 +13,5 @@ for round in 1 2 3; do for build in main before fixed; do
   run $build examples/desktop workbench.spec.ts --grep 'uses web content' --repeat-each=10
 done; done
 echo "FRONT"; grep -a -o '"front":"[^"]*"' "$RUNNER_TEMP/seen" | uniq | sort | uniq -c
+grep -aq 'Workbench.app: ' "$RUNNER_TEMP/out" && { cat "$RUNNER_TEMP/out"; exit 1; }
+exit 0

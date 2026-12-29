@@ -10,10 +10,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false, fetch-depth: 0 }
       - run: examples/desktop/app/build.sh
+      - name: The app opens
+        run: |
+          app=$PWD/examples/desktop/app/build/Workbench.app
+          if ! open -n -g -j -a "$app"; then
+            codesign -dv --verbose=2 "$app"; "$app/Contents/MacOS/Workbench" & sleep 3; kill %1
+            open -g -a TextEdit; echo "TextEdit: $?"
+            log show --last 1m --predicate 'eventMessage CONTAINS[c] "workbench"' | tail -60
+            exit 1
+          fi
+          sleep 2; pkill -x Workbench
       - name: Build with the fix, main, and main before passwords were hidden
         run: |
           cargo build --release --locked && mkdir "$RUNNER_TEMP/fixed" && find target/release -maxdepth 1 -type f -perm +111 -exec cp {} "$RUNNER_TEMP/fixed" \;
-          for one in main:HEAD~2 before:ef412e0f^1; do
+          for one in main:$(git merge-base origin/main HEAD) before:ef412e0f^1; do
             git checkout -q "${one#*:}" -- crates plugins Cargo.toml Cargo.lock
             cargo build --release && mkdir "$RUNNER_TEMP/${one%%:*}" && find target/release -maxdepth 1 -type f -perm +111 -exec cp {} "$RUNNER_TEMP/${one%%:*}" \;
           done

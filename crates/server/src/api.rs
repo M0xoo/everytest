@@ -108,6 +108,71 @@ pub struct Member {
     pub role: Role,
     /// In milliseconds since 1970, as all times.
     pub since: u64,
+    /// The keys they made, which stop with them. Only owners see them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<Key>,
+}
+
+/// `GET` and `POST /v1/accounts/{account}/projects`
+#[derive(Serialize)]
+pub struct Project {
+    pub id: String,
+    /// How many minutes a month it may use, if that is less than the account has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub struct NewProject {
+    pub id: String,
+}
+
+/// `PATCH /v1/accounts/{account}/projects/{id}`
+#[derive(Deserialize)]
+pub struct ProjectLimit {
+    pub minutes: Option<u32>,
+}
+
+/// `GET` and `POST /v1/accounts/{account}/keys`
+#[derive(Clone, Serialize)]
+pub struct Key {
+    pub id: String,
+    pub name: String,
+    pub project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    /// The name of who made it.
+    pub by: String,
+    pub made: u64,
+    pub ends: u64,
+    /// When it was last used, give or take a minute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct NewKey {
+    pub name: String,
+    pub project: String,
+    pub minutes: Option<u32>,
+    pub ends: Option<u64>,
+}
+
+/// The only answer that has the key itself.
+#[derive(Serialize)]
+pub struct MadeKey {
+    pub key: String,
+    #[serde(flatten)]
+    pub about: Key,
+}
+
+/// What a key is for: `GET /v1/key`, asked with it.
+#[derive(Serialize)]
+pub struct KeyFor {
+    pub name: String,
+    pub account: String,
+    pub project: String,
+    pub ends: u64,
 }
 
 /// `PATCH /v1/accounts/{account}/members/{id}`

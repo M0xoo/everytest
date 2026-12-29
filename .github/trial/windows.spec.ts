@@ -22,7 +22,7 @@ test('powershell', async ({ terminal }) => {
   await terminal.press('Control+c');
   await expect(terminal.getByText('Control-C')).toBeVisible();
   // PowerShell forgets what was typed before it asks again.
-  await expect(terminal.getByText(/^PS .*>$/)).toBeVisible();
+  await expect(terminal.getByText(/^PS .*> *$/)).toBeVisible();
   await terminal.submit('exit 4');
   await expect(terminal).toHaveExitCode(4);
 });

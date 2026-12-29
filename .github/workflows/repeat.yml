@@ -1,7 +1,7 @@
-name: Pauses of Playwright
+name: Five projects, with and without the pauses
 on:
   push:
-    branches: [pauses-trial]
+    branches: [projects-trial]
 permissions:
   contents: read
 jobs:
@@ -11,8 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: drawn, commit: c39af89d7ab53d5574bae842534cf0156f3dadf5 }
-          - { name: pauses, commit: f46d9da822601e962f1a2a166034c0607d380bf2 }
+          - { name: train, commit: 4235617bea0885141d0ab58b0e52a253e8575682 }
+          - { name: pauses, commit: 9630c57cfbf9b3fcb36b5959a44bc01788c06e15 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,24 +32,28 @@ jobs:
           name: built-${{ matrix.name }}
           path: built-${{ matrix.name }}.tar
           retention-days: 3
-  uptime-kuma:
+  project:
     needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
         include:
-          - { name: alone, grep: saves the data retention period, rounds: 15 }
-          - { name: whole, grep: ., rounds: 4 }
-    name: uptime-kuma ${{ matrix.name }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 100
+          - { name: epic-stack, node: 22 }
+          - { name: quill, node: 22 }
+          - { name: bulletproof-react, node: 22 }
+          - { name: uptime-kuma, node: 26 }
+          - { name: actual, node: 24 }
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: trial
           path: ours
-      - run: cp ours/trial/repeat.mjs . && rm -rf ours
+      - run: mv ours/trial . && rm -rf ours
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: built-*
@@ -57,20 +61,13 @@ jobs:
       - run: for file in built-*.tar; do tar -xf "$file"; done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 26
-      - run: |
-          git init -q project && cd project
-          git fetch -q --depth=1 https://github.com/louislam/uptime-kuma 45eaf9d33836029ea6376b68468a2e744824db23 && git checkout -q FETCH_HEAD
-          npm clean-install --no-fund --no-audit
-          npm run build
-          npx playwright install chromium
-      - run: node repeat.mjs project "$GREP" "$ROUNDS" 1 playwright=playwright drawn=built/drawn/everytest pauses=built/pauses/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+          node-version: ${{ matrix.node }}
+      - run: node trial/rounds.mjs "trial/projects/$NAME.json" 10 playwright=playwright train=built/train/everytest pauses=built/pauses/everytest | tee -a "$GITHUB_STEP_SUMMARY"
         env:
-          GREP: ${{ matrix.grep }}
-          ROUNDS: ${{ matrix.rounds }}
+          NAME: ${{ matrix.name }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: uptime-kuma-${{ matrix.name }}
+          name: ${{ matrix.name }}
           path: results
           retention-days: 14

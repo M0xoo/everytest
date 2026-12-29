@@ -47,6 +47,8 @@ use super::keys::{Key, Stroke};
 const PATIENCE: Duration = Duration::from_millis(200);
 /// How long an app may be busy with what the mouse did.
 const KEEPS_UP_WITHIN: Duration = Duration::from_secs(5);
+/// How long an action waits for an app that is busy. Most tests give up earlier.
+const LISTENS_WITHIN: Duration = Duration::from_secs(30);
 /// One notch of a wheel, which moves three lines nearly everywhere.
 const NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 48.0;
@@ -247,25 +249,50 @@ impl Window {
         (is_answered.0 != 0).then_some(answer)
     }
 
-    /// Waits until the app has taken all that was posted to it. What is asked overtakes what is posted, so this posts a mark
-    /// and asks for it. The window for writing in other scripts gets it, which every thread with windows has and no app uses.
-    fn settle(self) {
+    /// Waits until the app has taken all that was posted to it, and answers whether it has. What is asked overtakes what is
+    /// posted, so this posts a mark and asks for it. The window for writing in other scripts gets it, which every thread with
+    /// windows has and no app uses.
+    fn settle(self, limit: Duration) -> bool {
         // SAFETY: only asks.
         let hidden = Self::from(unsafe { ImmGetDefaultIMEWnd(self.handle()) });
-        if hidden.exists() { hidden.wait_for_mark() } else { self.wait_for_mark() }
+        // Other windows may not keep the mark.
+        if hidden.exists() { hidden.wait_for_mark(limit) } else { self.wait_for_mark(PATIENCE) || self.answers() }
     }
 
-    fn wait_for_mark(self) {
+    fn wait_for_mark(self, limit: Duration) -> bool {
+        let end = Instant::now() + limit;
         let is_marked = || self.ask(WM_QUERYUISTATE, 0, LPARAM(0)).map(|state| state & UISF_ACTIVE != 0);
-        let Some(before) = is_marked() else { return };
+        let before = loop {
+            match is_marked() {
+                Some(before) => break before,
+                None if !self.is_open() => return true,
+                None if Instant::now() >= end => return false,
+                // One that has been busy for long is given up at once.
+                None => thread::sleep(Duration::from_millis(1)),
+            }
+        };
         let change = if before { UIS_CLEAR } else { UIS_SET };
         if self.post(WM_UPDATEUISTATE, change | UISF_ACTIVE << 16, LPARAM(0)).is_err() {
-            return;
+            return !self.is_open();
         }
-        let end = Instant::now() + PATIENCE;
-        while is_marked() == Some(before) && Instant::now() < end {
+        // An app that does not answer has not taken it either.
+        while is_marked() != Some(!before) {
+            if !self.is_open() {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
             thread::sleep(Duration::from_micros(200));
         }
+        true
+    }
+
+    /// Waits for an app that is busy, which would otherwise do what it is told long after that was said to be done.
+    pub fn listen(self) -> Result<()> {
+        self.settle(LISTENS_WITHIN)
+            .then_some(())
+            .ok_or_else(|| PluginError::timeout("the app is busy with something else and does not answer"))
     }
 
     pub fn close(self) {
@@ -273,6 +300,7 @@ impl Window {
     }
 
     pub fn write(self, text: &str) -> Result<()> {
+        self.listen()?;
         let mut units = [0; 2];
         for letter in text.chars() {
             match letter {
@@ -280,7 +308,7 @@ impl Window {
                 '\n' | '\t' => {
                     self.strike(if letter == '\n' { VK_RETURN.0 } else { VK_TAB.0 }, false, false)?;
                     // What it writes is posted once it is taken, and would come after the next letters.
-                    self.settle();
+                    self.listen()?;
                 }
                 _ => {
                     for unit in letter.encode_utf16(&mut units) {
@@ -289,10 +317,9 @@ impl Window {
                 }
             }
         }
-        self.settle();
+        self.listen()?;
         // What a key writes is posted once the key is taken.
-        self.settle();
-        Ok(())
+        self.listen()
     }
 
     pub fn press(self, key: &Key) -> Result<()> {
@@ -300,11 +327,12 @@ impl Window {
             Stroke::Letter(letter) => return self.write(&letter.to_string()),
             Stroke::Key { code, is_extended } => (code, is_extended),
         };
+        self.listen()?;
         let _held = (!key.held.is_empty()).then(|| Held::new(self, &key.held));
         let is_for_menus = key.held.contains(&VK_MENU) && !key.held.contains(&VK_CONTROL);
         self.strike(code, is_extended, is_for_menus)?;
-        self.settle();
-        self.settle();
+        // It may be busy for long with what the key does.
+        let _ = self.settle(PATIENCE) && self.settle(PATIENCE);
         Ok(())
     }
 
@@ -391,7 +419,7 @@ impl Window {
     /// Waits until the app has taken all that was posted to it, also while it is busy. Answers whether it has.
     fn keeps_up(self) -> bool {
         let end = Instant::now() + KEEPS_UP_WITHIN;
-        self.settle();
+        self.settle(PATIENCE);
         while !self.answers() {
             if !self.is_open() || Instant::now() >= end {
                 return false;
@@ -442,7 +470,7 @@ impl Window {
             self.post(if time % 2 == 0 { WM_LBUTTONDOWN } else { WM_LBUTTONDBLCLK }, LEFT, place)?;
             self.post(WM_LBUTTONUP, 0, place)?;
         }
-        self.settle();
+        self.settle(PATIENCE);
         Ok(())
     }
 
@@ -469,7 +497,7 @@ impl Window {
         }
         let _alone = window.uncover()?;
         window.post(WM_LBUTTONUP, 0, window.point(*last))?;
-        window.settle();
+        window.settle(PATIENCE);
         Ok(true)
     }
 
@@ -484,7 +512,7 @@ impl Window {
             let turn = pair(0, pixels(NOTCH.copysign(distance)));
             self.post(message, turn.0.cast_unsigned(), pair(pixels(point.x), pixels(point.y)))?;
         }
-        self.settle();
+        self.settle(PATIENCE);
         Ok(())
     }
 

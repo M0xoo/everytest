@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { expect, test as base } from '../project';
 
@@ -175,7 +174,7 @@ test('sign in', async ({ page }) => {
   const { said, exitCode } = await project.check();
   expect(exitCode, said).toBe(1);
   expect(said).toContain('stop here');
-  const kept = said + readFileSync(project.at('.everytest/last-run.json'), 'utf8');
+  const kept = said + project.read('.everytest/last-run.json');
   expect(kept).toContain("fill('Ada')");
   for (const secret of ['hunter-22', 'sesame-33', 'swordfish-44']) expect(kept).not.toContain(secret);
 });

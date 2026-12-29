@@ -22,9 +22,11 @@ async function start(file) {
   }
   const end = await ended;
   clearTimeout(late);
-  if (result?.name !== name || result.protocol !== 1 || !result.actions.length) throw new Error(`${file} answers ${JSON.stringify(result)}, and ends with ${end}`);
+  // A connection to a machine has no actions, but says what it is.
+  const offers = [...(result?.kinds ?? []), ...(result?.actions ?? []).map((action) => action.name)];
+  if (result?.name !== name || result.protocol !== 1 || !offers.length) throw new Error(`${file} answers ${JSON.stringify(result)}, and ends with ${end}`);
   if (end !== 0) throw new Error(`${file} ends with ${end}`);
-  console.log(`${file} ${result.version}: ${result.actions.length} actions`);
+  console.log(`${file} ${result.version}: ${result.kinds?.join(', ') ?? `${result.actions.length} actions`}`);
 }
 
 const files = readdirSync(folder).filter((file) => file.startsWith('everytest-'));

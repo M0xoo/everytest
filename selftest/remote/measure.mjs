@@ -1,11 +1,11 @@
 // Measures what it costs to run on another machine: how long until the first test ended, and until everything did.
-// usage: node measure.mjs <everytest binary> <machine> [rounds]
+// usage: node measure.mjs <everytest binary> <machine> [rounds] [again]   (again: this EveryTest is on the machine already)
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 
-const [everytest, machine, rounds = 10] = process.argv.slice(2);
+const [everytest, machine, rounds = 10, again] = process.argv.slice(2);
 const all = realpathSync(mkdtempSync('/tmp/et-measure-'));
 
 /** Milliseconds until the first test ended, and until the command did. */
@@ -41,8 +41,8 @@ const measure = async (name, folder, on) => (times[name] ??= []).push(await run(
 
 const load = [];
 // EveryTest itself gets there once, which no other run pays for.
-await measure('there, with EveryTest copied first', await project('warm'), AFAR);
-if (!Object.values(times)[0][0][2].includes('Setting up')) throw new Error(`${machine} has this EveryTest already, so what copying it costs cannot be measured`);
+if (!again) await measure('there, with EveryTest copied first', await project('warm'), AFAR);
+if (!again && !Object.values(times)[0][0][2].includes('Setting up')) throw new Error(`${machine} has this EveryTest already, so what copying it costs cannot be measured`);
 for (let round = 1; round <= rounds; round++) {
   const [here, there] = [await project(`here-${round}`), await project(`there-${round}`)];
   await measure('here, first run', here, []);

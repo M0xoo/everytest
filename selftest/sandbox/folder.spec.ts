@@ -29,12 +29,16 @@ test('two runs at once do not see each other', async ({ shop }) => {
   // both write to a file of the same name.
   const isAlone = "readdirSync(process.env.SEEN!).filter((name) => name.startsWith('server-')).length < 2";
   shop.edit('a.spec.ts', '{ writeFileSync }', '{ readdirSync, writeFileSync }');
-  shop.edit('a.spec.ts', '  await request.post(url);', `  while (${isAlone}) await new Promise((resolve) => setTimeout(resolve, 50));\n  await request.post(url);`);
+  const wait = `while (${isAlone}) await new Promise((resolve) => setTimeout(resolve, 50));`;
+  const tell = "writeFileSync(process.env.SEEN + '/folder-' + process.pid, process.cwd());";
+  shop.edit('a.spec.ts', '  await request.post(url);', `  ${tell}\n  ${wait}\n  await request.post(url);`);
   const both = await Promise.all([shop.check(), shop.check()]);
   for (const { said, exitCode } of both) {
     expect(said).toContain('1 passed');
     expect(exitCode).toBe(0);
   }
+  const folders = readdirSync(shop.seen).filter((name) => name.startsWith('folder-'));
+  expect(new Set(folders.map((name) => readFileSync(join(shop.seen, name), 'utf8'))).size).toBe(2);
   expect(new Set(shop.servers().map(({ port }) => port)).size).toBe(2);
   expect(shop.setups()).toBe(2);
   await expect.poll(() => shop.left()).toEqual([]);

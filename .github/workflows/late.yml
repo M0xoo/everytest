@@ -1,0 +1,43 @@
+name: Main against a change on a slow Mac
+on:
+  push:
+    branches: [mac-wavers-trial]
+permissions:
+  contents: read
+jobs:
+  late:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+          npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - name: two builds that differ in the script of the page only
+        run: |
+          js=crates/web/src/injected.js
+          for one in main:origin/main ours:HEAD; do
+            git checkout -q ${one#*:} -- $js; touch $js
+            cargo build --release --locked
+            mkdir -p built/${one%%:*}
+            find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} built/${one%%:*}/ \;
+          done
+          git diff --stat origin/main HEAD -- $js
+      - name: the whole suite, in turns
+        run: |
+          top=$PWD; cd compat/playwright/conformance
+          run() { "$top/built/$1/everytest" check --no-session --retries=0 --reporter=json > "$top/$2" 2> "$top/said.txt" || true; tail -c 300 "$top/said.txt"; }
+          run main first.log
+          for n in 1 2 3 4 5 6 7 8; do
+            if [ $((n % 2)) = 1 ]; then order="main ours"; else order="ours main"; fi
+            for build in $order; do uptime; run $build late-$build-all-$n.log; done
+          done
+          cd "$top"; python3 trial/count.py

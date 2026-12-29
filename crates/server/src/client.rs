@@ -149,6 +149,35 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Prints what became of the run whose page has this address.
+pub async fn show(address: &str) -> Result<()> {
+    let no_page = || Error::Setup(format!("{address} is not the address of a run, such as https://tests.acme.com/runs/r_…"));
+    let (place, id) = address.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
+        return Err(no_page());
+    }
+    let server = Server::at(place)?;
+    // A key only goes to the server that it is for, whoever wrote the address.
+    let variable = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
+    let named = variable("EVERYTEST_SERVER").and_then(|named| Server::at(&named).ok());
+    let key = variable("EVERYTEST_KEY").filter(|_| named.is_some_and(|named| named.address == server.address));
+    let token = || read(&file().ok()?).ok()?.0.remove(&server.address).map(|entry| entry.token);
+    let proof = key.or_else(token).ok_or_else(|| {
+        let how = "`everytest login --server`, or EVERYTEST_SERVER and EVERYTEST_KEY with a key of its project";
+        Error::Setup(format!("nothing here opens {}: use {how}", server.address))
+    })?;
+    let request = server.request(Method::GET, &format!("/v1/runs/{id}/text")).bearer_auth(proof);
+    let failed = |error: reqwest::Error| Error::Setup(format!("{} cannot be reached: {error}", server.address));
+    let answer = request.send().await.map_err(failed)?;
+    if !answer.status().is_success() {
+        let status = answer.status();
+        let refusal = answer.json::<Refusal>().await.map_or_else(|_| format!("it answered {status}"), |refusal| refusal.error);
+        return Err(Error::Setup(format!("{}: {refusal}", server.address)));
+    }
+    print!("{}", answer.text().await.map_err(failed)?);
+    Ok(())
+}
+
 /// Lets the CI jobs of a repository send runs to the account `to`, or to the only one that this user has.
 pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
     #[derive(Deserialize)]

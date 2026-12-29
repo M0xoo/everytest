@@ -70,6 +70,9 @@ pub struct Options {
     pub only_changed: Option<String>,
     /// What changed since then, if there is no Git to ask where the tests run.
     pub changed: Option<Vec<PathBuf>>,
+    /// Scripts that were not sent to where the tests run, as Git ignores them.
+    #[serde(default)]
+    pub kept_back: Vec<PathBuf>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -167,6 +170,7 @@ impl Kept {
             let mut options = if is_by_place { options.anywhere() } else { options.clone() };
             options.color = false;
             options.interactive = false;
+            options.kept_back = Vec::new();
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
@@ -408,6 +412,7 @@ struct Wanted {
     filters: Vec<Filter>,
     grep: Option<String>,
     grep_invert: Option<String>,
+    kept_back: Vec<PathBuf>,
 }
 
 /// Reads the config and finds the tests. Node does what our own runtime cannot.
@@ -462,6 +467,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         filters: options.filters.clone(),
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
+        kept_back: options.kept_back.clone(),
     };
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
@@ -573,7 +579,8 @@ impl Finder<'_> {
         let is_wanted = |test: &Test| test.round == 0 || !needed.contains(&test.project);
         if !needed.is_empty() && !(is_all && needed.is_subset(&asked_for)) {
             tests.retain(|test| !needed.contains(&test.project));
-            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None };
+            let kept_back = options.kept_back.clone();
+            let all = Wanted { projects: needed.clone(), filters: Vec::new(), grep: None, grep_invert: None, kept_back };
             let mut others = usable(self.find(all).await?, config, console)?;
             divide(&mut others, workers);
             tests.extend(others);
@@ -1252,8 +1259,8 @@ impl Crew {
     }
 
     async fn collect(&mut self, worker: WorkerId, wanted: Wanted) -> Result<Collected> {
-        let Wanted { projects, filters, grep, grep_invert } = wanted;
-        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert });
+        let Wanted { projects, filters, grep, grep_invert, kept_back } = wanted;
+        self.send(worker, ToWorker::Collect { projects, filters, grep, grep_invert, kept_back });
         self.expect(worker, |message| if let FromWorker::Collected(collected) = message { Some(collected) } else { None }).await
     }
 

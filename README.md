@@ -1,7 +1,7 @@
 <h1><picture><source srcset=".github/logo/logo-on-dark.svg" media="(prefers-color-scheme: dark)"><img src=".github/logo/logo-on-light.svg" alt="EveryTest" height="44"></picture></h1>
 
 A test runner for browsers, terminals, phone and desktop apps, APIs, databases and whatever a plugin can reach, made for people and
-for coding agents. It runs Playwright suites as they are, and is written in Rust.
+for coding agents. It runs Playwright test files too, and is written in Rust.
 
 [Website](https://everytest.dev) ·
 [Documentation](site/docs/getting-started.md) ·
@@ -94,7 +94,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
-| `desktop` | [A Mac or Windows app](site/docs/desktop.md), in the background | A Mac, or Windows |
+| `desktop` | [A Mac or Windows app](site/docs/desktop.md) | A Mac, or Windows |
 | `database` | [A SQLite database](site/docs/database.md): fill it, ask it, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
@@ -102,8 +102,8 @@ One test can ask for several.
 
 ## Coming from Playwright
 
-Run `everytest check` where you run `playwright test`. It reads the same config, tests and options, and nothing in your project
-has to change.
+Run `everytest check` where you run `playwright test`. It reads your `playwright.config.ts` and your test files, and has 26 of the
+40 options of `playwright test` 1.66.1. Browsers are Chromium, Chrome and Edge for now.
 
 EveryTest translates the TypeScript of a suite and runs it in Rust, without starting Node. What it cannot translate yet runs in
 Node, and the run names each such file, with the line and the reason. [More about Playwright suites](site/docs/playwright.md)
@@ -124,6 +124,14 @@ that are compared with Maestro itself.
 - **An MCP server** lets an agent run tests, and try steps in a page, terminal or app that stays open.
   [Set it up](site/docs/mcp.md)
 - **A [skill](skills/everytest/SKILL.md)** tells an agent how to use all of this.
+
+## Studio
+
+`studio/` is a desktop app for the same tests: the screen as it changes, the steps in plain words or in the code, and a time
+line to go back in. A failed step shows what it may have meant, or you pick it on the screen; Studio changes the test and
+carries on. [Open a project in it](site/docs/studio.md)
+
+It reads what `everytest check --watch` prints: everything that happens, as lines of JSON. Your own programs can do the same.
 
 ## Plugins
 

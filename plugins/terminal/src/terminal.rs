@@ -323,7 +323,11 @@ impl Terminal {
         let state = self.state();
         if let (Program::None, Some((command, code, printed))) = (state.program, &*self.last_exec.lock().unwrap()) {
             let lines = printed.lines().rev().take(SHOWN_LINES).map(ToOwned::to_owned).collect::<Vec<_>>();
-            return View { title: format!("{command} (ended with exit code {code})"), lines: lines.into_iter().rev().collect() };
+            return View {
+                title: format!("{command} (ended with exit code {code})"),
+                lines: lines.into_iter().rev().collect(),
+                ..View::default()
+            };
         }
         let title = match state.program {
             Program::None => "nothing ran in it".to_owned(),
@@ -337,7 +341,7 @@ impl Terminal {
             state.screen.output().lines().map(ToOwned::to_owned).collect()
         };
         lines.drain(..lines.len().saturating_sub(SHOWN_LINES));
-        View { title, lines }
+        View { title, lines, ..View::default() }
     }
 
     /// Ends the program, as closing the window of a terminal does.

@@ -22,11 +22,15 @@ jobs:
           git fetch -q --depth 1 origin http-without-certificates
           git worktree add -q --detach ../fixed FETCH_HEAD
           git -C ../fixed log -1 --format='http-without-certificates is %H'
-          git -C ../fixed apply "$PWD/bench/trial/planted-certificates.patch"
-          (cd ../fixed && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
           for which in runner tested; do
+            # The runner is the build without faults: a build does not judge itself
+            [ $which = runner ] || git -C ../fixed apply "$PWD/bench/trial/planted-certificates.patch"
+            (cd ../fixed && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
             mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
           done
+          sha256sum {runner,tested}/everytest
+          ! cmp -s runner/everytest tested/everytest
+        shell: bash
       - run: |
           here=$PWD; cd ../fixed; code=0
           echo '| Planted fault | tests that must fail | failed | passed |' > "$here/table"; echo '|---|---|---|---|' >> "$here/table"

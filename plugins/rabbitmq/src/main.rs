@@ -104,7 +104,7 @@ impl Plugin for Rabbitmq {
                 let sent: Vec<_> = space.seen().into_iter().filter(|seen| seen.queue.is_none()).collect();
                 let last = &sent[sent.len().saturating_sub(SHOWN)..];
                 let lines = last.iter().map(|seen| format!("{}: {}", seen.message.to, seen.message.body)).collect();
-                to_json(&View { title: "RabbitMQ".into(), lines })
+                to_json(&View { title: "RabbitMQ".into(), lines, ..View::default() })
             }
             matcher => {
                 expect(space, matcher, &usage).await?;

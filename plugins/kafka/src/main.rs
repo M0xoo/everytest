@@ -114,7 +114,7 @@ impl Plugin for Kafka {
                 for topic in space.topics().await? {
                     lines.push(format!("topic {topic:?}: {} messages", space.read(&topic).await?.len()));
                 }
-                to_json(&View { title: "Kafka".into(), lines })
+                to_json(&View { title: "Kafka".into(), lines, ..View::default() })
             }
             matcher => {
                 expect(space, matcher, &usage).await?;

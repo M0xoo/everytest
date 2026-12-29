@@ -113,13 +113,20 @@ pub fn normal(path: &Path) -> PathBuf {
 }
 
 impl Files {
-    fn find(test: &RunningTest, project: &Project, name: &Value, usual_extension: &str, template: Option<String>) -> Self {
+    fn find(
+        world: &World,
+        test: &RunningTest,
+        project: &Project,
+        name: &Value,
+        usual_extension: &str,
+        template: Option<String>,
+    ) -> Self {
         let text = |field: &str| test.info.field(field).to_text();
         let titles: Vec<String> = match test.info.field("titlePath") {
             Value::List(titles) => titles.borrow().iter().skip(1).map(Value::to_text).collect(),
             _ => Vec::new(),
         };
-        let title = titles.join(" ");
+        let title = world.for_a_name(&titles.join(" "));
         let (path, output, extension) = match name {
             Value::List(parts) => {
                 let path: PathBuf = parts.borrow().iter().map(Value::to_text).collect();
@@ -194,7 +201,7 @@ pub fn path(world: &World, arguments: &[Value]) -> Flow<Value> {
     let template = (kind.to_text() == "screenshot").then(|| template_of(&project)).flatten();
     let before = test.snapshots.get();
     let name = if names.len() > 1 { Value::list(names) } else { names.pop().unwrap_or_default() };
-    let files = Files::find(&test, &project, &name, if template.is_some() { ".png" } else { ".txt" }, template);
+    let files = Files::find(world, &test, &project, &name, if template.is_some() { ".png" } else { ".txt" }, template);
     test.snapshots.set(before);
     Ok(files.stored.display().to_string().into())
 }
@@ -339,7 +346,7 @@ impl Snapshot<'_> {
 }
 
 /// The lines around the first difference of two texts.
-fn first_difference(received: &str, expected: &str) -> Option<String> {
+pub fn first_difference(received: &str, expected: &str) -> Option<String> {
     const AROUND: usize = 3;
     const SHOWN: usize = 12;
     let (received, expected) = (received.strip_suffix('\n').unwrap_or(received), expected.strip_suffix('\n').unwrap_or(expected));
@@ -390,7 +397,7 @@ pub fn check_value(world: &World, received: &Value, not: bool, arguments: &[Valu
         (other, _) => return Err(Stop::gap(format_args!("toMatchSnapshot() of {}", other.show()))),
     };
     let asked = Asked::read(&project, "toMatchSnapshot", arguments)?;
-    let files = Files::find(&test, &project, &asked.name, usual, None);
+    let files = Files::find(world, &test, &project, &asked.name, usual, None);
     let title = format!("expect(received){}.toMatchSnapshot(expected)", if not { ".not" } else { "" });
     let snapshot = Snapshot { title: &title, test, update: project.update_snapshots, files };
     let Some(expected) = load(&snapshot.files.stored)? else {
@@ -474,7 +481,7 @@ pub async fn check_screen(
     let asked = Asked::read(&project, "toHaveScreenshot", arguments)?;
     let tolerance = asked.tolerance()?;
     let template = asked.options.get("pathTemplate").and_then(Value::as_text).map(ToString::to_string);
-    let files = Files::find(&test, &project, &asked.name, ".png", template);
+    let files = Files::find(world, &test, &project, &asked.name, ".png", template);
     if files.extension != ".png" {
         return Err(if files.extension == ".webp" {
             Stop::gap("comparing pictures that are no PNG")

@@ -739,11 +739,27 @@ impl Expectation {
             format!("expect(received){not}.{method}({})", if arguments.is_empty() { "" } else { "expected" }),
             String::new(),
         ];
-        if !arguments.is_empty() {
-            let expected = arguments.iter().map(Value::show).collect::<Vec<_>>().join(", ");
-            lines.push(format!("Expected: {}{expected}", if self.not { "not " } else { "" }));
+        let difference = match (received, arguments) {
+            (Value::Text(received), [Value::Text(expected)]) if matches!(method, "toBe" | "toEqual" | "toStrictEqual") => {
+                let has_lines = received.contains('\n') || expected.contains('\n');
+                (has_lines && !self.not).then(|| snapshots::first_difference(received, expected)).flatten()
+            }
+            _ => None,
+        };
+        if let Some(difference) = difference {
+            lines.push(format!("Expected (-) and received (+)\n{difference}"));
+        } else {
+            if !arguments.is_empty() {
+                let expected = arguments.iter().map(Value::show).collect::<Vec<_>>().join(", ");
+                lines.push(format!("Expected: {}{expected}", if self.not { "not " } else { "" }));
+            }
+            lines.push(match received {
+                Value::Text(text) if text.trim_end().contains('\n') => {
+                    format!("Received:\n  {}", text.trim_end().replace('\n', "\n  "))
+                }
+                _ => format!("Received: {shown}"),
+            });
         }
-        lines.push(format!("Received: {shown}"));
         Err(with_result(&lines.join("\n"), named(told)))
     }
 

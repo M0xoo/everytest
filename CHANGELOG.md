@@ -6,20 +6,38 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 
 ### Added
 
-- Playwright suites run as they are. Their TypeScript is translated and runs in Rust; files that cannot be translated yet run in
+- Playwright test files run too. Their TypeScript is translated and runs in Rust; files that cannot be translated yet run in
   Node, and the run says why.
 - Tests of web pages in Chromium, with frames, network routes, web sockets, workers, downloads, screenshots, videos and traces.
 - Tests of command line programs in a terminal, full-screen ones too.
 - Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
 - Tests of iPhone and iPad apps, in simulators.
-- Tests of Mac apps, in the background.
+- Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
+  clicks, drag and drop and file panels.
+- Tests of Electron apps with Playwright's `_electron`, unchanged. On a Mac their windows stay invisible.
+- Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test web pages or terminals yet.
 - Tests of SQLite, Postgres, MySQL and MariaDB databases. Every test gets a database of its own, on a server that EveryTest starts or one you name.
 - Maestro's flows run as they are, on Android.
-- Plugins, in any language, for everything else.
+- Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
+  own version. Component tests and `cy.prompt` do not run yet; they and commands EveryTest does not know stop with their name.
+- `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
+  the connection breaks. `everytest attach` picks a run up again.
+- `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a
+  service of your own.
+- Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there.
-- A background session that makes the next run start faster, and `isolate: false` for tests that share a browser context.
-- The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json` and `junit`.
+- A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
+- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
+  and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.
+- The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
+  `blob`. `html` and reporters of your own run through your project's Playwright.
+- `EVERYTEST_NODE` names the Node to use where one is needed.
+- Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - An MCP server and a skill for coding agents.
+- Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
+  what happens in a run.
+- A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
+  use, the error says by which run.
 - An installer for macOS and Linux, and a package for npm with types for editors.

@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    env, fs, io,
+    env, fmt, fs, io,
     path::{Path, PathBuf},
     pin::Pin,
     process,
@@ -63,16 +63,29 @@ pub enum Ending {
 /// What `attach` has to know.
 #[derive(Serialize, Deserialize)]
 struct Begun {
+    /// Its address, or its name in `machines.yml`.
     on: String,
     /// Which of the machines it is.
     machine: String,
     run: String,
 }
 
-enum Trouble {
+pub enum Trouble {
     /// Connecting again may help.
     Lost(String),
+    /// It may help even so once the machine was reached.
     Final(Error),
+    /// The connection itself says that it never will.
+    Refused(Error),
+}
+
+impl fmt::Display for Trouble {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Lost(why) => out.write_str(why),
+            Self::Final(error) | Self::Refused(error) => error.fmt(out),
+        }
+    }
 }
 
 impl From<Error> for Trouble {
@@ -81,12 +94,13 @@ impl From<Error> for Trouble {
     }
 }
 
-type Attempt<T> = std::result::Result<T, Trouble>;
+pub type Attempt<T> = std::result::Result<T, Trouble>;
 
-/// Runs tests on the machine that `on` names, and hands what they print to `show`.
-pub async fn check(on: &str, directory: &Path, options: Options, show: &dyn Fn(Output)) -> Result<Ending> {
-    let mut run = Run::new(on, directory, new_name(), show)?;
-    let place = machines::find(on, &run.directory)?;
+/// Runs tests on the machine that `address` means, and hands what they print to `show`. `on` is what the user calls it, for the
+/// commands that a report proposes.
+pub async fn check(on: &str, address: &str, directory: &Path, options: Options, show: &dyn Fn(Output)) -> Result<Ending> {
+    let mut run = Run::new(on, address, directory, new_name(), show)?;
+    let place = machines::find(address, &run.directory)?;
     run.file = place.file;
     let mut problems = Vec::new();
     for machine in place.machines {
@@ -96,8 +110,7 @@ pub async fn check(on: &str, directory: &Path, options: Options, show: &dyn Fn(O
                 run.link = Some(link);
                 break;
             }
-            Err(Trouble::Lost(problem)) => problems.push(problem),
-            Err(Trouble::Final(error)) => problems.push(error.to_string()),
+            Err(trouble) => problems.push(trouble.to_string()),
         }
     }
     if run.link.is_none() {
@@ -112,7 +125,7 @@ pub async fn attach(directory: &Path, show: &dyn Fn(Output)) -> Result<Ending> {
     let none = || Error::Setup("no run on another machine was started in this folder".into());
     let begun = begun_file(directory).and_then(|file| fs::read(file).ok()).ok_or_else(none)?;
     let begun: Begun = serde_json::from_slice(&begun).map_err(|_| none())?;
-    let mut run = Run::new(&begun.on, directory, begun.run, show)?;
+    let mut run = Run::new(&begun.on, &begun.on, directory, begun.run, show)?;
     let place = machines::find(&begun.on, &run.directory)?;
     run.file = place.file;
     run.machine = place.machines.into_iter().find(|machine| machine.name == begun.machine);
@@ -131,7 +144,7 @@ pub async fn check_breaking(
     show: &dyn Fn(Output),
     breaks: &'static [usize],
 ) -> Result<Ending> {
-    let mut run = Run::new(&machine.name, directory, new_name(), show)?;
+    let mut run = Run::new(&machine.name, &machine.name, directory, new_name(), show)?;
     run.machine = Some(machine);
     run.options = Some(options);
     run.breaks = breaks;
@@ -162,6 +175,7 @@ fn computer() -> Result<String> {
 
 struct Run<'s> {
     on: String,
+    address: String,
     name: String,
     /// The folder of the project, and the one in it where the command was given.
     root: PathBuf,
@@ -186,7 +200,7 @@ struct Run<'s> {
 }
 
 impl<'s> Run<'s> {
-    fn new(on: &str, directory: &Path, name: String, show: &'s dyn Fn(Output)) -> Result<Self> {
+    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s dyn Fn(Output)) -> Result<Self> {
         let failed = |source| Error::Io { context: format!("cannot open {}", directory.display()), source };
         let directory = directory.canonicalize().map_err(failed)?;
         let root = files::root(&directory);
@@ -198,6 +212,7 @@ impl<'s> Run<'s> {
         };
         Ok(Self {
             on: on.to_owned(),
+            address: address.to_owned(),
             name,
             root,
             directory,
@@ -247,7 +262,7 @@ impl<'s> Run<'s> {
         loop {
             let why = match self.go_on().await {
                 Ok(ending) => return Ok(ending),
-                Err(Trouble::Final(error)) => return Err(error),
+                Err(Trouble::Final(error) | Trouble::Refused(error)) => return Err(error),
                 Err(Trouble::Lost(why)) => why,
             };
             let was_connected = self.link.take().is_some();
@@ -384,7 +399,7 @@ impl<'s> Run<'s> {
         let link = self.link()?;
         link.folders.value_away(&mut value);
         let options = Box::new(serde_json::from_value(value).map_err(bad)?);
-        let begun = Begun { on: self.on.clone(), machine: self.machine_name().to_owned(), run: self.name.clone() };
+        let begun = Begun { on: self.address.clone(), machine: self.machine_name().to_owned(), run: self.name.clone() };
         if let Some(file) = begun_file(&self.directory) {
             let _ = file.parent().map(fs::create_dir_all);
             let _ = serde_json::to_vec(&begun).map(|text| fs::write(file, text));

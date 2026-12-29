@@ -42,6 +42,8 @@ pub struct Import {
 pub enum Imported {
     Name(Name),
     Everything,
+    /// What `require` answers.
+    Required,
 }
 
 #[derive(Debug, Clone, PartialEq)]

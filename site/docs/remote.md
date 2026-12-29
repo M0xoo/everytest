@@ -61,7 +61,7 @@ A build of your own has no release. Build the same source for the other system t
 | Files that look like secrets and are not in Git: `.env`, `.envrc`, `.npmrc`, `.netrc`, SSH keys, and those that end in `.pem`, `.key`, `.crt`, `.cer`, `.p12`, `.pfx`, `.jks` or `.keystore` | Stay on your computer |
 | Environment variables | Stay on your computer, except `CI`, `TZ`, `NO_COLOR` and `FORCE_COLOR` |
 
-The output names the files that look like secrets and were not sent. If a test fails and asked for something that Git ignores, the end of the output says so.
+The output names the files that look like secrets and were not sent. If a test fails and asked for something that Git ignores, the end of the output says so. A test file that Git ignores and your config runs all the same, as with `respectGitIgnore: false`, makes the run fail and is named: send it with `git add -f`, or copy it to the machine once.
 
 EveryTest knows secrets only by these names. **Every other file that Git does not ignore is sent**, such as `service-account.json`: put it in `.gitignore` to keep it here. In a folder without Git, everything goes except `node_modules` and files with these names.
 

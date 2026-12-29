@@ -24,7 +24,7 @@ use tokio::{
 
 use crate::{
     agent::Act,
-    files::{self, entry, ignored, list, pack, place, stays, unpack},
+    files::{self, entry, ignored, list, pack, place, scripts_that_stay, stays, unpack},
     hash,
     launch::{self, Agent},
     machines::{self, Connection, Machine},
@@ -347,8 +347,11 @@ impl<'s> Run<'s> {
 
     async fn send_files(&mut self) -> Attempt<()> {
         let root = self.root.clone();
-        let listing = tokio::task::spawn_blocking(move || list(&root));
-        let mut listing = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
+        let listing = tokio::task::spawn_blocking(move || Ok::<_, Error>((list(&root)?, scripts_that_stay(&root))));
+        let (mut listing, scripts) = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
+        if let Some(options) = &mut self.options {
+            options.kept_back = scripts;
+        }
         let secrets = listing.secrets;
         for path in &listing.unnamed {
             eprintln!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it");

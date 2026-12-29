@@ -62,8 +62,8 @@ pub async fn work(
     while let Some(job) = jobs.recv().await {
         let outcome = match job {
             ToWorker::Start(start) => worker.start(start).await.map(|config| send(FromWorker::Ready(Box::new(config)))),
-            ToWorker::Collect { projects, filters, grep, grep_invert } => worker
-                .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref())
+            ToWorker::Collect { projects, filters, grep, grep_invert, kept_back } => worker
+                .collect(&projects, &filters, grep.as_deref(), grep_invert.as_deref(), &kept_back)
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
@@ -253,6 +253,7 @@ impl Worker {
         filters: &[Filter],
         grep: Option<&str>,
         grep_invert: Option<&str>,
+        kept_back: &[PathBuf],
     ) -> Result<Collected, Refusal> {
         let config = self.config();
         let grep = Patterns::from_option("--grep", grep)?;
@@ -261,6 +262,20 @@ impl Worker {
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
+            let is_missing = |path: &&PathBuf| {
+                let shown = path.to_string_lossy();
+                files::would_take(&project.test_dir, project.respects_git_ignore, path)
+                    && project.matches.match_any(&shown)
+                    && !project.ignores.match_any(&shown)
+                    && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
+                    && !path.exists()
+                    && !errors.iter().any(|error| error.file == **path)
+            };
+            let missing: Vec<_> = kept_back.iter().filter(is_missing).cloned().collect();
+            errors.extend(missing.into_iter().map(|file| {
+                let failure = Failure { message: worker::KEPT_BACK.to_owned(), location: None, snippet: None };
+                LoadError { file, failure }
+            }));
             let live = self.live.as_ref().filter(|_| !filters.is_empty());
             for path in
                 live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()])

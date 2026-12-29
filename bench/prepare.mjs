@@ -87,7 +87,7 @@ export async function prepare(called, choose) {
   };
 
   const stopSessions = () => {
-    for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop'], { env: { ...environment, XDG_CACHE_HOME: cache } });
+    for (const { binary, cache } of tools.filter((tool) => tool.binary)) spawnSync(binary, ['stop', '--all'], { env: { ...environment, XDG_CACHE_HOME: cache } });
   };
 
   let number = 0;
@@ -102,6 +102,7 @@ export async function prepare(called, choose) {
       const next = `${tools.indexOf(tool)}, ${how.warm}`;
       if (suite.isHeldByOne && holder !== next) {
         stopSessions();
+        suite.free?.();
         holder = next;
         if (how.warm) await bench.run(tool, { ...how, isCounted: false });
       }

@@ -24,6 +24,8 @@ export default {
   }),
   atOnce: [1], // there is one phone
   isHeldByOne: true,
+  /** Appium's helper keeps the phone if Appium was stopped before it was done. */
+  free: () => ['io.appium.uiautomator2.server', 'io.appium.uiautomator2.server.test'].forEach((name) => adb('shell', 'am', 'force-stop', name)),
   async prepare({ tools, must }) {
     const appium = tools.find(({ name }) => name === 'Appium');
     if (!appium) return {};
@@ -48,7 +50,7 @@ export default {
     {
       name: 'Appium',
       version: '4.1.0',
-      how: 'UiAutomator2 driver 10.13.0, Mocha, one session for all tests, its server kept running for later runs',
+      how: 'UiAutomator2 driver 10.13.0, no waiting for idle, Mocha, one session for all tests, its server kept running for later runs',
       folder: 'appium',
       hasWarmRuns: true,
       repeat: { files: /\.test\.js$/ },

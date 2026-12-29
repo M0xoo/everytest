@@ -26,6 +26,8 @@ before(async () => {
       'appium:appPackage': 'com.android.settings',
       'appium:appActivity': '.Settings',
       'appium:noReset': true,
+      // The tests wait for what they need themselves.
+      'appium:settings[waitForIdleTimeout]': 0,
       // Both are what its docs name to start faster on a device that was used before.
       'appium:skipDeviceInitialization': isWarm,
       'appium:skipServerInstallation': isWarm,

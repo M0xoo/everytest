@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { loadavg } from 'node:os';
 import { join } from 'node:path';
 
 const REPAIRED = 'adds an item';
@@ -32,6 +33,9 @@ export default {
     must('codesign', ['--force', '--sign', '-', app], work);
     phone = simctl('create', 'bench', 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro');
     simctl('bootstatus', phone, '-b');
+    // A new simulator keeps the Mac busy for minutes, which both tools would pay for.
+    for (let i = 0; i < 90 && loadavg()[0] > 6; i++) spawnSync('sleep', ['10']);
+    console.log(`the Mac has a load of ${loadavg()[0].toFixed(1)}`);
     const [runtime] = Object.entries(JSON.parse(simctl('list', '-j', 'devices')).devices).find(([, phones]) => phones.some(({ udid }) => udid === phone));
     const env = { APP: app, UDID: phone, IOS: /iOS-([\d-]+)$/.exec(runtime)[1].replaceAll('-', '.') };
 

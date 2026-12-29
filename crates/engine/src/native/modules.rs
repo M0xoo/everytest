@@ -175,6 +175,30 @@ impl File {
     }
 }
 
+/// Methods that some value has here.
+static KNOWN_METHODS: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
+    let known = [
+        artifacts::METHODS,
+        builtins::METHODS,
+        process::METHODS,
+        selector::METHODS,
+        windows::METHODS,
+        history::METHODS,
+        workers::METHODS,
+        browser::METHODS,
+        launched::METHODS,
+        clock::METHODS,
+        sockets::METHODS,
+        tracing::METHODS,
+        request::METHODS,
+        expect::METHODS,
+        declare::METHODS,
+        expect::UTILITIES,
+        &["env", "defineConfig", "mergeExpects", "mergeTests"],
+    ];
+    known.into_iter().flatten().copied().collect()
+});
+
 /// Names that every file can use.
 static KNOWN: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
     builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect()
@@ -325,26 +349,7 @@ impl Modules {
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
-            let known = [
-                artifacts::METHODS,
-                builtins::METHODS,
-                process::METHODS,
-                selector::METHODS,
-                windows::METHODS,
-                history::METHODS,
-                workers::METHODS,
-                browser::METHODS,
-                launched::METHODS,
-                clock::METHODS,
-                sockets::METHODS,
-                tracing::METHODS,
-                request::METHODS,
-                expect::METHODS,
-                declare::METHODS,
-                expect::UTILITIES,
-                &["env", "defineConfig", "mergeExpects", "mergeTests"],
-            ];
-            known.iter().any(|methods| methods.contains(&&**name))
+            KNOWN_METHODS.contains(&**name)
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
         };

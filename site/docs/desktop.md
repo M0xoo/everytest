@@ -41,7 +41,7 @@ test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 The app you work in stays in front and keeps the keyboard and the mouse. For double clicks, EveryTest uses a function of macOS
 that Apple does not document. If a later macOS lacks it, the double click fails and says so.
 
-When an app crashes, macOS tells so in a dialog that would come to the front. EveryTest presses its Ignore button before that, for up to a minute after the crash. The report that macOS writes stays.
+When an app that you test crashes, macOS shows a dialog that would come to the front. EveryTest presses Ignore in it before that, and macOS keeps its crash report.
 
 An Electron app is only started with `shown: true`, because it shows its windows by itself and may take the focus.
 

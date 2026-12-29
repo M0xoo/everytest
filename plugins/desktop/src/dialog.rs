@@ -24,9 +24,10 @@ use crate::{
 
 /// The program that shows it.
 const SHOWN_BY: &str = "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter";
-/// What its buttons say, in every language.
+/// What it says, in every language.
 const WORDS: &str = "/System/Library/PrivateFrameworks/CrashReporterSupport.framework/Resources";
 const IGNORE: &str = "unexpectedly_quit_ignore_button";
+const HEADERS: [&str; 2] = ["unexpectedly_quit_header", "unexpectedly_quit_missing_library_header"];
 /// The first one after a Mac was started took 25 seconds.
 const COMES_WITHIN: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(3);
@@ -53,7 +54,8 @@ pub fn asked() -> Option<String> {
 }
 
 pub fn wait_for(app: &str) {
-    let words = words();
+    let ignore = words(&[IGNORE]);
+    let headers: Vec<_> = words(&HEADERS).iter().filter_map(|header| about(app, header)).collect();
     let mut answered = None;
     let end = Instant::now() + COMES_WITHIN;
     while Instant::now() < end {
@@ -66,7 +68,7 @@ pub fn wait_for(app: &str) {
         while Instant::now() < again {
             for dialog in program.windows().unwrap_or_default() {
                 let number = dialog.window_number();
-                if answered != number && answer(&dialog, app, &words) {
+                if answered != number && answer(&dialog, &headers, &ignore) {
                     answered = number;
                 }
             }
@@ -75,36 +77,51 @@ pub fn wait_for(app: &str) {
     }
 }
 
-fn answer(dialog: &Node, app: &str, words: &[String]) -> bool {
+fn answer(dialog: &Node, headers: &[String], ignore: &[String]) -> bool {
     let parts = dialog.know().map(|dialog| dialog.children).unwrap_or_default();
     let parts: Vec<(Node, Known)> = parts.into_iter().filter_map(|part| part.know().map(|known| (part, known))).collect();
-    let is_about_it = parts.iter().any(|(_, part)| part.role == "AXStaticText" && part.value.contains(app));
-    let ignore = parts.iter().find(|(_, part)| part.role == "AXButton" && words.contains(&part.title));
-    is_about_it && ignore.is_some_and(|(button, _)| button.perform("AXPress"))
+    let is_about_it = parts.iter().any(|(_, part)| part.role == "AXStaticText" && headers.contains(&part.value));
+    let button = parts.iter().find(|(_, part)| part.role == "AXButton" && ignore.contains(&part.title));
+    is_about_it && button.is_some_and(|(button, _)| button.perform("AXPress"))
 }
 
-fn words() -> Vec<String> {
-    let languages = fs::read_dir(WORDS).into_iter().flatten().flatten();
-    let word = |file| {
-        let (list, _) = create_with_data(CFData::from_buffer(&fs::read(file).ok()?), kCFPropertyListImmutable).ok()?;
+/// A header with the name of an app in its place, which is `%@` or, in some languages, `%[tt]@`.
+fn about(app: &str, header: &str) -> Option<String> {
+    let (before, rest) = header.split_once('%')?;
+    let (_, after) = rest.split_once('@')?;
+    Some(format!("{before}{app}{after}"))
+}
+
+fn words(names: &[&str]) -> Vec<String> {
+    let mut words = Vec::new();
+    for language in fs::read_dir(WORDS).into_iter().flatten().flatten() {
+        let Ok(file) = fs::read(language.path().join("Localizable.strings")) else { continue };
+        let Ok((list, _)) = create_with_data(CFData::from_buffer(&file), kCFPropertyListImmutable) else { continue };
         // SAFETY: it was created for us.
-        let list = unsafe { CFType::wrap_under_create_rule(list) }.downcast::<CFDictionary>()?;
-        let word = list.find(CFString::new(IGNORE).as_CFTypeRef()).map(|word| *word)?;
-        // SAFETY: the list has it as long as it is there.
-        unsafe { CFType::wrap_under_get_rule(word) }.downcast::<CFString>().map(|word| word.to_string())
-    };
-    languages.filter_map(|language| word(language.path().join("Localizable.strings"))).collect()
+        let list = unsafe { CFType::wrap_under_create_rule(list) }.downcast::<CFDictionary>();
+        words.extend(names.iter().filter_map(|name| {
+            let word = *list.as_ref()?.find(CFString::new(name).as_CFTypeRef())?;
+            // SAFETY: the list has it as long as it is there.
+            unsafe { CFType::wrap_under_get_rule(word) }.downcast::<CFString>().map(|word| word.to_string())
+        }));
+    }
+    words
 }
 
 #[cfg(test)]
 mod tests {
-    use super::words;
+    use super::{HEADERS, IGNORE, about, words};
 
     #[test]
-    fn knows_the_button_in_every_language() {
-        let words = words();
+    fn knows_the_dialog_in_every_language() {
+        let buttons = words(&[IGNORE]);
         for word in ["Ignore", "Ignorer", "Ignorieren", "無視"] {
-            assert!(words.iter().any(|known| known == word), "{word}: {words:?}");
+            assert!(buttons.iter().any(|known| known == word), "{word}: {buttons:?}");
+        }
+        let headers: Vec<_> = words(&HEADERS).iter().map(|header| about("Notes", header)).collect();
+        assert!(headers.iter().all(|header| header.as_ref().is_some_and(|header| !header.contains('%'))), "{headers:?}");
+        for header in ["Notes quit unexpectedly.", "Notesが予期しない理由で終了しました。"] {
+            assert!(headers.iter().flatten().any(|known| known == header), "{header}: {headers:?}");
         }
     }
 }

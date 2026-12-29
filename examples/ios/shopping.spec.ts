@@ -38,6 +38,9 @@ test('scrolls to what is further down', async ({ ios }) => {
 test('opens links', async ({ ios }) => {
   await ios.openUrl('shopping://list');
   await expect(ios.getByText('Opened list')).toBeVisible();
+  await ios.stop();
+  await ios.openUrl('shopping://basket');
+  await expect(ios.getByText('Opened basket')).toBeVisible();
 });
 
 test('turns and gets dark', async ({ ios }) => {

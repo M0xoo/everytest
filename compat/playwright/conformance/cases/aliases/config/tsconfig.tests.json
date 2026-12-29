@@ -1,0 +1,1 @@
+{ "extends": ["./paths"], /* a list of one */ "compilerOptions": { "paths": { "~greeting": ["nowhere.ts", "lib/greeting"] } } }

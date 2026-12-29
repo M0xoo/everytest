@@ -110,7 +110,7 @@ test('a context of its own is without service workers', async ({ browser }) => {
 });
 
 test.describe('a context that a test opens itself', () => {
-  test.use({ locale: 'fr-FR', colorScheme: 'dark', contextOptions: { userAgent: 'Some browser' } });
+  test.use({ locale: 'fr-FR', userAgent: 'Some browser', contextOptions: { colorScheme: 'dark', userAgent: 'Another one' } });
   const look = () => [navigator.language, matchMedia('(prefers-color-scheme: dark)').matches, navigator.userAgent];
 
   let before: unknown[];
@@ -125,6 +125,10 @@ test.describe('a context that a test opens itself', () => {
     expect(await page.evaluate(look)).toEqual(['fr-FR', true, 'Some browser']);
     expect(before).toEqual(['fr-FR', true, 'Some browser']);
     await page.close();
+  });
+
+  test('has the same ones as the context that is there', async ({ page }) => {
+    expect(await page.evaluate(look)).toEqual(['fr-FR', true, 'Some browser']);
   });
 
   test('has its own options before those of the test', async ({ browser }) => {

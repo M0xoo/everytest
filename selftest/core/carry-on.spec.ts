@@ -185,7 +185,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('second.html', 'wrong', 'right');
       const second = await shop.run('--continue=never');
-      expect(second.said).not.toContain('Carried on');
+      expect(second.said).not.toMatch(/Carried on|no longer waits/);
       expect(second.afterwards).toEqual(WHOLE_RUN);
       expect(second.exitCode).toBe(0);
     });

@@ -204,7 +204,7 @@ impl Engine {
                     Went::ToTheEnd => has_passed_from_there = true,
                     Went::Nowhere => {}
                 }
-            } else if kept.options.live.is_none() {
+            } else if kept.options.live.is_none() && options.keep_after.is_some() {
                 console.error_line(format_args!(
                     "  {}:{} no longer waits where it stopped: only the same command with the same options carries on.",
                     kept.file().display(),

@@ -14,7 +14,7 @@ everytest check checkout.spec.ts:3
 If it took a second or more to get to the step that fails, the test waits there, with its page, fixtures and servers. The report says so:
 
 ```out
-  It waits where it stopped for ten minutes: the same command with the same options carries on from there.
+  It waits where it stopped, for ten minutes: the same command with the same options carries on from there.
 ```
 
 1. Fix the test or the app.

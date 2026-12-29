@@ -572,6 +572,23 @@ fn a_key_that_moves_the_caret_waits_for_slow_drawing() {
     assert!(early < 3, "{early} of 5 keys came too early");
 }
 
+/// As older versions of Chrome make one, when the script in a frame looks at the page around it.
+#[test]
+fn a_second_world_with_our_name_does_not_take_the_place_of_ours() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", page("<p>here</p>")).unwrap();
+    let other = plugin.call(session, "cdp_attach", json!({})).unwrap();
+    let mut send = |method: &str, params: Value| {
+        plugin.call(session, "cdp_send", json!({ "session": other, "method": method, "params": params })).unwrap()
+    };
+    let tree = send("Page.getFrameTree", json!({}));
+    let frame = &tree["frameTree"]["frame"]["id"];
+    send("Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": "everytest" }));
+    let seen = plugin.call(session, "look", json!({ "target": [{ "kind": "css", "value": "p" }] })).unwrap();
+    assert_eq!(seen["missing"], false);
+}
+
 /// Steps wait until the page is drawn, which would take them long if it never was.
 #[test]
 fn a_page_behind_another_is_drawn() {

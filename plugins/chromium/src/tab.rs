@@ -741,7 +741,8 @@ impl Tab {
                 if context.aux_data.is_default {
                     frame.main = Some(context.id);
                 } else if context.name == WORLD {
-                    frame.injected = Some(context.id);
+                    // A frame inside that looks at this one may bring a second, without our script.
+                    frame.injected.get_or_insert(context.id);
                 }
             }
             "Runtime.executionContextDestroyed" => {

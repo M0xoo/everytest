@@ -105,7 +105,7 @@ impl Process {
         let mut command = Command::new("/usr/bin/open");
         command
             .args(["-n", "-g"])
-            .args((!start.shown).then_some("-j"))
+            .args((!start.shown || std::env::var_os("UNHIDE").is_some()).then_some("-j"))
             .arg("-a")
             .arg(start.app)
             .arg("--stdout")

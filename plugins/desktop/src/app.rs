@@ -96,6 +96,9 @@ impl App {
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
         }
+        if app.is_shown && std::env::var_os("UNHIDE").is_some() {
+            app.root.unhide();
+        }
         // Apps that draw with Chromium only describe their pages to those who ask.
         app.root.turn_on("AXManualAccessibility");
         Ok(app)

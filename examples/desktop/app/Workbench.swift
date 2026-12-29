@@ -63,6 +63,12 @@ final class Workbench: NSObject, NSApplicationDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         [table, tree, source, target, web].forEach { $0.widthAnchor.constraint(equalToConstant: 480).isActive = true }
         show("Workbench", stack)
+        let began = ContinuousClock.now
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .leftMouseDragged]) { [windows] event in
+            let line = "\(getpid()) \((ContinuousClock.now - began) / .milliseconds(1)) ms type \(event.type.rawValue) clicks \(event.clickCount) at \(event.locationInWindow) key \(windows[0].isKeyWindow) main \(windows[0].isMainWindow) active \(NSApp.isActive)\n"
+            if let log = fopen("/tmp/workbench-events.log", "a") { fputs(line, log); fclose(log) }
+            return event
+        }
         print("Workbench is ready")
         fflush(stdout)
     }

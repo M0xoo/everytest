@@ -1,0 +1,16 @@
+name: Mac trial
+on: { push: { branches: [desktop-mac-trial] } }
+permissions: { contents: read }
+concurrency: { group: desktop-mac-trial, cancel-in-progress: true }
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo build --release --locked -p everytest -p everytest-desktop
+      - run: examples/desktop/app/build.sh
+      - run: echo mine > "$RUNNER_TEMP/mine.txt" && open -a TextEdit "$RUNNER_TEMP/mine.txt" && sleep 3
+      - run: bash selftest/desktop/trial.sh "$GITHUB_WORKSPACE/target/release/everytest"

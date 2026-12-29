@@ -412,6 +412,10 @@ impl Node {
         self.set(name, &CFBoolean::true_value().as_CFType())
     }
 
+    pub fn unhide(&self) -> bool {
+        self.set("AXHidden", &CFBoolean::false_value().as_CFType())
+    }
+
     pub fn set_text(&self, text: &str) -> bool {
         self.set("AXValue", &CFString::new(text).as_CFType())
     }
@@ -512,6 +516,10 @@ impl Mouse {
         let beside = Point { x: self.corner.x - 1.0, y: self.corner.y - 1.0 };
         self.send(LEFT_DOWN, beside, 1);
         self.send(LEFT_UP, beside, 1);
+        if std::env::var_os("SETTLE").is_some() {
+            let app = Node::app(self.pid);
+            let _ = app.windows().is_some() && app.windows().is_some();
+        }
     }
 
     pub fn click(&self, point: Point, times: i64) {

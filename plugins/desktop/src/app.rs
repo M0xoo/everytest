@@ -454,15 +454,21 @@ impl Driver for App {
     const TOUCHES_PLACES: bool = false;
 
     async fn look(&self) -> Result<Screen> {
-        let windows = self.windows().await?;
         let used = self.used.lock().unwrap().clone();
-        let look = move || {
-            let mut look = Look { used, ..Look::default() };
-            windows.into_iter().for_each(|window| look.take_in(window, None, None, 0));
-            look.cover();
-            look
+        let Look { mut screen, seen, .. } = loop {
+            let (windows, used, root) = (self.windows().await?, used.clone(), self.root.clone());
+            let look = move || {
+                let mut look = Look { used, ..Look::default() };
+                windows.into_iter().for_each(|window| look.take_in(window, None, None, 0));
+                look.cover();
+                // What an app that is about to end did not answer is not away.
+                (std::env::var_os("ALIVE").is_none() || root.windows().is_some()).then_some(look)
+            };
+            if let Some(look) = spawn_blocking(look).await.map_err(PluginError::internal)? {
+                break look;
+            }
+            sleep(PAUSE).await;
         };
-        let Look { mut screen, seen, .. } = spawn_blocking(look).await.map_err(PluginError::internal)?;
         screen.title = screen.elements.first().map(|window| window.label.clone()).unwrap_or_default();
         *self.seen.lock().unwrap() = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
         Ok(screen)

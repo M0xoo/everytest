@@ -73,6 +73,8 @@ pub enum Icon {
     Tick,
     Cross,
     Down,
+    Up,
+    Mark,
     Right,
     Side,
     Copy,
@@ -109,6 +111,8 @@ pub fn icon(icon: Icon, color: Color) -> El {
         Icon::Tick => lines(&["M4 8.4L6.7 11.1L12 5.4"]),
         Icon::Cross => lines(&["M4.8 4.8L11.2 11.2M11.2 4.8L4.8 11.2"]),
         Icon::Down => lines(&["M5 6.5L8 9.5L11 6.5"]),
+        Icon::Up => lines(&["M5 9.5L8 6.5L11 9.5"]),
+        Icon::Mark => lines(&["M8 3.8V9", "M8 11.9V12"]),
         Icon::Right => lines(&["M6.5 5L9.5 8L6.5 11"]),
         Icon::Side => lines(&[
             "M3.8 3H12.2A1.8 1.8 0 0 1 14 4.8V11.2A1.8 1.8 0 0 1 12.2 13H3.8A1.8 1.8 0 0 1 2 11.2V4.8A1.8 1.8 0 0 1 3.8 3Z",

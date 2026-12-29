@@ -1,11 +1,14 @@
 //! The window: the tests at the left, and what the chosen one does beside them.
 
+use jiff::ZonedDateTime;
 use rune::{Cx, El, ScrollSpec, col, el, row, text, text_input};
 
 use crate::{
     model::{Status, Test, short},
-    panel, stage,
-    state::{Goal, State},
+    panel,
+    past::{End, Past},
+    stage,
+    state::{Goal, Opened, State},
     timeline,
     ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, icon_button, label, press},
     words,
@@ -43,6 +46,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let mut whole = whole.child(main);
     if state.is_choosing {
         whole = whole.child(projects(state, paint, width));
+    }
+    if state.lists_runs {
+        whole = whole.child(runs(state, paint, height));
     }
     whole
 }
@@ -271,7 +277,11 @@ fn footer(state: &State, paint: Paint) -> El {
     let count = |status| state.tests.iter().filter(|test| test.listed.project == state.project && test.status == status).count();
     let (passed, failed) = (count(Status::Passed), count(Status::Failed));
     let all = state.tests.iter().filter(|test| test.listed.project == state.project).count();
-    let mut line = row().h(40.0).w_full().shrink().px(16.0).gap(4.0).center_y();
+    let mut line = row().h(40.0).w_full().pl(8.0).gap(4.0).center_y().a11y_hidden();
+    let mut said = Vec::new();
+    said.extend((passed > 0).then(|| format!("{passed} passed")));
+    said.extend((failed > 0).then(|| format!("{failed} failed")));
+    let said = if said.is_empty() { "No results".to_owned() } else { said.join(", ") };
     if passed + failed == 0 {
         line = line.child(label(if all == 1 { "1 test".into() } else { format!("{all} tests") }, BODY, paint.faint));
     } else {
@@ -283,10 +293,108 @@ fn footer(state: &State, paint: Paint) -> El {
         }
     }
     line = line.child(el().grow(1.0));
-    match state.took {
-        Some(took) => line.child(label(words::time(took), SMALL, paint.faint)),
-        None => line,
+    if let Some(took) = state.took {
+        line = line.child(label(words::time(took), SMALL, paint.faint));
     }
+    let line = line.child(icon(if state.lists_runs { Icon::Down } else { Icon::Up }, paint.faint));
+    let button = press("runs", format!("{said}. Earlier runs"), |state, _| state.toggle_runs())
+        .help("Earlier runs")
+        .expanded(state.lists_runs)
+        .h(40.0)
+        .mx(8.0)
+        .mb(4.0)
+        .pr(6.0)
+        .shrink()
+        .radius(6.0)
+        .hover_fill(paint.up)
+        .child(line);
+    if state.lists_runs { button.fill(paint.up) } else { button }
+}
+
+/// The runs there were, over the rest of the window.
+fn runs(state: &State, paint: Paint, height: f32) -> El {
+    let mut list = col()
+        .key("runs-list")
+        .role("listbox")
+        .label("Earlier runs")
+        .w(336.0)
+        .max_h(height - 48.0 - TOP)
+        .shrink()
+        .padding(8.0)
+        .radius(10.0)
+        .fill(paint.panel)
+        .border(1.0, paint.line)
+        .shadow(8.0, 28.0, paint.shade)
+        .scroll(ScrollSpec::default());
+    let hint = |said: &str| el().padding(8.0).child(text(said.to_owned()).font(BODY).color(paint.soft).wrap());
+    let today = ZonedDateTime::now().date();
+    let mut day = String::new();
+    match state.runs.as_deref() {
+        None => list = list.child(hint("Looking for runs…")),
+        Some([]) => list = list.child(hint("There are none yet. Runs are kept here, also those from the command line.")),
+        Some(runs) => {
+            for past in runs {
+                let of = past.day(today);
+                if of != day {
+                    let above = if day.is_empty() { 4.0 } else { 12.0 };
+                    list = list.child(el().pl(10.0).pt(above).pb(4.0).shrink().child(label(&*of, SMALL, paint.faint)));
+                    day = of;
+                }
+                list = list.child(run_row(state, paint, past));
+            }
+        }
+    }
+    el().key("runs-back")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|state: &mut State| state.lists_runs = false)
+        .child(col().h(height - 48.0).pl(8.0).justify_end().child(list))
+}
+
+fn run_row(state: &State, paint: Paint, past: &Past) -> El {
+    let is_now = state.current.as_ref() == Some(&past.run);
+    let is_shown = state.opened.as_ref().map_or(is_now, |opened| opened.past.id == past.id);
+    let is_readable = !matches!(past.end, End::Unreadable(_));
+    let (title, more) = past.says();
+    let mark = match () {
+        () if !is_readable => icon(Icon::Mark, paint.faint),
+        () if past.has_failed() => icon(Icon::Cross, paint.red),
+        () if past.end == End::Running => icon(Icon::Play, paint.faint),
+        () => icon(Icon::Tick, paint.soft),
+    };
+    let time = if is_now { "now".to_owned() } else { past.time() };
+    let inside = row()
+        .h(48.0)
+        .w_full()
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .a11y_hidden()
+        .child(el().pb(16.0).shrink().child(mark))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(&*title, BODY, if is_readable { paint.ink } else { paint.soft }))
+                .child(label(&*more, SMALL, paint.faint)),
+        )
+        .child(el().pb(16.0).shrink().child(label(&*time, SMALL, paint.faint)));
+    let said = [&*title, &*more, &*time].into_iter().filter(|said| !said.is_empty()).collect::<Vec<_>>().join(", ");
+    if !is_readable {
+        return el().key(format!("past-{}", past.id)).role("option").label(said).w_full().shrink().child(inside);
+    }
+    let opens = past.clone();
+    let line = press(format!("past-{}", past.id), said, move |state, _| state.open_run(opens.clone()))
+        .role("option")
+        .checked(is_shown)
+        .w_full()
+        .shrink()
+        .radius(6.0)
+        .hover_fill(if is_shown { paint.chosen } else { paint.up })
+        .child(inside);
+    if is_shown { line.fill(paint.chosen) } else { line }
 }
 
 fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El {
@@ -315,6 +423,28 @@ fn toolbar(state: &State, paint: Paint, test: Option<&Test>, lights: f32) -> El 
             .child(label(test.title(), STRONG, paint.ink).min_w(0.0));
     }
     bar = bar.child(place);
+    if let Some(Opened { past, .. }) = &state.opened {
+        let day = past.day(ZonedDateTime::now().date());
+        let when = if day.contains(' ') { format!("{day}, {}", past.time()) } else { format!("{day} {}", past.time()) };
+        let mut inside = row().shrink().pr(8.0).gap(4.0).center_y().child(label(when, BODY, paint.soft));
+        if let Some(branch) = &past.branch {
+            inside = inside.child(label("on", BODY, paint.faint)).child(label(&**branch, BODY, paint.soft).max_w(200.0));
+        }
+        return bar
+            .child(inside)
+            .child(
+                press("now", "Back to now", |state, _| state.back_to_now())
+                    .h(26.0)
+                    .px(10.0)
+                    .shrink()
+                    .center()
+                    .radius(6.0)
+                    .hover_fill(paint.up)
+                    .child(label("Back to now", BODY, paint.soft).a11y_hidden()),
+            )
+            .child(el().w(6.0).shrink())
+            .child(button(paint, "run", "Run again", Some(Icon::Play), "⌘R", true, |state, _| state.start_selected()));
+    }
     let many = state.tests.iter().any(|test| test.listed.project != state.project);
     if let Some(test) = test.filter(|_| many || !state.project.is_empty()) {
         let mut inside = row().h(28.0).px(8.0).gap(6.0).center_y().a11y_hidden();
@@ -421,14 +551,25 @@ fn problem(state: &State, paint: Paint, wide: f32, high: f32) -> El {
     let Some(problem) = &state.problem else {
         return el().size(wide, high);
     };
+    let is_past = state.opened.is_some();
+    let is_gone = state.opened.as_ref().is_some_and(|opened| !matches!(opened.past.end, End::Problem(_) | End::Running));
+    let title = match () {
+        () if state.tests.iter().any(|test| matches!(test.status, Status::Passed | Status::Failed)) => "The run failed",
+        () if is_gone => "This run cannot be opened",
+        () => "The tests did not run",
+    };
     col().size(wide, high).center().fill(paint.stage).child(
         col()
             .w(620.0f32.min(wide - 64.0))
             .max_h(high - 64.0)
             .gap(10.0)
-            .child(label("The tests did not run", STRONG, paint.ink))
+            .child(label(title, STRONG, paint.ink))
             .child(text(problem.clone()).font(MONO.lh(18.0)).color(paint.soft).wrap().selectable(true))
-            .child(row().child(button(paint, "again", "Try again", None, "", false, |state, _| state.list())))
+            .child(if is_past {
+                el()
+            } else {
+                row().child(button(paint, "again", "Try again", None, "", false, |state, _| state.list()))
+            })
             .scroll(ScrollSpec::default()),
     )
 }

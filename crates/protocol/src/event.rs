@@ -10,6 +10,17 @@ pub type Area = [f64; 4];
 /// The version of this format.
 pub const VERSION: u32 = 1;
 
+/// Where a project keeps its last runs, each in a folder of its own.
+pub const RUNS: &str = ".everytest/runs";
+/// The events of a run in its folder, a line of JSON each. Whoever writes them has it locked.
+pub const EVENTS: &str = "events.jsonl";
+/// The pictures they name, beside them.
+pub const PICTURES: &str = "pictures";
+/// The files of the project that ran, as they were, beside them. Their names end in [`SOURCE`], for no tool to take them
+/// for tests.
+pub const SOURCES: &str = "sources";
+pub const SOURCE: &str = ".txt";
+
 /// Times are milliseconds since the test began. Files are relative to the project, with `/` between their parts, unless
 /// they are outside of it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +48,7 @@ pub enum Event {
         step: u64,
         /// The step it is a part of, or 0.
         parent: u64,
+        /// What it types is [`HIDDEN`](crate::mask::HIDDEN) until it is known not to be a password.
         title: String,
         kind: String,
         start: f64,
@@ -92,6 +104,13 @@ pub enum Event {
         text: String,
         is_error: bool,
     },
+    /// The last event, unless a test waits where it stopped and is carried on with. A run without it was stopped.
+    Finished {
+        passed: bool,
+        duration: f64,
+        /// What kept the tests from running.
+        problem: Option<String>,
+    },
 }
 
 /// What is not known is left out.
@@ -141,6 +160,8 @@ pub struct Listed {
 pub enum Shown {
     /// A PNG or JPEG in base64.
     Picture(String),
+    /// The name of one among the [`PICTURES`].
+    File(String),
     /// What a terminal shows.
     Text(String),
 }

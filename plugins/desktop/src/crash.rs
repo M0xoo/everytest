@@ -335,13 +335,22 @@ mod tests {
     use super::{CRASHES, SERVICE, bootstrap_look_up, bootstrap_port, start, told_of};
     use std::ffi::CString;
 
+    /// Not `/bin/sh`: macOS may keep the crash of its own programs to itself.
+    #[test]
+    #[ignore = "is the program that crashes in the test below"]
+    fn crashes() {
+        std::process::abort();
+    }
+
     #[tokio::test]
     async fn a_crash_comes_here() {
         let service = CString::new(SERVICE.as_ref().unwrap().as_str()).unwrap();
         let mut port = 0;
         // SAFETY: only writes the port.
         assert_eq!(unsafe { bootstrap_look_up(bootstrap_port, service.as_ptr(), &raw mut port) }, 0);
-        let words = ["/bin/sh", "-c", "kill -ABRT $$"].map(|word| CString::new(word).unwrap());
+        let itself = std::env::current_exe().unwrap();
+        let words =
+            [itself.to_str().unwrap(), "--ignored", "--exact", "crash::tests::crashes"].map(|word| CString::new(word).unwrap());
         let pid = start(&words, port, 0).unwrap();
         let mut status = 0;
         // SAFETY: only writes the status.

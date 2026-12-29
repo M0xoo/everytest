@@ -10,7 +10,7 @@ export function* walk(directory, leavesOutIgnored, rules = [], status = 'taken')
     rules = [...rules, ...lines.filter((line) => line && !line.startsWith('#')).map((line) => rule(line, directory))];
   }
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name.startsWith('.git')) continue;
+    if (entry.name === 'node_modules' || entry.name === '.everytest' || entry.name.startsWith('.git')) continue;
     const path = join(directory, entry.name);
     const its = rules.reduce((before, rule) => apply(rule, before, path, entry.isDirectory()), status);
     if (entry.isDirectory()) {

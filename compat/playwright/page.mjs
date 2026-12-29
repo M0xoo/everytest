@@ -1,7 +1,7 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
+import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
@@ -367,18 +367,21 @@ export class Page extends Emitter(Finders(Object)) {
     this._defaults.navigation = timeout;
   }
 
-  goto(url, { waitUntil, timeout = this._defaults.navigation } = {}) {
+  async goto(url, { waitUntil, referer, timeout = this._defaults.navigation } = {}) {
+    const headers = Object.entries({ ...this.#context._headers, ...this.#headers });
+    const header = headers.findLast(([name]) => name.toLowerCase() === 'referer')?.[1];
+    if (referer !== undefined && header !== undefined && referer !== header) throw new Error('"referer" is already specified as extra HTTP header');
     const address = resolveUrl(url, this.#context.options.baseURL);
-    return this.#navigate(`page.goto('${url}')`, 'goto', { url: address, until: waitUntil }, timeout);
+    return this.#navigate(`page.goto('${url}')`, 'goto', { url: address, referrer: referer ?? header, until: waitUntil }, timeout);
   }
   reload({ waitUntil, timeout = this._defaults.navigation } = {}) {
     return this.#navigate('page.reload()', 'reload', { until: waitUntil }, timeout);
   }
-  goBack({ timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.goBack()', 'traverse', { delta: -1 }, timeout);
+  goBack({ waitUntil, timeout = this._defaults.navigation } = {}) {
+    return this.#navigate('page.goBack()', 'traverse', { delta: -1, until: waitUntil }, timeout);
   }
-  goForward({ timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.goForward()', 'traverse', { delta: 1 }, timeout);
+  goForward({ waitUntil, timeout = this._defaults.navigation } = {}) {
+    return this.#navigate('page.goForward()', 'traverse', { delta: 1, until: waitUntil }, timeout);
   }
   /** Answers with the response that brought the document, or null if nothing was asked of a server. */
   #navigate(title, action, params, timeout) {
@@ -464,8 +467,12 @@ export class Page extends Emitter(Finders(Object)) {
     this.#viewport = { ...size };
     return apiCall('page.setViewportSize()', () => this._call('set_viewport', size));
   }
-  async screenshot({ path, fullPage = false } = {}) {
-    const { data } = await apiCall('page.screenshot()', () => this._call('screenshot', { fullPage }));
+  screenshot(options) {
+    return this._picture('page.screenshot()', options);
+  }
+  async _picture(title, { path, timeout = this._defaults.action, ...options } = {}, target) {
+    const asked = await pictureFrom(options, path);
+    const { data } = await apiCall(title, () => this._call('screenshot', { ...asked, target }, timeout));
     const image = Buffer.from(data, 'base64');
     if (path) {
       await mkdir(dirname(path), { recursive: true });
@@ -473,7 +480,8 @@ export class Page extends Emitter(Finders(Object)) {
     }
     return image;
   }
-  async close() {
+  async close({ runBeforeUnload } = {}) {
+    refuse('page.close()', { runBeforeUnload });
     if (this.#closed) return;
     await this._call('close_page', {});
     this.#closed = true;
@@ -491,6 +499,18 @@ for (const name of DELEGATED) {
     parseSelector(selector);
     const locator = this.locator(selector);
     return (args.at(-1)?.strict ? locator : locator.first())[name](...args);
+  };
+}
+
+/** What the plugin has to know to take a picture. */
+async function pictureFrom({ type, scale, caret, animations, style = '', stylePath = [], mask = [], quality, fullPage, clip, omitBackground, maskColor, ...rest }, path) {
+  refuse('screenshot()', rest);
+  const styles = await Promise.all([stylePath].flat().map((file) => readFile(file, 'utf8')));
+  const format = type ?? (path && extname(path).slice(1).replace(/^jpg$/, 'jpeg'));
+  return {
+    type: format || undefined, quality, fullPage, clip, omitBackground, maskColor,
+    cssScale: scale === 'css', hidesCaret: caret !== 'initial', stopsAnimations: animations === 'disabled',
+    style: style + styles.join('') || undefined, mask: mask.map(({ parts }) => parts),
   };
 }
 
@@ -731,7 +751,8 @@ export class BrowserContext extends Emitter(Object) {
     await apiCall('context.setExtraHTTPHeaders()', () => Promise.all(this.pages().map((page) => page._sendHeaders())));
   }
 
-  async storageState({ path } = {}) {
+  async storageState({ path, ...rest } = {}) {
+    refuse('context.storageState()', rest);
     const origins = [];
     const cookies = await this.cookies();
     await apiCall('context.storageState()', async () => {

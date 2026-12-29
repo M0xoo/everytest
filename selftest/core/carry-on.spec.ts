@@ -93,7 +93,7 @@ for (const runtime of ['', 'node']) {
       const first = await shop.run();
       expect(first.exitCode).toBe(1);
       expect(first.log).toEqual(FAILED_RUN);
-      expect(first.said).toContain('carries on from there');
+      expect(first.said).toContain('It waits where it stopped');
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
       const second = await shop.run();
       expect(second.said).toMatch(/Carried on.*saved [1-9]\d*\.\ds/);
@@ -255,6 +255,7 @@ for (const runtime of ['', 'node']) {
       const second = await shop.run();
       expect(second.exitCode).toBe(1);
       expect(second.said).toMatch(/Carried on[^]*✗ expect[^]*#end[^]*carries on from there/);
+      expect(second.said).toContain('This was not a run from the start');
       expect(second.log).toEqual([]);
       shop.edit('second.html', 'wrong', 'right');
       const third = await shop.run();
@@ -282,7 +283,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('helper.ts', 'right', 'wrong');
       const second = await shop.run();
-      expect(second.said).toContain('Starting over: helper.ts changed too');
+      expect(second.said).toContain('Starting over: helper.ts changed.');
       expect(second.afterwards).toEqual(WHOLE_RUN);
       expect(second.exitCode).toBe(0);
     });
@@ -291,8 +292,58 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('a.spec.ts', "'beforeEach", "'before each");
       const second = await shop.run();
-      expect(second.said).toContain('Starting over: more than the test itself changed');
+      expect(second.said).toContain('Starting over: a.spec.ts changed outside of this test.');
       expect(second.afterwards).toEqual(['before each', ...FAILED_RUN.slice(1)]);
+    });
+
+    test('the command of the report carries on, however the test was chosen before', async ({ shop }) => {
+      const first = await shop.run('--grep=buys');
+      expect(first.said).toContain('this command carries on from there');
+      const [, place] = first.said.match(/Run it again: everytest check (\S+)/)!;
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      const second = await shop.run(place);
+      expect(second.said).toContain('Carried on');
+      expect(second.carriedOn).toEqual([]);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('it carries on in another terminal window', async ({ project, shop }) => {
+      project.env.TERM_SESSION_ID = 'one';
+      await shop.run();
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      project.env.TERM_SESSION_ID = 'two';
+      expect((await shop.run()).said).toContain('Carried on');
+    });
+
+    test('with other options it does not carry on, and says so', async ({ shop }) => {
+      await shop.run();
+      const second = await shop.run('--timeout=30000');
+      expect(second.said).toContain('repeat what you ran, with all its options. The command above starts over.');
+      expect(second.said).toContain('This run is from the start, and a.spec.ts:7 no longer waits: ');
+      expect(second.said).not.toContain('Carried on');
+      expect(second.afterwards).toEqual(FAILED_RUN);
+    });
+
+    test('it can be run from the start instead', async ({ shop }) => {
+      await shop.run();
+      shop.edit('second.html', 'wrong', 'right');
+      const second = await shop.run('--continue=never');
+      expect(second.said).not.toMatch(/Carried on|no longer waits/);
+      expect(second.afterwards).toEqual(WHOLE_RUN);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('it passes from there on, but not from the start', async ({ shop }) => {
+      const answer = "response.end(existsSync('orders') ? 'made again' : (writeFileSync('orders', ''), 'made'))";
+      shop.edit('server.mjs', "response.end('made')", answer);
+      shop.edit('server.mjs', '{ appendFileSync,', '{ appendFileSync, existsSync, writeFileSync,');
+      shop.edit('a.spec.ts', "await request.post('/api'", "const order = await request.post('/api'");
+      shop.edit('a.spec.ts', "  await page.goto('/');", "  expect(await order.text()).toBe('made');\n  await page.goto('/');");
+      await shop.run();
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      const second = await shop.run();
+      expect(second.said).toMatch(/Carried on[^]*which is the run that counts:[^]*1 failed[^]*The run from the start counts/);
+      expect(second.exitCode).toBe(1);
     });
 
     test('responses it waited for are remembered', async ({ shop }) => {
@@ -310,14 +361,14 @@ for (const runtime of ['', 'node']) {
     test('a test that looks at what its page came with is not kept', async ({ shop }) => {
       shop.edit('a.spec.ts', "await page.goto('/');", "expect((await page.goto('/'))!.status()).toBe(200);");
       const { said, log } = await shop.run();
-      expect(said).not.toContain('carries on');
+      expect(said).not.toContain('It waits where it stopped');
       expect(log).toEqual(WHOLE_RUN);
     });
 
     test('a test that listens to its page is not kept', async ({ shop }) => {
       shop.edit('a.spec.ts', "  await page.goto('/');", "  page.on('console', () => {});\n  await page.goto('/');");
       const { said, log } = await shop.run();
-      expect(said).not.toContain('carries on');
+      expect(said).not.toContain('It waits where it stopped');
       expect(log).toEqual(WHOLE_RUN);
     });
 
@@ -334,16 +385,37 @@ for (const runtime of ['', 'node']) {
 
     test('it can be turned off', async ({ shop }) => {
       const first = await shop.run('--continue', 'never');
-      expect(first.said).not.toContain('carries on');
+      expect(first.said).not.toContain('It waits where it stopped');
       expect(first.log).toEqual(WHOLE_RUN);
     });
   });
 }
 
+test('the line it was at has another test now', async ({ shop }) => {
+  await shop.run('a.spec.ts:7');
+  shop.edit('a.spec.ts', 'const started', '\nconst started');
+  const { said, exitCode } = await shop.run('a.spec.ts:7');
+  expect(said).toContain('no tests found at a.spec.ts:7. There are tests at a.spec.ts:8\n');
+  expect(exitCode).toBe(1);
+});
+
+test('a run that finds its port taken names the test that may wait there', async ({ project, shop }) => {
+  await shop.run();
+  expect((await project.check()).stderr).toContain('`everytest stop --all` ends it');
+});
+
+test('two runs at once: the second says that it is one', async ({ project, shop }) => {
+  project.write({ log: '' });
+  const first = project.checkAgain();
+  await expect.poll(() => shop.log()).toContain('GET /');
+  expect((await project.checkAgain()).stderr).toContain('Another run is going on in this folder');
+  expect((await first).stderr).not.toContain('Another run');
+});
+
 test('in CI nothing waits', async ({ project, shop }) => {
   project.env.CI = '1';
   const { said, log } = await shop.run('--continue', 'always');
-  expect(said).not.toContain('carries on');
+  expect(said).not.toContain('It waits where it stopped');
   expect(log).toEqual(WHOLE_RUN);
   expect((await project.stop()).stdout).toBe('  no session\n');
 });
@@ -352,7 +424,7 @@ test('with tests side by side, none waits, and the next run does them all', asyn
   shop.edit('a.spec.ts', "test('buys'", "test('looks', async ({ page }) => { await page.goto('/second'); await page.waitForTimeout(1200); });\ntest('buys'");
   const first = await shop.run('--fully-parallel', '--workers=2');
   expect(first.said).toMatch(/1 failed, 1 passed/);
-  expect(first.said).not.toContain('carries on');
+  expect(first.said).not.toContain('It waits where it stopped');
   expect(first.log.filter((line) => line === 'afterEach')).toHaveLength(2);
   shop.edit('second.html', 'wrong', 'right');
   const second = await shop.run('--fully-parallel', '--workers=2');
@@ -384,7 +456,7 @@ for (const [what, variable] of [['home directory', 'HOME'], ['cache', 'XDG_CACHE
     project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
     if (variable === 'HOME') project.env.XDG_CACHE_HOME = null;
     project.env[variable] = project.at('long/'.repeat(30));
-    expect((await project.checkAgain('--continue=always')).stdout).toContain('carries on from there');
+    expect((await project.checkAgain('--continue=always')).stdout).toContain('It waits where it stopped');
     expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
   });
 }

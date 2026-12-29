@@ -19,6 +19,7 @@ const SETTINGS: &[&str] = &[
     "bypassCSP",
     "ignoreHTTPSErrors",
     "offline",
+    "serviceWorkers",
 ];
 
 /// Options nothing here can do yet.

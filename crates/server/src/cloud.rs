@@ -1,14 +1,14 @@
 //! Runs tests on a machine that the server gives for them: `everytest check --on everytest`.
 
 use std::{
-    cell::RefCell,
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
 use everytest_engine::{Error, Options, Output, Result, describe};
-use everytest_remote::{Ending, Tells, settings};
+use everytest_remote::{Ending, Tells, Variables, settings};
 use reqwest::Method;
 use tokio::{signal, sync::watch, time::sleep};
 
@@ -50,7 +50,13 @@ fn setup(failed: Failed) -> Error {
     Error::Setup(reason)
 }
 
-pub async fn check(proof: Option<Proof>, directory: &Path, mut options: Options, show: &dyn Fn(Output)) -> Result<Ending> {
+pub async fn check(
+    proof: Option<Proof>,
+    directory: &Path,
+    mut options: Options,
+    given: Variables,
+    show: &(dyn Fn(Output) + Sync),
+) -> Result<Ending> {
     let proof = proof.ok_or_else(|| {
         Error::Setup(
             "--on everytest needs a key of a project in EVERYTEST_KEY. A page of the server makes one, under its keys".into(),
@@ -67,7 +73,7 @@ pub async fn check(proof: Option<Proof>, directory: &Path, mut options: Options,
         _ = signal::ctrl_c() => Ok(false),
     };
     let ended = match waited {
-        Ok(true) => match on_machine(&mut sending, &id, directory, options, show).await {
+        Ok(true) => match on_machine(&mut sending, &id, directory, options, given, show).await {
             Ok(Ending::Stopped) => Ok(Ending::Stopped),
             // The machine itself told the server how it went.
             ended => match (state(&sending, &id).await, ended) {
@@ -125,19 +131,20 @@ async fn on_machine(
     id: &str,
     directory: &Path,
     options: Options,
-    show: &dyn Fn(Output),
+    given: Variables,
+    show: &(dyn Fn(Output) + Sync),
 ) -> Result<Ending> {
     let pass = Pass::new(id, sending)?;
     let token = sending.server.request(Method::POST, &format!("/v1/runs/{id}/token"));
     let JobKey { key } = sending.ask(token).await.map_err(setup)?;
     let tells = Tells { server: sending.server.address.clone(), run: id.to_owned(), key };
     let beat = Beat::new(sending, id);
-    let kept = RefCell::new(None);
+    let kept = Mutex::new(None);
     let show = |output| match output {
-        Output::Kept(folder) => *kept.borrow_mut() = Some(folder),
+        Output::Kept(folder) => *kept.lock().unwrap() = Some(folder),
         output => show(output),
     };
-    let ended = everytest_remote::check(NAME, &format!("cloud://{id}"), directory, options, Some(tells), &show).await;
+    let ended = everytest_remote::check(NAME, &format!("cloud://{id}"), directory, options, given, Some(tells), &show).await;
     drop((beat, pass));
     let since = Instant::now();
     while matches!(ended, Ok(Ending::Passed | Ending::Failed)) && since.elapsed() < LAST {
@@ -147,7 +154,7 @@ async fn on_machine(
         }
         sleep(PAUSE / 5).await;
     }
-    if let Some(folder) = kept.take().filter(|folder| folder.is_dir()) {
+    if let Some(folder) = kept.into_inner().unwrap().filter(|folder| folder.is_dir()) {
         sending.folder = folder;
         let (_over, is_over) = watch::channel(true);
         say(send(sending, is_over).await);

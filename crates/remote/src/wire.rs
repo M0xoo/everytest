@@ -27,6 +27,9 @@ pub struct Project {
     pub name: String,
     /// Where in it tests run, separated by `/`.
     pub directory: String,
+    /// Whether a run ends when whoever started it is gone.
+    #[serde(default)]
+    pub is_bound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

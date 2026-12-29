@@ -67,8 +67,9 @@ pub fn write(report: &Report, elapsed: Duration, file: &Path, options: &Value) -
     let tests = report.entries.iter().map(|entry| test(report, entry, &mut files)).collect::<io::Result<Vec<_>>>()?;
     let title = from_env(report.env, &["PLAYWRIGHT_HTML_TITLE"]).or_else(|| options["title"].as_str());
     let began = report.began.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let run =
+    let mut run =
         json!({ "started": began.as_millis() as u64, "duration": elapsed.as_millis() as u64, "title": title, "tests": tests });
+    report.console.mask().clean_json(&mut run);
     fs::write(file, PAGE.replacen(PLACE, &inside_a_script(&run), 1))
 }
 

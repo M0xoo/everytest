@@ -1,5 +1,5 @@
 // Connections of one's own: a command, or a plugin, and whether they may run.
-import { expect, pairs, test } from './office';
+import { counting, expect, pairs, test } from './office';
 
 const AFAR = ['check', '--on', 'office'];
 
@@ -60,6 +60,28 @@ test('a plugin can be a folder, of which every file counts', async ({ terminal, 
   await office.here('rm tools/tunnel/lib/more.mjs');
   expect((await office.run(AFAR)).stderr).toContain('which is not the version in the lock file');
   expect((await office.run(AFAR, elsewhere)).stderr).toContain('is not what everytest.lock has a checksum of');
+});
+
+test('a plugin that answers `invalid` when it connects again ends the run at once', async ({ terminal, office }) => {
+  await office.run(['plugin', 'new', 'connection', 'tools/tunnel.mjs']);
+  const over = JSON.stringify(`${office.folder}/over`);
+  const source = office.read('tools/tunnel.mjs');
+  office.write({
+    'tests/sums.spec.ts': counting(60, 100),
+    'machines.yml': 'office:\n  connection: { plugin: ./tools/tunnel.mjs }\n',
+    'tools/tunnel.mjs': source
+      .replace(`import { spawn }`, () => `import { existsSync } from 'node:fs';\nimport { spawn }`)
+      .replace(`open({ id, params }) {`, start => `${start}
+    if (existsSync(${over})) throw failure('invalid', 'the 30 minutes of this machine are over');
+    setInterval(() => existsSync(${over}) && process.exit(), 50);`),
+  });
+  await ask({ terminal, office }, 'y');
+  await expect(terminal.getByText('line 5', { exact: true })).toBeVisible();
+  await office.here(`touch ${over}`);
+  await expect(terminal).toHaveExitCode(1);
+  const said = await terminal.output();
+  expect(said).toContain('the 30 minutes of this machine are over');
+  expect(said).not.toContain('No connection to');
 });
 
 test('our own SSH plugin passes the same checks', async ({ office, host }) => {

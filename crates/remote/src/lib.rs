@@ -18,6 +18,7 @@ use std::fmt::Write;
 pub use agent::act;
 pub use client::{Ending, attach, check};
 pub use kit::{create, examine};
+pub use machines::names;
 use sha2::{Digest, Sha256};
 
 /// The SHA-256 of `content`, as text.

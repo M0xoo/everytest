@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{BUSY, prepare, remote, run_here, text_environment};
+use crate::{BUSY, prepare, run_here, text_environment};
 
 type Outcome<T> = everytest_engine::Result<T>;
 

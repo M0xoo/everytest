@@ -48,7 +48,9 @@ public class Effects extends Activity {
 
   /** Listens to all there is, as an app may choose any of them. */
   private void hearPlaces(TextView shown) {
-    if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
+    boolean isAllowed = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    tell("may be found", isAllowed);
+    if (!isAllowed) return;
     LocationManager places = getSystemService(LocationManager.class);
     TreeSet<String> heard = new TreeSet<>();
     for (String provider : places.getAllProviders()) {

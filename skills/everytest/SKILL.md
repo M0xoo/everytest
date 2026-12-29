@@ -1,11 +1,11 @@
 ---
 name: everytest
-description: Set up EveryTest and use it to run, write and fix tests for web pages, terminal programs, Android and iPhone apps. Use when a project has Playwright tests to run faster, an `everytest.config.*` file or tests that import `everytest`, or when asked to test something with EveryTest or to write a plugin for it.
+description: Set up EveryTest and use it to run, write and fix tests for web pages, terminal programs, Android and iPhone apps. Use when a project has Playwright tests to run with EveryTest, an `everytest.config.*` file or tests that import `everytest`, or when asked to test something with EveryTest or to write a plugin for it.
 ---
 
 # EveryTest
 
-Runs Playwright suites unchanged, without starting Node, and tests terminal programs and phone apps with the same API.
+Runs Playwright test files, and starts Node only for files that still need it. Tests terminal programs and phone apps too, with locators and checks like those for pages.
 
 ## Set up
 
@@ -44,13 +44,13 @@ everytest check --only-changed
 everytest check --list                # what there is, without running it
 ```
 
-`everytest check` takes the options of `playwright test`. It exits with 1 when a test fails or none is found.
+Most options of `playwright test` are there, with the same names; `everytest check --help` lists them. It exits with 1 when a test fails or none is found.
 
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
 - It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
 - There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.
-- A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends all of them, those of other projects too.
+- A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
 ## Try steps
 
@@ -115,7 +115,7 @@ export default defineConfig({
 | `mongodb` | `insert` `run`; `documents` `document` `count` `address` read | `find` | `toHaveCount` `toBeEmpty` `toHaveDocuments` `toContainDocument` |
 | `rabbitmq` | `declare` `publish`; `messages` `count` `address` read | `published` `delivered` | `toHaveCount` `toBeEmpty` `toHaveMessages` `toContainMessage` |
 | `android`, `ios` | `launch` `tap` `fill` `type` `press` `swipe` `longPress` `scrollIntoView` `openUrl` `stop` | `getByRole` `getByText` `getByLabel` `getByPlaceholder` `getByTestId` `filter` | `toBeVisible` `toHaveText` `toContainText` `toHaveValue` `toBeEnabled` `toBeChecked` `toHaveCount` |
-| `desktop` (Mac apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `launch` `stop`; `logs` | as for phones | as for phones |
+| `desktop` (Mac and Windows apps) | `click` `fill` `type` `press` `menu` `openMenu` `scrollIntoView` `setClipboard` `launch` `stop`; `clipboard` `logs` | as for phones | as for phones |
 
 All of them have `first`, `last`, `nth` and `count`, and the opposite of a check with `.not`.
 

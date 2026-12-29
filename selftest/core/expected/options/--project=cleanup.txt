@@ -1,0 +1,2 @@
+exit code 0
+cleanup › sign-out.teardown.ts › signs out: passed, 1 tries

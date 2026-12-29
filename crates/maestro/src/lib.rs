@@ -6,7 +6,7 @@ mod script;
 mod text;
 mod workspace;
 mod write;
-mod yaml;
+pub mod yaml;
 
 use std::path::Path;
 

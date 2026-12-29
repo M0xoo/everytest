@@ -90,6 +90,20 @@ fn hash(content: &[u8]) -> String {
     Sha1::digest(content).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Trial only: what the device was asked, when, for how long.
+fn trace(message: &Value, began: std::time::SystemTime, answer: Option<&Value>) {
+    use std::io::Write;
+    let at = began.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let took = began.elapsed().unwrap_or_default().as_millis();
+    let length = answer.map_or(0, |answer| answer.to_string().len());
+    let changes = answer.map(|answer| answer["ok"]["changes"].clone()).unwrap_or_default();
+    let what = message["do"].as_str().unwrap_or_default();
+    let more = if what == "wait" { message.to_string() } else { String::new() };
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("/tmp/asked.txt") {
+        let _ = writeln!(file, "{at} {took} {what} {length} {changes} {more}");
+    }
+}
+
 impl Helper {
     async fn start(adb: &Adb) -> Result<Self> {
         let path = format!("/data/local/tmp/everytest-{}.dex", &hash(HELPER)[..12]);
@@ -162,7 +176,9 @@ impl Device {
             None => self.start().await?,
         };
         // One that was given up on in the middle of an answer is not put back.
+        let began = std::time::SystemTime::now();
         let answer = running.ask(&message).await;
+        trace(&message, began, answer.as_ref().ok());
         let mut answer = answer.map_err(|error| PluginError::closed(format!("the helper on the device is gone: {error}")))?;
         *helper = Some(running);
         match answer["error"].as_str() {

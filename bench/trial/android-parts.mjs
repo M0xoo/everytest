@@ -1,6 +1,6 @@
 // Trial only: where the time of the Android suite goes.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const binary = resolve(process.argv[2]), cwd = 'bench/suites/android/everytest';
@@ -31,6 +31,7 @@ for (const [name, all] of Object.entries(seen)) console.log(`${name.padEnd(24)} 
 
 const print = (steps, depth) => { for (const step of steps) { console.log(`${'  '.repeat(depth)}${step.start.toFixed(0).padStart(6)} ${step.duration.toFixed(0).padStart(6)} ms ${step.title}`); print(step.steps, depth + 1); } };
 for (const mode of ['cold', 'cold', 'warm', 'warm', 'warm']) {
+  writeFileSync('/tmp/asked.txt', '');
   const began = performance.now();
   const { stdout, stderr, status } = spawnSync(binary, ['check', ...(mode === 'cold' ? ['--no-session'] : [])], { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 });
   console.log(`\n== ${mode}: ${(performance.now() - began).toFixed(0)} ms in all, exit code ${status}`);
@@ -38,6 +39,13 @@ for (const mode of ['cold', 'cold', 'warm', 'warm', 'warm']) {
   for (const test of JSON.parse(readFileSync(`${cwd}/.everytest/last-run.json`, 'utf8')).tests) {
     console.log(`${test.duration.toFixed(0).padStart(8)} ms ${test.title}`);
     print(test.steps, 2);
+  }
+  let before = 0;
+  for (const line of readFileSync('/tmp/asked.txt', 'utf8').trim().split('\n')) {
+    const [at, took, ...rest] = line.split(' ');
+    before ||= Number(at);
+    console.log(`asked  +${String(at - before).padStart(5)} ${took.padStart(5)} ms ${rest.join(' ')}`); // + is the time since the last answer
+    before = Number(at) + Number(took);
   }
 }
 spawnSync(binary, ['stop', '--all'], { env });

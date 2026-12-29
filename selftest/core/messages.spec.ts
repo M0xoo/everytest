@@ -37,7 +37,7 @@ test('Node names the option that is wrong too', async ({ project }) => {
 test('a project that is not there, and those that are', async ({ project }) => {
   project.write({ 'everytest.config.ts': `export default { projects: [{}, { name: 'phone' }, { name: 'tablet' }] };` });
   const { stderr } = await project.check('--project=web');
-  expect(stderr).toBe('Error: there is no project "web"; there is "phone", "tablet"\n');
+  expect(stderr).toBe('  Error: there is no project "web"; there is "phone", "tablet"\n');
 });
 
 test('an option from everywhere is explained', async ({ project }) => {

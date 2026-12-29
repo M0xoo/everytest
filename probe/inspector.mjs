@@ -1,15 +1,15 @@
 // What WebKitGTK's own remote inspector offers to whoever starts the page.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-setTimeout(() => { console.log('OUT OF TIME'); process.exit(1); }, 40_000);
+setTimeout(() => { console.log('OUT OF TIME'); process.exit(1); }, 70_000);
 const show = (name, value) => console.log(`## ${name}:`, typeof value === 'string' ? value : JSON.stringify(value)?.slice(0, 1200));
 let asked = 0;
 const server = createServer((q, r) => { asked++; r.setHeader('content-type', 'text/html'); r.end('<title>a</title><body style="margin:0"><button id=b style="width:100px;height:40px" onclick="this.textContent=event.isTrusted">b</button><script>window.theirs = 1</script>'); }).listen(0);
 await new Promise((d) => server.once('listening', d));
 const base = `http://localhost:${server.address().port}`;
-const child = spawn('python3', ['probe/host.py', base], { stdio: 'inherit', env: { ...process.env, WEBKIT_INSPECTOR_HTTP_SERVER: '127.0.0.1:4830' } });
+const child = spawn('/usr/bin/python3', ['probe/host.py', base], { stdio: 'inherit', env: { ...process.env, WEBKIT_INSPECTOR_HTTP_SERVER: '127.0.0.1:4830' } });
 let html;
-for (let i = 0; i < 15 && !/socket.\d/.test(html); i++) { await new Promise((d) => setTimeout(d, 250)); html = await fetch('http://127.0.0.1:4830/', { signal: AbortSignal.timeout(2000) }).then((r) => r.text(), () => undefined); }
+for (let i = 0; i < 100 && !/socket.\d/.test(html); i++) { await new Promise((d) => setTimeout(d, 300)); html = await fetch('http://127.0.0.1:4830/', { signal: AbortSignal.timeout(2000) }).then((r) => r.text(), () => undefined); }
 show('page of the inspector', String(html).slice(0, 2500));
 await new Promise((d) => setTimeout(d, 1500));
 const path = /socket\/\d+\/\d+\/\w+/.exec(html ?? '')?.[0];

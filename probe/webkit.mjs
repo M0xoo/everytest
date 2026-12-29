@@ -47,7 +47,8 @@ if (!wantsBidi) {
   for (let i = 0; i < 3; i++) show('small script', (await script('return 1')).ms);
   show('size', await ask('POST', `${s}/window/rect`, { width: 1280, height: 800 }));
   show('inner size', await script('return [innerWidth, innerHeight, devicePixelRatio]'));
-  const click = { actions: [{ type: 'pointer', id: 'm', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: 50, y: 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] };
+  const { value: [left, top] } = await script('const r = b.getBoundingClientRect(); return [r.x, r.y]');
+  const click = { actions: [{ type: 'pointer', id: 'm', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: Math.round(left) + 50, y: Math.round(top) + 20 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] };
   for (let i = 0; i < 3; i++) show('click', await ask('POST', `${s}/actions`, click));
   show('clicked', await script('const r = b.getBoundingClientRect(); return [b.textContent, r.x, r.y, r.width, r.height]'));
   await script('i.focus()');
@@ -63,11 +64,16 @@ if (!wantsBidi) {
   const next = await ask('POST', '/session', { capabilities }); show('end and start again ms', [+(performance.now() - again).toFixed(0), next.error]);
   if (next.value) { show('cookies left', await ask('POST', `/session/${next.value.sessionId}/url`, { url: `${base}/a` }).then(() => ask('GET', `/session/${next.value.sessionId}/cookie`))); await ask('DELETE', `/session/${next.value.sessionId}`); }
 } else {
-  const url = opened.value.capabilities.webSocketUrl;
-  show('bidi address', String(url));
-  if (typeof url === 'string') {
-    const ws = new WebSocket(url);
-    await new Promise((d, e) => { ws.onopen = d; ws.onerror = () => e(new Error('no socket')); });
+  show('bidi address', String(opened.value.capabilities.webSocketUrl));
+  let ws;
+  for (const host of ['localhost', '127.0.0.1', '[::1]']) for (const path of [`/session/${opened.value.sessionId}`, '/session', `/${opened.value.sessionId}`, '/']) {
+    if (ws) continue;
+    const tried = new WebSocket(`ws://${host}:${bidiPort}${path}`);
+    const is = await new Promise((d) => { tried.onopen = () => d('open'); tried.onerror = (e) => d(`refused ${e.message ?? ''}`); setTimeout(d, 2000, 'silent'); });
+    show(`socket ${host}${path.replace(opened.value.sessionId, 'ID')}`, is);
+    if (is === 'open') ws = tried;
+  }
+  if (ws) {
     let id = 0; const waiting = new Map(); const seen = new Map();
     ws.onmessage = ({ data }) => { const m = JSON.parse(data); if (m.id === undefined) return seen.set(m.method, (seen.get(m.method) ?? 0) + 1); waiting.get(m.id)?.(m); };
     const send = (method, params = {}) => new Promise((d) => { const t = performance.now(); setTimeout(() => d({ error: 'NO ANSWER' }), 4000); waiting.set(++id, (m) => d({ ms: +(performance.now() - t).toFixed(1), ...(m.error ? { error: `${m.error}: ${m.message}` } : { result: m.result }) })); ws.send(JSON.stringify({ id, method, params })); });

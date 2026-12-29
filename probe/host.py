@@ -14,6 +14,10 @@ def view(**more):
     window.set_default_size(1280, 720); window.add(made); window.show_all(); views.append(made)
     return made
 one, two = view(), view()
+show('views made after ms', round((time.time() - started) * 1000))
+for who, v in (('one', one), ('two', two)):
+    v.connect('load-failed', lambda *a: show('load failed', a[2:]))
+    v.connect('web-process-terminated', lambda _, why: show('web process ended', why))
 two.connect('script-dialog', lambda v, d: (show('dialog', (d.get_dialog_type().value_nick, d.get_message())), d.confirm_set_confirmed(True), True)[-1])
 def ran(v, result, name):
     try: show(name, v.evaluate_javascript_finish(result).to_string())
@@ -28,5 +32,5 @@ def loaded(v, event):
     if v is two: run(v, 'String(confirm("sure?"))', None, 'confirm')
     v.get_snapshot(WebKit2.SnapshotRegion.FULL_DOCUMENT, WebKit2.SnapshotOptions.TRANSPARENT_BACKGROUND, None, lambda s, r: show(f'{who} picture', (lambda p: (p.get_width(), p.get_height()))(s.get_snapshot_finish(r))))
 for v in views: v.connect('load-changed', loaded); v.load_uri(base + '/a')
-GLib.timeout_add_seconds(30, Gtk.main_quit)
+GLib.timeout_add_seconds(60, Gtk.main_quit)
 Gtk.main()

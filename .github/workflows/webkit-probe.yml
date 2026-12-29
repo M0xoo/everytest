@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 6
     steps:
@@ -22,23 +22,14 @@ jobs:
       - if: always()
         run: node probe/webkit.mjs safari bidi
   gtk:
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ['ubuntu:24.04']
     runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
     timeout-minutes: 8
     steps:
-      - run: apt-get update -qq && apt-get install -qqy webkit2gtk-driver xvfb dbus curl ca-certificates git gir1.2-webkit2-4.1 python3-gi > /dev/null
-      - run: |
-          dpkg -l | grep -i webkit; dpkg -L webkit2gtk-driver | grep bin; WebKitWebDriver --help || true
-          find / -name MiniBrowser -not -path '/proc/*' 2>/dev/null; apt-cache search -n 'wpe|cog' | head -20
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - run: sudo apt-get update -qq && sudo apt-get install -qqy webkit2gtk-driver xvfb gir1.2-webkit2-4.1 python3-gi > /dev/null
+      - run: PATH=/usr/bin:$PATH xvfb-run -a dbus-run-session "$(which node)" probe/inspector.mjs
       - if: always()
-        run: xvfb-run -a node probe/webkit.mjs gtk
-      - if: always()
-        run: xvfb-run -a dbus-run-session node probe/inspector.mjs
+        run: xvfb-run -a "$(which node)" probe/webkit.mjs gtk

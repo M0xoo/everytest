@@ -101,15 +101,19 @@ def run(name, options, folder, tests, swallows=False):
     report.unlink(missing_ok=True)
     said.unlink(missing_ok=True)
     env = {**os.environ, "SERVER": f"http://127.0.0.1:{SWALLOWING if swallows else PORTS[name]}", "SWALLOWS": str(int(swallows)), "DEVICE": options.device, "SAID": str(said)}
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", *tests]
+    command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", "-o", "faulthandler_timeout=240", f"--junitxml={report}", "--tb=short", *tests]
     server = start(name, options, folder)
+    ended = "did not get through the tests"
     try:
-        done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, text=True, timeout=3600)
+        with open(folder / "tests.log", "w") as log:
+            subprocess.run(command, cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=2400)
+    except subprocess.TimeoutExpired:
+        ended = "was not through with the tests after 40 minutes"
     finally:
         server.terminate()
         server.wait(30)
     if not report.exists():
-        raise SystemExit(f"no tests ran with {name}:\n{done.stdout}{done.stderr}\n" + (folder / f"{name}.log").read_text())
+        raise SystemExit(f"{name} {ended}:\n{(folder / 'tests.log').read_text()}\n{(folder / f'{name}.log').read_text()[-20000:]}")
     answers = dict(json.loads(line) for line in said.read_text().splitlines()) if said.exists() else {}
     found = {}
     for case in xml.parse(report).getroot().iter("testcase"):

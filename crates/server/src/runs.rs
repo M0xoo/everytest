@@ -27,7 +27,7 @@ use crate::{
 /// How much one run may take, events and pictures together.
 const MOST: u64 = 256 << 20;
 /// How long nothing may be heard of a run that goes on, in milliseconds.
-const SILENCE: u64 = 60_000;
+pub const SILENCE: u64 = 60_000;
 /// How often somebody who follows a run gets what is new.
 const PAUSE: Duration = Duration::from_millis(500);
 /// How long a branch or a name may be.
@@ -37,18 +37,25 @@ const AT_ONCE: usize = 50;
 const DAY: u64 = 24 * 60 * 60;
 
 #[derive(Serialize, Deserialize)]
-struct Kept {
-    id: String,
+pub struct Kept {
+    pub id: String,
     number: u64,
-    project: String,
+    pub project: String,
     branch: Option<String>,
     commit: Option<String>,
-    by: By,
+    pub by: By,
+    /// The id of the key that it came with.
+    pub key: Option<String>,
     /// Milliseconds since 1970, by the clock of the server.
-    started: u64,
+    pub started: u64,
     /// When something was heard of it last.
-    heard: u64,
-    state: State,
+    pub heard: u64,
+    pub state: State,
+    pub why: Option<String>,
+    /// Whether it wanted a machine of the server.
+    wants: bool,
+    /// Whether it has one.
+    pub is_on: bool,
     duration: Option<f64>,
     tests: usize,
     done: usize,
@@ -58,12 +65,12 @@ struct Kept {
 }
 
 impl Kept {
-    fn state(&self) -> State {
-        let is_silent = self.heard + SILENCE < milliseconds();
-        if self.state == State::Running && is_silent { State::Stopped } else { self.state }
+    pub fn state(&self) -> State {
+        let is_silent = self.heard + SILENCE < clock();
+        if matches!(self.state, State::Waiting | State::Running) && is_silent { State::Stopped } else { self.state }
     }
 
-    fn expires(&self, days: u32) -> u64 {
+    pub fn expires(&self, days: u32) -> u64 {
         self.started / 1000 + u64::from(days) * DAY
     }
 
@@ -92,7 +99,7 @@ impl Kept {
 
     fn shown(self, account: &str) -> Run {
         let state = self.state();
-        let Self { id, number, project, branch, commit, by, started, duration, tests, done, failed, .. } = self;
+        let Self { id, number, project, branch, commit, by, started, duration, tests, done, failed, why, .. } = self;
         let duration = duration.filter(|_| state != State::Running);
         Run {
             id,
@@ -108,6 +115,7 @@ impl Kept {
             tests,
             done,
             failed,
+            why,
         }
     }
 }
@@ -148,11 +156,11 @@ struct Since {
 }
 
 /// A run, and where it is kept.
-struct Known {
-    account: String,
-    key: String,
+pub struct Known {
+    pub account: String,
+    pub key: String,
     place: Found<Place>,
-    run: Found<Kept>,
+    pub run: Found<Kept>,
 }
 
 /// The newest come first when they are sorted.
@@ -184,7 +192,7 @@ fn picture_name(id: &str, name: &str) -> String {
     format!("run/{id}/{name}")
 }
 
-fn milliseconds() -> u64 {
+pub fn clock() -> u64 {
     u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or_default()
 }
 
@@ -208,7 +216,7 @@ fn events(text: &str) -> impl Iterator<Item = Event> {
 }
 
 impl Accounts {
-    async fn known(&self, id: &str) -> Result<Option<Known>, PluginError> {
+    pub async fn known(&self, id: &str) -> Result<Option<Known>, PluginError> {
         let Some(place) = self.store.read::<Place>(place_key(id)).await? else { return Ok(None) };
         let key = run_key(&place.value.account, place.value.started);
         let run = self.store.read::<Kept>(key.clone()).await?;
@@ -232,7 +240,10 @@ impl Accounts {
 
     /// Begins a run, or says how far it is.
     pub async fn begin_run(&self, key: &KeyFor, run: NewRun) -> Result<Begun, Refused> {
-        let NewRun { id, branch, commit, person, agent, ci } = run;
+        let NewRun { id, branch, commit, person, agent, ci, machine } = run;
+        if machine && self.machines.is_none() {
+            return Err(Refused::invalid("this server has no `machines` in its server.yml, so it only keeps runs"));
+        }
         let id = format!("r_{}", &hash(&format!("{}/{}/{id}", key.account, key.project))[..22]);
         let page = format!("{}/runs/{id}", self.address.as_str().trim_end_matches('/'));
         let by = match (agent, ci, person) {
@@ -251,7 +262,7 @@ impl Accounts {
             let project = project.ok_or_else(|| no_project(&key.account, &key.project))?;
             let count = self.store.read::<Count>(count_key(&key.account)).await?;
             let number = count.as_ref().map_or(0, |count| count.value.runs) + 1;
-            let started = milliseconds();
+            let started = clock();
             let run = Kept {
                 id: id.clone(),
                 number,
@@ -259,9 +270,13 @@ impl Accounts {
                 branch: branch.clone(),
                 commit: commit.clone(),
                 by: by.clone(),
+                key: key.id.clone(),
                 started,
                 heard: started,
-                state: State::Running,
+                state: if machine { State::Waiting } else { State::Running },
+                why: None,
+                wants: machine,
+                is_on: false,
                 duration: None,
                 tests: 0,
                 done: 0,
@@ -271,7 +286,7 @@ impl Accounts {
             };
             let expires = Some(run.expires(self.keep_runs));
             let next = Count { runs: number };
-            let changes = vec![
+            let mut changes = vec![
                 new(run_key(&key.account, started), &run, expires),
                 new(place_key(&id), &Place { account: key.account.clone(), started }, expires),
                 count.map_or_else(
@@ -280,7 +295,11 @@ impl Accounts {
                 ),
                 project,
             ];
+            if machine {
+                changes.push(self.waits(&run).await?);
+            }
             if self.store.write(changes).await? {
+                self.wake();
                 return Ok(Begun { id, lines: 0, page });
             }
         }
@@ -301,13 +320,20 @@ impl Accounts {
         loop {
             let Known { account, key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
             if from != run.lines {
-                return Ok(Heard { lines: run.lines });
+                return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
+            }
+            if run.wants && !(run.state == State::Running && run.is_on || run.state == State::Waiting && text.is_empty()) {
+                if text.is_empty() {
+                    return Ok(Heard { lines: run.lines, state: run.state(), why: run.why });
+                }
+                let problem = if run.state == State::Waiting { "has not begun" } else { "is over" };
+                return Err(Refused::conflict(format!("this run {problem}")));
             }
             run.bytes += text.len() as u64;
             if run.bytes > MOST {
                 return Err(Refused::invalid("this run is too large to be kept"));
             }
-            run.heard = milliseconds();
+            run.heard = clock();
             run.lines += text.lines().count();
             let mut is_finished = false;
             for event in events(text) {
@@ -324,14 +350,32 @@ impl Accounts {
                 (run.tests, run.done, run.failed) = (story.tests(), story.done(), story.failed());
                 changes.extend(self.newest(&account, &run, &story).await?);
             }
+            if run.state == State::Waiting {
+                changes.push(self.waits(&run).await?);
+            }
             changes.push(Change { expires, ..changed(key, version, &run) });
             if self.store.write(changes).await? {
-                return Ok(Heard { lines: run.lines });
+                if is_finished {
+                    self.wake();
+                }
+                return Ok(Heard { lines: run.lines, state: run.state, why: run.why });
             }
         }
     }
 
     /// All that happened in a run, with `text` as the last of it.
+    /// Has the loop look at once that gives out machines.
+    fn wake(&self) {
+        if let Some(machines) = &self.machines {
+            machines.news.notify_one();
+        }
+    }
+
+    /// How many bytes the runs of an account take.
+    pub async fn stored(&self, account: &str) -> Result<u64, PluginError> {
+        Ok(self.store.list::<Kept>(&format!("run/{account}/")).await?.iter().map(|(_, run)| run.value.bytes).sum())
+    }
+
     async fn story(&self, id: &str, text: &str) -> Result<Story, PluginError> {
         let mut story = Story::default();
         for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
@@ -373,7 +417,7 @@ impl Accounts {
         loop {
             let Known { key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
             run.bytes += bytes.len() as u64;
-            run.heard = milliseconds();
+            run.heard = clock();
             if run.bytes > MOST {
                 return Err(Refused::invalid("this run is too large to be kept"));
             }
@@ -474,7 +518,7 @@ impl Accounts {
                 // Asked again each time, as somebody may be taken out while they look.
                 let run = accounts.seen(&me, &id, Role::Viewer).await.ok()?.run.value;
                 if at >= run.lines {
-                    if run.state() != State::Running {
+                    if !matches!(run.state(), State::Waiting | State::Running) {
                         return None;
                     }
                     sleep(PAUSE).await;

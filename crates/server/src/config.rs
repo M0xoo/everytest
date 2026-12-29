@@ -13,6 +13,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::{Host, Url};
 
+use crate::limits::Limits;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct File {
@@ -26,6 +28,9 @@ struct File {
     sign_in: BTreeMap<String, Chosen>,
     #[serde(default)]
     ci: BTreeMap<String, Chosen>,
+    machines: Option<Chosen>,
+    #[serde(default)]
+    limits: Limits,
 }
 
 fn on() -> String {
@@ -59,6 +64,8 @@ pub struct Config {
     pub store: Chosen,
     pub sign_in: BTreeMap<String, Chosen>,
     pub ci: BTreeMap<String, Chosen>,
+    pub machines: Option<Chosen>,
+    pub limits: Limits,
 }
 
 pub fn read(file: &Path) -> Result<Config> {
@@ -72,7 +79,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, store, sign_in, ci } =
+    let File { listen, address, on, keep_runs, store, sign_in, ci, machines, limits } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if sign_in.is_empty() {
         return Err(": `sign-in` has to name at least one way to sign in".into());
@@ -89,7 +96,15 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `address` has to begin with https://, as people send their tokens there".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in, ci })
+    if limits.longest == 0 {
+        return Err(": `longest` has to be at least 1 minute".into());
+    }
+    if let Some(tell) = &limits.tell
+        && !is_safe(tell)
+    {
+        return Err(": `tell` has to begin with https://".into());
+    }
+    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in, ci, machines, limits })
 }
 
 /// Whether nobody on the way can read what is sent there.
@@ -128,6 +143,9 @@ sign-in:
         let problem = |text: String| parse(&text, PathBuf::new()).err().unwrap();
         assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
         assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
+        assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
+        assert!(problem(format!("{TEXT}limits: {{ longest: 0 }}")).contains("longest"));
+        assert!(problem(format!("{TEXT}limits: {{ tell: \"http://acme.com/\" }}")).contains("tell"));
         assert!(problem(TEXT.replace("  github", "  Git/Hub")).contains("Git/Hub"));
     }
 }

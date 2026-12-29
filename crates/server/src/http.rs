@@ -23,9 +23,10 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, JOBS, Leaving, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
+    api::{ABOUT, About, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
     config,
     jobs::JOB,
+    machines::Machines,
     projects::KEY,
     store::{Opened, Store},
 };
@@ -109,7 +110,13 @@ pub async fn serve(config: &Path) -> Result<()> {
     for (name, chosen) in config.ci {
         ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
     }
-    let accounts = Arc::new(Accounts { store, ways, ci, address, on: config.on, keep_runs: config.keep_runs });
+    let machines = match config.machines {
+        Some(chosen) => Some(Machines::open(chosen, &config.directory).await?),
+        None => None,
+    };
+    let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines });
+    tokio::spawn(Arc::clone(&accounts).tend());
     println!("  listening on {here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
@@ -183,7 +190,9 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
         ("GET", ABOUT) => {
             let sign_in = accounts.ways.values().map(|(way, _)| way.clone()).collect();
             let on = accounts.on.clone();
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in }))
+            let minutes =
+                accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
+            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
@@ -234,6 +243,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
             Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
         }
+        ("GET", ["accounts", account, "usage"]) => Ok(ok(&accounts.usage(&me, account).await?)),
         ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
         ("GET", ["accounts", account, "runs"]) => {
             let query = query(&request);

@@ -34,6 +34,8 @@ everytest server
 | `keep-runs` | For how many days runs are kept; 30 if you say nothing |
 | `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
+| `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
+| `limits` | How much may run on them |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
 
 ## Signing in
@@ -120,6 +122,29 @@ For a service of your own that speaks OpenID Connect, leave `service` out and gi
 
 A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
 
+## Machines and limits
+
+The server can give a run a machine, take it back afterwards, and count the minutes. The command cannot ask for one yet, and there is no plugin for a real cloud yet.
+
+```yaml server.yml
+machines: { plugin: ./our-machines.mjs }
+limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, tell: "https://chat.acme.com/hook" }
+```
+
+| | |
+|---|---|
+| `minutes` | How many an account has in a calendar month, by the clock of UTC. A minute that has begun counts |
+| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
+| `runs` | How many runs of an account go on at once. Others wait, in the order in which they came |
+| `machines` | How many machines are on at once, for all accounts |
+| `longest` | How many minutes one run may take; 60 if you say nothing |
+| `budget` | What all accounts together may cost in a month, in dollars |
+| `tell` | An address that gets `{ "text": "…" }` when 80 % of the budget are used, and when no run gets a machine any more |
+
+Whatever you leave out has no limit, except `longest`. A project and a key can have fewer minutes than their account.
+
+What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
+
 ## Services to sign in with
 
 The `oauth` plugin knows `github`, `gitlab`, `google` and `microsoft`. Register an application there, with this address to come back to, where `github` is the name from your `server.yml`:
@@ -144,8 +169,8 @@ sign-in:
     scope: openid profile
 ```
 
-`id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing.
+`id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing. `since` names the field with the day on which they came to the service, for `start-minutes`.
 
 ## Plugins of your own
 
-`store`, `sign-in` and `ci` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs) and [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs); ours use nothing else.
+`store`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.

@@ -1,5 +1,7 @@
 //! What the server and the command say to each other, as JSON over HTTP.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::story::Reason;
@@ -23,6 +25,18 @@ pub struct About {
     /// What `--on` calls this server.
     pub on: String,
     pub sign_in: Vec<Way>,
+    /// Missing if this server has no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<Minutes>,
+}
+
+/// How many minutes an account has in a month.
+#[derive(Serialize, Deserialize)]
+pub struct Minutes {
+    /// For somebody who has been at a service for long enough.
+    pub proven: u32,
+    /// For anybody else.
+    pub start: u32,
 }
 
 /// A way to sign in.
@@ -87,6 +101,11 @@ pub struct Mine {
     pub own: bool,
     pub role: Role,
     pub people: usize,
+    /// The minutes used in this month.
+    pub used: u32,
+    /// Of so many. Missing if this server has no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<u32>,
 }
 
 /// `POST /v1/accounts`
@@ -145,6 +164,8 @@ pub struct Key {
     pub project: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    /// The minutes used with it in this month.
+    pub used: u32,
     /// The name of who made it.
     pub by: String,
     pub made: u64,
@@ -173,6 +194,9 @@ pub struct MadeKey {
 /// What a key is for: `GET /v1/key`, asked with it.
 #[derive(Serialize)]
 pub struct KeyFor {
+    /// Which key it is, unless it is that of a job.
+    #[serde(skip)]
+    pub id: Option<String>,
     pub name: String,
     pub account: String,
     pub project: String,
@@ -261,6 +285,9 @@ pub struct NewRun {
     pub person: Option<String>,
     pub agent: Option<String>,
     pub ci: Option<String>,
+    /// Whether it wants a machine of the server.
+    #[serde(default)]
+    pub machine: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -277,6 +304,10 @@ pub struct Begun {
 #[derive(Serialize, Deserialize)]
 pub struct Heard {
     pub lines: usize,
+    pub state: State,
+    /// As in [`Run`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,11 +327,15 @@ pub struct By {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
+    /// For a machine.
+    Waiting,
     Running,
     Passed,
     Failed,
-    /// Nothing was heard of it any more.
+    /// Nothing was heard of it any more, or its time was over.
     Stopped,
+    /// It never began, as a limit was reached or there was no machine.
+    Refused,
 }
 
 /// `GET /v1/runs/{id}`
@@ -322,6 +357,49 @@ pub struct Run {
     pub tests: usize,
     pub done: usize,
     pub failed: usize,
+    /// What it waits for, or why it was stopped or did not begin, for people to read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// `GET /v1/accounts/{account}/usage`: what it used in this month.
+#[derive(Serialize)]
+pub struct Use {
+    /// In minutes.
+    pub used: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<u32>,
+    /// When it begins at 0 again.
+    pub renews: u64,
+    /// Who used most comes first.
+    pub by: Vec<Share>,
+    /// Missing if this server has no machines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Bounds>,
+    /// How many bytes its runs take.
+    pub stored: u64,
+}
+
+#[derive(Serialize)]
+pub struct Share {
+    #[serde(flatten)]
+    pub by: By,
+    /// The minutes in each.
+    pub projects: BTreeMap<String, u32>,
+}
+
+/// What one run gets.
+#[derive(Serialize)]
+pub struct Bounds {
+    /// How many go on at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs: Option<usize>,
+    pub minutes: u32,
+    pub processors: u32,
+    /// In GB.
+    pub memory: u32,
+    /// For how many it is kept.
+    pub days: u32,
 }
 
 /// `GET /v1/accounts/{account}/runs?before=…&limit=…&project=…`, the newest first.

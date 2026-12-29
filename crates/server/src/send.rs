@@ -229,7 +229,15 @@ impl Sending {
             Proof::Job { project } => self.job(project).await?,
         });
         let Some(Event::Run(run)) = first else { return Err(Failed::Refused("nobody knows what ran".into())) };
-        let run = NewRun { id: run.id, branch: run.branch, commit: run.commit, person: run.person, agent: run.agent, ci: run.ci };
+        let run = NewRun {
+            id: run.id,
+            branch: run.branch,
+            commit: run.commit,
+            person: run.person,
+            agent: run.agent,
+            ci: run.ci,
+            machine: false,
+        };
         let run = serde_json::to_vec(&run).map_err(|error| Failed::Refused(error.to_string()))?;
         let request = self.server.request(Method::POST, "/v1/runs").header("content-type", "application/json").body(run);
         let Begun { id, lines, page } = self.ask(request).await?;
@@ -274,7 +282,7 @@ impl Sending {
 
     async fn tell(&mut self, id: &str, text: String) -> Result<(), Failed> {
         let path = format!("/v1/runs/{id}/events?from={}", self.sent);
-        let Heard { lines } = self.ask(self.server.request(Method::POST, &path).body(text)).await?;
+        let Heard { lines, .. } = self.ask(self.server.request(Method::POST, &path).body(text)).await?;
         self.said = Instant::now();
         self.has(lines)
     }

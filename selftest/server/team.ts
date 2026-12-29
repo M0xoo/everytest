@@ -25,8 +25,8 @@ export interface Person {
   home: string;
   env: Record<string, string>;
   run(given: string[], more?: Record<string, string>): Promise<{ stdout: string; stderr: string; exitCode: number }>;
-  /** The token that the command keeps, or nothing. */
-  token(): string | undefined;
+  /** The token that the command keeps for a server, or nothing. */
+  token(address?: string): string | undefined;
 }
 
 /** Starts a program and waits for the address that it says it listens on. */
@@ -54,16 +54,15 @@ async function ended(child: ChildProcess) {
   await exit;
 }
 
-export const test = base.extend<{ person: (name: string) => Person }, { server: Server }>({
-  server: [
-    async ({}, use) => {
-      const results = join(__dirname, '.everytest/servers');
-      mkdirSync(results, { recursive: true });
-      const folder = mkdtempSync(join(results, 'server-'));
-      const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
-      writeFileSync(
-        join(folder, 'server.yml'),
-        `listen: 127.0.0.1:${await freePort()}
+/** A server with a folder and a service of its own. `more` is what its server.yml has besides. */
+export async function serve(more = ''): Promise<Server & { end(): Promise<void> }> {
+  const results = join(__dirname, '.everytest/servers');
+  mkdirSync(results, { recursive: true });
+  const folder = mkdtempSync(join(results, 'server-'));
+  const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
+  writeFileSync(
+    join(folder, 'server.yml'),
+    `listen: 127.0.0.1:${await freePort()}
 store: { plugin: store, file: everytest.db }
 sign-in:
   stand-in:
@@ -77,23 +76,37 @@ sign-in:
     scope: ""
     id: id
     name: login
+    since: created_at
 ci:
   stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
-`,
-      );
-      const start = () => started([everytest, 'server'], folder, { STAND_IN_SECRET: SECRET });
-      let running = await start();
-      await use({
-        folder,
-        address: running.address,
-        service: service.address,
-        stop: () => ended(running.process),
-        async start() {
-          running = await start();
-        },
-      });
+${more}`,
+  );
+  const start = () => started([everytest, 'server'], folder, { STAND_IN_SECRET: SECRET });
+  let running = await start().catch(async error => {
+    await ended(service.process);
+    throw error;
+  });
+  return {
+    folder,
+    address: running.address,
+    service: service.address,
+    stop: () => ended(running.process),
+    async start() {
+      running = await start();
+    },
+    async end() {
       await ended(running.process);
       await ended(service.process);
+    },
+  };
+}
+
+export const test = base.extend<{ person: (name: string) => Person }, { server: Server }>({
+  server: [
+    async ({}, use) => {
+      const server = await serve();
+      await use(server);
+      await server.end();
     },
     { scope: 'worker' },
   ],
@@ -117,8 +130,8 @@ ci:
         home,
         env,
         run: (given, more = {}) => terminal.exec([everytest, ...given], { cwd: home, env: { ...env, ...more } }),
-        token() {
-          return JSON.parse(readFileSync(join(home, '.config/everytest/servers.json'), 'utf8'))[server.address]?.token;
+        token(address = server.address) {
+          return JSON.parse(readFileSync(join(home, '.config/everytest/servers.json'), 'utf8'))[address]?.token;
         },
       };
     });
@@ -142,9 +155,9 @@ export interface Somebody {
 /** Signs somebody in with the command, and goes on with their token. */
 export async function enter(server: Server, person: (name: string) => Person, request: any, name: string): Promise<Somebody> {
   const somebody = person(name);
-  const { exitCode, stderr } = await somebody.run(['login']);
+  const { exitCode, stderr } = await somebody.run(['login'], { EVERYTEST_SERVER: server.address });
   expect(exitCode, stderr).toBe(0);
-  const token = somebody.token()!;
+  const token = somebody.token(server.address)!;
   const authorization = `Bearer ${token}`;
   const ask = async (method: string, path: string, data?: object) => {
     const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });

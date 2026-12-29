@@ -6,6 +6,8 @@ mod client;
 mod config;
 mod http;
 mod jobs;
+mod limits;
+mod machines;
 mod projects;
 mod runs;
 mod secret;

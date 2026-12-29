@@ -196,7 +196,13 @@ impl Accounts {
         let running = self.store.read::<Running>(job_key(&hash(secret))).await?.ok_or_else(refused)?.value;
         let allowed = self.store.read::<Allowed>(repository_key(&running.account, &running.way, &running.repository)).await?;
         let allowed = allowed.filter(|allowed| allowed.value.id.as_ref() == Some(&running.id)).ok_or_else(refused)?.value;
-        Ok(KeyFor { name: allowed.name, account: running.account, project: running.project, ends: milliseconds(running.ends) })
+        Ok(KeyFor {
+            id: None,
+            name: allowed.name,
+            account: running.account,
+            project: running.project,
+            ends: milliseconds(running.ends),
+        })
     }
 }
 

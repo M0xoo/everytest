@@ -68,9 +68,27 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 ## What does not run yet
 
 - **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
-- **Reports:** `html` and `blob` are not there yet. A config that names them still runs. See [what there is](/docs/reports/).
 - **Commands:** `codegen` and `show-report` are Playwright's own. EveryTest does not have them.
 - **Options:** these are an error: `--add-reporter`, `--browser`, `--debug`, `--last-failed-file`, `--run-agents`, `--shuffle`, `--test-list`, `--test-list-invert`, `--trace`, `--tsconfig`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`.
+
+### Electron apps
+
+Tests that start an app with `_electron` run as they are:
+
+```ts
+import { _electron as electron, test, expect } from '@playwright/test';
+
+test('adds a task', async () => {
+  const app = await electron.launch({ args: ['app'] });
+  const window = await app.firstWindow();
+  await window.getByLabel('New task').fill('Buy milk');
+  await window.getByRole('button', { name: 'Add' }).click();
+  await expect(window.getByText('Buy milk')).toBeVisible();
+  await app.close();
+});
+```
+
+On a Mac the app's windows stay invisible and do not take the focus. On Linux they are visible: start the tests with `xvfb-run` to keep them off your screen, or if there is none. There is a whole project in [examples/electron](https://github.com/M0xoo/everytest/tree/main/examples/electron).
 
 ### When Node is still used
 
@@ -80,6 +98,12 @@ Some things cannot be translated yet. They still work, if Node 22.15 or newer is
 - A test file that uses a part of Playwright that is not built in Rust yet runs in Node as a whole.
 
 A run says how many files Node had to run, and names the first five with the line and the reason.
+
+If your project uses an older Node, name another one for EveryTest:
+
+```sh
+EVERYTEST_NODE=/path/to/node everytest check
+```
 
 ### Choose where tests run
 

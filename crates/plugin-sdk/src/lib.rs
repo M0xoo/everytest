@@ -17,9 +17,9 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Usage, VIEW, View, connection, from_json, to_json,
+    Shot, Typed, Usage, VIEW, View, connection, from_json, sign_in, store, to_json,
 };
-use everytest_protocol::{Hello, Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
+use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 pub use pattern::Pattern;
 use serde_json::value::RawValue;
 use tokio::{io::BufReader, sync::mpsc, task::JoinSet};
@@ -126,19 +126,13 @@ impl<P: Plugin> Server<P> {
     async fn handle(&self, request: Request) -> Result<Json> {
         let params = request.params.as_deref();
         match request.method {
-            Method::Hello => {
-                let hello: Hello = from_json(params)?;
-                if hello.protocol != PROTOCOL_VERSION {
-                    return Err(PluginError::unsupported(&format!("protocol {}", hello.protocol)));
-                }
-                to_json(&Manifest {
-                    name: self.plugin.name().to_owned(),
-                    version: self.plugin.version().to_owned(),
-                    protocol: PROTOCOL_VERSION,
-                    kinds: self.plugin.kinds(),
-                    actions: self.plugin.actions(),
-                })
-            }
+            Method::Hello => to_json(&Manifest {
+                name: self.plugin.name().to_owned(),
+                version: self.plugin.version().to_owned(),
+                protocol: PROTOCOL_VERSION,
+                kinds: self.plugin.kinds(),
+                actions: self.plugin.actions(),
+            }),
             Method::Prepare => {
                 self.plugin.prepare(from_json(params)?).await?;
                 to_json(&())
@@ -161,7 +155,7 @@ impl<P: Plugin> Server<P> {
                 self.plugin.close(&session).await?;
                 to_json(&())
             }
-            Method::Shutdown => to_json(&()),
+            Method::Shutdown | Method::Unknown => to_json(&()),
         }
     }
 
@@ -169,5 +163,46 @@ impl<P: Plugin> Server<P> {
         let id = id.ok_or_else(|| PluginError::invalid("this method needs a session"))?;
         let session = self.sessions.lock().unwrap().get(&id).cloned();
         session.ok_or_else(|| PluginError::closed(format!("session {id} is closed")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    impl Plugin for Nothing {
+        type Session = ();
+
+        fn name(&self) -> &str {
+            "nothing"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn actions(&self) -> Vec<Action> {
+            Vec::new()
+        }
+        async fn open(&self, _: Option<&RawValue>, _: Events) -> Result<()> {
+            Ok(())
+        }
+        async fn call(&self, (): &(), action: &str, _: Option<&RawValue>) -> Result<Json> {
+            Err(PluginError::unsupported(action))
+        }
+        async fn close(&self, (): &()) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plugin_works_with_an_everytest_that_came_later() {
+        let (out, _outgoing) = mpsc::unbounded_channel();
+        let server = Server { plugin: Nothing, sessions: Mutex::default(), next_session: AtomicU64::new(1), out };
+        let hello = serde_json::from_str(r#"{"id":1,"method":"hello","params":{"protocol":9,"features":["new"]}}"#).unwrap();
+        let manifest: Manifest = from_json(Some(&server.handle(hello).await.unwrap())).unwrap();
+        assert_eq!(manifest.protocol, PROTOCOL_VERSION);
+        let later = serde_json::from_str(r#"{"id":2,"method":"pause"}"#).unwrap();
+        assert_eq!(server.handle(later).await.unwrap().get(), "null");
     }
 }

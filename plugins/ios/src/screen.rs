@@ -188,6 +188,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, shown: Area, elements
         is_selected: traits & traits::SELECTED != 0,
         is_focused: told["focus"] == true,
         is_editable,
+        is_secret: kind == kind::SECURE_TEXT_FIELD,
         is_scrollable,
     });
     let shown = if is_scrollable || kind == kind::WINDOW { seen } else { shown };

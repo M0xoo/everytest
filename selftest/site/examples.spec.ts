@@ -36,7 +36,7 @@ for (const file of FILES) {
       else if (isConfig) shop.write('everytest.config.ts', code);
       shop.write('tests/it.spec.ts', code.startsWith('import ') && code.includes('test(') ? code : code.startsWith('test(') ? imports + code : `${imports}test('it', async ({ ${code.match(/\b(database|desktop)\./)?.[1] ?? 'terminal'} }) => {\n${steps}});\n`);
       if (code.includes('database.')) for (const { name, code } of [...files, ...named.filter(({ name }) => name === 'everytest.config.ts')]) shop.write(name, code);
-      const needsMore = PHONES.test(code) || /sqliteOptions|desktop\./.test(code);
+      const needsMore = PHONES.test(code) || /sqliteOptions|desktop\.|_electron/.test(code);
       const { exitCode, said } = await shop.check(...(needsMore ? ['--list'] : ['--continue', 'never']));
       expect(said).toMatch(/^ {2}1 (tests|passed)/m);
       expect(exitCode).toBe(0);
@@ -120,10 +120,10 @@ for (const file of FILES) {
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
   let help = '';
-  for (const command of [[], ['check'], ['stop']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
+  for (const command of [[], ['check'], ['stop'], ['login']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = read('site/docs/playwright.md').match(/\*\*Options:\*\* these are an error: (.*)/)![1].match(/--[a-z-]+/g)!;
-  const OTHERS = ['--release', '--with-deps', '--no-install'];
+  const OTHERS = ['--release', '--manifest-path', '--with-deps', '--no-install'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));

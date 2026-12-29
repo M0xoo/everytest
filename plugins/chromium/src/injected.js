@@ -404,11 +404,18 @@
     return normalize(referenced(element, 'aria-errormessage').map((part) => part.textContent).join(' '));
   }
 
+  /** What an element adds to a name that it is one of the labels of. */
+  function ownNameOf(element, naming) {
+    const label = normalize(element.getAttribute('aria-label'));
+    if (label || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName)) return label;
+    return normalize(contentName(element, element, naming)) || normalize(element.title);
+  }
+
   function nameOf(element, nested = false, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => (label === element ? normalize(element.getAttribute('aria-label')) : partOf(label, element, naming))).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
     }
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;
@@ -438,10 +445,18 @@
 
   // --- element state ---
 
+  const boxesOf = (drawn) => [...drawn.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
+
+  function rangeOf(text) {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    return range;
+  }
+
   function isVisible(element) {
     if (!element.isConnected) return false;
     const style = getComputedStyle(element);
-    if (style.display === 'contents') return [...element.childNodes].some((node) => (node.nodeType === Node.ELEMENT_NODE ? isVisible(node) : normalize(node.data)));
+    if (style.display === 'contents') return [...element.childNodes].some((node) => (node.nodeType === Node.ELEMENT_NODE ? isVisible(node) : node.nodeType === Node.TEXT_NODE && boxesOf(rangeOf(node)).length > 0));
     if (style.visibility !== 'visible' || !element.checkVisibility()) return false;
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0;
@@ -661,11 +676,33 @@
 
   /** Elements came or went since the page was drawn. */
   let isTreeFresh = false;
-  new MutationObserver(() => {
+  /** Those that came. */
+  const added = new Set();
+  new MutationObserver((changes) => {
+    for (const { addedNodes } of changes) for (const node of addedNodes) added.add(node);
     if (isTreeFresh) return;
     isTreeFresh = true;
-    whenDrawn(() => (isTreeFresh = false));
+    whenDrawn(() => {
+      isTreeFresh = false;
+      added.clear();
+    });
   }).observe(document, { childList: true, subtree: true });
+
+  /** Does `attempt` once the element is there and was drawn: pages often give it its value and its listeners only then. */
+  async function onceDrawn(target, attempt, timeout, needsVisible = false) {
+    const end = performance.now() + timeout;
+    let attempts = 0;
+    let element;
+    const found = await until(() => {
+      attempts++;
+      element = one(target);
+      if (!element) return 'no element matches';
+      return needsVisible && !isVisible(controlOf(element)) ? `${describe(controlOf(element))} is not visible` : { value: null };
+    }, timeout);
+    if (!('ok' in found)) return found;
+    if (attempts > 1 || [...added].some((node) => node.contains(element))) await new Promise(whenDrawn);
+    return until(attempt, Math.max(end - performance.now(), 0));
+  }
 
   // --- pointer actions ---
 
@@ -697,20 +734,39 @@
     return hit?.closest('label')?.control === element || isDrawnBy(hit, element);
   }
 
+  /** With `display: contents` an element has no box of its own: the first thing inside that has one, an element or the range of a text. */
+  function drawnOf(element) {
+    if (element.getClientRects().length || getComputedStyle(element).display !== 'contents') return element;
+    const assigned = element.nodeName === 'SLOT' ? element.assignedNodes() : [];
+    for (const node of assigned.length ? assigned : (element.shadowRoot ?? element).childNodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) continue;
+      const drawn = node.nodeType === Node.TEXT_NODE ? rangeOf(node) : drawnOf(node);
+      if (boxesOf(drawn).length) return drawn;
+    }
+    return element;
+  }
+
+  /** What can be scrolled to in place of `drawn`: a text cannot, what it stands in can. */
+  function holderOf(drawn, element) {
+    let holder = drawn instanceof Range ? parentOf(element) : drawn;
+    while (!holder.getClientRects().length && parentOf(holder)) holder = parentOf(holder);
+    return holder;
+  }
+
   function reachablePoint(element, position) {
+    const drawn = drawnOf(element);
     const center = () => {
       if (position) {
         const box = element.getBoundingClientRect();
         return { x: box.left + element.clientLeft + position.x, y: box.top + element.clientTop + position.y };
       }
-      const boxes = [...element.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
-      const box = boxes[0] ?? element.getBoundingClientRect();
+      const box = boxesOf(drawn)[0] ?? drawn.getBoundingClientRect();
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     };
     let point = center();
     const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
     if (outside || !accepts(element, hitTest(point))) {
-      element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      holderOf(drawn, element).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       point = center();
     }
     return point;
@@ -1294,6 +1350,13 @@
     return `${role}${name ? ` ${JSON.stringify(name.slice(0, 120))}` : ''}${notes.map((note) => ` [${note}]`).join('')}`;
   }
 
+  /** Where an element is, unless it takes no room. Text right in a shadow root has none around it. */
+  function areaOf(element) {
+    if (!element) return null;
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return width && height ? [x, y, width, height] : null;
+  }
+
   /** The visible page as indented lines. Stops early on pages too large to describe quickly. */
   function outline() {
     const lines = [];
@@ -1428,7 +1491,7 @@
     /** Leaves what `target` finds in `__everytest.found` and answers how many that are. */
     find: ({ target, all, control }, timeout) => {
       if (all) return { ok: (__everytest.found = query(target)).length };
-      return until(() => {
+      return onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         __everytest.found = [control ? controlOf(element) : element];
@@ -1442,7 +1505,7 @@
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
         if (isMoving(element)) return `${describe(element)} is still moving`;
-        element.scrollIntoViewIfNeeded(true);
+        holderOf(drawnOf(element), element).scrollIntoViewIfNeeded(true);
         return { value: null };
       }, timeout),
 
@@ -1509,7 +1572,7 @@
     },
 
     select_text: (target, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1518,10 +1581,10 @@
         else getSelection().selectAllChildren(element);
         element.focus();
         return { value: null };
-      }, timeout),
+      }, timeout, true),
 
     dispatch_event: ({ target, type, init }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         const Kind = EVENT_KINDS.find(([names]) => names.test(type))?.[1] ?? Event;
@@ -1538,7 +1601,7 @@
     },
 
     prepare_fill: ({ target, text }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1551,17 +1614,24 @@
           if (element.value !== text) throw new Invalid(`"${text}" is not a valid ${element.type}`);
           element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
           element.dispatchEvent(new Event('change', { bubbles: true }));
-          return { value: false };
+          return { value: [false, false] };
         }
         if (element.select) element.select();
         else if (element.isContentEditable) getSelection().selectAllChildren(element);
         else throw new Invalid(`${describe(element)} is not an input, textarea or editable element`);
-        return { value: true };
-      }, timeout),
+        return { value: [true, element.type === 'password'] };
+      }, timeout, true),
+
+    /** Whether typing goes where a password goes; `null` if that is up to a frame. */
+    types_secret: () => {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      return { ok: ['IFRAME', 'FRAME'].includes(element?.nodeName) ? null : element?.type === 'password' };
+    },
 
     /** Answers whether the page has yet to hear where the caret is, in a text it takes care of itself. */
     focus: (target, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         element.focus();
@@ -1577,7 +1647,7 @@
       }, timeout),
 
     select: ({ target, options }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1648,7 +1718,7 @@
         const element = one(target);
         return { ok: (element !== null && isVisible(element)) === (property === 'visible') };
       }
-      return until(() => {
+      return onceDrawn(target, () => {
         const element = one(target);
         return element ? { value: READ[property](element) } : 'no element matches';
       }, timeout);
@@ -1668,7 +1738,7 @@
       const focus = centre ? lines.findIndex(({ element }) => element && (element === centre || centre.contains(element) || element.contains(centre) && !element.children.length)) : -1;
       const missing = Boolean(target && !query(target).length);
       return {
-        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus },
+        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus, areas: lines.map(({ element }) => areaOf(element)), similar_areas: similar.map(({ element }) => areaOf(element)), size: [innerWidth, innerHeight] },
       };
     },
     title: () => ({ ok: document.title }),

@@ -372,6 +372,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, elements: &mut Vec<El
         is_selected: is('s'),
         is_focused: is('f'),
         is_editable: is('t'),
+        is_secret: is('p'),
         is_scrollable: is('r'),
     });
     for child in told["children"].as_array().into_iter().flatten() {

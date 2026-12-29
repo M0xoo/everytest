@@ -23,9 +23,9 @@ pub const ENDED: &str = "ended";
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Target {
-    /// Where `machines.yml` is.
+    /// Where the file is that names the plugin, such as `machines.yml`.
     pub directory: std::path::PathBuf,
-    /// What `connection` has there besides `plugin`.
+    /// What that file has for it besides `plugin`.
     pub options: serde_json::Map<String, serde_json::Value>,
 }
 

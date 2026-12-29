@@ -16,7 +16,8 @@ use std::{
 };
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
+    Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, phases, serve,
+    to_json,
 };
 use everytest_service_sdk::is_same;
 use serde::Deserialize;
@@ -142,7 +143,7 @@ impl Plugin for Databases {
             };
             return to_json(&View { title: "The database".into(), lines, ..View::default() });
         }
-        to_json(&session.answer(action, &usage).await?)
+        to_json(&phases::spend(phases::HANDLE, session.answer(action, &usage)).await?)
     }
 
     async fn close(&self, session: &Session) -> Result<()> {

@@ -185,6 +185,8 @@ fn read(text: &str, folder: &Path) -> std::result::Result<Recipe, Vec<Problem>> 
         _ => Recipe::default(),
     };
     folder.clone_into(&mut recipe.folder);
+    // As someone reads the file.
+    reader.problems.sort_by_key(|(line, _)| *line);
     if reader.problems.is_empty() { Ok(recipe) } else { Err(reader.problems) }
 }
 
@@ -597,8 +599,8 @@ needs:
             [
                 "2: there is no file yarn.lock next to everytest.yml",
                 "2: ../up is outside of the project; name a file as seen from everytest.yml",
-                "5: `redy` means nothing in `app`; did you mean `ready`?",
                 "4: `app` needs `ready`, the address that answers once it has started, like `ready: http://localhost:3000`",
+                "5: `redy` means nothing in `app`; did you mean `ready`?",
                 "7: the service `db` says no kind; it needs exactly one, like `db: { postgres: 17, setup: schema.sql }`",
                 "9: `a/**` needs `linux`, `mac` or `windows`, or one of them with what it has to have, like `{ linux: android }`",
                 "10: `setup` means nothing in everytest.yml; `setup` belongs under `sandbox:`",

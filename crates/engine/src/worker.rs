@@ -197,6 +197,9 @@ pub struct Config {
     /// Programs that are plugins by these names.
     #[serde(default)]
     pub plugins: BTreeMap<String, String>,
+    /// Plugins that know other formats of test files, each as a report is named.
+    #[serde(default)]
+    pub formats: serde_json::Value,
     /// The plugin that knows secrets: its name, or `{ plugin: name, … }` with its options.
     #[serde(default)]
     pub secrets: serde_json::Value,

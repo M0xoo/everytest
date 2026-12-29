@@ -113,7 +113,7 @@ enum CloudCommand {
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
-        /// What it is to be: `fixture` for something to test, `report`, `secrets` or `connection`
+        /// What it is to be: `fixture` for something to test, `format`, `report`, `secrets` or `connection`
         kind: String,
         /// Where to put it, such as `tools/our-report.mjs`
         file: PathBuf,
@@ -125,6 +125,9 @@ enum PluginCommand {
         /// Its options, as they would be in the file that names it, such as `host=build-box`
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
+        /// Files for a plugin of the kind `format` to translate
+        #[arg(last = true)]
+        files: Vec<PathBuf>,
     },
 }
 
@@ -268,7 +271,7 @@ async fn main() -> ExitCode {
         }
         Command::Server { config } => server::serve(&config).await.map(|()| true),
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
-        Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
+        Command::Plugin(PluginCommand::Check { plugin, options, files }) => remote::examine(&plugin, &options, &files).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),

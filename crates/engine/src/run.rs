@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, event, native, node,
+    Error, Event, Result, event, formats, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors},
@@ -524,6 +524,16 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     // Who runs tests on another machine agreed on their own.
     let goes_by_lock = options.env.contains_key("CI") || options.env.contains_key("EVERYTEST_ON");
     secrets::keep(Chosen::read(&config.secrets, "secrets")?, &named_by, &config.root, goes_by_lock)?;
+    let formats = match &config.formats {
+        serde_json::Value::Array(all) => {
+            all.iter().filter_map(|one| Chosen::read(one, "formats").transpose()).collect::<Result<_>>()?
+        }
+        one => Chosen::read(one, "formats")?.into_iter().collect::<Vec<_>>(),
+    };
+    let folders = config.described["projects"].as_array().into_iter().flatten();
+    let folders: Vec<_> = folders.filter_map(|project| project["testDir"].as_str().map(PathBuf::from)).collect();
+    let place = formats::Place { by: &named_by, root: &config.root, folders: &folders, env: &options.env, goes_by_lock };
+    formats::read(formats, &place, |value| console.mask().add(value)).await?;
     for name in crew.launcher.plugins.stand_in(&config.plugins, &named_by, &config.root, goes_by_lock)? {
         console.error_line(format_args!("  {} stands in for the plugin {name}, as the config says", config.plugins[&name]));
     }

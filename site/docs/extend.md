@@ -11,6 +11,7 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 |---|---|---|
 | Something to test, such as a database, a device or a queue | `plugins: { mail: './tools/mail.mjs' }`, and a test asks for `mail` | [Write a plugin](/docs/write-a-plugin/) |
 | A report of what happens in a run | `reporter: [{ plugin: './tools/report.mjs' }]` | [Write a report](/docs/write-a-report/) |
+| Another format of test files | `formats: ['./tools/cases.mjs']` | [Write a format](/docs/write-a-format/) |
 | Where passwords and keys come from | `secrets: './tools/vault.mjs'` | [Secrets](/docs/secrets/) |
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
 
@@ -21,7 +22,7 @@ everytest plugin new fixture tools/mail.mjs
 everytest plugin check ./tools/mail.mjs
 ```
 
-Instead of `fixture`, write `report`, `secrets` or `connection` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets` or `connection` for the others.
 
 ## What is the same for all of them
 
@@ -56,5 +57,5 @@ A plugin that you test with is your witness, though. If it answers that a row is
 |---|---|
 | Choosing, ordering and repeating tests, carrying on, the record of a run | They decide the result, so they stay |
 | The reports `list`, `line`, `dot`, `github`, `json` and `junit` | They came first. Yours can be used beside them or instead of them |
-| Playwright's test files and Maestro's flows | A plugin cannot add another format of test files yet |
+| Playwright's test files and Maestro's flows | They came first. Maestro's flows could be a plugin of the kind `format` now, and are not yet |
 | What `page` can do | It is made for `chromium`. Another program can take that place, but what it has to answer is not written down yet |

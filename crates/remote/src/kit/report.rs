@@ -8,7 +8,7 @@ use everytest_protocol::{ErrorCode, Method, SessionId, connection::Target, from_
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use super::{Checked, SOON, close, later, open, options_of, teller};
+use super::{Checked, Checks, SOON, close, later, open, options_of};
 use crate::plugin::Plugin;
 
 /// The events of a run, as far as a report can want them.
@@ -19,18 +19,17 @@ const EVENTS: [&str; 10] =
 pub async fn examine(program: &Path, name: &str, target: Target) -> Result<bool> {
     let target = Arc::new(target);
     let plugin = Plugin::start(program, name).await?;
-    let mut is_fine = true;
-    let mut tell = teller(&mut is_fine);
-    tell("says which options it has", options_of(&plugin.manifest));
-    tell("wants at least one event", wants(&plugin));
-    tell("refuses an action it does not know", stranger(&plugin, &target).await);
-    tell("works with an EveryTest that came later", events_later(&plugin, &target).await);
-    tell("reports a run", whole(&plugin, &target, &run("a", true)).await);
-    tell("reports a run that failed before its tests", whole(&plugin, &target, &broken()).await);
-    tell("keeps two runs apart", two(&plugin, &target).await);
+    let mut checks = Checks { are_fine: true };
+    checks.tell("says which options it has", options_of(&plugin.manifest));
+    checks.tell("wants at least one event", wants(&plugin));
+    checks.tell("refuses an action it does not know", stranger(&plugin, &target).await);
+    checks.tell("works with an EveryTest that came later", events_later(&plugin, &target).await);
+    checks.tell("reports a run", whole(&plugin, &target, &run("a", true)).await);
+    checks.tell("reports a run that failed before its tests", whole(&plugin, &target, &broken()).await);
+    checks.tell("keeps two runs apart", two(&plugin, &target).await);
     let ended = plugin.hang_up(SOON).await;
-    tell("ends when its stdin does", ended.then(String::new).ok_or_else(|| "it still runs after 10 s".to_owned()));
-    Ok(is_fine)
+    checks.tell("ends when its stdin does", ended.then(String::new).ok_or_else(|| "it still runs after 10 s".to_owned()));
+    Ok(checks.are_fine)
 }
 
 fn wants(plugin: &Plugin) -> Checked {

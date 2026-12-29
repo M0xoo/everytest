@@ -34,7 +34,7 @@ use super::{
     web::{Bytes, to_base64},
 };
 use crate::{
-    Event, Filter, event,
+    Event, Filter, event, formats,
     plugins::Need,
     report,
     run::worker_count,
@@ -285,13 +285,17 @@ impl Worker {
                 live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()]);
             paths.retain(|path| {
                 let shown = path.to_string_lossy();
-                (live.is_some() || project.matches.match_any(&shown) && !project.ignores.match_any(&shown))
+                let claimed = formats::translated(path);
+                let is_test = claimed.is_some() || project.matches.match_any(&shown);
+                !claimed.is_some_and(|claimed| claimed.imported)
+                    && (live.is_some() || is_test && !project.ignores.match_any(&shown))
                     && (filters.is_empty() || filters.iter().any(|filter| filter.matches(&shown)))
             });
             let threads = worker_count(config.workers.as_deref()).unwrap_or(1);
             self.world.modules.read_ahead(&paths, threads);
             for path in paths {
                 let shown = path.to_string_lossy();
+                let claimed = formats::translated(&path);
                 let local = path.strip_prefix(&config.root).unwrap_or(&path).to_string_lossy();
                 let wanted: Vec<_> = filters.iter().filter(|filter| filter.matches(&shown)).collect();
                 if errors.iter().any(|error| error.file == path) || left.iter().any(|left| left.file == path) {
@@ -305,7 +309,19 @@ impl Worker {
                     Err(refusal) => Err(refusal),
                 };
                 let tests = match loaded {
-                    Ok(tests) => tests,
+                    Ok(tests) => {
+                        if let Some(claimed) = claimed.filter(|claimed| claimed.tests != tests.len()) {
+                            let message = format!(
+                                "{} says that there are {} tests in it, and wrote {}",
+                                claimed.plugin,
+                                claimed.tests,
+                                tests.len()
+                            );
+                            errors.push(LoadError { file: path, failure: Failure { message, location: None, snippet: None } });
+                            continue;
+                        }
+                        tests
+                    }
                     Err(Refusal::Gaps(reasons)) if !self.world.modules.is_ours(&path) => {
                         left.push(LeftOver { file: path, reasons });
                         continue;

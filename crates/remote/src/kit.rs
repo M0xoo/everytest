@@ -1,6 +1,7 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
 mod fixture;
+mod format;
 mod report;
 mod secrets;
 
@@ -47,10 +48,12 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         report::KIND => include_str!("report.mjs"),
         fixture::KIND => include_str!("fixture.mjs"),
         secrets::KIND => include_str!("secrets.mjs"),
+        format::KIND => include_str!("format.mjs"),
         _ => {
             return Err(Error::Setup(format!(
-                "there is no example of \"{kind}\" yet, only of \"{}\", \"{}\", \"{}\" and \"{KIND}\"",
+                "there is no example of \"{kind}\" yet, only of \"{}\", \"{}\", \"{}\", \"{}\" and \"{KIND}\"",
                 fixture::KIND,
+                format::KIND,
                 report::KIND,
                 secrets::KIND
             )));
@@ -74,6 +77,15 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         println!("    plugins: {{ {name}: '{shown}' }},\n\n  A test has it as a fixture then:\n");
         println!("    test('writes', async ({{ {name} }}) => {{");
         println!("      await {name}.write('a.txt', 'hello');\n      await expect({name}).toHaveFile('a.txt');\n    }});");
+        return Ok(());
+    }
+    if kind == format::KIND {
+        println!(
+            "  {shown} makes a test of each line like `2 + 3 = 5` in files that end in .cases. Change `written` in it, and see"
+        );
+        println!("  whether it still works, with a file of yours:\n");
+        println!("    everytest plugin check {shown} -- sums.cases\n\n  Then name it in the config:\n");
+        println!("    formats: ['{shown}'],");
         return Ok(());
     }
     if kind == secrets::KIND {
@@ -101,14 +113,21 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
 
 type Checked = std::result::Result<String, String>;
 
-/// Prints how a check went. `is_fine` is false after one that failed.
-fn teller(is_fine: &mut bool) -> impl FnMut(&str, Checked) {
-    |what, checked| match checked {
-        Ok(note) if note.is_empty() => println!("  ✓ {what}"),
-        Ok(note) => println!("  ✓ {what} ({note})"),
-        Err(problem) => {
-            *is_fine = false;
-            println!("  ✗ {what}: {problem}");
+/// The checks of a plugin so far.
+struct Checks {
+    are_fine: bool,
+}
+
+impl Checks {
+    /// Prints how one went.
+    fn tell(&mut self, what: &str, checked: Checked) {
+        match checked {
+            Ok(note) if note.is_empty() => println!("  ✓ {what}"),
+            Ok(note) => println!("  ✓ {what} ({note})"),
+            Err(problem) => {
+                self.are_fine = false;
+                println!("  ✗ {what}: {problem}");
+            }
         }
     }
 }
@@ -151,7 +170,7 @@ fn options_of(manifest: &Manifest) -> Checked {
 }
 
 /// Sees whether a plugin does all that EveryTest needs of its kind, and answers whether it does.
-pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
+pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let program = locate(name, &directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\"")))?;
     let options: Map<String, Value> = options.iter().map(|(key, value)| (key.clone(), value.as_str().into())).collect();
@@ -165,16 +184,19 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
         if !passed || !is(KIND) {
             return Ok(passed);
         }
+    } else if is(format::KIND) {
+        return format::examine(&program, name, &Target { directory, options }, files).await;
     } else if is(secrets::KIND) {
         return secrets::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {
         return Err(Error::Setup(format!(
-            "its `kinds` are {}, and there are checks only for \"{}\", \"{}\", \"{KIND}\" and plugins without `kinds`, which are to be tested",
+            "its `kinds` are {}, and there are checks only for \"{}\", \"{}\", \"{}\", \"{KIND}\" and plugins without `kinds`, which are to be tested",
             manifest.kinds.join(", "),
             report::KIND,
-            secrets::KIND
+            secrets::KIND,
+            format::KIND
         )));
     }
     let names = options_of(manifest);

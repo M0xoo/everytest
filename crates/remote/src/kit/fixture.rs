@@ -12,7 +12,7 @@ use everytest_protocol::{
 use serde_json::{Map, Value};
 use tokio::time::timeout;
 
-use super::{Checked, SOON, close, later, open, options_of, teller};
+use super::{Checked, Checks, SOON, close, later, open, options_of};
 use crate::plugin::Plugin;
 
 /// What `plugin new` calls it. In `hello` it has no kind.
@@ -28,23 +28,22 @@ pub async fn examine(program: &Path, name: &str, directory: &Path, options: &Map
     let given = (!options.is_empty()).then(|| to_json(options)).transpose();
     let options = given.map_err(|error| Error::Setup(error.to_string()))?;
     let setup = Setup { directory: directory.to_owned(), env: env::vars().collect(), options };
-    let mut is_fine = true;
-    let mut tell = teller(&mut is_fine);
-    tell("says which options it has", options_of(&plugin.manifest));
-    tell("says what a test can do with it", actions(&plugin.manifest.actions));
-    tell("opens and closes", whole(&plugin, &setup).await);
-    tell("keeps two tests apart", two(&plugin, &setup).await);
-    tell("refuses an action it does not know", stranger(&plugin, &setup).await);
-    tell("works with an EveryTest that came later", later(&plugin).await);
+    let mut checks = Checks { are_fine: true };
+    checks.tell("says which options it has", options_of(&plugin.manifest));
+    checks.tell("says what a test can do with it", actions(&plugin.manifest.actions));
+    checks.tell("opens and closes", whole(&plugin, &setup).await);
+    checks.tell("keeps two tests apart", two(&plugin, &setup).await);
+    checks.tell("refuses an action it does not know", stranger(&plugin, &setup).await);
+    checks.tell("works with an EveryTest that came later", later(&plugin).await);
     if plugin.manifest.actions.iter().any(|action| action.kind == ActionKind::Expect) {
-        tell("gives up a check when its time is over", checks(&plugin, &setup).await);
+        checks.tell("gives up a check when its time is over", give_up(&plugin, &setup).await);
     }
     if plugin.manifest.actions.iter().any(|action| action.name == VIEW) {
-        tell("shows what there is to see", view(&plugin, &setup).await);
+        checks.tell("shows what there is to see", view(&plugin, &setup).await);
     }
     let ended = plugin.hang_up(SOON).await;
-    tell("ends when its stdin does", ended.then(String::new).ok_or_else(|| "it still runs after 10 s".to_owned()));
-    Ok(is_fine)
+    checks.tell("ends when its stdin does", ended.then(String::new).ok_or_else(|| "it still runs after 10 s".to_owned()));
+    Ok(checks.are_fine)
 }
 
 fn actions(actions: &[Action]) -> Checked {
@@ -104,7 +103,7 @@ async fn stranger(plugin: &Plugin, setup: &Setup) -> Checked {
 }
 
 /// Nobody knows here what a check wants to be called with, but all of them end, and none is met together with its opposite.
-async fn checks(plugin: &Plugin, setup: &Setup) -> Checked {
+async fn give_up(plugin: &Plugin, setup: &Setup) -> Checked {
     let mut names = Vec::new();
     for Action { name, .. } in plugin.manifest.actions.iter().filter(|action| action.kind == ActionKind::Expect) {
         let session = open(plugin, setup).await?;

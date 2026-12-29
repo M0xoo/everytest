@@ -35,6 +35,7 @@
     "write-a-connection",
     "write-a-report",
     "secrets",
+    "write-a-format",
     "protocol"
   ] }
 ]

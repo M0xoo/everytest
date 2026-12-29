@@ -7,6 +7,7 @@
 pub mod ci;
 pub mod connection;
 pub mod event;
+pub mod format;
 pub mod machines;
 pub mod mask;
 pub mod report;

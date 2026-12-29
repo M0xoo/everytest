@@ -154,3 +154,10 @@ test('macOS shows a dialog and writes a report about a crash only for apps that 
   expect(reports('Notes')).toBe(before.Notes);
   execFileSync('osascript', ['-e', 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Ignore" of window 1']);
 });
+
+test('types into the field of a web page also when the app is in front', async ({ check }) => {
+  test.skip(!process.env.CI, 'it takes the front');
+  const { exitCode, said } = await check(SUITES, 'front.spec.ts');
+  expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+});

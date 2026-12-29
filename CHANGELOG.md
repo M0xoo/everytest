@@ -24,10 +24,13 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again. A machine with another system gets its programs from the release.
 - `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a
-  service of your own. With a key, `everytest check` sends its run there while it goes on.
+  service of your own. With a key, `everytest check` sends its run there while it goes on;
+  jobs of GitHub Actions and GitLab need none.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
-- `.everytest/last-run.json` says what the time of every step went on, and plugins can say it about their actions.
+- `everytest profile` also says what would make a run faster, with the line, the evidence and about how much it saves.
+- `everytest profile` says what the time of a run went on, compares two runs, and writes a trace for Perfetto. Plugins can say it
+  about their actions.
 - The report `html`: a page with the pictures, videos and traces of every test. Click a step to see that moment in the video.
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there. A server that only shows a change after a restart
@@ -44,4 +47,4 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   what happens in a run.
 - A session that has nothing to do lets go of an Android phone after two seconds, so that other tools can use it. If a phone is in
   use, the error says by which run.
-- An installer for macOS and Linux, and a package for npm with types for editors.
+- An installer for macOS, Linux and Windows, and a package for npm with types for editors.

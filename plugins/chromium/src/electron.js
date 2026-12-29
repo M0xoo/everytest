@@ -85,11 +85,11 @@
     };
     // macOS takes away what a program shows before it has settled, and says that a window hides when another covers it.
     const [isVisible, showInactive] = [window.isVisible.bind(window), window.showInactive.bind(window)];
-    const settles = () => Date.now() < (settling.get(window) ?? 0);
     const look = () => {
-      if (!settles()) return settling.delete(window);
+      if (!settling.has(window)) return;
       if (!isVisible()) showInactive();
-      setTimeout(look, 20);
+      if (Date.now() < settling.get(window)) setTimeout(look, 20);
+      else settling.delete(window);
     };
     const keep = () => {
       if (process.platform !== 'darwin') return;
@@ -100,7 +100,7 @@
     window.on('hide', () => {
       if (!window.isVisible()) drop();
     });
-    window.isVisible = () => settles() || isVisible();
+    window.isVisible = () => settling.has(window) || isVisible();
     window.showInactive = () => {
       showInactive();
       keep();

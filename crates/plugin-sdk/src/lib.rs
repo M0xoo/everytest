@@ -18,7 +18,7 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Typed, Usage, VIEW, View, connection, from_json, sign_in, store, to_json,
+    Shot, Typed, Usage, VIEW, View, ci, connection, files, from_json, machines, sign_in, storage, to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 pub use pattern::Pattern;

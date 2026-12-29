@@ -66,6 +66,15 @@ pub fn apart(command: &mut Command) {
     command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
 }
 
+/// Runs the program of a plugin.
+pub fn command(program: &Path) -> Command {
+    // Windows would not know what to do with a script.
+    let is_script = program.extension().is_some_and(|extension| extension == "mjs" || extension == "js");
+    let mut command = if is_script { Command::new("node") } else { Command::new(program) };
+    command.args(is_script.then_some(program));
+    command
+}
+
 /// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`. A folder has a program
 /// called `plugin` or `plugin.mjs`.
 pub fn locate(name: &str, directory: &Path) -> Option<PathBuf> {
@@ -149,10 +158,8 @@ pub fn is_ours(program: &Path) -> bool {
 impl Plugin {
     pub async fn start(program: &Path, name: &str) -> Result<Self> {
         let failed = |problem: String| Error::Setup(format!("the plugin {name} {problem}"));
-        // Windows would not know what to do with a script.
-        let is_script = program.extension().is_some_and(|extension| extension == "mjs" || extension == "js");
-        let mut command = if is_script { Command::new("node") } else { Command::new(program) };
-        command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        let mut command = command(program);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
         apart(&mut command);
         let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
         let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {

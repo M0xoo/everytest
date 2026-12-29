@@ -41,12 +41,12 @@ An answer without anything to say is `{ "id": 7, "result": null }`. Answer metho
 ## What hello answers
 
 ```json
-{ "id": 1, "result": { "name": "sqlite", "version": "1.0.0", "protocol": 1, "actions": [
+{ "id": 1, "result": { "name": "sqlite", "version": "1.0.0", "protocol": 1, "options": [], "actions": [
   { "name": "rows", "kind": "read", "description": "The rows a query finds" }
 ] } }
 ```
 
-`kinds` says what a plugin is besides something to test, such as [`connection`](/docs/write-a-connection/) or [`report`](/docs/write-a-report/). `options` lists what can be set, each with `name` and `description`: EveryTest then refuses any other option of these kinds, and names the one that was meant.
+`kinds` says what a plugin is besides something to test, such as [`connection`](/docs/write-a-connection/) or [`report`](/docs/write-a-report/). `options` lists what can be set, each with `name` and `description`: EveryTest then refuses any other option, and names the one that was meant.
 
 The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` and `expect`.
 

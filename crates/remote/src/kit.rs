@@ -1,5 +1,6 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
+mod fixture;
 mod report;
 
 use std::{
@@ -12,9 +13,11 @@ use std::{
 
 use everytest_engine::{Error, Options, Output, Result, cache};
 use everytest_protocol::{
-    ErrorCode, Manifest, Method,
+    ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
     connection::{KIND, Target},
+    from_json,
 };
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -41,9 +44,11 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
     let example = match kind {
         KIND => include_str!("connection.mjs"),
         report::KIND => include_str!("report.mjs"),
+        fixture::KIND => include_str!("fixture.mjs"),
         _ => {
             return Err(Error::Setup(format!(
-                "there is no example of \"{kind}\" yet, only of \"{KIND}\" and \"{}\"",
+                "there is no example of \"{kind}\" yet, only of \"{}\", \"{}\" and \"{KIND}\"",
+                fixture::KIND,
                 report::KIND
             )));
         }
@@ -58,6 +63,16 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
     written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
     let shown = if file.is_absolute() || file.starts_with(".") { file.clone() } else { Path::new(".").join(&file) };
     let shown = shown.display();
+    if kind == fixture::KIND {
+        println!(
+            "  {shown} lets tests write and read the files of a folder. Change `actions` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown}\n\n  Then name it in the config:\n");
+        println!("    plugins: {{ {name}: '{shown}' }},\n\n  A test has it as a fixture then:\n");
+        println!("    test('writes', async ({{ {name} }}) => {{");
+        println!("      await {name}.write('a.txt', 'hello');\n      await expect({name}).toHaveFile('a.txt');\n    }});");
+        return Ok(());
+    }
     if kind == report::KIND {
         println!(
             "  {shown} is a report that writes a list in Markdown. Change `written` in it, and see whether it still works:\n"
@@ -75,6 +90,45 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
 }
 
 type Checked = std::result::Result<String, String>;
+
+/// Prints how a check went. `is_fine` is false after one that failed.
+fn teller(is_fine: &mut bool) -> impl FnMut(&str, Checked) {
+    |what, checked| match checked {
+        Ok(note) if note.is_empty() => println!("  ✓ {what}"),
+        Ok(note) => println!("  ✓ {what} ({note})"),
+        Err(problem) => {
+            *is_fine = false;
+            println!("  ✗ {what}: {problem}");
+        }
+    }
+}
+
+async fn open(plugin: &Plugin, params: &impl Serialize) -> std::result::Result<SessionId, String> {
+    let opened = timeout(SOON, plugin.open(params)).await.map_err(|_| "`open` was not answered".to_owned())?;
+    opened.map(|(session, _)| session).map_err(|error| format!("`open` failed: {error}"))
+}
+
+async fn close(plugin: &Plugin, session: SessionId) -> Checked {
+    let closed = timeout(SOON, plugin.ask(Method::Close, Some(session), None, &json!({}))).await;
+    closed.map_err(|_| "`close` was not answered".to_owned())?.map_err(|error| format!("`close` failed: {error}"))?;
+    Ok(String::new())
+}
+
+/// Neither a higher number nor a method that came later ends it.
+async fn later(plugin: &Plugin) -> Checked {
+    let unanswered = |what: &str| format!("{what} was not answered");
+    let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION + 1 });
+    let hello = timeout(SOON, hello).await.map_err(|_| unanswered("a `hello` with a higher protocol"))?;
+    let hello = hello.map_err(|error| format!("a `hello` with a higher protocol was refused: {error}"))?;
+    let manifest: Manifest = from_json(hello.as_deref()).map_err(|error| error.to_string())?;
+    manifest.understood()?;
+    let unknown = timeout(SOON, plugin.ask(Method::Unknown, None, None, &json!({}))).await;
+    let answer = unknown.map_err(|_| unanswered("a method it does not know"))?;
+    if !matches!(&answer, Ok(None)) && !matches!(&answer, Ok(Some(answer)) if answer.get() == "null") {
+        return Err("a method it does not know has to be answered with null".into());
+    }
+    Ok(String::new())
+}
 
 /// With these, EveryTest can say what a wrong option should have been.
 fn options_of(manifest: &Manifest) -> Checked {
@@ -101,9 +155,12 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
         if !passed || !is(KIND) {
             return Ok(passed);
         }
+    } else if manifest.kinds.is_empty() {
+        return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {
         return Err(Error::Setup(format!(
-            "its `kinds` have neither \"{KIND}\" nor \"{}\", and there are no checks for other kinds yet",
+            "its `kinds` are {}, and there are checks only for \"{}\", \"{KIND}\" and plugins without `kinds`, which are to be tested",
+            manifest.kinds.join(", "),
             report::KIND
         )));
     }

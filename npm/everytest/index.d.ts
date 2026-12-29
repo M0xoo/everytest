@@ -66,6 +66,9 @@ export type Expect<More = {}> = ExpectPlugins & { soft: ExpectPlugins } & Playwr
 
 export const expect: Expect;
 
-export type Config<T = {}, W = {}> = PlaywrightTestConfig<Partial<PluginOptions> & T, W>;
+export type Config<T = {}, W = {}> = PlaywrightTestConfig<Partial<PluginOptions> & T, W> & {
+  /** Programs that are plugins by these names, from the folder of the config: `{ mail: './tools/mail.mjs' }`. */
+  plugins?: Record<string, string>;
+};
 
 export function defineConfig<T = {}, W = {}>(config: Config<T, W>, ...configs: Config<T, W>[]): Config<T, W>;

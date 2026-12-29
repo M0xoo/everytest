@@ -27,6 +27,9 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   service of your own. With a key, `everytest check` sends its run there while it goes on;
   jobs of GitHub Actions and GitLab need none.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
+- `plugins` in the config: which program stands for a name, also in place of a plugin that comes with EveryTest.
+- `everytest plugin new` and `everytest plugin check` for something to test: an example to start from, and what it has to do.
+- Reports of your own: a plugin that is told what happens in a run while it goes on.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - `.everytest/last-run.json` says what the time of every step went on, and plugins can say it about their actions.
 - The report `html`: a page with the pictures, videos and traces of every test. Click a step to see that moment in the video.

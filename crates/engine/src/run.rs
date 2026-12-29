@@ -517,6 +517,13 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }
     idle.push(first);
+    let by = native::config_file(options.config.as_deref(), &directory);
+    let named_by = by.clone().unwrap_or_else(|| config.root.join("everytest.config.ts"));
+    // Who runs tests on another machine agreed on their own.
+    let goes_by_lock = options.env.contains_key("CI") || options.env.contains_key("EVERYTEST_ON");
+    for name in crew.launcher.plugins.stand_in(&config.plugins, &named_by, &config.root, goes_by_lock)? {
+        console.error_line(format_args!("  {} stands in for the plugin {name}, as the config says", config.plugins[&name]));
+    }
 
     let projects = projects_named(&options.projects, &config.projects)?;
     if !options.list && options.live.is_none() {
@@ -531,11 +538,7 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     }
     if !options.list && options.live.is_none() {
         // A report that the command line names needs nobody's word.
-        let by = if options.overrides.get("reporter").is_some() {
-            None
-        } else {
-            native::config_file(options.config.as_deref(), &directory)
-        };
+        let by = by.filter(|_| options.overrides.get("reporter").is_none());
         let begin = |chosen| Told::begin(chosen, by.as_deref(), &config.root, &options.env, console.known());
         console.report_to(reporters.plugins.iter().map(begin).collect::<Result<_>>()?);
     }

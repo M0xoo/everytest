@@ -4,13 +4,11 @@ use std::{path::Path, sync::Arc};
 
 use everytest_engine::{Result, plugin::received};
 pub use everytest_protocol::report::KIND;
-use everytest_protocol::{
-    ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId, connection::Target, from_json, report::Closing,
-};
+use everytest_protocol::{ErrorCode, Method, SessionId, connection::Target, from_json, report::Closing};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
-use super::{Checked, SOON, options_of};
+use super::{Checked, SOON, close, later, open, options_of, teller};
 use crate::plugin::Plugin;
 
 /// The events of a run, as far as a report can want them.
@@ -22,18 +20,11 @@ pub async fn examine(program: &Path, name: &str, target: Target) -> Result<bool>
     let target = Arc::new(target);
     let plugin = Plugin::start(program, name).await?;
     let mut is_fine = true;
-    let mut tell = |what: &str, checked: Checked| match checked {
-        Ok(note) if note.is_empty() => println!("  ✓ {what}"),
-        Ok(note) => println!("  ✓ {what} ({note})"),
-        Err(problem) => {
-            is_fine = false;
-            println!("  ✗ {what}: {problem}");
-        }
-    };
+    let mut tell = teller(&mut is_fine);
     tell("says which options it has", options_of(&plugin.manifest));
     tell("wants at least one event", wants(&plugin));
     tell("refuses an action it does not know", stranger(&plugin, &target).await);
-    tell("works with an EveryTest that came later", later(&plugin, &target).await);
+    tell("works with an EveryTest that came later", events_later(&plugin, &target).await);
     tell("reports a run", whole(&plugin, &target, &run("a", true)).await);
     tell("reports a run that failed before its tests", whole(&plugin, &target, &broken()).await);
     tell("keeps two runs apart", two(&plugin, &target).await);
@@ -52,11 +43,6 @@ fn wants(plugin: &Plugin) -> Checked {
     if strange.is_empty() { Ok(known.join(", ")) } else { Err(format!("there is no event {}", strange.join(", "))) }
 }
 
-async fn open(plugin: &Plugin, target: &Target) -> std::result::Result<SessionId, String> {
-    let opened = timeout(SOON, plugin.open(target)).await.map_err(|_| "`open` was not answered".to_owned())?;
-    opened.map(|(session, _)| session).map_err(|error| format!("`open` failed: {error}"))
-}
-
 async fn stranger(plugin: &Plugin, target: &Target) -> Checked {
     let session = open(plugin, target).await?;
     let answer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some("fly"), &json!({}))).await;
@@ -69,19 +55,9 @@ async fn stranger(plugin: &Plugin, target: &Target) -> Checked {
     }
 }
 
-/// Neither a higher number, a field, nor a method that came later ends it.
-async fn later(plugin: &Plugin, target: &Target) -> Checked {
-    let unanswered = |what: &str| format!("{what} was not answered");
-    let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION + 1 });
-    let hello = timeout(SOON, hello).await.map_err(|_| unanswered("a `hello` with a higher protocol"))?;
-    let hello = hello.map_err(|error| format!("a `hello` with a higher protocol was refused: {error}"))?;
-    let manifest: Manifest = from_json(hello.as_deref()).map_err(|error| error.to_string())?;
-    manifest.understood()?;
-    let unknown = timeout(SOON, plugin.ask(Method::Unknown, None, None, &json!({}))).await;
-    let answer = unknown.map_err(|_| unanswered("a method it does not know"))?;
-    if !matches!(&answer, Ok(None)) && !matches!(&answer, Ok(Some(answer)) if answer.get() == "null") {
-        return Err("a method it does not know has to be answered with null".into());
-    }
+/// Nor does a field that came later.
+async fn events_later(plugin: &Plugin, target: &Target) -> Checked {
+    later(plugin).await?;
     let mut events = run("later", true);
     for event in &mut events {
         event["came_later"] = json!({ "a": [1] });
@@ -93,8 +69,7 @@ async fn later(plugin: &Plugin, target: &Target) -> Checked {
 async fn whole(plugin: &Plugin, target: &Target, events: &[Value]) -> Checked {
     let session = open(plugin, target).await?;
     let closing = told(plugin, session, events).await?;
-    let closed = timeout(SOON, plugin.ask(Method::Close, Some(session), None, &json!({}))).await;
-    closed.map_err(|_| "`close` was not answered".to_owned())?.map_err(|error| format!("`close` failed: {error}"))?;
+    close(plugin, session).await?;
     Ok(closing.lines.join(" / "))
 }
 

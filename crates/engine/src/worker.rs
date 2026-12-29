@@ -1,7 +1,7 @@
 //! A Node process that loads test files and runs the tests it is told to.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     path::PathBuf,
     process::Stdio,
@@ -194,6 +194,9 @@ pub struct Config {
     /// Which reports to give, as the config says it.
     #[serde(default)]
     pub reporter: serde_json::Value,
+    /// Programs that are plugins by these names.
+    #[serde(default)]
+    pub plugins: BTreeMap<String, String>,
     /// What reports say about it.
     #[serde(default)]
     pub described: serde_json::Value,

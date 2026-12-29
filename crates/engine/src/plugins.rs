@@ -1,11 +1,11 @@
 //! Starts plugins and routes calls between them and the workers.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, SystemTime},
 };
 
@@ -16,14 +16,17 @@ use everytest_protocol::{
 use serde::Deserialize;
 use tokio::{
     io::{BufReader, BufWriter},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout},
     runtime::Handle,
     sync::mpsc,
     time::timeout,
 };
 
 use crate::{
+    Error, hash,
     output::Console,
+    plugin::{command, content, is_ours, locate},
+    trust::{self, Named},
     worker::{Call, Outbox, ToWorker, WorkerId},
 };
 
@@ -103,6 +106,30 @@ struct Plugin {
     routes: Mutex<Routes>,
 }
 
+/// A program that the config puts in the place of a name.
+#[derive(Clone, PartialEq)]
+struct StandIn {
+    /// As the config calls it, seen from `root`.
+    called: String,
+    root: PathBuf,
+    program: PathBuf,
+    /// Of what the user agreed to.
+    checksum: String,
+}
+
+impl StandIn {
+    fn checksum(&self) -> Option<String> {
+        content(&self.called, &self.root, &self.program).ok().map(|content| hash(&content))
+    }
+}
+
+/// Fixtures are looked up where nobody knows of a run, and there is one run at a time.
+static STAND_INS: RwLock<BTreeMap<String, StandIn>> = RwLock::new(BTreeMap::new());
+
+fn stand_in(name: &str) -> Option<StandIn> {
+    STAND_INS.read().unwrap().get(name).cloned()
+}
+
 /// The running plugins, by name.
 pub struct Plugins {
     /// Plugins outlive the workers that call them, and with those their runtimes.
@@ -159,10 +186,44 @@ impl Plugins {
         }
     }
 
+    /// Takes these programs for these names, once the user agreed to them, and answers which of them are there without the config
+    /// as well. `by` is the config.
+    pub fn stand_in(
+        &self,
+        chosen: &BTreeMap<String, String>,
+        by: &Path,
+        root: &Path,
+        goes_by_lock: bool,
+    ) -> crate::Result<Vec<String>> {
+        let mut stand_ins = BTreeMap::new();
+        for (name, called) in chosen {
+            let missing = || Error::Setup(format!("there is no plugin \"{called}\", which the config has for \"{name}\""));
+            let program = locate(called, root).ok_or_else(missing)?;
+            let content = content(called, root, &program).map_err(Error::io(format!("cannot read {}", program.display())))?;
+            if !is_ours(&program) {
+                let named = Named { name: called, content: &content, by };
+                trust::check(&named, goes_by_lock)?;
+                if !goes_by_lock {
+                    trust::lock(&named, None)?;
+                }
+            }
+            let checksum = hash(&content);
+            stand_ins.insert(name.clone(), StandIn { called: called.clone(), root: root.to_owned(), program, checksum });
+        }
+        let before = std::mem::replace(&mut *STAND_INS.write().unwrap(), stand_ins.clone());
+        self.keep(|name, _| before.get(name) == stand_ins.get(name));
+        Ok(chosen.keys().filter(|name| installed(name).is_file()).cloned().collect())
+    }
+
     /// Stops plugins whose executable is another one by now. A session would go on with the old one otherwise.
     pub fn drop_outdated(&self) {
+        self.keep(|name, plugin| find(name) == plugin.executable && modified(&plugin.executable) == plugin.built);
+    }
+
+    /// Stops all others.
+    fn keep(&self, is_wanted: impl Fn(&str, &Plugin) -> bool) {
         self.running.lock().unwrap().retain(|name, plugin| {
-            let current = find(name) == plugin.executable && modified(&plugin.executable) == plugin.built;
+            let current = is_wanted(name, plugin);
             if !current {
                 plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Shutdown, None, None, None);
             }
@@ -186,8 +247,11 @@ impl Plugin {
         // Processes are watched over by the runtime they are started in.
         let _here = runtime.enter();
         let executable = find(name);
+        if stand_in(name).is_some_and(|stand_in| stand_in.checksum().as_ref() != Some(&stand_in.checksum)) {
+            return Err(PluginError::internal(format!("{} has changed since this run began", executable.display())));
+        }
         let built = modified(&executable);
-        let mut process = Command::new(&executable)
+        let mut process = command(&executable)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -335,8 +399,12 @@ async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>
     }
 }
 
-/// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
 fn find(name: &str) -> PathBuf {
+    stand_in(name).map_or_else(|| installed(name), |stand_in| stand_in.program)
+}
+
+/// A plugin named `x` is an executable named `everytest-x`: next to us, or on the path.
+fn installed(name: &str) -> PathBuf {
     let file = format!("everytest-{name}{}", env::consts::EXE_SUFFIX);
     let beside = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&file)));
     let on_path = env::var_os("PATH").unwrap_or_default();

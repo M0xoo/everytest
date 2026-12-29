@@ -101,6 +101,10 @@ impl Connection {
             _ => HashMap::new(),
         };
         let options = options.to_json();
+        if let Some(serde_json::Value::Object(given)) = &options {
+            let accepted = manifest.accepts(given.keys());
+            accepted.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error))?;
+        }
         let app = options.as_ref().and_then(|options| options["app"].as_str());
         let app = app.map(|app| (app.to_owned(), newest(&world.directory.join(app))));
         let options = options.map(|options| everytest_protocol::to_json(&options)).transpose();

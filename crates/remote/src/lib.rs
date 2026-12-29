@@ -1,0 +1,30 @@
+//! Runs tests on another machine: finds it, sends what changed, and shows what happens there.
+
+mod agent;
+mod client;
+mod files;
+mod kit;
+mod launch;
+mod machines;
+mod paths;
+pub mod plugin;
+mod stream;
+mod trust;
+mod wire;
+
+use std::fmt::Write;
+
+pub use agent::act;
+pub use client::{Ending, attach, check};
+pub use kit::{create, examine};
+pub use machines::{names, read_yaml};
+use sha2::{Digest, Sha256};
+pub use trust::settings;
+
+/// The SHA-256 of `content`, as text.
+fn hash(content: &[u8]) -> String {
+    Sha256::digest(content).iter().fold(String::with_capacity(64), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}

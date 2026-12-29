@@ -107,6 +107,8 @@ pub enum ToWorker {
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
+        /// Scripts that are not here, but on the computer that started the run.
+        kept_back: Vec<PathBuf>,
     },
     Run {
         project: usize,
@@ -314,6 +316,9 @@ pub struct LoadError {
     #[serde(flatten)]
     pub failure: Failure,
 }
+
+/// Why a test file that was not sent makes the run fail.
+pub const KEPT_BACK: &str = "Git ignores this file, so it stayed on your computer and its tests cannot run here.\nSend it with `git add -f`, or copy it to the machine once";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Failure {

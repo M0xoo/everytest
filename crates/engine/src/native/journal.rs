@@ -242,13 +242,14 @@ pub async fn perform<T: Clone + 'static, E: Clone + 'static>(
         let stored = page.stored(world).await;
         *journal.stored.borrow_mut() = stored;
     }
+    // Before the step, as one that is given up never gets further.
     let start = journal.time();
+    journal.entries.borrow_mut()[place].start = start;
     let outcome = work.await;
     if outcome.is_ok() && position >= journal.target {
         journal.is_ahead.set(true);
     }
     let entry = &mut journal.entries.borrow_mut()[place];
-    entry.start = start;
     entry.end = Some(journal.time());
     entry.has_failed = outcome.is_err();
     entry.url = page.and_then(|page| page.url());

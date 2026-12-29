@@ -93,9 +93,10 @@ struct Kept {
     worker: WorkerId,
     /// The worker that did the global setup.
     global: Option<WorkerId>,
-    since: SystemTime,
-    /// What was written while it ran. The servers do that, so it says nothing about a change.
-    written: HashSet<PathBuf>,
+    /// The files of its servers when it stopped. A clock would not do: the time of a file can be a little behind it.
+    files: HashMap<PathBuf, (SystemTime, u64)>,
+    /// When it began. The servers wrote what is newer, so that says nothing about a change.
+    began: SystemTime,
 }
 
 /// Variables that differ from one command to the next without meaning anything to a test.
@@ -224,8 +225,9 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     let has_changed = kept.config.web_servers.iter().any(|server| {
-        let newer = server.newer(kept.since, &kept.test.file);
-        newer.is_none_or(|files| files.iter().any(|file| !kept.written.contains(file)))
+        server.files(&kept.test.file).is_none_or(|files| {
+            files.iter().any(|(path, now)| kept.files.get(path).is_none_or(|before| before != now && before.0 <= kept.began))
+        })
     });
     let mut has_restarted = false;
     let mut has_test_changed = false;
@@ -631,8 +633,8 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     };
     let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
-        let written = config.web_servers.iter().filter_map(|server| server.newer(began, &test.file)).flatten().collect();
-        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, since: SystemTime::now(), written })));
+        let files = config.web_servers.iter().filter_map(|server| server.files(&test.file)).flatten().collect();
+        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, files, began })));
     }
     if let Some(global) = global {
         crew.global(global, Stage::Teardown).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;

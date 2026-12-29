@@ -1,7 +1,7 @@
 //! The servers a config asks for: started before the tests, stopped after them.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -139,13 +139,13 @@ impl WebServer {
         self.url.as_deref()
     }
 
-    /// The files of the server that are newer than `then`, leaving out what tools make and the file of the test.
+    /// The files of the server with their time and size, leaving out what tools make and the file of the test.
     /// None if there are too many to look at.
-    pub fn newer(&self, then: SystemTime, test: &Path) -> Option<HashSet<PathBuf>> {
+    pub fn files(&self, test: &Path) -> Option<HashMap<PathBuf, (SystemTime, u64)>> {
         // Beyond that, looking would take longer than a restart.
         const MOST: usize = 20_000;
         let mut folders = vec![self.cwd.clone()];
-        let mut found = HashSet::new();
+        let mut found = HashMap::new();
         let mut seen = 0;
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -160,8 +160,10 @@ impl WebServer {
                 let (path, Ok(about)) = (entry.path(), entry.metadata()) else { continue };
                 if about.is_dir() {
                     folders.push(path);
-                } else if path != test && about.modified().is_ok_and(|modified| modified > then) {
-                    found.insert(path);
+                } else if path != test
+                    && let Ok(modified) = about.modified()
+                {
+                    found.insert(path, (modified, about.len()));
                 }
             }
         }

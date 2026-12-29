@@ -1,5 +1,6 @@
 // Fails a test, fixes it or its app, and checks what the next run does again and what it does not.
 import { spawn } from 'node:child_process';
+import { utimesSync } from 'node:fs';
 import { expect, freePort, Project, test as base } from '../project';
 
 const SPEC = `import { test, expect } from '@playwright/test';
@@ -57,6 +58,11 @@ class Shop {
     const end = log.indexOf('afterEach');
     // A run lets go of the kept test after it carried on, and before it runs everything once.
     return { said, exitCode, log, carriedOn: log.slice(0, end), afterwards: log.slice(end + 1) };
+  }
+
+  /** Gives a file a time long ago, as a copy or an archive may have. */
+  age(name: string) {
+    utimesSync(this.project.at(name), 1, 1);
   }
 
   /** Has the server read its pages only once, and say so. */
@@ -162,6 +168,17 @@ for (const runtime of ['', 'node']) {
       expect(second.said).toMatch(/`node server\.mjs` is restarted[^]*Carried on with the app as it is now/);
       expect(second.carriedOn).toEqual(['GET /second', 'start', 'GET /second']);
       expect(second.afterwards).toEqual(['start', ...WHOLE_RUN]);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('a slow page has its time after a restart too, and a file is changed whatever its time says', async ({ shop }) => {
+      shop.readOnce();
+      shop.edit('server.mjs', 'createServer((request, response) => {', "createServer(async (request, response) => {\n      if (request.url === '/second') await new Promise((done) => setTimeout(done, 900));");
+      await shop.run();
+      shop.edit('second.html', 'wrong', 'right');
+      shop.age('second.html');
+      const second = await shop.run();
+      expect(second.said).toMatch(/`node server\.mjs` is restarted[^]*Carried on with the app as it is now/);
       expect(second.exitCode).toBe(0);
     });
 

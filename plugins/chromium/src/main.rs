@@ -505,9 +505,9 @@ const ACTIONS: &[(&str, &str)] = &[
     ("cancel_download", "Stop the download `id`"),
     ("cookies", "The cookies of every page of the session"),
     ("add_cookie", "Add or replace `cookie`"),
-    ("goto", "Load `url`, until `until`"),
+    ("goto", "Load `url` as if opened from `referrer`, until `until`"),
     ("reload", "Reload the page"),
-    ("traverse", "Move `delta` entries through history"),
+    ("traverse", "Move `delta` entries through history, until `until`"),
     ("wait_for_load", "Wait for the load state `until`"),
     ("url", "The current address"),
     ("click", "Click `target` once it is visible, enabled, still and uncovered"),
@@ -813,11 +813,13 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             #[derive(Deserialize)]
             struct Goto {
                 url: String,
+                referrer: Option<String>,
                 #[serde(default)]
                 until: LoadState,
             }
-            let Goto { url, until } = from_json(params)?;
-            to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
+            let Goto { url, referrer, until } = from_json(params)?;
+            let frame = page.frame(within()?, deadline).await?;
+            to_json(&page.goto(&frame, &url, referrer.as_deref(), until, deadline).await?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]
@@ -837,8 +839,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             #[derive(Deserialize)]
             struct Traverse {
                 delta: i64,
+                #[serde(default)]
+                until: LoadState,
             }
-            to_json(&page.traverse(from_json::<Traverse>(params)?.delta, deadline).await?)
+            let Traverse { delta, until } = from_json(params)?;
+            to_json(&page.traverse(delta, until, deadline).await?)
         }
         "url" => to_json(&page.url()),
         "click" => {

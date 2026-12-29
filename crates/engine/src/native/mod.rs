@@ -52,7 +52,7 @@ mod wires;
 mod workers;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, LazyCell, RefCell},
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -99,6 +99,8 @@ struct World {
     globals: Rc<Scope>,
     environment: Value,
     test_function: Value,
+    /// The known devices, which take long to read and are seldom used.
+    devices: Rc<LazyCell<Value>>,
     depth: Cell<usize>,
     random: Cell<u64>,
     /// Where the test's code last called something.
@@ -136,6 +138,7 @@ impl World {
             globals,
             environment,
             test_function: TestFunction::value(Rc::new([])),
+            devices: Rc::new(LazyCell::new(config::devices)),
             depth: Cell::default(),
             random: Cell::new(RandomState::new().build_hasher().finish() | 1),
             calling: RefCell::default(),

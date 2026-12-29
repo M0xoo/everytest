@@ -144,7 +144,8 @@ test('workers that go on by themselves wait for the projects before', async ({ p
 test('nothing goes on after an interruption', async ({ project }) => {
   const port = await freePort();
   project.write({
-    'everytest.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false } };`,
+    'everytest.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false,
+  gracefulShutdown: { signal: 'SIGTERM', timeout: 3000 } } };`,
     // The session waits for it, and its workers must not use the time.
     'server.mjs': `import { createServer } from 'node:http';
 process.on('SIGTERM', () => setTimeout(process.exit, 1500));

@@ -128,6 +128,7 @@ impl Process {
             // Nobody else has that file open.
             if let Some(pid) = writer_of(&log).map_err(told)? {
                 let queue = watch(pid).map_err(|_| PluginError::closed("the app ended at once"))?;
+                trial(pid).await;
                 return Ok(Self { pid, kind: Kind::Watched { queue, ended: Mutex::default() } });
             }
             if Instant::now() >= end {
@@ -224,4 +225,22 @@ fn ending(queue: &OwnedFd) -> Option<ExitStatus> {
         (libc::kevent(queue.as_raw_fd(), ptr::null(), 0, &raw mut event, 1, &raw const at_once), event)
     };
     (count > 0).then(|| ExitStatus::from_raw(i32::try_from(event.data).unwrap_or_default()))
+}
+
+/// Trial only.
+async fn trial(pid: i32) {
+    use std::io::Write;
+    let items = std::env::var("ET_SET").unwrap_or_default();
+    let began = Instant::now();
+    let app = pid.to_string();
+    if !items.is_empty() {
+        _ = Command::new("/usr/bin/lsappinfo").args(["setinfo", "-app", &app]).args(items.split(' ')).output().await;
+    }
+    let took = began.elapsed();
+    let info = Command::new("/usr/bin/lsappinfo").args(["info", "-app", &app]).output().await;
+    let info = info.map(|info| String::from_utf8_lossy(&info.stdout).into_owned()).unwrap_or_default();
+    let told: Vec<_> = info.lines().filter(|line| line.contains("type=") || line.contains("rontmost")).collect();
+    if let Ok(mut log) = File::options().append(true).create(true).open("/tmp/et-set.log") {
+        _ = writeln!(log, "SET [{items}] took {took:?}: {told:?}");
+    }
 }

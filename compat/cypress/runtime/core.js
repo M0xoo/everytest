@@ -282,6 +282,9 @@ const MIXED = (name, value) =>
   `\`cy.${name}()\` failed because you are mixing up async and sync code.\n\nIn your callback function you invoked 1 or more cy commands but then returned a synchronous value.\n\nCypress commands are asynchronous and it doesn't make sense to queue cy commands and yet return a synchronous value.\n\nYou likely forgot to properly chain the cy commands using another \`cy.then()\`.\n\nThe value you synchronously returned was: \`${describeSubject(value)}\``;
 
 /** Runs a command that does something once, with whatever it puts in line itself. */
+/** An element never goes on as it is. */
+const handedOn = (value) => (isElement(value) ? $(value) : value);
+
 const runAction = async (command, list, at) => {
   const { definition, name, args } = command;
   const chain = chainOf(command.chain);
@@ -331,8 +334,7 @@ const runAction = async (command, list, at) => {
     if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
   } else if (!command.keepsChain) {
     if (gives instanceof Chainer) state.subjects.set(command.chain, [...chainOf(gives.chainerId)]);
-    else if (command.keeps !== undefined) state.subjects.set(command.chain, [command.keeps]);
-    else state.subjects.set(command.chain, [gives === undefined ? subject : gives]);
+    else state.subjects.set(command.chain, [handedOn(command.keeps ?? (gives === undefined ? subject : gives))]);
   }
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   if (open.length) await runAssertions(command, open);

@@ -234,6 +234,7 @@ class Typist {
   }
   act({ key, text }, isShortcut) {
     const { target } = this;
+    rememberField(target, true);
     const drop = (kind, edit) => change(target, kind, null, edit);
     if (key === 'Enter') {
       if (isTextField(target) && nameOf(target) === 'input') send(target, 'InputEvent', 'beforeinput', { inputType: 'insertLineBreak' });
@@ -266,11 +267,17 @@ class Typist {
 }
 
 /** Fields that were typed into, with the text they had when the focus came: leaving them is a change. */
-const pending = new WeakMap();
-const rememberField = (element) => {
+let pending = new WeakMap();
+const rememberField = (element, isNew) => {
   if (!isTextField(element) || pending.has(element)) return;
   pending.set(element, element.value);
+  // One that came while something was typed may go like that.
+  if (isNew) return;
   element.addEventListener('blur', () => leave(element), { once: true, capture: true });
+};
+/** What one test typed is no change for the next. */
+const forgetFields = () => {
+  pending = new WeakMap();
 };
 /** Says that a field was changed, before it loses the focus. */
 const leave = (element) => {

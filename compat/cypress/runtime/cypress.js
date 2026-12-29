@@ -339,7 +339,7 @@ Object.assign(cy, {
       state.running.splice(state.running.indexOf(command), 1);
     }
     void outer;
-    return Bluebird.resolve(result).then((value) => (command.keeps === undefined ? (command.keepsChain ? command.subject : value) : command.keeps));
+    return Bluebird.resolve(result).then((value) => (command.keeps === undefined ? (value === undefined || command.keepsChain ? command.subject : handedOn(value)) : handedOn(command.keeps)));
   },
   getSubjectFromChain: (chain) => (chain ? subjectOf(chain) : undefined),
   timeout: (ms) => state.runnable?.timeout(ms),

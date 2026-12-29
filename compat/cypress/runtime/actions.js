@@ -150,12 +150,16 @@ const uncovered = (command, element, place, options) => {
   for (let turn = 0; over && !isOwn(over) && options.scrollBehavior !== false && turn < 20; turn++) {
     const fixed = stickyAbove(over);
     if (!fixed) break;
-    // Past what stays where it is when the page moves.
+    // Past what stays where it is when the page, or a box in it, moves.
     const { height } = fixed.getBoundingClientRect();
-    const win = doc.defaultView;
-    const before = win.scrollY;
-    win.scrollBy({ top: -Math.max(height, 1), behavior: 'instant' });
-    if (win.scrollY === before) break;
+    const boxes = [doc.defaultView, ...above(parentOf(element)).filter((one) => one !== doc.scrollingElement && isScrollable(one))];
+    const hasMoved = boxes.some((box) => {
+      const topOf = () => box.scrollY ?? box.scrollTop;
+      const before = topOf();
+      box.scrollBy({ top: -Math.max(height, 1), behavior: 'instant' });
+      return topOf() !== before;
+    });
+    if (!hasMoved) break;
     over = look();
   }
   if (isOwn(over)) return over;
@@ -240,9 +244,10 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, onFocus } = 
   const disabled = isDisabled(element);
   const pointerDown = send(element, 'PointerEvent', 'pointerdown', { ...init, ...POINTER, buttons, pressure: 0.5, detail: 0 });
   let hasFocus = false;
-  if (!pointerDown.isPrevented && !disabled) {
+  if (!pointerDown.isPrevented) {
     const target = isAttached(element) ? element : at();
-    const { isPrevented } = send(target, 'MouseEvent', 'mousedown', { ...init, buttons });
+    // What is disabled hears nothing of the mouse, but the focus still moves.
+    const isPrevented = !disabled && send(target, 'MouseEvent', 'mousedown', { ...init, buttons }).isPrevented;
     if (!isPrevented) {
       const focusable = focusableFrom(target);
       const { activeElement } = focusable.ownerDocument;
@@ -428,7 +433,10 @@ action('focus', async function (subject, options = {}) {
   await retry(() => {
     const [element] = this.ask();
     if (isDisabled(element)) stop(failure(this, `this element is \`disabled\`:\n\n\`${shortHtml(element)}\``));
+    const isThere = element.getRootNode().activeElement === element;
     focusOn(element);
+    // It is said again of what has the focus already.
+    if (isThere) for (const [type, bubbles] of [['focus', false], ['focusin', true]]) send(element, 'FocusEvent', type, { bubbles, cancelable: false });
     if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
   }, options.timeout ?? setting('defaultCommandTimeout'));
   await settle();

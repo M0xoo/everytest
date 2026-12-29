@@ -2,15 +2,17 @@ name: iOS
 # Macs are expensive: only for what can break it
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/ios/**, crates/app-sdk/**, examples/ios/**, .github/workflows/ios.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   ios:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -20,5 +22,8 @@ jobs:
       - run: cargo build --release --locked
       - run: app/build.sh
         working-directory: examples/ios
-      - run: ../../target/release/everytest check
+      # a Mac of GitHub can be five times slower than usual, and the first keyboard of a new simulator takes long
+      - run: ../../target/release/everytest check --timeout 120000
         working-directory: examples/ios
+      - run: ../../../../target/release/everytest check
+        working-directory: plugins/ios/tests/busy

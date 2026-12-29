@@ -1,6 +1,36 @@
 [
-  { "title": "Start", "pages": ["getting-started", "playwright"] },
-  { "title": "What to test", "pages": ["web", "terminal", "android", "ios"] },
-  { "title": "Run and fix", "pages": ["mcp", "command-line", "failures", "carry-on", "studio", "speed", "reports"] },
-  { "title": "Extend", "pages": ["write-a-plugin", "protocol"] }
+  { "title": "Start", "pages": [
+    "getting-started"
+  ] },
+  { "title": "What to test", "pages": [
+    "web",
+    "api",
+    "database",
+    "terminal",
+    "android",
+    "ios",
+    "desktop"
+  ] },
+  { "title": "Coming from", "pages": [
+    "playwright"
+  ] },
+  { "title": "Run and fix", "pages": [
+    "command-line",
+    "failures",
+    "carry-on",
+    "studio",
+    "reports",
+    "speed",
+    "remote",
+    "server"
+  ] },
+  { "title": "For agents", "pages": [
+    "skill",
+    "mcp"
+  ] },
+  { "title": "Extend", "pages": [
+    "write-a-plugin",
+    "write-a-connection",
+    "protocol"
+  ] }
 ]

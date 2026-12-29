@@ -1,10 +1,18 @@
 //! What macOS tells about the windows of an app, and ways to use them that leave the mouse and the keyboard alone.
 
-use std::{collections::HashMap, ffi::c_void, ptr};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    hash::{Hash, Hasher},
+    ptr,
+    sync::LazyLock,
+    thread,
+    time::Duration,
+};
 
 use core_foundation::{
     array::{CFArray, CFArrayRef},
-    base::{CFGetTypeID, CFRange, CFType, CFTypeRef, TCFType},
+    base::{CFGetTypeID, CFHash, CFRange, CFType, CFTypeRef, TCFType},
     boolean::CFBoolean,
     data::{CFData, CFDataRef},
     dictionary::CFDictionary,
@@ -24,6 +32,10 @@ const RANGE: u32 = 4;
 /// Seconds the app gets for an answer.
 const PATIENCE: f32 = 2.0;
 
+/// More of a table than this is not looked at, only what can be seen of it.
+pub const MOST_CHILDREN: usize = 500;
+const DEEPEST: i32 = 200;
+
 pub const SHIFT: u64 = 1 << 17;
 pub const CONTROL: u64 = 1 << 18;
 pub const OPTION: u64 = 1 << 19;
@@ -31,6 +43,10 @@ pub const COMMAND: u64 = 1 << 20;
 
 const LEFT_DOWN: u32 = 1;
 const LEFT_UP: u32 = 2;
+const LEFT_DRAGGED: u32 = 6;
+const CLICKS: u32 = 1;
+/// The window an event is for, the one below the pointer, and the one there that takes events.
+const WINDOWS: [u32; 3] = [51, 91, 92];
 const ALL_WINDOWS: u32 = 0;
 
 /// The keys that write something.
@@ -45,6 +61,8 @@ struct Pair(f64, f64);
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn _AXUIElementGetWindow(element: CFTypeRef, window: *mut u32) -> AxError;
+    fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> AxError;
     fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
     fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> AxError;
     fn AXUIElementCopyMultipleAttributeValues(
@@ -63,9 +81,16 @@ unsafe extern "C" {
     fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, place: Pair, button: u32) -> Event;
     fn CGEventKeyboardSetUnicodeString(event: Event, length: usize, text: *const u16);
     fn CGEventSetFlags(event: Event, flags: u64);
+    fn CGEventSetTimestamp(event: Event, nanoseconds: u64);
+    fn CGEventSetWindowLocation(event: Event, place: Pair);
+    fn CGEventSetIntegerValueField(event: Event, field: u32, value: i64);
     fn CGEventPostToPid(pid: i32, event: Event);
     fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> CFArrayRef;
     fn CFRelease(value: CFTypeRef);
+}
+
+unsafe extern "C" {
+    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -74,6 +99,7 @@ unsafe extern "C" {
     fn TISCopyCurrentKeyboardLayoutInputSource() -> CFTypeRef;
     fn TISGetInputSourceProperty(source: CFTypeRef, name: CFStringRef) -> CFDataRef;
     fn LMGetKbdType() -> u8;
+    fn GetProcessForPID(pid: i32, process: *mut [u32; 2]) -> i32;
     fn UCKeyTranslate(
         layout: *const u8,
         key: u16,
@@ -133,6 +159,15 @@ pub fn is_allowed() -> bool {
 #[derive(Clone, PartialEq)]
 pub struct Node(CFType);
 
+impl Eq for Node {}
+
+impl Hash for Node {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // SAFETY: asks for a number of an object that is there.
+        state.write_usize(unsafe { CFHash(self.0.as_CFTypeRef()) });
+    }
+}
+
 // SAFETY: it only names something in another process, and the functions that take it can be called from any thread.
 unsafe impl Send for Node {}
 // SAFETY: as above; nothing in it changes.
@@ -152,8 +187,70 @@ pub struct Known {
     pub is_enabled: Option<bool>,
     pub is_focused: bool,
     pub is_selected: bool,
+    pub is_modal: bool,
     pub area: Area,
     pub children: Vec<Node>,
+}
+
+const CHILDREN: &str = "AXChildren";
+
+const NAMES: &[&str] = &[
+    "AXRole",
+    "AXSubrole",
+    "AXTitle",
+    "AXDescription",
+    "AXPlaceholderValue",
+    "AXIdentifier",
+    "AXValue",
+    "AXEnabled",
+    "AXFocused",
+    "AXSelected",
+    "AXModal",
+    "AXPosition",
+    "AXSize",
+    CHILDREN,
+];
+
+type CopyHierarchy = unsafe extern "C" fn(CFTypeRef, CFArrayRef, CFTypeRef, *mut CFTypeRef) -> AxError;
+
+/// What Xcode asks with. It is not documented, so it may be missing one day.
+static COPY_HIERARCHY: LazyLock<Option<CopyHierarchy>> = LazyLock::new(|| {
+    // SAFETY: looks for a function that is of this type if it is there.
+    unsafe {
+        let function = libc::dlsym(libc::RTLD_DEFAULT, c"AXUIElementCopyHierarchy".as_ptr());
+        (!function.is_null()).then(|| std::mem::transmute::<*mut c_void, CopyHierarchy>(function))
+    }
+});
+
+impl Known {
+    /// Whether it is a window with a button that puts it away, which dialogs lack.
+    pub fn can_shrink(&self, others: &HashMap<Node, Self>) -> bool {
+        self.children.iter().filter_map(|child| others.get(child)).any(|child| child.subrole == "AXMinimizeButton")
+    }
+
+    fn from(value: impl Fn(&'static str) -> Option<CFType>) -> Self {
+        let string = |name| value(name).as_ref().map(text).unwrap_or_default();
+        let is = |name| value(name).as_ref().and_then(is_true);
+        let two = |name, kind| value(name).map(|value| pair(&value, kind)).unwrap_or_default();
+        let (Pair(left, top), Pair(width, height)) = (two("AXPosition", POINT), two("AXSize", SIZE));
+        let number = || value("AXValue")?.downcast::<CFNumber>()?.to_f64();
+        Self {
+            role: string("AXRole"),
+            subrole: string("AXSubrole"),
+            title: string("AXTitle"),
+            description: string("AXDescription"),
+            placeholder: string("AXPlaceholderValue"),
+            id: string("AXIdentifier"),
+            value: string("AXValue"),
+            number: number().or_else(|| is("AXValue").map(|is| f64::from(u8::from(is)))),
+            is_enabled: is("AXEnabled"),
+            is_focused: is("AXFocused") == Some(true),
+            is_selected: is("AXSelected") == Some(true),
+            is_modal: is("AXModal") == Some(true),
+            area: Area { left, top, right: left + width, bottom: top + height },
+            children: value(CHILDREN).as_ref().map(nodes).unwrap_or_default(),
+        }
+    }
 }
 
 fn text(value: &CFType) -> String {
@@ -191,6 +288,22 @@ impl Node {
         }
     }
 
+    /// The process that draws it, which can be another one than that of the app.
+    pub fn pid(&self) -> Option<i32> {
+        let mut pid = 0;
+        // SAFETY: writes one number.
+        let error = unsafe { AXUIElementGetPid(self.0.as_CFTypeRef(), &raw mut pid) };
+        (error == 0).then_some(pid)
+    }
+
+    /// The number that the system has for the window it is in.
+    pub fn window_number(&self) -> Option<u32> {
+        let mut number = 0;
+        // SAFETY: writes one number.
+        let error = unsafe { _AXUIElementGetWindow(self.0.as_CFTypeRef(), &raw mut number) };
+        (error == 0).then_some(number)
+    }
+
     /// Several attributes with one question. Those it does not have are of a type that nobody expects.
     fn ask(&self, names: &[&'static str]) -> Option<Vec<CFType>> {
         let names: Vec<_> = names.iter().map(|name| CFString::from_static_string(name)).collect();
@@ -210,44 +323,58 @@ impl Node {
 
     /// Nothing if it is gone.
     pub fn know(&self) -> Option<Known> {
-        const NAMES: &[&str] = &[
-            "AXRole",
-            "AXSubrole",
-            "AXTitle",
-            "AXDescription",
-            "AXPlaceholderValue",
-            "AXIdentifier",
-            "AXValue",
-            "AXEnabled",
-            "AXFocused",
-            "AXSelected",
-            "AXPosition",
-            "AXSize",
-            "AXChildren",
-        ];
         let values = self.ask(NAMES)?;
-        let [role, subrole, title, description, placeholder, id, value, enabled, focused, selected, position, size, children] =
-            &*values
-        else {
-            return None;
+        Some(Known::from(|name| values.get(NAMES.iter().position(|known| *known == name)?).cloned()))
+    }
+
+    /// What there is to know about this and what is in it, with one question. What another process draws is left out.
+    pub fn know_all(&self) -> HashMap<Self, Known> {
+        let alone = || self.know().map(|known| (self.clone(), known)).into_iter().collect();
+        let Some(copy_hierarchy) = *COPY_HIERARCHY else { return alone() };
+        let names: Vec<_> = NAMES.iter().map(|name| CFString::from_static_string(name)).collect();
+        let children = CFArray::from_CFTypes(&[CFString::from_static_string(CHILDREN)]);
+        let options = CFDictionary::from_CFType_pairs(&[
+            (CFString::from_static_string("AXCHAA"), children.as_CFType()),
+            (CFString::from_static_string("AXCHMAC"), CFNumber::from(MOST_CHILDREN as i64).as_CFType()),
+            (CFString::from_static_string("AXCHMD"), CFNumber::from(DEEPEST).as_CFType()),
+        ]);
+        let mut found: CFTypeRef = ptr::null();
+        // SAFETY: everything outlives the call, and on success `found` is a new dictionary that is ours to release.
+        let found = unsafe {
+            let names = CFArray::from_CFTypes(&names);
+            let options = options.as_concrete_TypeRef().cast();
+            if copy_hierarchy(self.0.as_CFTypeRef(), names.as_concrete_TypeRef(), options, &raw mut found) != 0 || found.is_null()
+            {
+                return alone();
+            }
+            CFType::wrap_under_create_rule(found)
         };
-        let (Pair(left, top), Pair(width, height)) = (pair(position, POINT), pair(size, SIZE));
-        let number = value.downcast::<CFNumber>().and_then(|number| number.to_f64());
-        Some(Known {
-            role: text(role),
-            subrole: text(subrole),
-            title: text(title),
-            description: text(description),
-            placeholder: text(placeholder),
-            id: text(id),
-            value: text(value),
-            number: number.or_else(|| is_true(value).map(|is| f64::from(u8::from(is)))),
-            is_enabled: is_true(enabled),
-            is_focused: is_true(focused) == Some(true),
-            is_selected: is_true(selected) == Some(true),
-            area: Area { left, top, right: left + width, bottom: top + height },
-            children: nodes(children),
-        })
+        let Some(found) = found.downcast::<CFDictionary>() else { return alone() };
+        let (nodes, told) = found.get_keys_and_values();
+        let known = nodes.into_iter().zip(told).map(|(node, told)| {
+            // SAFETY: the dictionary holds elements and, for each, a dictionary by the names of attributes.
+            let (node, told) = unsafe {
+                (CFType::wrap_under_get_rule(node), CFDictionary::<CFString, CFType>::wrap_under_get_rule(told.cast()))
+            };
+            let value = |name| {
+                let entry = told.find(CFString::from_static_string(name))?.downcast::<CFDictionary>()?;
+                let value = *entry.find(CFString::from_static_string("value").as_CFTypeRef())?;
+                // SAFETY: the entry holds an object, which is retained here.
+                Some(unsafe { CFType::wrap_under_get_rule(value) })
+            };
+            (Self(node), Known::from(value))
+        });
+        // Of what another process draws, only the name is there.
+        let mut known: HashMap<_, _> = known.filter(|(_, known)| !known.role.is_empty()).collect();
+        if !known.contains_key(self) {
+            known.extend(alone());
+        }
+        known
+    }
+
+    /// The rows of a table that can be seen, if it says so.
+    pub fn visible_rows(&self) -> Option<Vec<Self>> {
+        self.ask(&["AXVisibleRows"])?.first().map(nodes).filter(|rows| !rows.is_empty())
     }
 
     /// Those of the app, the frontmost first; nothing if the app does not answer.
@@ -262,16 +389,16 @@ impl Node {
         is_node.then_some(Self(value))
     }
 
-    pub fn actions(&self) -> Vec<String> {
+    pub fn can(&self, action: &str) -> bool {
         let mut names: CFArrayRef = ptr::null();
         // SAFETY: on success `names` is a new list of strings that is ours to release.
         let names = unsafe {
             if AXUIElementCopyActionNames(self.0.as_CFTypeRef(), &raw mut names) != 0 || names.is_null() {
-                return Vec::new();
+                return false;
             }
             CFArray::<CFString>::wrap_under_create_rule(names)
         };
-        names.iter().map(|name| name.to_string()).collect()
+        names.iter().any(|name| *name == action)
     }
 
     fn set(&self, name: &'static str, value: &CFType) -> bool {
@@ -288,6 +415,14 @@ impl Node {
         self.set("AXValue", &CFString::new(text).as_CFType())
     }
 
+    pub fn selected_text(&self) -> Option<String> {
+        self.ask(&["AXSelectedText"])?.first()?.downcast::<CFString>().map(|text| text.to_string())
+    }
+
+    pub fn replace_selected(&self, text: &str) -> bool {
+        self.set("AXSelectedText", &CFString::new(text).as_CFType())
+    }
+
     /// Answers false for what holds no text.
     pub fn select_all(&self) -> bool {
         let length = self.know().map_or(0, |known| known.value.encode_utf16().count());
@@ -298,8 +433,29 @@ impl Node {
         self.set("AXSelectedTextRange", &range)
     }
 
+    /// Chooses one of what it lists.
+    pub fn choose(&self, child: &Self) -> bool {
+        self.set("AXSelectedChildren", &CFArray::from_CFTypes(std::slice::from_ref(&child.0)).as_CFType())
+    }
+
     pub fn set_number(&self, number: f64) -> bool {
         self.set("AXValue", &CFNumber::from(number).as_CFType())
+    }
+
+    /// For sliders that take no number, such as SwiftUI's: goes there in the steps they have, and answers where it ended.
+    pub fn step_to(&self, goal: f64) -> Option<f64> {
+        let mut at = self.can("AXIncrement").then(|| self.know()?.number)??;
+        loop {
+            let action = if at < goal { "AXIncrement" } else { "AXDecrement" };
+            if at == goal || !self.perform(action) {
+                return Some(at);
+            }
+            let next = self.know()?.number?;
+            if (next - goal).abs() >= (at - goal).abs() {
+                return Some(next);
+            }
+            at = next;
+        }
     }
 
     pub fn perform(&self, action: &str) -> bool {
@@ -327,15 +483,80 @@ pub fn press_key(pid: i32, code: u16, flags: u64, text: &str) {
     }
 }
 
-/// A click that only the app hears of. The pointer stays where it is.
-pub fn click_at(pid: i32, point: Point) {
-    for kind in [LEFT_DOWN, LEFT_UP] {
+/// A mouse that only one window hears of. The pointer stays where it is.
+pub struct Mouse {
+    pub pid: i32,
+    pub window: u32,
+    /// Where the window is.
+    pub corner: Point,
+}
+
+impl Mouse {
+    fn send(&self, kind: u32, point: Point, clicks: i64) {
         // SAFETY: the event is ours to release.
         unsafe {
             let event = CGEventCreateMouseEvent(ptr::null(), kind, Pair(point.x, point.y), 0);
-            CGEventPostToPid(pid, event);
+            CGEventSetTimestamp(event, clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW));
+            CGEventSetWindowLocation(event, Pair(point.x - self.corner.x, point.y - self.corner.y));
+            CGEventSetIntegerValueField(event, CLICKS, clicks);
+            WINDOWS.iter().for_each(|field| CGEventSetIntegerValueField(event, *field, self.window.into()));
+            CGEventPostToPid(self.pid, event);
             CFRelease(event);
         }
+    }
+
+    /// The first click on a window in the background only wakes it, so that one goes beside everything in it. Tables and
+    /// others only take a double click in an app that takes itself for the one in front, which it is told here: the one
+    /// in front stays there and keeps the keyboard. Answers whether it could be told.
+    fn wake(&self) -> bool {
+        let is_told = self.tell_active();
+        let beside = Point { x: self.corner.x - 1.0, y: self.corner.y - 1.0 };
+        self.send(LEFT_DOWN, beside, 1);
+        self.send(LEFT_UP, beside, 1);
+        // It has taken in what was sent before the first answer by the time of the second.
+        let app = Node::app(self.pid);
+        let _ = app.windows().is_some() && app.windows().is_some();
+        is_told
+    }
+
+    /// Sends the app what it gets from the system when it comes to the front.
+    fn tell_active(&self) -> bool {
+        const LENGTH: u8 = 0xf8;
+        const ACTIVATION: u8 = 0x0d;
+        type Post = unsafe extern "C" fn(*const [u32; 2], *const u8) -> i32;
+        let mut record = [0; LENGTH as usize];
+        (record[4], record[8], record[0x8a]) = (LENGTH, ACTIVATION, 1);
+        record[0x3c..0x40].copy_from_slice(&self.window.to_ne_bytes());
+        let mut process = [0; 2];
+        // SAFETY: looks for a function that is of this type if it is there. It reads a record of the length that it says.
+        unsafe {
+            let post = libc::dlsym(libc::RTLD_DEFAULT, c"SLPSPostEventRecordTo".as_ptr());
+            !post.is_null()
+                && GetProcessForPID(self.pid, &raw mut process) == 0
+                && std::mem::transmute::<*mut c_void, Post>(post)(&raw const process, record.as_ptr()) == 0
+        }
+    }
+
+    /// Answers whether the app takes clicks as when it is in front.
+    pub fn click(&self, point: Point, times: i64) -> bool {
+        let is_awake = self.wake();
+        for clicks in 1..=times {
+            self.send(LEFT_DOWN, point, clicks);
+            self.send(LEFT_UP, point, clicks);
+        }
+        is_awake
+    }
+
+    /// Along points, each a while after the first.
+    pub fn drag(&self, path: &[(Point, Duration)]) {
+        let ([(from, _), ..], [.., (to, _)]) = (path, path) else { return };
+        self.wake();
+        self.send(LEFT_DOWN, *from, 1);
+        for steps in path.windows(2) {
+            thread::sleep(steps[1].1.saturating_sub(steps[0].1));
+            self.send(LEFT_DRAGGED, steps[1].0, 1);
+        }
+        self.send(LEFT_UP, *to, 1);
     }
 }
 
@@ -355,5 +576,8 @@ pub fn window_numbers(pid: i32) -> Vec<i64> {
     let is_ours = |window: &CFDictionary<CFString, CFType>| {
         number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(0)
     };
-    list.iter().filter(|window| is_ours(window)).filter_map(|window| number(&window, "kCGWindowNumber")).collect()
+    let mut windows: Vec<_> = list.iter().filter(|window| is_ours(window)).collect();
+    // An app also has windows that are never shown.
+    windows.sort_by_key(|window| !window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen")));
+    windows.iter().filter_map(|window| number(window, "kCGWindowNumber")).collect()
 }

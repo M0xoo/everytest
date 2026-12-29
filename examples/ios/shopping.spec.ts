@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { test, expect } from 'everytest';
 
 test('adds something and keeps it', async ({ ios }) => {
@@ -37,6 +38,9 @@ test('scrolls to what is further down', async ({ ios }) => {
 test('opens links', async ({ ios }) => {
   await ios.openUrl('shopping://list');
   await expect(ios.getByText('Opened list')).toBeVisible();
+  await ios.stop();
+  await ios.openUrl('shopping://basket');
+  await expect(ios.getByText('Opened basket')).toBeVisible();
 });
 
 test('turns and gets dark', async ({ ios }) => {
@@ -57,5 +61,21 @@ test.describe('asked for permissions', () => {
     await expect(ios.getByRole('dialog')).toContainText('To find shops.');
     await ios.getByRole('button', { name: 'Allow Once' }).tap();
     await expect(ios.getByRole('heading', { name: 'Shopping' })).toBeVisible();
+  });
+});
+
+test.describe('evidence', () => {
+  test.describe.configure({ mode: 'serial' });
+  test.use({ screenshot: 'on', video: 'on' });
+  let folder: string;
+
+  test('is left behind', async ({ ios }, info) => {
+    folder = info.outputDir;
+    await expect(ios.getByRole('heading', { name: 'Shopping' })).toBeVisible();
+  });
+
+  test('can be looked at', () => {
+    expect(fs.readFileSync(`${folder}/test-finished-1.png`, 'base64')).toMatch(/^iVBORw0KGgo/);
+    expect(fs.readFileSync(`${folder}/video.mp4`, 'base64')).toMatch(/^AAAA..Z0eX/);
   });
 });

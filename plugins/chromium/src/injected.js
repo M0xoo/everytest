@@ -600,8 +600,11 @@
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
+      let isOver = false;
       const check = () => {
         queued = false;
+        // What the attempt did itself, like the events it sent, queued one more.
+        if (isOver) return;
         let result;
         try {
           result = attempt();
@@ -630,6 +633,7 @@
         resolve({ timeout: reason });
       }, timeout);
       const stop = () => {
+        isOver = true;
         observer.disconnect();
         clearInterval(interval);
         clearTimeout(timer);
@@ -657,11 +661,33 @@
 
   /** Elements came or went since the page was drawn. */
   let isTreeFresh = false;
-  new MutationObserver(() => {
+  /** Those that came. */
+  const added = new Set();
+  new MutationObserver((changes) => {
+    for (const { addedNodes } of changes) for (const node of addedNodes) added.add(node);
     if (isTreeFresh) return;
     isTreeFresh = true;
-    whenDrawn(() => (isTreeFresh = false));
+    whenDrawn(() => {
+      isTreeFresh = false;
+      added.clear();
+    });
   }).observe(document, { childList: true, subtree: true });
+
+  /** Does `attempt` once the element is there and was drawn: pages often give it its value and its listeners only then. */
+  async function onceDrawn(target, attempt, timeout, needsVisible = false) {
+    const end = performance.now() + timeout;
+    let attempts = 0;
+    let element;
+    const found = await until(() => {
+      attempts++;
+      element = one(target);
+      if (!element) return 'no element matches';
+      return needsVisible && !isVisible(controlOf(element)) ? `${describe(controlOf(element))} is not visible` : { value: null };
+    }, timeout);
+    if (!('ok' in found)) return found;
+    if (attempts > 1 || [...added].some((node) => node.contains(element))) await new Promise(whenDrawn);
+    return until(attempt, Math.max(end - performance.now(), 0));
+  }
 
   // --- pointer actions ---
 
@@ -1431,7 +1457,7 @@
     /** Leaves what `target` finds in `__everytest.found` and answers how many that are. */
     find: ({ target, all, control }, timeout) => {
       if (all) return { ok: (__everytest.found = query(target)).length };
-      return until(() => {
+      return onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         __everytest.found = [control ? controlOf(element) : element];
@@ -1512,7 +1538,7 @@
     },
 
     select_text: (target, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1521,10 +1547,10 @@
         else getSelection().selectAllChildren(element);
         element.focus();
         return { value: null };
-      }, timeout),
+      }, timeout, true),
 
     dispatch_event: ({ target, type, init }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         const Kind = EVENT_KINDS.find(([names]) => names.test(type))?.[1] ?? Event;
@@ -1541,7 +1567,7 @@
     },
 
     prepare_fill: ({ target, text }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1554,17 +1580,24 @@
           if (element.value !== text) throw new Invalid(`"${text}" is not a valid ${element.type}`);
           element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
           element.dispatchEvent(new Event('change', { bubbles: true }));
-          return { value: false };
+          return { value: [false, false] };
         }
         if (element.select) element.select();
         else if (element.isContentEditable) getSelection().selectAllChildren(element);
         else throw new Invalid(`${describe(element)} is not an input, textarea or editable element`);
-        return { value: true };
-      }, timeout),
+        return { value: [true, element.type === 'password'] };
+      }, timeout, true),
+
+    /** Whether typing goes where a password goes; `null` if that is up to a frame. */
+    types_secret: () => {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      return { ok: ['IFRAME', 'FRAME'].includes(element?.nodeName) ? null : element?.type === 'password' };
+    },
 
     /** Answers whether the page has yet to hear where the caret is, in a text it takes care of itself. */
     focus: (target, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const element = one(target);
         if (!element) return 'no element matches';
         element.focus();
@@ -1580,7 +1613,7 @@
       }, timeout),
 
     select: ({ target, options }, timeout) =>
-      until(() => {
+      onceDrawn(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);
@@ -1651,7 +1684,7 @@
         const element = one(target);
         return { ok: (element !== null && isVisible(element)) === (property === 'visible') };
       }
-      return until(() => {
+      return onceDrawn(target, () => {
         const element = one(target);
         return element ? { value: READ[property](element) } : 'no element matches';
       }, timeout);

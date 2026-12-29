@@ -68,7 +68,8 @@ for round in range(rounds + 1):
                 elapsed = measure(tool, folder, [*command, "-c", "bench.config.ts", *arguments], env, case, expected)
                 if round:
                     times[AGAIN][tool].append(elapsed)
-subprocess.run([everytest, "stop"], capture_output=True)
+for folder in {folder for folder, _, _ in tools.values()}:
+    subprocess.run([everytest, "stop"], cwd=f"{root}/{folder}", capture_output=True)
 print(f"{os.cpu_count()} processors, load average", *(f"{value:.1f}" for value in os.getloadavg()))
 for case, results in times.items():
     print(f"\n| {case} | median | range | vs Playwright |\n|---|---|---|---|")

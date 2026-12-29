@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     env, fs, io,
+    net::Ipv4Addr,
     os::fd::{AsRawFd, OwnedFd, RawFd},
     path::{Path, PathBuf},
     process::Stdio,
@@ -15,15 +16,22 @@ use std::{
 
 use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
-    net::unix::pipe,
+    net::{TcpStream, unix::pipe},
     process::{Child, Command},
     sync::Mutex,
     time::{sleep, timeout},
 };
 
-use crate::{cdp::Cdp, socket::Remote};
+use crate::{
+    cdp::Cdp,
+    electron::{Electron, Main},
+    socket::Remote,
+};
+
+#[cfg(target_os = "linux")]
+use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
 
 const PIPE: &str = "--remote-debugging-pipe";
 
@@ -87,14 +95,16 @@ impl Proxy {
 pub struct Launch {
     /// A browser as its maker calls it, such as `chrome` or `msedge-beta`; `chromium` for the one with all its features.
     channel: Option<String>,
-    executable: Option<PathBuf>,
-    headed: bool,
-    args: Vec<String>,
+    pub executable: Option<PathBuf>,
+    pub headed: bool,
+    pub args: Vec<String>,
     pub proxy: Option<Proxy>,
     /// The folder where it keeps what sites store, instead of one that goes with it.
     profile: Option<PathBuf>,
     /// It runs already, and this is where.
     remote: Option<Remote>,
+    /// It is an app made with Electron.
+    electron: Option<Electron>,
     /// One session gets the browser as a whole. Launches with different numbers have nothing to do with each other.
     pub number: Option<u64>,
     /// Others use it too, and what they do in it is none of our business.
@@ -102,7 +112,7 @@ pub struct Launch {
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
-    env: Option<BTreeMap<String, String>>,
+    pub env: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -119,17 +129,33 @@ impl Default for Ignored {
 }
 
 impl Launch {
-    pub fn is_running(&self) -> bool {
-        self.remote.is_some()
+    /// Whether it opens the pages it has to have on its own.
+    pub fn has_own_pages(&self) -> bool {
+        self.remote.is_some() || self.electron.is_some()
     }
 
-    fn flags(&self) -> Vec<String> {
+    /// The port on which others can join it, if a flag says which.
+    fn port(&self) -> Option<u16> {
+        let port = self.args.iter().rev().find_map(|flag| flag.strip_prefix("--remote-debugging-port="))?;
+        port.parse().ok().filter(|port| *port != 0)
+    }
+
+    /// Where the browser puts its temporary files.
+    fn temporary(&self) -> PathBuf {
+        let own = || env::var_os("TMPDIR").map(PathBuf::from);
+        let given = self.env.as_ref().map_or_else(own, |env| env.get("TMPDIR").map(PathBuf::from));
+        given.filter(|folder| !folder.as_os_str().is_empty()).unwrap_or_else(|| "/tmp".into())
+    }
+
+    /// `room` is how many bytes are free for its temporary files, if that matters.
+    fn flags(&self, room: Option<u64>) -> Vec<String> {
         let is_kept = |flag: &str| match &self.ignored {
             Ignored::All(all) => !all || flag == PIPE,
             Ignored::Some(flags) => !flags.iter().any(|ignored| ignored == flag),
         };
         let headless = if self.headed { &[] } else { HEADLESS_FLAGS };
-        let own = [&[PIPE], FLAGS, headless, PLATFORM_FLAGS].concat();
+        let shared: &[&str] = if room.is_some_and(|room| room >= ENOUGH_ROOM) { &[NO_DEV_SHM] } else { &[] };
+        let own = [&[PIPE], FLAGS, headless, PLATFORM_FLAGS, shared].concat();
         let own = own.into_iter().filter(|flag| is_kept(flag)).map(ToOwned::to_owned);
         let more = env::var(MORE_FLAGS).unwrap_or_default();
         let mut flags: Vec<_> = own.chain(more.split_whitespace().map(ToOwned::to_owned)).collect();
@@ -153,9 +179,39 @@ impl Launch {
 
 /// Many Linux systems, containers above all, do not let Chromium build its sandbox. Other test tools leave it out too.
 #[cfg(target_os = "linux")]
-const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
+pub const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
 #[cfg(not(target_os = "linux"))]
-const PLATFORM_FLAGS: &[&str] = &[];
+pub const PLATFORM_FLAGS: &[&str] = &[];
+
+/// Has the browser keep what its processes share with its temporary files. Some pages are much slower in /dev/shm.
+const NO_DEV_SHM: &str = "--disable-dev-shm-usage";
+
+/// How many bytes have to be free for that, as a browser that finds no more room ends. 280 tests of a large project took
+/// 840 MB, with four at once.
+const ENOUGH_ROOM: u64 = 2 << 30;
+
+/// With fewer bytes than this left, no more sessions begin in a browser that needs them.
+const LITTLE_ROOM: u64 = ENOUGH_ROOM / 4;
+
+/// How many bytes are free in `folder`, where the browser has a choice.
+#[cfg(target_os = "linux")]
+fn room_in(folder: &Path) -> Option<u64> {
+    let folder = CString::new(folder.as_os_str().as_bytes()).ok()?;
+    let mut found = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: the path ends with a zero, and what is found is only read when the call has filled it in.
+    let found = unsafe {
+        if libc::statvfs(folder.as_ptr(), found.as_mut_ptr()) != 0 {
+            return None;
+        }
+        found.assume_init()
+    };
+    Some(found.f_bavail * found.f_frsize)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn room_in(_: &Path) -> Option<u64> {
+    None
+}
 
 /// More flags for the browser, separated by spaces.
 const MORE_FLAGS: &str = "EVERYTEST_CHROMIUM_FLAGS";
@@ -164,6 +220,17 @@ pub struct Browser {
     pub cdp: Arc<Cdp>,
     /// Nothing for a browser that somebody else started.
     process: Option<Process>,
+    /// What an app made with Electron runs its own scripts in.
+    pub main: Option<Main>,
+    /// Where its processes keep what they share, and why, for a trace.
+    pub shared_memory: Option<Value>,
+    /// The folder that has to have room for what they share.
+    pub fills: Option<PathBuf>,
+}
+
+/// Whether what a browser shares may soon not fit in `folder`.
+pub fn is_filling(folder: &Path) -> bool {
+    room_in(folder).is_some_and(|room| room < LITTLE_ROOM)
 }
 
 struct Process {
@@ -176,13 +243,21 @@ struct Process {
 /// How long a browser may take to write down what it has to keep.
 const FAREWELL: Duration = Duration::from_secs(10);
 
+/// How long a browser may take to open the port it was given.
+const OPENING: Duration = Duration::from_secs(5);
+
 /// How long a browser may take to say where it can be joined.
 const ANNOUNCEMENT: Duration = Duration::from_secs(30);
 
 impl Browser {
     pub async fn launch(launch: &Launch) -> Result<Self> {
         if let Some(remote) = &launch.remote {
-            return Ok(Self { cdp: remote.connect().await?, process: None });
+            return Ok(Self { cdp: remote.connect().await?, process: None, main: None, shared_memory: None, fills: None });
+        }
+        if let Some(electron) = &launch.electron {
+            let (cdp, main, child) = electron.start(launch).await?;
+            let process = Process { child: Mutex::new(child), profile: PathBuf::new(), is_kept: true };
+            return Ok(Self { cdp, process: Some(process), main: Some(main), shared_memory: None, fills: None });
         }
         static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
         let executable = launch.executable()?;
@@ -190,10 +265,32 @@ impl Browser {
         let own = || env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
         let profile = launch.profile.clone().unwrap_or_else(own);
         fs::create_dir_all(&profile).map_err(PluginError::internal)?;
-        let (cdp, child) =
-            spawn(&executable, launch, &profile).map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+        let folder = launch.temporary();
+        let room = room_in(&folder);
+        let flags = launch.flags(room);
+        let fills = room.filter(|_| flags.iter().any(|flag| flag == NO_DEV_SHM)).map(|_| folder.clone());
+        let shared_memory = room.map(|room| {
+            let place = fills.as_deref().unwrap_or(Path::new("/dev/shm"));
+            json!({ "sharedMemory": place, "temporaryFolder": folder, "freeMegabytes": room >> 20 })
+        });
+        let (cdp, mut child) = spawn(&executable, launch, flags, &profile)
+            .map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+        if let Some(port) = launch.port() {
+            // It answers us before others can join it, who may try to at once.
+            let opened = async {
+                while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err() {
+                    sleep(Duration::from_millis(2)).await;
+                }
+            };
+            // One that cannot have the port runs without it.
+            tokio::select! {
+                () = opened => {}
+                _ = child.wait() => {}
+                () = sleep(OPENING) => {}
+            }
+        }
         let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
-        Ok(Self { cdp, process: Some(process) })
+        Ok(Self { cdp, process: Some(process), main: None, shared_memory, fills })
     }
 
     /// Where others can join it, and the number of its process.
@@ -218,11 +315,19 @@ impl Browser {
         Ok((address, child.lock().await.id()))
     }
 
+    /// The number of its process.
+    pub async fn number(&self) -> Option<u32> {
+        self.process.as_ref()?.child.lock().await.id()
+    }
+
     pub async fn stop(&self) {
         let Some(Process { child, profile, is_kept }) = &self.process else { return self.cdp.hang_up() };
         let mut child = child.lock().await;
         if *is_kept {
-            drop(self.cdp.send(None, "Browser.close", json!({})));
+            match &self.main {
+                Some(main) => main.quit().await,
+                None => drop(self.cdp.send(None, "Browser.close", json!({}))),
+            }
             let _ = timeout(FAREWELL, child.wait()).await;
         }
         // Killing it fails only when it is already gone.
@@ -233,14 +338,14 @@ impl Browser {
     }
 }
 
-fn spawn(executable: &Path, launch: &Launch, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {
+fn spawn(executable: &Path, launch: &Launch, flags: Vec<String>, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {
     let (browser_reads, we_write) = io::pipe()?;
     let (we_read, browser_writes) = io::pipe()?;
     let (reads, writes) = (browser_reads.as_raw_fd(), browser_writes.as_raw_fd());
 
     let mut command = Command::new(executable);
     command
-        .args(launch.flags())
+        .args(flags)
         .arg(format!("--user-data-dir={}", profile.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -276,6 +381,21 @@ fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
 }
 
 impl Launch {
+    /// What the browser says when it does not start at all, such as the library it misses.
+    pub async fn trouble(&self) -> Option<PluginError> {
+        if self.has_own_pages() {
+            return None;
+        }
+        let executable = self.executable().ok()?;
+        let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
+        if said.status.success() {
+            return None;
+        }
+        let said = String::from_utf8_lossy(&said.stderr);
+        let help = if said.contains("shared libraries") { "; `npx playwright install-deps chromium` installs them" } else { "" };
+        Some(PluginError::internal(format!("the browser does not start: {}{help}", said.trim())))
+    }
+
     fn executable(&self) -> Result<PathBuf> {
         let missing = |what: String| PluginError::invalid(format!("{what}; set EVERYTEST_CHROMIUM to the browser to use"));
         if let Some(executable) = &self.executable {
@@ -290,11 +410,19 @@ impl Launch {
             return Ok(path.into());
         }
         let needs_all = self.headed || self.channel.is_some();
-        let shell = if needs_all { None } else { downloaded("chromium_headless_shell-", &["chrome-headless-shell"]) };
+        let shell =
+            if needs_all { None } else { downloaded("chromium_headless_shell-", &["chrome-headless-shell", "headless_shell"]) };
         let whole = || downloaded("chromium-", &["Google Chrome for Testing", "Chromium", "chrome"]);
         let installed = ["chrome", "chromium"].into_iter().flat_map(|name| places(name).unwrap_or_default());
         let found = shell.or_else(whole).or_else(|| installed.map(PathBuf::from).find(|path| path.is_file()));
-        found.ok_or_else(|| missing("no Chromium found".to_owned()))
+        let download = if needs_all { "chromium" } else { "chromium-headless-shell" };
+        // Linux servers do not have the libraries of a browser either.
+        let libraries = if cfg!(target_os = "linux") { "--with-deps " } else { "" };
+        found.ok_or_else(|| {
+            missing(format!(
+                "there is no browser yet; `npx playwright install {libraries}{download}` downloads one, or install Google Chrome"
+            ))
+        })
     }
 }
 
@@ -347,4 +475,19 @@ fn downloaded(kind: &str, names: &[&str]) -> Option<PathBuf> {
             })
             .find(|path| path.is_file())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_with_room_for_its_files_does_without_dev_shm() {
+        assert!(Launch::default().flags(Some(ENOUGH_ROOM)).iter().any(|flag| flag == NO_DEV_SHM));
+    }
+
+    #[test]
+    fn a_browser_with_little_room_for_its_files_uses_dev_shm() {
+        assert!(Launch::default().flags(Some(ENOUGH_ROOM - 1)).iter().all(|flag| flag != NO_DEV_SHM));
+    }
 }

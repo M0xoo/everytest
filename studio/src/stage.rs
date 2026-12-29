@@ -12,12 +12,15 @@ use crate::{
 
 pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> El {
     let stage = col().key("stage").size(wide, high).shrink().center().fill(paint.stage);
-    let now = state.now(test);
-    let Some(at) = test.frame_at(state.at.unwrap_or(now)) else {
+    let last = test.frames.len().checked_sub(1);
+    // An earlier run may have the screen of its end only, which is not how it looked before.
+    let first = last.filter(|_| state.opened.is_none()).map(|_| 0);
+    let Some(at) = state.at.map_or(last, |at| test.frame_at(at).or(first)) else {
         let said = match test.status {
             Status::New => "Run it to see what it does",
             Status::Waiting | Status::Running => "Starting…",
             Status::Skipped => "It was skipped",
+            Status::Passed | Status::Failed if state.opened.is_some() => "No picture of it was kept",
             Status::Passed | Status::Failed => "It shows nothing on a screen",
         };
         return stage.child(label(said, BODY, paint.faint));

@@ -1,16 +1,20 @@
 //! Runs programs in a terminal and tells what they show there.
 
+mod film;
 mod find;
 mod keys;
 mod parser;
+mod picture;
 mod pty;
 mod screen;
 mod terminal;
 
-use std::{process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, time::Duration};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
+    Action, ActionKind, END_FILM, Events, FILM, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve,
+    to_json,
 };
 use find::{Found, find};
 use keys::MouseEvent;
@@ -32,6 +36,7 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "resize", "Change the size to { columns, rows }"),
     (ActionKind::Act, "kill", "Send a signal, SIGTERM by default"),
     (ActionKind::Act, "waitForExit", "Wait for the program to end; answers its exit code"),
+    (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
     (ActionKind::Read, "text", "The text on the screen, or of what was selected"),
     (ActionKind::Read, "output", "Everything printed so far, also what scrolled away"),
     (ActionKind::Read, "title", "The title the program gave its window"),
@@ -39,6 +44,8 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Read, "count", "How many times what was selected is on the screen"),
     (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
     (ActionKind::Read, VIEW, "What there is to see"),
+    (ActionKind::Act, FILM, "Film the screen"),
+    (ActionKind::Act, END_FILM, "Stop filming, and write the video if there is a path for it"),
     (ActionKind::Select, "getByText", "Text on the screen, or a regular expression; { exact } minds the case"),
     (ActionKind::Select, "row", "One row of the screen, from 0, or from the end if negative"),
     (ActionKind::Select, "first", "The first of these"),
@@ -107,12 +114,12 @@ async fn answer(terminal: &Terminal, action: &str, usage: &Usage) -> Result<Valu
             terminal.run(&command_line(first)?, shown_command(first)?, &Options::parse(second)?)?;
         }
         "exec" => return exec(terminal, first, second, limit).await,
-        "type" => terminal.send(|_| Ok(keys::typed(text()?))).await?,
+        "type" => return Ok(json!(terminal.send_text(text()?, |_| Ok(keys::typed(text()?))).await?)),
         "submit" => {
             let text = if first.is_null() { "" } else { text()? };
-            terminal.send(|_| Ok([keys::typed(text), b"\r".to_vec()].concat())).await?;
+            return Ok(json!(terminal.send_text(text, |_| Ok([keys::typed(text), b"\r".to_vec()].concat())).await?));
         }
-        "paste" => terminal.send(|screen| Ok(keys::pasted(text()?, &screen.modes))).await?,
+        "paste" => return Ok(json!(terminal.send_text(text()?, |screen| Ok(keys::pasted(text()?, &screen.modes))).await?)),
         "press" => terminal.send(|screen| keys::press(text()?, &screen.modes)).await?,
         "click" | "hover" => {
             let place = terminal.until(limit, |state| only_one(state, usage)).await?;
@@ -150,6 +157,17 @@ async fn answer(terminal: &Terminal, action: &str, usage: &Usage) -> Result<Valu
             };
             return Ok(terminal.until(limit, ended).await?.into());
         }
+        "screenshot" => {
+            let picture = terminal.picture().await?;
+            if let Some(path) = first["path"].as_str() {
+                let path = terminal.directory().join(path);
+                tokio::fs::create_dir_all(path.parent().unwrap_or(&path)).await.map_err(PluginError::internal)?;
+                tokio::fs::write(&path, &picture).await.map_err(PluginError::internal)?;
+            }
+            return Ok(STANDARD.encode(picture).into());
+        }
+        FILM => terminal.film(),
+        END_FILM => return Ok(json!(terminal.end_film(first.as_str().map(Path::new)).await?)),
         "text" if usage.target.is_empty() => return Ok(terminal.state().screen.lines().join("\n").into()),
         "text" => {
             let found = |state: &State| Ok(find(&state.screen, &usage.target)?.into_iter().next().ok_or_else(nothing));

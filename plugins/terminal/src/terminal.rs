@@ -1,12 +1,12 @@
 //! One terminal and the program in it.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
-use everytest_plugin_sdk::{PluginError, Result, Setup, View, from_json};
+use everytest_plugin_sdk::{PluginError, Result, Setup, Typed, View, from_json};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -16,7 +16,9 @@ use tokio::{
 };
 
 use crate::{
-    pty::{self, Pty, Size},
+    film::Film,
+    picture::Painter,
+    pty::{self, Echo, Pty, Size},
     screen::Screen,
 };
 
@@ -46,6 +48,10 @@ pub struct Options {
 impl Options {
     pub fn parse(value: Option<&Value>) -> Result<Self> {
         let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(Self::default()) };
+        // The error of serde would quote it, and it can hold secrets.
+        if value.get("env").is_some_and(|env| !env.is_object()) {
+            return Err(PluginError::invalid("env has to be an object of names and values"));
+        }
         Self::deserialize(value).map_err(|error| PluginError::invalid(error.to_string()))
     }
 }
@@ -61,6 +67,26 @@ pub struct State {
     pub screen: Screen,
     pub program: Program,
     command: String,
+    film: Option<Film>,
+}
+
+impl State {
+    fn print(&mut self, bytes: &[u8]) {
+        self.screen.feed(bytes);
+        if let Some(film) = &mut self.film {
+            film.print(bytes);
+        }
+    }
+
+    /// Makes room for another program.
+    fn start(&mut self, size: Size, command: String) {
+        self.screen = Screen::new(size.columns.into(), size.rows.into());
+        self.program = Program::Running;
+        self.command = command;
+        if let Some(film) = &mut self.film {
+            film.start(size.columns.into(), size.rows.into());
+        }
+    }
 }
 
 struct Running {
@@ -111,8 +137,8 @@ impl Terminal {
         let options: Option<Value> = setup.options.as_deref().map(|options| from_json(Some(options))).transpose()?;
         let options = Options::parse(options.as_ref())?;
         let size = Size { columns: options.columns.unwrap_or(80), rows: options.rows.unwrap_or(24) };
-        let state =
-            State { screen: Screen::new(size.columns.into(), size.rows.into()), program: Program::None, command: String::new() };
+        let screen = Screen::new(size.columns.into(), size.rows.into());
+        let state = State { screen, program: Program::None, command: String::new(), film: None };
         let shared = Shared { state: Mutex::new(state), changed: watch::Sender::default() };
         Ok(Self {
             setup,
@@ -155,8 +181,7 @@ impl Terminal {
         checked(size)?;
         let (pty, child) = pty::start(self.command(line, options), size)
             .map_err(|error| PluginError::invalid(format!("cannot run {}: {error}", line[0])))?;
-        *self.state() =
-            State { screen: Screen::new(size.columns.into(), size.rows.into()), program: Program::Running, command: shown };
+        self.state().start(size, shown);
         let program = Arc::new(Running { pty, group: child.id().unwrap_or_default(), turn: Turn::default() });
         *running = Some(Arc::clone(&program));
         tokio::spawn(watch_program(Arc::clone(&self.shared), program, child));
@@ -176,15 +201,53 @@ impl Terminal {
 
     /// Types something, made by `bytes` from what the program asked of its terminal.
     pub async fn send(&self, bytes: impl FnOnce(&Screen) -> Result<Vec<u8>>) -> Result<()> {
+        self.send_text("", bytes).await.map(drop)
+    }
+
+    /// The same for a `text` that someone types. Answers whether it went where a password goes.
+    pub async fn send_text(&self, text: &str, bytes: impl FnOnce(&Screen) -> Result<Vec<u8>>) -> Result<Typed> {
         let program = self.running()?;
         let bytes = bytes(&self.state().screen)?;
         let mut turn = program.turn.lock().await;
         if let Some(pressed) = turn.take() {
             self.react(pressed).await;
         }
+        // Only now: the last key may have made the program ask for a password.
+        let echo = program.pty.echo();
+        let before = self.count(text);
         program.pty.write(&bytes).await.map_err(PluginError::internal)?;
         *turn = bytes.iter().any(u8::is_ascii_control).then(Instant::now);
-        Ok(())
+        drop(turn);
+        let is_secret = match echo {
+            Echo::Nobody => true,
+            Echo::Program if !text.trim().is_empty() => !self.comes_up(text, before).await,
+            _ => false,
+        };
+        Ok(Typed { is_secret })
+    }
+
+    /// How often the screen says `text`, wherever its lines break.
+    fn count(&self, text: &str) -> usize {
+        let packed = |text: &str| text.split_whitespace().collect::<String>();
+        let text = packed(text);
+        if text.is_empty() { 0 } else { packed(&self.state().screen.lines().concat()).matches(&text).count() }
+    }
+
+    /// Waits for a program that shows by itself what is typed. One that asks for a password shows dots, or nothing.
+    async fn comes_up(&self, text: &str, before: usize) -> bool {
+        let mut changes = self.shared.changed.subscribe();
+        let end = Instant::now() + LONGEST_REACTION;
+        let mut quiet = end;
+        loop {
+            if self.count(text) > before {
+                return true;
+            }
+            let is_running = self.state().program == Program::Running;
+            if !is_running || !matches!(timeout_at(quiet.min(end), changes.changed()).await, Ok(Ok(()))) {
+                return false;
+            }
+            quiet = Instant::now() + QUIET;
+        }
     }
 
     fn running(&self) -> Result<Arc<Running>> {
@@ -204,7 +267,13 @@ impl Terminal {
         let next = Size { columns: columns.unwrap_or(size.columns), rows: rows.unwrap_or(size.rows) };
         checked(next)?;
         *size = next;
-        self.state().screen.resize(next.columns.into(), next.rows.into());
+        {
+            let mut state = self.state();
+            state.screen.resize(next.columns.into(), next.rows.into());
+            if let Some(film) = &mut state.film {
+                film.resize(next.columns.into(), next.rows.into());
+            }
+        }
         if let Some(program) = &*self.running.lock().unwrap() {
             program.pty.resize(next).map_err(PluginError::internal)?;
         }
@@ -242,6 +311,50 @@ impl Terminal {
             let next = if Instant::now() < patience { patience } else { deadline };
             let _ = timeout_at(next, changes.changed()).await;
         }
+    }
+
+    pub fn film(&self) {
+        self.state().film = Some(Film::new());
+    }
+
+    /// Writes what was filmed to `to` with two extensions, and answers the one to look at.
+    pub async fn end_film(&self, to: Option<&Path>) -> Result<Option<PathBuf>> {
+        let film = self.state().film.take();
+        let (Some(film), Some(to)) = (film.filter(|film| !film.is_empty()), to.map(Path::to_owned)) else { return Ok(None) };
+        let save = move || {
+            film.save_cast(&to.with_extension("cast"))?;
+            let path = to.with_extension("gif");
+            film.save_gif(&path).map(|()| Some(path))
+        };
+        tokio::task::spawn_blocking(save).await.map_err(PluginError::internal)?.map_err(PluginError::internal)
+    }
+
+    /// A PNG of the screen, or of what the last command printed that ran without one.
+    pub async fn picture(&self) -> Result<Vec<u8>> {
+        const LETTERS: f32 = 28.0;
+        let screen = {
+            let state = self.state();
+            let size = *self.size.lock().unwrap();
+            match (state.program, &*self.last_exec.lock().unwrap()) {
+                (Program::None, Some((command, _, printed))) => {
+                    let mut screen = Screen::new(size.columns.into(), size.rows.into());
+                    screen.feed(format!("\x1b[?25l$ {command}\r\n{}", printed.trim_end().replace('\n', "\r\n")).as_bytes());
+                    screen
+                }
+                (Program::None, None) => return Err(PluginError::invalid("nothing ran in this terminal")),
+                _ => state.screen.clone(),
+            }
+        };
+        let paint = move || {
+            let (columns, rows) = (screen.rows()[0].cells.len(), screen.rows().len());
+            Painter::new(LETTERS).paint(&screen, columns, rows).png()
+        };
+        tokio::task::spawn_blocking(paint).await.map_err(PluginError::internal)?.map_err(PluginError::internal)
+    }
+
+    /// Where the project is.
+    pub fn directory(&self) -> &Path {
+        &self.setup.directory
     }
 
     pub fn look(&self) -> View {
@@ -299,7 +412,7 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
     let draw = async |bytes: &[u8]| {
         let replies = {
             let mut state = shared.state();
-            state.screen.feed(bytes);
+            state.print(bytes);
             std::mem::take(&mut state.screen.replies)
         };
         shared.changed.send_replace(());
@@ -333,5 +446,35 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
         if Arc::strong_count(&program) == 1 {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is said about a text typed into a program that is `ready`.
+    async fn types_secret(program: &str) -> bool {
+        let env = std::env::vars().collect();
+        let terminal = Terminal::new(Setup { directory: std::env::temp_dir(), env, ..Setup::default() }).unwrap();
+        let line = command_line(&Value::from(program)).unwrap();
+        terminal.run(&line, program.to_owned(), &Options::default()).unwrap();
+        let ready = |state: &State| {
+            let is_ready = state.screen.lines().iter().any(|line| line.contains("ready"));
+            Ok(if is_ready { Ok(()) } else { Err("not ready".into()) })
+        };
+        terminal.until(Duration::from_secs(10), ready).await.unwrap();
+        let typed = terminal.send_text("hunter 2", |_| Ok(b"hunter 2\r".to_vec())).await.unwrap();
+        terminal.signal(libc::SIGKILL).unwrap();
+        typed.is_secret
+    }
+
+    #[tokio::test]
+    async fn knows_where_a_password_is_typed() {
+        assert!(!types_secret("echo ready; read name").await);
+        assert!(types_secret("stty -echo; echo ready; read password").await);
+        // Programs that take every key by themselves show it, or dots.
+        assert!(!types_secret("stty -icanon -echo; echo ready; exec cat").await);
+        assert!(types_secret("stty -icanon -echo; echo ready; head -c 1 > /dev/null; echo '********'; sleep 5").await);
     }
 }

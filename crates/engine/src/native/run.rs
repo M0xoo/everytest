@@ -3,7 +3,6 @@
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
-    ffi::OsStr,
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -21,8 +20,10 @@ use tokio::{
 use super::{
     World, artifacts,
     config::{self, Config, Patterns, Project},
-    declare::{Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
+    declare::{Condition, Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
+    files,
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
+    glance,
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
@@ -152,35 +153,6 @@ fn snippet(location: &Location) -> Option<String> {
     Some(shown.join("\n"))
 }
 
-/// Every script below a directory, in the order of their paths.
-fn files(directory: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![directory.to_owned()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            if name == "node_modules" || name.to_string_lossy().starts_with(".git") {
-                continue;
-            }
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
-                Ok(_) if is_script(&entry.path()) => found.push(entry.path()),
-                _ => {}
-            }
-        }
-    }
-    found.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
-    found
-}
-
-fn is_script(path: &Path) -> bool {
-    let extension = path.extension().and_then(OsStr::to_str);
-    matches!(
-        extension,
-        Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts" | "jsx" | "tsx" | "mjsx" | "mtsx" | "cjsx" | "ctsx" | "yaml" | "yml")
-    )
-}
-
 struct Worker {
     world: Rc<World>,
     directory: PathBuf,
@@ -200,6 +172,8 @@ struct Worker {
 struct Open {
     suite: Rc<Suite>,
     is_entered: bool,
+    /// What its conditions said that are the same for all of its tests.
+    marks: Vec<Reason>,
 }
 
 impl Worker {
@@ -225,7 +199,7 @@ impl Worker {
             None => Value::object(Fields::new()),
         };
         let root = file.as_deref().and_then(Path::parent).unwrap_or(&self.directory);
-        let config = config::settle(&config::replaced(&value, &start.overrides), root)?;
+        let config = config::settle(&config::replaced(&value, &start.overrides), root, &self.world.environment)?;
         let announced = config.announce();
         self.config = Some(Rc::new(config));
         Ok(announced)
@@ -282,14 +256,16 @@ impl Worker {
         grep_invert: Option<&str>,
     ) -> Result<Collected, Refusal> {
         let config = self.config();
-        let pattern = |text: Option<&str>| Patterns::from_text(text);
-        let (grep, grep_invert) = (pattern(grep)?, pattern(grep_invert)?);
+        let grep = Patterns::from_option("--grep", grep)?;
+        let grep_invert = Patterns::from_option("--grep-invert", grep_invert)?;
         let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
             let live = self.live.as_ref().filter(|_| !filters.is_empty());
-            for path in live.map_or_else(|| files(&project.test_dir), |file| vec![file.clone()]) {
+            for path in
+                live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()])
+            {
                 let shown = path.to_string_lossy();
                 if live.is_none() && (!project.matches.match_any(&shown) || project.ignores.match_any(&shown)) {
                     continue;
@@ -325,7 +301,9 @@ impl Worker {
                 let count = tests.len();
                 for (at, (test, plugins)) in tests.into_iter().enumerate() {
                     let (titles, tags) = (test.titles(), test.untold_tags());
-                    let full = format!("{} {local} {} {}", project.name, titles.join(" "), tags.join(" "));
+                    let place = [project.name.as_ref(), &*local];
+                    let full =
+                        place.into_iter().chain(titles.iter().chain(&tags).map(AsRef::as_ref)).collect::<Vec<_>>().join(" ");
                     let is_left_out = |only: &Patterns, never: &Patterns| {
                         (!only.is_empty() && !only.match_any(&full)) || never.match_any(&full)
                     };
@@ -367,7 +345,7 @@ impl Worker {
         chosen.retain(|(test, _)| !left.iter().any(|left| left.file == test.file));
         let has_only = chosen.iter().any(|(_, is_chosen)| *is_chosen);
         let tests = chosen.into_iter().filter(|(_, is_chosen)| *is_chosen || !has_only).map(|(test, _)| test).collect();
-        Ok(Collected { tests, errors, has_only, left })
+        Ok(Collected { tests, errors, has_only, left, declared: HashMap::new() })
     }
 
     /// Whether a test asks for something this worker cannot give it.
@@ -394,7 +372,10 @@ impl Worker {
     fn config(&self) -> Rc<Config> {
         self.config.clone().unwrap_or_else(|| {
             let nothing = Value::object(Fields::new());
-            Rc::new(config::settle(&nothing, &self.directory).unwrap_or_else(|_| unreachable!("an empty config is a valid one")))
+            Rc::new(
+                config::settle(&nothing, &self.directory, &nothing)
+                    .unwrap_or_else(|_| unreachable!("an empty config is a valid one")),
+            )
         })
     }
 
@@ -437,7 +418,11 @@ impl Worker {
             let test = &all[turn.index % all.len()];
             let shared = open.iter().zip(&test.suites).take_while(|(open, suite)| Rc::ptr_eq(&open.suite, suite)).count();
             self.leave(&mut open, shared, &project).await;
-            open.extend(test.suites[shared..].iter().map(|suite| Open { suite: Rc::clone(suite), is_entered: false }));
+            open.extend(test.suites[shared..].iter().map(|suite| Open {
+                suite: Rc::clone(suite),
+                is_entered: false,
+                marks: Vec::new(),
+            }));
 
             let is_live = keep && self.live.as_deref() == Some(file);
             send(FromWorker::Begin { index: turn.index });
@@ -461,7 +446,11 @@ impl Worker {
                 attempt.run_body(journal).await;
             }
             attempt.examine().await;
-            if is_live && attempt.is_ready || attempt.is_worth_keeping() && value::has_missed_nothing() {
+            let is_kept = attempt.is_worth_keeping() && value::has_missed_nothing();
+            if is_kept {
+                attempt.leave_so_far().await;
+            }
+            if is_live && attempt.is_ready || is_kept {
                 attempt.pause();
                 send(FromWorker::End(Box::new(attempt.result(turn.index, true))));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
@@ -507,7 +496,7 @@ impl Worker {
     async fn leave(&self, open: &mut Vec<Open>, keep: usize, project: &Project) -> Vec<Stop> {
         let mut errors = Vec::new();
         while open.len() > keep {
-            let Some(Open { suite, is_entered: true }) = open.pop() else { continue };
+            let Some(Open { suite, is_entered: true, .. }) = open.pop() else { continue };
             let suites: Vec<_> = open.iter().map(|open| Rc::clone(&open.suite)).chain([Rc::clone(&suite)]).collect();
             let hooks = suite.hooks.after_all.borrow().clone();
             for hook in hooks {
@@ -550,7 +539,13 @@ impl Worker {
         let titles = test.titles();
         let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
         let snapshots = project.snapshot_dir.join(format!("{file}-snapshots"));
-        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&titles.join(" "))), hash);
+        let title = titles.join(" ");
+        let mut shown = self.world.for_a_name(&title);
+        if shown != title {
+            // Without what is hidden, it could be the title of another test.
+            shown += &format!(" {}", &hash(&title)[..5]);
+        }
+        let mut folder = shortened(&format!("{}-{}", without_kind(&file).replace('/', "-"), for_path(&shown)), hash);
         // Runs of a test that may exist next to each other.
         if !project.name.is_empty() {
             folder += &format!("-{}", for_path(&project.name));
@@ -810,20 +805,20 @@ impl Attempt<'_> {
         self.annotate()?;
         artifacts::begin_trace(self.world(), &self.running).await?;
         let info = &self.running.info;
-        for suite in &self.test.suites {
-            let conditions = suite.conditions.borrow().clone();
-            for condition in conditions {
-                let table = self.worker.table(&condition.layers, &self.test.suites, project)?;
-                if self.pool.call(self.world(), &condition.holds, &table, info).await?.is_true() {
-                    apply(&condition.reason, &self.running)?;
-                }
-            }
+        for reason in open.iter().flat_map(|open| &open.marks) {
+            apply(reason, &self.running)?;
         }
         for depth in 0..open.len() {
             if std::mem::replace(&mut open[depth].is_entered, true) {
                 continue;
             }
             let suites: Vec<_> = open[..=depth].iter().map(|open| Rc::clone(&open.suite)).collect();
+            for condition in self.conditions(&suites[depth], project, true)? {
+                if self.holds(&condition, project).await? {
+                    open[depth].marks.push(condition.reason.clone());
+                    apply(&condition.reason, &self.running)?;
+                }
+            }
             let hooks = suites[depth].hooks.before_all.borrow().clone();
             for hook in hooks {
                 self.worker.run_hook(&hook, "beforeAll hook", project, &suites).await?;
@@ -831,12 +826,34 @@ impl Attempt<'_> {
         }
         self.pool.set_up_automatic(self.world(), &self.table, info).await?;
         for suite in &self.test.suites {
+            for condition in self.conditions(suite, project, false)? {
+                if self.holds(&condition, project).await? {
+                    apply(&condition.reason, &self.running)?;
+                }
+            }
             let hooks = suite.hooks.before_each.borrow().clone();
             for hook in hooks {
                 self.call(&hook, project).await?;
             }
         }
         Ok(())
+    }
+
+    /// The conditions of a suite that are asked once for all of its tests, or those that are asked for each.
+    fn conditions(&self, suite: &Suite, project: &Project, is_shared: bool) -> Flow<Vec<Rc<Condition>>> {
+        let mut chosen = Vec::new();
+        for condition in &*suite.conditions.borrow() {
+            let table = self.worker.table(&condition.layers, &self.test.suites, project)?;
+            if fixtures::are_shared(&table, &wanted_fixtures(&condition.holds)?) == is_shared {
+                chosen.push(Rc::clone(condition));
+            }
+        }
+        Ok(chosen)
+    }
+
+    async fn holds(&self, condition: &Condition, project: &Project) -> Flow<bool> {
+        let table = self.worker.table(&condition.layers, &self.test.suites, project)?;
+        Ok(self.pool.call(self.world(), &condition.holds, &table, &self.running.info).await?.is_true())
     }
 
     async fn call(&self, hook: &Hook, project: &Project) -> Flow<()> {
@@ -871,9 +888,12 @@ impl Attempt<'_> {
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
         let console = &self.worker.world.console;
-        let is_shown = console.is_watched() || self.worker.live.is_some();
+        let is_shown = console.is_pictured() || self.worker.live.is_some();
         if self.is_skipped || !self.has_failed() && !is_shown {
             return;
+        }
+        if console.is_followed() {
+            glance::take_last(self.world(), &self.running).await;
         }
         let connections = self.running.connections.borrow().clone();
         for connection in connections {
@@ -898,6 +918,12 @@ impl Attempt<'_> {
             self.is_ready && !self.errors.is_empty() && self.is_settled && !self.is_skipped && !self.running.should_fail.get();
         let saving = self.journal.as_ref().filter(|_| has_failed).and_then(|journal| journal.saving(true, self.body_start));
         saving.zip(self.worker.keep_after).is_some_and(|(saving, least)| saving >= least)
+    }
+
+    async fn leave_so_far(&mut self) {
+        self.tell_outcome();
+        let left = artifacts::leave_so_far(self.world(), &self.running).await;
+        self.note(left);
     }
 
     /// Lets nothing count towards the test until it goes on.
@@ -933,6 +959,10 @@ impl Attempt<'_> {
             return refused("a step it did not wait for is still running".into());
         }
         if let Err(stop) = self.replace(test) {
+            return refused(stop.message());
+        }
+        if let Err(stop) = artifacts::go_on(self.world(), &self.running).await {
+            self.pause();
             return refused(stop.message());
         }
 
@@ -992,6 +1022,7 @@ impl Attempt<'_> {
         }
         // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
         let is_kept = self.is_worth_keeping();
+        self.leave_so_far().await;
         self.pause();
         CarriedOn { problem: None, result: Some(self.result(index, is_kept)), saved }
     }
@@ -1014,7 +1045,6 @@ impl Attempt<'_> {
         };
         let before = Rc::clone(&self.running);
         self.replace(test).map_err(|stop| stop.message())?;
-        self.running.connections.swap(&before.connections);
         let last_page = before.last_call.borrow().as_ref().map(|last| LastCall { page: Rc::clone(&last.page), target: None });
         *self.running.last_call.borrow_mut() = last_page;
         self.run_body(None).await;
@@ -1028,6 +1058,7 @@ impl Attempt<'_> {
         let limit = self.running.limit();
         let running = RunningTest::new(self.worker.info(&test, &self.project, self.attempt, self.round, limit), limit);
         running.contexts.swap(&self.running.contexts);
+        running.connections.swap(&self.running.connections);
         running.artifacts.take_over(&self.running.artifacts);
         self.running = Rc::clone(&running);
         self.test = test;
@@ -1141,8 +1172,12 @@ impl Attempt<'_> {
             let suites = self.test.suites.iter().rev();
             let hooks: Vec<_> = suites.flat_map(|suite| suite.hooks.after_each.borrow().clone()).collect();
             for hook in hooks {
+                let had_failed = self.has_failed();
                 let outcome = self.call(&hook, project).await;
                 self.note(outcome);
+                if !had_failed && self.has_failed() && self.worker.world.console.is_followed() {
+                    glance::take_last(self.world(), &self.running).await;
+                }
             }
         }
         self.take_page_errors();

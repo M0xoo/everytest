@@ -27,13 +27,13 @@ use crate::{run_here, text_environment};
 type Outcome<T> = everytest_engine::Result<T>;
 
 const INSTRUCTIONS: &str = "\
-EveryTest runs Playwright suites unchanged, and tests terminal programs, Android and iPhone apps with the same API.
+EveryTest runs Playwright test files, and tests terminal programs, Android and iPhone apps too.
 
 - To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
 - Import from 'everytest' in new tests, or from '@playwright/test' where the project does.
 - Read the whole failure before running anything again: it has the step, the closest matches and the page as text. A test \
-that took a second or more to fail waits where it stopped, and the same call carries on from there.
+run alone that took a second or more to get to the failing step waits there, and the same call carries on from it.
 - Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
 - What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
 
@@ -45,18 +45,26 @@ macro_rules! pages {
 
 const PAGES: &[(&str, &str)] = pages![
     "getting-started",
-    "playwright",
     "web",
+    "api",
+    "database",
     "terminal",
     "android",
     "ios",
-    "mcp",
+    "desktop",
+    "playwright",
     "command-line",
     "failures",
     "carry-on",
-    "speed",
+    "studio",
     "reports",
+    "speed",
+    "remote",
+    "server",
+    "skill",
+    "mcp",
     "write-a-plugin",
+    "write-a-connection",
     "protocol",
 ];
 
@@ -125,8 +133,29 @@ struct TrySteps {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReadDocs {
-    /// One of: getting-started, playwright, web, terminal, android, ios, mcp, command-line, failures, carry-on, speed,
-    /// reports, write-a-plugin, protocol.
+    /// One of:
+    /// - getting-started
+    /// - web
+    /// - api
+    /// - database
+    /// - terminal
+    /// - android
+    /// - ios
+    /// - desktop
+    /// - playwright
+    /// - command-line
+    /// - failures
+    /// - carry-on
+    /// - studio
+    /// - reports
+    /// - speed
+    /// - remote
+    /// - server
+    /// - skill
+    /// - mcp
+    /// - write-a-plugin
+    /// - write-a-connection
+    /// - protocol
     page: String,
 }
 
@@ -169,27 +198,21 @@ impl Server {
             overrides,
             keep_after: Some(1000),
             env: text_environment(),
+            record: env::var_os("CI").is_none(),
             ..Options::default()
         };
-        let cancelled = context.ct.clone();
-        let directory = asked.directory.clone();
-        let result = answer(context, async |show| {
+        answer(context, async |show| {
             let directory = folder(asked.directory)?;
             if env::var_os("CI").is_none() {
-                session::ensure(&directory).await;
-                if let Some(outcome) = session::run(&directory, &options, &show).await {
-                    return outcome;
+                match session::run(&directory, &options, &show).await {
+                    Ok(Some(outcome)) => return outcome,
+                    Ok(None) => {}
+                    Err(error) => show(Output::Err(format!("  ! {error}\n"))),
                 }
             }
             run_here(directory, Options { keep_after: None, ..options }, show).await
         })
-        .await;
-        if cancelled.is_cancelled()
-            && let Ok(directory) = folder(directory)
-        {
-            session::ended(&directory).await;
-        }
-        result
+        .await
     }
 
     #[tool(
@@ -217,8 +240,7 @@ impl Server {
     )]
     async fn try_steps(&self, Parameters(asked): Parameters<TrySteps>, context: RequestContext<RoleServer>) -> CallToolResult {
         let mut live = self.live.lock().await;
-        let cancelled = context.ct.clone();
-        let result = answer(context, async |show| {
+        answer(context, async |show| {
             let next = self.next(live.take(), &asked)?;
             let source = source(&next, &asked.code);
             *live = Some(next.clone());
@@ -236,18 +258,11 @@ impl Server {
                 ..Options::default()
             };
             let _file = Draft::write(next.file, &source)?;
-            session::ensure(&next.directory).await;
-            let outcome = session::run(&next.directory, &options, show).await;
-            outcome
+            session::run(&next.directory, &options, show)
+                .await?
                 .unwrap_or_else(|| Err(Error::Setup("another run is going on in this folder; try again once it is over".into())))
         })
-        .await;
-        if cancelled.is_cancelled()
-            && let Some(interrupted) = &*live
-        {
-            session::ended(&interrupted.directory).await;
-        }
-        result
+        .await
     }
 
     #[tool(

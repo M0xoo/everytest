@@ -78,6 +78,29 @@ pub async fn devices() -> Result<Vec<String>> {
     Ok(list.lines().filter_map(|line| line.strip_suffix("\tdevice")).map(ToOwned::to_owned).collect())
 }
 
+/// What a shell on the device says next.
+pub enum Said {
+    Output(Vec<u8>),
+    Error(Vec<u8>),
+    /// It ended with this code.
+    End(u8),
+}
+
+pub async fn said(shell: &mut TcpStream) -> Result<Said> {
+    loop {
+        let mut head = [0; 5];
+        shell.read_exact(&mut head).await.map_err(gone)?;
+        let mut data = vec![0; u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize];
+        shell.read_exact(&mut data).await.map_err(gone)?;
+        match head[0] {
+            1 => return Ok(Said::Output(data)),
+            2 => return Ok(Said::Error(data)),
+            3 => return Ok(Said::End(data.first().copied().unwrap_or(0))),
+            _ => {}
+        }
+    }
+}
+
 pub struct Output {
     pub stdout: String,
     pub stderr: String,
@@ -101,21 +124,20 @@ impl Adb {
     }
 
     pub async fn run(&self, command: &str) -> Result<Output> {
+        let (stdout, stderr, code) = self.run_raw(command).await?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        Ok(Output { stdout: text(&stdout), stderr: text(&stderr), code })
+    }
+
+    /// Its output, its errors and its exit code.
+    async fn run_raw(&self, command: &str) -> Result<(Vec<u8>, Vec<u8>, u8)> {
         let mut stream = self.open(&format!("shell,v2,raw:{command}")).await?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         loop {
-            let mut head = [0; 5];
-            stream.read_exact(&mut head).await.map_err(gone)?;
-            let mut data = vec![0; u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize];
-            stream.read_exact(&mut data).await.map_err(gone)?;
-            match head[0] {
-                1 => stdout.extend(data),
-                2 => stderr.extend(data),
-                3 => {
-                    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-                    return Ok(Output { stdout: text(&stdout), stderr: text(&stderr), code: data.first().copied().unwrap_or(0) });
-                }
-                _ => {}
+            match said(&mut stream).await? {
+                Said::Output(data) => stdout.extend(data),
+                Said::Error(data) => stderr.extend(data),
+                Said::End(code) => return Ok((stdout, stderr, code)),
             }
         }
     }
@@ -127,6 +149,15 @@ impl Adb {
             return Ok(stdout);
         }
         Err(PluginError::internal(format!("`{command}` failed on the device: {}{}", stdout.trim(), stderr.trim())))
+    }
+
+    /// What is in a file on the device.
+    pub async fn pull(&self, path: &str) -> Result<Vec<u8>> {
+        let (content, stderr, code) = self.run_raw(&format!("cat {path}")).await?;
+        if code == 0 {
+            return Ok(content);
+        }
+        Err(PluginError::internal(format!("cannot read {path}: {}", String::from_utf8_lossy(&stderr).trim())))
     }
 
     pub async fn push(&self, content: &[u8], path: &str) -> Result<()> {

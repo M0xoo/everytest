@@ -4,6 +4,7 @@
 mod code;
 mod model;
 mod panel;
+mod past;
 mod runner;
 mod saves;
 mod stage;
@@ -41,6 +42,7 @@ fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         _ if is('o') => state.ask_for_folder(tx),
         Key::Escape if state.picks => state.toggle_picks(),
         Key::Escape if state.is_choosing => state.is_choosing = false,
+        Key::Escape if state.lists_runs => state.lists_runs = false,
         Key::Escape if tx.focused() == Some("find") => {
             state.find = rune::TextEdit::new("");
             tx.blur();
@@ -68,6 +70,20 @@ fn ran(state: &mut State) {
     }
 }
 
+/// The same with the first of its earlier runs open.
+fn opened(state: &mut State) {
+    ran(state);
+    // Without the app nothing is looked for in the background.
+    let handle = state.handle.take();
+    state.toggle_runs();
+    state.handle = handle;
+    let first = state.runs.as_ref().and_then(|runs| runs.last()).cloned();
+    if let Some(first) = first {
+        state.open_run(first);
+        state.wait_for_opened();
+    }
+}
+
 fn main() {
     rune::set_app_id("dev.everytest.studio");
     let spec = AppSpec::<State> {
@@ -83,6 +99,11 @@ fn main() {
                     state.select(&terminal);
                 }
             }),
+            ("runs", |state| {
+                ran(state);
+                state.toggle_runs();
+            }),
+            ("earlier", opened),
             ("code", |state| {
                 ran(state);
                 state.shows_code = true;

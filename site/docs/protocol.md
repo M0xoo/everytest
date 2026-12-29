@@ -3,7 +3,7 @@ title: Plugin protocol
 description: The messages between EveryTest and a plugin, one JSON object per line.
 ---
 
-EveryTest starts your program once. It writes requests to stdin and reads answers from stdout.
+EveryTest starts your program once, for all tests of a run and for the runs after it. It writes requests to stdin and reads answers from stdout. What you print to stderr shows with `everytest check --no-session`, and nowhere otherwise.
 
 ## A request and its answer
 
@@ -27,22 +27,42 @@ Answers may come in any order.
 
 | Method | What to do |
 |---|---|
-| `hello` | Answer with your name, version, `"protocol": 1` and your actions |
-| `prepare` | Get ready for the sessions that are coming. You may answer at once |
-| `open` | Start a session and answer with a number for it. `params.options` has the options of the test |
+| `hello` | Comes first, and may come again. Answer with your `name`, `version`, `"protocol": 1` and `actions` |
+| `prepare` | Get ready for the sessions that are coming. `params` has how many `sessions` there will be and how many `at_once`. It may come several times. An empty answer is fine |
+| `open` | Start a session and answer with a number of your choice for it. No two open sessions have the same |
 | `call` | Run one action in a session |
 | `close` | End a session and release what it holds |
-| `shutdown` | End the program |
+| `shutdown` | End the program. It rarely comes: most often stdin just ends, and your program has to end then too |
 
 Sessions share nothing with each other. Each test gets its own.
+
+An answer without anything to say is `{ "id": 7, "result": null }`. Answer methods you do not know the same way.
+
+## What hello answers
+
+```json
+{ "id": 1, "result": { "name": "sqlite", "version": "1.0.0", "protocol": 1, "actions": [
+  { "name": "rows", "kind": "read", "description": "The rows a query finds" }
+] } }
+```
+
+The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` and `expect`.
+
+## What open gets
+
+| Field | What it is |
+|---|---|
+| `options` | What the test set as `<name>Options`. `null` if it set nothing |
+| `directory` | The folder of the project |
+| `env` | All environment variables of the test. They can hold secrets, so do not write requests to a log |
 
 ## What a call gets
 
 | Field | What it is |
 |---|---|
-| `args` | What the test passed. A regular expression is `{ "regex": "…", "flags": "…" }` |
+| `args` | What the test passed, a last `{ timeout }` included. A regular expression is `{ "regex": "…", "flags": "…" }` |
 | `target` | What was selected before, each with `name` and `args` |
-| `timeout` | How many milliseconds it may take |
+| `timeout` | How many milliseconds it may take, never more than the test has left. EveryTest does not stop you when it is over |
 | `not` | Whether a check should not be met |
 
 ## Error codes
@@ -55,10 +75,34 @@ Sessions share nothing with each other. Each test gets its own.
 | `closed` | The session is gone |
 | `internal` | Your plugin failed |
 
-## Show what there was to see
+EveryTest treats any other code like `internal`. `timeout` is shown as a `TimeoutError`, the rest only with their message. Keep that to one line.
 
-If you have an action named `view`, it is called when a test fails. Answer with a `title` and `lines`, and they become part of the report:
+## Versions
 
-```json
-{ "title": "shop.db", "lines": ["orders: 1 row", "carts: 0 rows"] }
-```
+`protocol` is 1. It stays 1 when something is added: a field, an action, a kind, a method, an event or a code. So a plugin you write today works with later versions of EveryTest, and one that uses something new works with older ones, without the new part. This needs one thing from you: **do without what you do not know**.
+
+- Ignore fields you do not know. `hello` says which protocol EveryTest speaks. Answer with yours, whatever that number is.
+- Answer an unknown action with the code `unsupported`, and an unknown method with `null`.
+- EveryTest leaves out actions of a kind it does not know, and ignores events it does not know.
+
+The number goes up only if something old gets another meaning. A plugin with a higher number than EveryTest speaks does not start, and the message says which of the two to update.
+
+## The view of a failed test
+
+An action named `view` is called when a test fails, with a `timeout` of 0. Tests cannot call it. List it in `hello` with the kind `read`, and answer at once with a `title` and `lines`. [An example](/docs/write-a-plugin/) is in the guide.
+
+## Keep passwords out of reports
+
+Actions named `type`, `fill`, `paste` and `submit` type their first argument. Answer `{"is_secret": true}` when it went where a password goes, and EveryTest leaves it out of the title of the step, reports, traces and everything else it writes.
+
+## Leave pictures and videos
+
+The options `screenshot` and `video` of a test work with your plugin if you have these actions:
+
+| Action | What to do |
+|---|---|
+| `screenshot` | Answer with a PNG in base64. Tests can call it too |
+| `film` | Begin to record. The argument has the `width` and `height` that the test asks for, if any |
+| `endFilm` | Stop. With a path in `args`, add an extension to it, write the video there and answer the whole path. Without one, forget it |
+
+`endFilm` comes before `close`. If a run is cut short, only `close` does, so stop recording there too.

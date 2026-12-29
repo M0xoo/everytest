@@ -30,6 +30,7 @@ pub const SPEED: f64 = 25.0;
 const REST: f64 = 1.0;
 const PATIENCE: Duration = Duration::from_secs(60);
 
+#[derive(Clone)]
 struct Picture {
     /// Seconds since 1970.
     at: f64,
@@ -82,12 +83,8 @@ impl Film {
         Some((ACKNOWLEDGE, json!({ "sessionId": session_id })))
     }
 
-    fn is_empty(&self) -> bool {
-        self.pictures.lock().unwrap().is_empty()
-    }
-
-    /// Writes the video to `path`.
-    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path) -> Result<()> {
+    /// Writes the video to `path`, and keeps the pictures if filming goes on.
+    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path, goes_on: bool) -> Result<()> {
         #[derive(Serialize)]
         struct Frame<'a> {
             at: u64,
@@ -99,7 +96,10 @@ impl Film {
             key: bool,
             data: String,
         }
-        let pictures = std::mem::take(&mut *self.pictures.lock().unwrap());
+        let pictures = {
+            let mut pictures = self.pictures.lock().unwrap();
+            if goes_on { pictures.clone() } else { std::mem::take(&mut *pictures) }
+        };
         let Some(begin) = pictures.first().map(|picture| picture.at) else {
             return Err(PluginError::internal("the page was gone before it showed anything"));
         };
@@ -129,7 +129,7 @@ impl Film {
             // Encoders are only there for pages the browser trusts, such as files.
             let place = env::temp_dir().join(format!("everytest-{}-encoder.html", process::id()));
             fs::write(&place, "<!doctype html>").map_err(PluginError::internal)?;
-            page.goto(&page.root(), &format!("file://{}", place.display()), LoadState::Load, deadline).await?;
+            page.goto(&page.root(), &format!("file://{}", place.display()), None, LoadState::Load, deadline).await?;
             let call = Call { function: ENCODE.to_owned(), argument, handles: Vec::new(), keep: false };
             from_json(Some(&*page.evaluate(&page.root(), &call, deadline).await?))
         }
@@ -137,11 +137,9 @@ impl Film {
 }
 
 impl Page {
-    /// Sees to it that there is at least one picture, as a page may close before the browser sends any.
+    /// Adds what the page shows last, as it may close before the browser sends that.
     pub async fn complete(&self, film: &Film) {
-        if film.is_empty()
-            && let Ok(data) = self.glance().await
-        {
+        if let Ok(data) = self.glance().await {
             film.pictures.lock().unwrap().push(Picture { at: now(), data });
         }
     }

@@ -1,19 +1,28 @@
 //! Fixtures that plugins provide. A plugin says what it can do, and that becomes what a test can call.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use everytest_language::Name;
 use everytest_protocol::{
-    Action, ActionKind, Hello, Json, Manifest, Method, PROTOCOL_VERSION, Selected, SessionId, Setup, Usage, VIEW,
+    Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
+    SessionId, Setup, Shot, TYPING, Typed, Usage, VIEW, is_internal, mask::HIDDEN,
 };
+use indexmap::IndexMap;
 use serde_json::json;
 use tokio::time::Instant;
 
 use super::{
-    World,
+    World, artifacts,
     browser::{diverged, failed, parsed},
     journal::perform,
-    steps::record,
+    steps::{Typing, record_typing},
     value::{Flow, Host, Local, Stop, Value},
 };
 use crate::{event::Shown, plugins, worker::SubjectView};
@@ -30,7 +39,9 @@ impl Manifests {
         let hello = json!(Hello { protocol: PROTOCOL_VERSION });
         let answer = world.line.request(name, Method::Hello, None, None, &hello).await;
         let manifest = answer.and_then(|answer| parsed(answer.as_ref()));
-        let manifest: Rc<Manifest> = Rc::new(manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?);
+        let manifest: Manifest = manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?;
+        let manifest = manifest.understood().map_err(|problem| Stop::error(format!("starting the {name} plugin: {problem}")))?;
+        let manifest = Rc::new(manifest);
         self.0.borrow_mut().insert(Arc::clone(name), Rc::clone(&manifest));
         Ok(manifest)
     }
@@ -53,6 +64,9 @@ pub struct Connection {
     manifest: Rc<Manifest>,
     /// Sessions the test opened besides the first.
     others: RefCell<Vec<Rc<Connection>>>,
+    is_filmed: Cell<bool>,
+    /// Whether it needs no other picture.
+    pub is_pictured: Cell<bool>,
 }
 
 /// The method that opens another session of the same plugin.
@@ -84,10 +98,28 @@ impl Connection {
         extend(LONGEST_OPENING);
         let began = Instant::now();
         let opened = world.line.request(name, Method::Open, None, None, &setup).await;
-        extend(began.elapsed());
         let session = opened.and_then(|session| parsed(session.as_ref()));
-        let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error))?;
-        let connection = Rc::new(Self { name: Arc::clone(name), session, manifest, others: RefCell::default() });
+        let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error));
+        let connection = session.map(|session| {
+            Rc::new(Self {
+                name: Arc::clone(name),
+                session,
+                manifest,
+                others: RefCell::default(),
+                is_filmed: Cell::default(),
+                is_pictured: Cell::default(),
+            })
+        });
+        let filmed = match &connection {
+            Ok(connection) => artifacts::film_fixture(world, connection).await,
+            Err(_) => Ok(()),
+        };
+        extend(began.elapsed());
+        let connection = connection?;
+        if let Err(error) = filmed {
+            let _ = connection.close(world).await;
+            return Err(error);
+        }
         if let Some(test) = world.test() {
             test.connections.borrow_mut().push(Rc::clone(&connection));
         }
@@ -105,8 +137,9 @@ impl Connection {
     }
 
     async fn close_session(&self, world: &World) -> Flow<()> {
+        let kept = artifacts::before_close_fixture(world, self).await;
         let closed = world.line.request(&self.name, Method::Close, Some(self.session), None, &json!({})).await;
-        closed.map(drop).map_err(|error| failed(&format!("closing the \"{}\" fixture", self.name), &error))
+        kept.and(closed.map(drop).map_err(|error| failed(&format!("closing the \"{}\" fixture", self.name), &error)))
     }
 
     fn action(&self, name: &str) -> Option<&Action> {
@@ -116,24 +149,58 @@ impl Connection {
     /// What there is to see, for the report of a failure.
     pub async fn look(&self, world: &World) -> Option<SubjectView> {
         self.action(VIEW)?;
-        let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(VIEW), &json!(Usage::default())).await;
-        let view = parsed(answer.ok()?.as_ref()).ok()?;
+        let view = parsed(self.request(world, VIEW, Vec::new()).await.ok()?.as_ref()).ok()?;
         Some(SubjectView { name: self.name.to_string(), view })
     }
 
     /// How its screen looks, for those who watch.
-    pub async fn glance(&self, world: &World) -> Option<Shown> {
-        let (action, shown): (_, fn(String) -> Shown) = match self.action("screenshot") {
-            Some(action) => (action, Shown::Picture),
-            None => (self.action("text").filter(|action| action.kind == ActionKind::Read)?, Shown::Text),
+    pub async fn glance(&self, world: &World, wants_picture: bool) -> Option<Shown> {
+        let text = self.action("text").filter(|action| action.kind == ActionKind::Read);
+        let (action, shown): (_, fn(String) -> Shown) = match text {
+            Some(action) => (action, Shown::Text),
+            None => (self.action(SCREENSHOT).filter(|_| wants_picture)?, Shown::Picture),
         };
         let usage = json!(Usage { timeout: 1000, ..Usage::default() });
         let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
         parsed(answer.ok()?.as_ref()).ok().map(shown)
     }
 
+    async fn request(&self, world: &World, action: &str, args: Vec<serde_json::Value>) -> Result<Option<Json>, PluginError> {
+        let usage = Usage { args, ..Usage::default() };
+        world.line.request(&self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
+    }
+
+    /// A PNG of it, in base64, if it can be seen.
+    pub async fn picture(&self, world: &World) -> Option<String> {
+        self.action(SCREENSHOT)?;
+        parsed(self.request(world, SCREENSHOT, Vec::new()).await.ok()?.as_ref()).ok()
+    }
+
+    /// Begins to film it, if that is possible.
+    pub async fn film(&self, world: &World, shot: Shot) -> Flow<()> {
+        if self.action(FILM).is_none() {
+            return Ok(());
+        }
+        let begun = self.request(world, FILM, vec![json!(shot)]).await;
+        begun.map_err(|error| failed(&format!("filming the \"{}\" fixture", self.name), &error))?;
+        self.is_filmed.set(true);
+        Ok(())
+    }
+
+    pub fn is_filmed(&self) -> bool {
+        self.is_filmed.get()
+    }
+
+    /// Ends that, and answers the video that was written to `to`, which lacks an extension.
+    pub async fn end_film(&self, world: &World, to: Option<&Path>) -> Flow<Option<PathBuf>> {
+        self.is_filmed.set(false);
+        let ended = self.request(world, END_FILM, to.map(|to| json!(to)).into_iter().collect()).await;
+        let path = ended.and_then(|path| parsed(path.as_ref()));
+        path.map_err(|error| failed(&format!("filming the \"{}\" fixture", self.name), &error))
+    }
+
     fn known(&self, wanted: impl Fn(ActionKind) -> bool) -> String {
-        let names = self.manifest.actions.iter().filter(|action| wanted(action.kind) && action.name != VIEW);
+        let names = self.manifest.actions.iter().filter(|action| wanted(action.kind) && !is_internal(&action.name));
         names.map(|action| action.name.as_str()).collect::<Vec<_>>().join(", ")
     }
 }
@@ -157,10 +224,26 @@ fn own_limit(arguments: &[Value]) -> Option<f64> {
     arguments.last().map(|options| options.field("timeout")).and_then(|limit| limit.as_number())
 }
 
+/// The options of a call that a report leaves out, as they can hold secrets and reports get shared.
+const PRIVATE: [&str; 2] = ["env", "input"];
+
+fn show_arguments(arguments: &[Value]) -> String {
+    let shown = arguments.iter().filter_map(|argument| {
+        let Value::Object(object) = argument else { return Some(argument.show()) };
+        let fields = object.fields.borrow();
+        if !PRIVATE.iter().any(|name| fields.contains_key(*name)) {
+            return Some(argument.show());
+        }
+        let fields = fields.iter().filter(|(name, _)| !PRIVATE.contains(&&***name));
+        let fields: IndexMap<_, _> = fields.map(|(name, value)| (name.clone(), value.clone())).collect();
+        (!fields.is_empty()).then(|| Value::object(fields).show())
+    });
+    shown.collect::<Vec<_>>().join(", ")
+}
+
 impl Subject {
     fn show_call(&self, method: &str, arguments: &[Value]) -> String {
-        let arguments: Vec<_> = arguments.iter().map(Value::show).collect();
-        format!("{}.{method}({})", self.title, arguments.join(", "))
+        format!("{}.{method}({})", self.title, show_arguments(arguments))
     }
 
     async fn ask(
@@ -178,6 +261,11 @@ impl Subject {
         let key = json!([connection.name.as_ref(), connection.session, action.name, usage]).to_string();
         usage.timeout = world.time_left(own_limit(arguments).or(limit));
         let usage = json!(usage);
+        let is_typing = action.kind == ActionKind::Act && TYPING.contains(&&*action.name);
+        let typing = arguments.first().and_then(Value::as_text).filter(|_| is_typing).map(|text| {
+            let hidden = [&[Value::from(HIDDEN)], &arguments[1..]].concat();
+            Typing::new(world, text, self.show_call(&action.name, &hidden))
+        });
         let separator = if action.kind == ActionKind::Expect { " failed\n\n" } else { ": " };
         let work = async {
             if let Some(journal) = &*world.journal.borrow() {
@@ -191,9 +279,15 @@ impl Subject {
             })?;
             let answer = answer.as_ref().map(|answer| parsed::<serde_json::Value>(Some(answer))).transpose();
             let answer = answer.map_err(|error| failed(&title(), &error))?;
+            if let Some(typing) = &typing {
+                // A plugin that says nothing has no such places.
+                let typed: Typed = answer.and_then(|answer| serde_json::from_value(answer).ok()).unwrap_or_default();
+                typing.went(&arguments[0].to_text(), &typed);
+                return Ok(Value::Undefined);
+            }
             Ok(answer.filter(|answer| !answer.is_null()).map_or(Value::Undefined, |answer| Value::from_json(&answer)))
         };
-        record(world, &title, "call", work).await
+        record_typing(world, &title, "call", typing.as_ref(), work).await
     }
 
     /// Checks what `expect()` was asked to.
@@ -225,7 +319,7 @@ impl Host for Subject {
                 return Ok(subject);
             }
             let action =
-                self.connection.action(&method).filter(|action| action.kind != ActionKind::Expect && action.name != VIEW);
+                self.connection.action(&method).filter(|action| action.kind != ActionKind::Expect && !is_internal(&action.name));
             let Some(action) = action else {
                 let known = self.connection.known(|kind| kind != ActionKind::Expect);
                 return Err(Stop::type_error(format!("{}.{method} is not a function. There is: {known}", self.title)));
@@ -239,5 +333,23 @@ impl Host for Subject {
             target.push((Arc::clone(&method), to_args(&arguments)));
             Ok(Value::Host(Rc::new(Self { connection: Rc::clone(&self.connection), target, title: title() })))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_shows_neither_the_environment_nor_the_input_of_a_command() {
+        let object = |fields: &[(&str, Value)]| {
+            Value::object(fields.iter().map(|(name, value)| ((*name).into(), value.clone())).collect())
+        };
+        let env = object(&[("TOKEN", "secret".into())]);
+        let command = Value::from("deploy");
+        let shown = |options: Value| show_arguments(&[command.clone(), options]);
+        assert_eq!(shown(object(&[("env", env.clone())])), "'deploy'");
+        assert_eq!(shown(object(&[("input", "secret".into()), ("cwd", "app".into()), ("env", env)])), "'deploy', { cwd: 'app' }");
+        assert_eq!(shown(object(&[("timeout", 5.0.into())])), "'deploy', { timeout: 5 }");
     }
 }

@@ -70,7 +70,7 @@ pub fn write(report: &Report, totals: &Totals, seconds: f64, options: &Value, fi
             ("name", given("NAME")),
             ("tests", report.entries.len().to_string()),
             ("failures", failures.to_string()),
-            ("skipped", (totals.skipped + totals.did_not_run).to_string()),
+            ("skipped", (totals.skipped + totals.did_not_run + totals.interrupted).to_string()),
             ("errors", errors.to_string()),
             ("time", seconds.to_string()),
         ],
@@ -106,7 +106,7 @@ fn suite(report: &Report, entries: &[Entry], settings: &Settings) -> (Element, u
 }
 
 fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &Settings) -> Element {
-    let title = entry.test.titles.join(" › ");
+    let title = report.cleaned(entry.test.titles.join(" › "));
     let title = if settings.has_project && !project.is_empty() { format!("[{project}] {title}") } else { title };
     let mut case = Element::new("testcase", vec![("name", title), ("classname", suite.to_owned())]);
     if settings.has_file {
@@ -120,7 +120,7 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
         case.children
             .push(Element { children: annotations.iter().map(property).collect(), ..Element::new("properties", Vec::new()) });
     }
-    if matches!(entry.verdict(), Verdict::Skipped | Verdict::DidNotRun) {
+    if matches!(entry.verdict(), Verdict::Skipped | Verdict::DidNotRun | Verdict::Interrupted) {
         case.children.push(Element::new("skipped", Vec::new()));
         return case;
     }
@@ -143,10 +143,10 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
                 suite,
                 entry.test.line,
                 entry.test.column,
-                entry.test.titles.last().cloned().unwrap_or_default()
+                report.cleaned(entry.test.titles.last().cloned().unwrap_or_default())
             ),
         });
-        let text = entry.result().map(|result| report.failure(entry.test, result, !settings.has_no_tags, false));
+        let text = entry.result().map(|result| report.cleaned(report.failure(entry.test, result, !settings.has_no_tags, false)));
         let text = text.unwrap_or_default();
         let attributes = vec![("message", problem.message), ("type", problem.name)];
         case.children.push(Element { text, ..Element::new(problem.kind, attributes) });

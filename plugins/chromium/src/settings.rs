@@ -70,7 +70,7 @@ impl Settings {
         let mut sent = Vec::new();
         if let Some(viewport) = &self.viewport {
             page.set_screen(self.device_scale_factor.unwrap_or(1.0), self.is_mobile);
-            page.set_viewport(viewport, self.screen.as_ref()).await?;
+            sent.push(page.set_viewport(viewport, self.screen.as_ref()));
         }
         if self.has_touch {
             page.set_touched();
@@ -85,19 +85,12 @@ impl Settings {
             let agent = json!({ "userAgent": agent, "acceptLanguage": self.locale, "userAgentMetadata": details });
             sent.push(page.tab.send_to_all("Emulation.setUserAgentOverride", without_nulls(agent)));
         }
-        if let Some(timezone) = &self.timezone_id {
-            page.tab
-                .send_to_all("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }))
-                .await
-                .map_err(|_| PluginError::invalid(format!("unknown time zone `{timezone}`")))?;
-        }
-        if let Some(locale) = &self.locale {
-            match page.tab.send_to_all("Emulation.setLocaleOverride", json!({ "locale": locale })).await {
-                // Another tab of the same process has already set it.
-                Err(error) if !error.message.contains("Another locale override") => return Err(error),
-                _ => {}
-            }
-        }
+        let timezone = self
+            .timezone_id
+            .as_ref()
+            .map(|timezone| (timezone, page.tab.send_to_all("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }))));
+        let locale =
+            self.locale.as_ref().map(|locale| page.tab.send_to_all("Emulation.setLocaleOverride", json!({ "locale": locale })));
         if let Some(Media { r#type, features }) = &self.media {
             let features: Vec<_> = features.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
             let media = json!({ "media": r#type.as_deref().unwrap_or_default(), "features": features });
@@ -119,6 +112,16 @@ impl Settings {
             page.watch(Topic::Network).await?;
             let unlimited = json!({ "offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 });
             sent.push(page.tab.send_to_all("Network.emulateNetworkConditions", unlimited));
+        }
+        if let Some((timezone, reply)) = timezone {
+            reply.await.map_err(|_| PluginError::invalid(format!("unknown time zone `{timezone}`")))?;
+        }
+        if let Some(reply) = locale {
+            match reply.await {
+                // Another tab of the same process has already set it.
+                Err(error) if !error.message.contains("Another locale override") => return Err(error),
+                _ => {}
+            }
         }
         for reply in sent {
             reply.await?;
@@ -200,4 +203,45 @@ fn describe_agent(agent: &str, is_mobile: bool) -> Value {
     json!({
         "mobile": is_mobile, "model": "", "platform": platform, "platformVersion": version, "architecture": architecture,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdp::Cdp;
+
+    #[tokio::test]
+    async fn settings_do_not_wait_for_each_other() {
+        let (cdp, mut commands) = Cdp::new();
+        let page = Page::waiting(&cdp, "tab".to_owned(), "session".to_owned());
+        page.tab.let_go();
+        while commands.try_recv().is_ok() {}
+
+        let settings: Settings = serde_json::from_value(json!({
+            "viewport": { "width": 800, "height": 600 }, "hasTouch": true, "userAgent": "Some browser",
+            "timezoneId": "Europe/Paris", "locale": "fr-FR", "media": { "type": "print" },
+        }))
+        .unwrap();
+        let context = ContextId::default();
+        tokio::select! {
+            biased;
+            _ = settings.apply(&page, &context) => panic!("nothing has answered yet"),
+            () = std::future::ready(()) => {}
+        }
+
+        let mut sent = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            let command: Value = serde_json::from_slice(&command).unwrap();
+            sent.push(command["method"].as_str().unwrap().to_owned());
+        }
+        let expected = [
+            "Emulation.setDeviceMetricsOverride",
+            "Emulation.setTouchEmulationEnabled",
+            "Emulation.setUserAgentOverride",
+            "Emulation.setTimezoneOverride",
+            "Emulation.setLocaleOverride",
+            "Emulation.setEmulatedMedia",
+        ];
+        assert_eq!(sent, expected);
+    }
 }

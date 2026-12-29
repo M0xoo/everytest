@@ -6,9 +6,9 @@ use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cdp::Event, page::Page, settings::Credentials};
+use crate::{cdp::Event, page::Page, settings::Credentials, tab::FOLLOW_REQUESTS};
 
-/// Kinds of events a test can ask for. Each costs messages, so none is on from the start.
+/// Kinds of events a test can ask for. Each costs messages, so none is told from the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Topic {
@@ -269,14 +269,11 @@ impl Page {
             return Ok(());
         }
         match topic {
-            // Bodies up to this size come along with the request.
-            Topic::Network | Topic::Sockets => {
-                self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
-            }
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
-            Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
+            // The tab follows its requests in any case.
+            Topic::Network | Topic::Sockets | Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
         }
     }
 
@@ -292,7 +289,7 @@ impl Page {
     }
 
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
-        // They only last while the network is watched.
+        // Takes them back at the end.
         self.watch(Topic::Network).await?;
         self.tab.send_to_all("Network.setExtraHTTPHeaders", json!({ "headers": headers })).await.map(drop)
     }
@@ -369,7 +366,9 @@ impl Page {
         let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
         if topics.contains(&Topic::Network) || topics.contains(&Topic::Sockets) {
-            self.send("Network.disable", json!({})).await?;
+            // That also forgets what requests were to be sent with.
+            drop(self.send("Network.disable", json!({})));
+            self.send("Network.enable", FOLLOW_REQUESTS.clone()).await?;
         }
         if topics.contains(&Topic::FileChooser) {
             self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false })).await?;

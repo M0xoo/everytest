@@ -22,9 +22,8 @@ jobs:
             echo "=== $2, $1 at once: $(tail -5 "$RUNNER_TEMP/said" | grep -E 'passed|failed' | tail -1)"
             grep -E 'Expected:|Received:' "$RUNNER_TEMP/said" | sort | uniq -c || true
           }
-          export COVERED=1
-          try 1 'as it is'
-          try 4 'as it is'
-          unset COVERED
-          try 1 'brought to the front'
-          try 4 'brought to the front'
+          UNCOVER='' try 4 'as it is'
+          UNCOVER=top try 4 'moved to the top'
+          UNCOVER=topmost try 4 'kept on top'
+          UNCOVER=topmost try 1 'kept on top'
+          UNCOVER=topmost ../../../target/release/everytest check --no-session

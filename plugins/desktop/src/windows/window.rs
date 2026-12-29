@@ -25,15 +25,16 @@ use windows::{
                 VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_RETURN, VK_TAB,
             },
             WindowsAndMessaging::{
-                CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_STYLE,
-                GetAncestor, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMenu, GetMenuItemCount, GetMenuItemID,
+                CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, EnumWindows, GA_ROOT, GUITHREADINFO, GWL_EXSTYLE,
+                GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMenu, GetMenuItemCount, GetMenuItemID,
                 GetMenuState, GetMenuStringW, GetSubMenu, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-                GetWindowThreadProcessId, HMENU, HWND_TOP, IsWindowVisible, MF_BYPOSITION, MF_DISABLED, MF_GRAYED, MSG,
-                PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PeekMessageW, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_INITMENUPOPUP,
-                WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_HSCROLL, WS_VSCROLL,
+                GetWindowThreadProcessId, HMENU, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindowVisible, MF_BYPOSITION,
+                MF_DISABLED, MF_GRAYED, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PeekMessageW, PostMessageW,
+                SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND,
+                WM_INITMENUPOPUP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_TOPMOST,
+                WS_HSCROLL, WS_VSCROLL,
             },
         },
     },
@@ -44,8 +45,8 @@ use super::keys::{Key, Stroke};
 
 /// How long a window may take for an answer.
 const PATIENCE: Duration = Duration::from_millis(200);
-/// How long an app may be busy before it drags what the mouse holds.
-const STARTS_DRAGGING_WITHIN: Duration = Duration::from_secs(5);
+/// How long an app may be busy with what the mouse did.
+const KEEPS_UP_WITHIN: Duration = Duration::from_secs(5);
 /// One notch of a wheel, which moves three lines nearly everywhere.
 const NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 48.0;
@@ -356,20 +357,41 @@ impl Window {
 
     // --- the mouse ---
 
-    /// Puts it in front of the windows of all apps, for as long as nobody else does. Many controls look whether they are what
-    /// is under the mouse, and otherwise take a click for one that ended elsewhere.
-    fn uncover(self) -> Option<MutexGuard<'static, ()>> {
+    /// Keeps it in front of the windows of all apps while this is there. Many controls look whether they are what is under
+    /// the mouse, and otherwise take a click for one that ended elsewhere.
+    fn uncover(self) -> Uncovered {
         static MOUSE: Mutex<()> = Mutex::new(());
-        if std::env::var_os("COVERED").is_some() {
-            return None;
-        }
         let mouse = MOUSE.lock().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: only changes the order of windows, on a desktop that nobody sees.
-        let _ = unsafe {
-            let root = GetAncestor(self.handle(), GA_ROOT);
-            SetWindowPos(root, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+        // SAFETY: only asks.
+        let root = Self::from(unsafe { GetAncestor(self.handle(), GA_ROOT) });
+        // SAFETY: only asks.
+        let was_in_front = unsafe { GetWindowLongW(root.handle(), GWL_EXSTYLE) }.cast_unsigned() & WS_EX_TOPMOST.0 != 0;
+        let how = std::env::var("UNCOVER").unwrap_or_default();
+        // One that is busy would keep us waiting.
+        let place = match &*how {
+            "top" => Some(HWND_TOP),
+            "topmost" => Some(HWND_TOPMOST),
+            _ => None,
         };
-        Some(mouse)
+        let is_moved = place.is_some_and(|place| !was_in_front && self.keeps_up() && root.move_to(place));
+        Uncovered { window: root, is_moved: is_moved && how == "topmost", _mouse: mouse }
+    }
+
+    fn move_to(self, place: HWND) -> bool {
+        // SAFETY: only changes the order of windows, on a desktop that nobody sees.
+        unsafe { SetWindowPos(self.handle(), Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }.is_ok()
+    }
+
+    /// Waits until the app has taken all that was posted to it, also while it is busy. Answers whether it has.
+    fn keeps_up(self) -> bool {
+        let end = Instant::now() + KEEPS_UP_WITHIN;
+        self.settle();
+        while !self.answers() {
+            if Instant::now() >= end {
+                return false;
+            }
+        }
+        true
     }
 
     /// The innermost window at a point of the screen. What else is in front there is of no matter to messages.
@@ -432,9 +454,7 @@ impl Window {
             thread::sleep(at.saturating_sub(began.elapsed()));
             window.post(WM_MOUSEMOVE, LEFT, window.point(*point))?;
             // What the app makes of it shows once it has taken it.
-            let end = Instant::now() + STARTS_DRAGGING_WITHIN;
-            window.settle();
-            while !window.answers() && Instant::now() < end {}
+            window.keeps_up();
             let caught = Self::from(window.thread_info().hwndCapture);
             if caught.exists() && caught.class() == "CLIPBRDWNDCLASS" {
                 caught.strike(VK_ESCAPE.0, false, false)?;
@@ -553,6 +573,22 @@ fn plain(name: &str) -> String {
         plain.extend(if letter == '&' { letters.next() } else { Some(letter) });
     }
     plain
+}
+
+/// A window that no other is over, for as long as this is there.
+struct Uncovered {
+    window: Window,
+    is_moved: bool,
+    _mouse: MutexGuard<'static, ()>,
+}
+
+impl Drop for Uncovered {
+    fn drop(&mut self) {
+        self.window.keeps_up();
+        if self.is_moved {
+            self.window.move_to(HWND_NOTOPMOST);
+        }
+    }
 }
 
 /// While this is there, our thread and that of a window share the focus and the state of the keyboard.

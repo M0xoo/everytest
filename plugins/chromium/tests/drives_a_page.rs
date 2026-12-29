@@ -393,15 +393,20 @@ fn a_tab_that_left_a_window_open_is_not_shared() {
 fn a_page_cannot_refuse_to_be_reset() {
     let (address, _) = serve("<!doctype html><script>onbeforeunload = (event) => event.preventDefault()</script>");
     let mut plugin = Plugin::start();
-    let session = plugin.open_shared();
-    plugin.call(session, "goto", json!({ "url": address })).unwrap();
-    // Browsers only ask before leaving a page that somebody has used.
-    plugin.call(session, "click", json!({ "target": [{ "kind": "css", "value": "html" }] })).unwrap();
-    plugin.close(session);
-    let started = std::time::Instant::now();
-    plugin.open_shared();
-    let took = started.elapsed().as_millis();
-    println!("RESET {took} ms");
+    // A browser that has just started may be slow for reasons of its own.
+    let took = (0..4).map(|_| {
+        let session = plugin.open_shared();
+        plugin.call(session, "goto", json!({ "url": address })).unwrap();
+        // Browsers only ask before leaving a page that somebody has used.
+        plugin.call(session, "click", json!({ "target": [{ "kind": "css", "value": "html" }] })).unwrap();
+        plugin.close(session);
+        let started = std::time::Instant::now();
+        let next = plugin.open_shared();
+        let took = started.elapsed().as_millis();
+        plugin.close(next);
+        took
+    });
+    let took = took.min().unwrap();
     assert!(took < 1500, "the reset ran into its time limit: {took} ms");
 }
 

@@ -23,6 +23,10 @@ everytest appium -- npm run e2e     # or: start it, run this, stop it
   later, and a button is still off. Two things are added. What was just done counts as a change, so that a slow app is not taken for a
   quiet one. And the device looks again right before the finger comes down: if the element is not at its place any more, it is
   looked for again instead of hitting what is there now.
+- **Web views.** `contexts` lists the web views that let themselves be debugged. In one of them the browser plugin joins the page over
+  the socket that the web view opens on the device, so there is no chromedriver to match with its version. Elements are kept in the
+  page, and with a new document they are stale. Frames, pointer actions, files and setting cookies are refused there for now, and
+  dialogs that JavaScript opens are not handled.
 - **Evidence.** A session is what a test is to the rest of EveryTest: it has steps, one for each command, with the locator, the time
   and the error, and a picture of the screen when a command fails. `appium:name`, or the name that a cloud capability gives, is its
   title. A server cannot know what the test asserts, so a session is not reported as passed or failed.
@@ -41,10 +45,14 @@ the waiting, whatever runs the specs. That has not been measured yet.
 each command that changes something is judged by its effect: the log of the app, its files, the permissions, what is in front, the
 rotation and the keyboard, all read with `adb` and not through the server. The effect has to be the same with both, after the first
 and after the second time, and an EveryTest that says "done" and does nothing has to be caught. How fast a finger moves is not
-compared, only where it goes and whether it is held.
+compared, only where it goes and whether it is held. Places may be two pixels apart, and a list that was flung three rows: with Appium
+alone the same gesture ended at row 7 in one run and at row 10 in another.
 
 `test_moving.py` touches what is still on its way: a sheet that slides in, rows that push others down, a screen that another one with
-the same id replaces, a button that is off at first. Each also runs while the emulator is so busy that it is slow.
+the same id replaces, a button that is off at first. What counts is what was hit. Where Appium itself fails, or does not do the same
+each time, that is counted apart and not as proven. Each also runs while the emulator is so busy that it is slow.
+
+`test_web.py` does the same for a page in a web view, which says in the log of the app what is done to it.
 
 `used.json` says how often each of 35 projects makes a call, without their names, and which tests prove that call. From it comes how
 much of what they use is proven, and by name what is not.

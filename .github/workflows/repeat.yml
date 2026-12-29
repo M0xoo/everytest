@@ -1,0 +1,39 @@
+name: What Node lacked
+on:
+  push:
+    branches: [answers-trial]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: after, commit: 749e2fa147b5e17fe3cf8735714ad633ad244c1e }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.commit }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo build --release --locked
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - working-directory: compat/playwright/conformance
+        run: |
+          e=$GITHUB_WORKSPACE/target/release/everytest
+          for shown in ''; do
+            echo "== Playwright $shown"; xvfb-run -a npx playwright test front --repeat-each=3 --workers=1 --reporter=list $shown
+            for runtime in native node; do
+              echo "== EveryTest $runtime $shown"; EVERYTEST_RUNTIME=$runtime xvfb-run -a $e check front --repeat-each=3 --workers=1 --no-session --reporter=list $shown
+            done
+          done

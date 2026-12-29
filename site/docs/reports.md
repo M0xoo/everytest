@@ -33,7 +33,15 @@ everytest check --reporter=html
 
 The page is `playwright-report/index.html`, next to the config. Open the file; it needs no server. For every test it shows what went wrong, the steps, and what [`screenshot`, `video` and `trace`](/docs/web/) left behind. Click a step to see that moment in the video of a page or a phone.
 
-The pictures and videos are copied to `data` beside the page, so keep the whole folder to look at it later. Set another folder with `outputFolder` in the config, or with `PLAYWRIGHT_HTML_OUTPUT_DIR`. The next run writes over it.
+The pictures and videos are copied to `data` beside the page, so keep the whole folder to look at it later. The next run writes over it.
+
+As in Playwright, the page opens by itself when a test fails and you are at the terminal, but not in CI. The command ends all the same, as nothing has to serve the page. These options work as they do there:
+
+| In the config | In the environment | What it does |
+|---|---|---|
+| `outputFolder` | `PLAYWRIGHT_HTML_OUTPUT_DIR` | Another folder |
+| `open` | `PLAYWRIGHT_HTML_OPEN` | `always`, `never` or `on-failure` |
+| `title` | `PLAYWRIGHT_HTML_TITLE` | A title for the page |
 
 ## In a config
 

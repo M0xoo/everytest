@@ -90,8 +90,8 @@ const count = kind => run.tests.filter(test => test.verdict === kind).length;
 let shown = 'all', words = '';
 
 $('#sum').append(...ORDER.filter(count).flatMap((kind, at) => [at ? ', ' : '', el('span', { class: MARKS[kind][1] }, `${count(kind)} ${NAMES[kind].toLowerCase()}`)]));
-$('#when').append(`${new Date(run.started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}, took ${time(run.duration)}`);
-document.title = `${count('failed') ? `${count('failed')} failed` : 'All passed'} · EveryTest report`;
+$('#when').append(`${run.title ? `${run.title} · ` : ''}${new Date(run.started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}, took ${time(run.duration)}`);
+document.title = `${count('failed') ? `${count('failed')} failed` : 'All passed'} · ${run.title ?? 'EveryTest report'}`;
 
 function list() {
   $('#kinds').replaceChildren(...['all', ...ORDER.filter(count)].map(kind => el('button', { 'aria-pressed': String(kind === shown), onclick: () => { shown = kind; list(); } }, kind === 'all' ? `All ${run.tests.length}` : `${NAMES[kind]} ${count(kind)}`)));

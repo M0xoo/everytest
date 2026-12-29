@@ -335,6 +335,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         live: None,
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
     };
     args.flows.apply(&mut options, directory);

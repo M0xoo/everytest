@@ -7,6 +7,7 @@ use std::{
 
 use serde_json::Value;
 
+use super::html;
 use crate::worker::Shard;
 
 /// How tests are shown as they finish.
@@ -136,6 +137,12 @@ fn output_file(
 ) -> Option<PathBuf> {
     let from_env = |what: &str| env.get(&format!("PLAYWRIGHT_{}_OUTPUT_{what}", format.name())).filter(|value| !value.is_empty());
     let from_options = |name: &str| options[name].as_str();
+    if format == Format::Html {
+        let from_env = html::from_env(env, &["PLAYWRIGHT_HTML_OUTPUT_DIR", "PLAYWRIGHT_HTML_REPORT"]);
+        let folder = from_env.map(|folder| directory.join(folder));
+        let folder = folder.unwrap_or_else(|| root.join(from_options("outputFolder").unwrap_or("playwright-report")));
+        return Some(folder.join("index.html"));
+    }
     if let Some(file) = from_env("FILE") {
         return Some(directory.join(file));
     }
@@ -145,10 +152,6 @@ fn output_file(
     let given = from_env("DIR").map(|folder| directory.join(folder));
     let given = given.or_else(|| from_options("outputDir").map(|folder| root.join(folder)));
     let name = from_env("NAME").map(String::as_str).or_else(|| from_options("fileName"));
-    if format == Format::Html {
-        let folder = given.unwrap_or_else(|| root.join(from_options("outputFolder").unwrap_or("playwright-report")));
-        return Some(folder.join("index.html"));
-    }
     if format == Format::Blob {
         let package = root.ancestors().find(|folder| folder.join("package.json").is_file());
         let folder = given.unwrap_or_else(|| package.unwrap_or(directory).join("blob-report"));
@@ -195,6 +198,7 @@ mod tests {
         assert_eq!(file(json!({ "outputFolder": "out" }), &[]), Some("/project/out/index.html".into()));
         let env = [("PLAYWRIGHT_HTML_OUTPUT_DIR", "there")];
         assert_eq!(file(json!({ "outputFolder": "out" }), &env), Some("/here/there/index.html".into()));
+        assert_eq!(file(Value::Null, &[("PLAYWRIGHT_HTML_REPORT", "old")]), Some("/here/old/index.html".into()));
         assert_eq!(read(&json!("html"), &[]).screen, Screen::List);
     }
 

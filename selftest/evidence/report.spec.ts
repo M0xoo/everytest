@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { chmodSync, rmSync } from 'node:fs';
 import { everytest, expect, Project, test as base } from '../project';
 
 const test = base.extend<{ made: Project }>({
@@ -96,4 +96,32 @@ test('a run replaces the files of the one before, and leaves others alone', asyn
   expect((await check()).exitCode).toBe(0);
   expect(project.has('mine/data/1')).toBe(false);
   expect(project.read('mine/data/precious.txt')).toBe('keep');
+});
+
+test('the page opens for somebody at the terminal, as in Playwright', async ({ project, terminal }) => {
+  test.skip(process.platform === 'win32', 'the program that opens it cannot be replaced there');
+  // It stands in for the program that opens files, which would show a window.
+  const opener = '#!/bin/sh\necho "$1" >> "$OPENED"\n';
+  project.write({
+    'bin/open': opener,
+    'bin/xdg-open': opener,
+    'one.spec.ts': `import { test, expect } from 'everytest'; test('fails', () => { expect(process.env.GOOD).toBe('1'); });`,
+  });
+  chmodSync(project.at('bin/open'), 0o755);
+  chmodSync(project.at('bin/xdg-open'), 0o755);
+  const page = project.at('playwright-report/index.html');
+  const env = { ...project.env, OPENED: project.at('opened'), PATH: `${project.at('bin')}:${process.env.PATH}`, CI: '', CLAUDECODE: '', COPILOT_CLI: '' };
+  await terminal.run('sh', { cwd: project.directory, env });
+  const check = async (name: string, variables: string) => {
+    await terminal.submit(`${variables} '${everytest}' check --no-session --reporter=html; echo "${name} is $((40 + 2))"`);
+    await expect(terminal.getByText(`${name} is 42`)).toBeVisible();
+    return project.has('opened') ? project.read('opened').trim().split('\n').length : 0;
+  };
+  expect(await check('passing', 'GOOD=1')).toBe(0);
+  expect(await check('never', 'PLAYWRIGHT_HTML_OPEN=never')).toBe(0);
+  expect(await check('CI', 'CI=1')).toBe(0);
+  await check('failing', '');
+  await expect.poll(() => project.has('opened') && project.read('opened')).toBe(`${page}\n`);
+  await check('always', 'GOOD=1 PLAYWRIGHT_HTML_OPEN=always');
+  await expect.poll(() => project.read('opened')).toBe(`${page}\n${page}\n`);
 });

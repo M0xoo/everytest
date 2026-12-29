@@ -68,7 +68,7 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 ## What does not run yet
 
 - **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
-- **Reports:** `html` is a page of our own. For Playwright's, write a `blob` and give it to `playwright merge-reports`. See [what there is](/docs/reports/).
+- **Reports:** `html` is a page of our own, which opens without a server, so `host` and `port` do nothing. For Playwright's, write a `blob` and give it to `playwright merge-reports`. See [what there is](/docs/reports/).
 - **Commands:** `codegen` and `show-report` are Playwright's own. EveryTest does not have them.
 - **Options:** these are an error: `--add-reporter`, `--browser`, `--debug`, `--last-failed-file`, `--run-agents`, `--shuffle`, `--test-list`, `--test-list-invert`, `--trace`, `--tsconfig`, `--ui`, `--ui-host`, `--ui-port` and `--update-source-method`.
 

@@ -1,8 +1,10 @@
 //! What a run did, as a page for people, with the pictures and videos of its tests beside it.
 
 use std::{
+    collections::HashMap,
     fs, io,
     path::Path,
+    process::{Command, Stdio},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -20,8 +22,42 @@ const MARK: &str = "<title>EveryTest report</title>";
 /// The folder of the files, beside the page.
 const FILES: &str = "data";
 
+/// The first of these variables that says something.
+pub fn from_env<'a>(env: &'a HashMap<String, String>, names: &[&str]) -> Option<&'a str> {
+    names.iter().filter_map(|name| env.get(*name)).map(String::as_str).find(|value| !value.is_empty())
+}
+
+/// Whether to show the page to who started the run, as Playwright decides it.
+pub fn opens(options: &Value, env: &HashMap<String, String>, all_passed: bool) -> bool {
+    let is_set = |name| from_env(env, &[name]).is_some();
+    if is_set("CI") || is_set("CLAUDECODE") || is_set("COPILOT_CLI") {
+        return false;
+    }
+    let known = |when: &&str| ["always", "never", "on-failure"].contains(when);
+    let when = from_env(env, &["PLAYWRIGHT_HTML_OPEN", "PW_TEST_HTML_REPORT_OPEN"]).filter(known);
+    match when.or_else(|| options["open"].as_str()) {
+        Some("always") => true,
+        Some("never") => false,
+        _ => !all_passed,
+    }
+}
+
+/// Opens the page in the browser of the system. Where there is none, the run has said where the page is.
+pub fn open(file: &Path, env: &HashMap<String, String>) {
+    let mut command = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut command = Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        Command::new("xdg-open")
+    };
+    let _ = command.arg(file).envs(env).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
 /// Writes the page to `file`, over that of an earlier run.
-pub fn write(report: &Report, elapsed: Duration, file: &Path) -> io::Result<()> {
+pub fn write(report: &Report, elapsed: Duration, file: &Path, options: &Value) -> io::Result<()> {
     let folder = file.parent().unwrap_or(&report.config.root);
     if fs::read_to_string(file).is_ok_and(|before| before.contains(MARK)) {
         remove_files(&folder.join(FILES))?;
@@ -29,8 +65,10 @@ pub fn write(report: &Report, elapsed: Duration, file: &Path) -> io::Result<()> 
     fs::create_dir_all(folder)?;
     let mut files = Files { folder, count: 0 };
     let tests = report.entries.iter().map(|entry| test(report, entry, &mut files)).collect::<io::Result<Vec<_>>>()?;
+    let title = from_env(report.env, &["PLAYWRIGHT_HTML_TITLE"]).or_else(|| options["title"].as_str());
     let began = report.began.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let run = json!({ "started": began.as_millis() as u64, "duration": elapsed.as_millis() as u64, "tests": tests });
+    let run =
+        json!({ "started": began.as_millis() as u64, "duration": elapsed.as_millis() as u64, "title": title, "tests": tests });
     fs::write(file, PAGE.replacen(PLACE, &inside_a_script(&run), 1))
 }
 
@@ -160,6 +198,22 @@ mod tests {
     fn has_one_place_for_the_run() {
         assert_eq!(PAGE.matches(PLACE).count(), 1);
         assert!(PAGE.contains(MARK));
+    }
+
+    #[test]
+    fn opens_when_playwright_does() {
+        let opens = |open: &str, env: &[(&str, &str)], all_passed| {
+            let env = env.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+            super::opens(&json!({ "open": open }), &env, all_passed)
+        };
+        assert!(super::opens(&Value::Null, &HashMap::new(), false));
+        assert!(!super::opens(&Value::Null, &HashMap::new(), true));
+        assert!(opens("always", &[], true));
+        assert!(!opens("never", &[], false));
+        assert!(!opens("always", &[("PLAYWRIGHT_HTML_OPEN", "never")], false));
+        assert!(opens("never", &[("PW_TEST_HTML_REPORT_OPEN", "always")], true));
+        assert!(!opens("always", &[("PLAYWRIGHT_HTML_OPEN", "on-failure")], true));
+        assert!(!opens("always", &[("CI", "1")], false));
     }
 
     #[test]

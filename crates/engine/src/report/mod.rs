@@ -51,6 +51,8 @@ pub struct Report<'a> {
     env: &'a HashMap<String, String>,
     console: &'a Console,
     color: bool,
+    /// Whether somebody is at the terminal.
+    interactive: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
@@ -174,9 +176,10 @@ impl<'a> Report<'a> {
         tests: &'a [Test],
         console: &'a Console,
         color: bool,
+        interactive: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, stopped: None }
+        Self { config, reporters, env, console, color, interactive, began: SystemTime::now(), entries, done: 0, stopped: None }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -349,9 +352,13 @@ impl<'a> Report<'a> {
                 }
                 Format::Html => {
                     let Some(file) = &document.file else { continue };
-                    html::write(self, elapsed, file).map_err(Error::io(format!("cannot write {}", file.display())))?;
+                    html::write(self, elapsed, file, &document.options)
+                        .map_err(Error::io(format!("cannot write {}", file.display())))?;
                     if self.reporters.screen != Screen::Nothing {
                         self.console.line(format_args!("  The report: {}", relative(file, &self.config.root)));
+                    }
+                    if self.interactive && html::opens(&document.options, self.env, totals.failed + totals.flaky == 0) {
+                        html::open(file, self.env);
                     }
                     continue;
                 }

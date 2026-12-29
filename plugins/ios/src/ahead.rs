@@ -15,6 +15,7 @@ const SEEN: libc::c_int = 2;
 /// Most starts are over by then.
 const LOOKS_AFTER: Duration = Duration::from_secs(2);
 const LOOKS_EVERY: Duration = Duration::from_secs(1);
+const LOOKS_WITHIN: Duration = Duration::from_secs(5);
 
 struct Lifted {
     pid: libc::id_t,
@@ -33,10 +34,12 @@ pub async fn make_way<T>(udid: &str, start: impl Future<Output = T>) -> (T, Vec<
             break done;
         }
         pause = LOOKS_EVERY;
-        let Ok(processes) = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output().await else { continue };
+        let processes = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).kill_on_drop(true).output();
+        let Ok(Ok(processes)) = timeout(LOOKS_WITHIN, processes).await else { continue };
+        // Again for one that still waits: iOS may have given it its old role back.
         for (pid, name) in not_begun(&String::from_utf8_lossy(&processes.stdout), udid) {
             let role = role(pid);
-            if role >= 0 && !lifted.iter().any(|app| app.pid == pid) && set_role(pid, SEEN) {
+            if role >= 0 && role != SEEN && set_role(pid, SEEN) && !lifted.iter().any(|app| app.pid == pid) {
                 lifted.push(Lifted { pid, name: name.to_owned(), role });
             }
         }

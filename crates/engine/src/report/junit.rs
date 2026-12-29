@@ -70,7 +70,7 @@ pub fn write(report: &Report, totals: &Totals, seconds: f64, options: &Value, fi
             ("name", given("NAME")),
             ("tests", report.entries.len().to_string()),
             ("failures", failures.to_string()),
-            ("skipped", (totals.skipped + totals.did_not_run).to_string()),
+            ("skipped", (totals.skipped + totals.did_not_run + totals.interrupted).to_string()),
             ("errors", errors.to_string()),
             ("time", seconds.to_string()),
         ],
@@ -120,7 +120,7 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
         case.children
             .push(Element { children: annotations.iter().map(property).collect(), ..Element::new("properties", Vec::new()) });
     }
-    if matches!(entry.verdict(), Verdict::Skipped | Verdict::DidNotRun) {
+    if matches!(entry.verdict(), Verdict::Skipped | Verdict::DidNotRun | Verdict::Interrupted) {
         case.children.push(Element::new("skipped", Vec::new()));
         return case;
     }

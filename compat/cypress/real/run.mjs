@@ -68,6 +68,7 @@ async function run(tool, name) {
   const tests = tool === 'cypress' ? ofCypress(report) : existsSync(path) ? ofEveryTest(path) : {};
   const effect = between.take();
   writeFileSync(join(output, `${name}.effect.json`), effect.map((one) => JSON.stringify(one)).join('\n'));
+  for (const line of text.split('\n').filter((one) => /is tried again|\(failed\)/.test(one))) console.log(`${name}: ${line.trim()}`);
   const count = (state) => Object.values(tests).filter(([one]) => one === state).length;
   console.log(`${name}: ${seconds.toFixed(1)} s, exit code ${code}, ${count('passed')} passed, ${count('failed')} failed, ${count('left out')} left out, ${effect.length} requests that change something`);
   return { seconds, tests, effect };

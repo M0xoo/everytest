@@ -356,6 +356,17 @@ export class Tab {
     return cookies.filter((one) => !host || isFor(one.domain));
   }
 
+  /** A page that is left takes its requests along, also those that a test still thinks about. Answers whether this one was there. */
+  async #unlessGone(sent) {
+    try {
+      await sent;
+      return true;
+    } catch (error) {
+      if (!/Invalid InterceptionId/.test(error.message)) throw error;
+      return false;
+    }
+  }
+
   /** What the page can ask for. */
   asked = {
     origins: () => [...this.#origins],
@@ -368,9 +379,11 @@ export class Tab {
     goOn: async ({ id, changes, wantsResponse }) => {
       const response = this.#watched.get(id);
       this.#watched.delete(id);
-      if (response) return this.#show(response);
+      if (response) return this.#unlessGone(this.#show(response));
       if (wantsResponse) this.#watched.set(id, null);
-      return this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {});
+      if (await this.#unlessGone(this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {}))) return;
+      this.#watched.delete(id);
+      this.tell({ news: { kind: 'failed', id, message: 'net::ERR_ABORTED' } });
     },
     answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
       for (const known of [this.#headers, this.#changes, this.#watched]) known.delete(id);
@@ -378,9 +391,9 @@ export class Tab {
       let body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
       if (this.config.modifyObstructiveCode !== false && given.some(({ name, value }) => /^content-type$/i.test(name) && /html/i.test(value))) body = settled(body) ?? body;
       if (throttleKbps) await new Promise((next) => setTimeout(next, (body.length * 8) / throttleKbps));
-      await this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') });
+      await this.#unlessGone(this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') }));
     },
-    fail: ({ id }) => this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' }),
+    fail: ({ id }) => this.#unlessGone(this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' })),
     visitWith: async ({ url, method, headers, body, auth, isFirst = false }) => {
       this.#cookies.visits(url);
       const more = { accept: 'text/html,*/*', ...lowered(headers ?? {}) };

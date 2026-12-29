@@ -28,7 +28,7 @@ impl Watch {
         while let Some(news) = news.recv().await {
             match news {
                 News::Window(window) => self.welcome(window).await,
-                News::Service(service) => self.meet(service),
+                News::Service(service) => self.meet(service).await,
                 News::Download(event) => drop(self.follow_download(&event)),
             }
         }
@@ -45,7 +45,9 @@ impl Watch {
                 // One that is gone again is nobody's concern.
                 News::Window(Newcomer { target, session, .. }) => found.extend(Page::old(&self.cdp, target, session).await),
                 News::Service(Service { target, session, url }) => {
-                    found.push(Page::service(&self.cdp, target, session, url));
+                    let worker = Page::service(&self.cdp, target, session, url);
+                    worker.tab.let_go();
+                    found.push(worker);
                 }
                 News::Download(_) => {}
             }
@@ -78,10 +80,19 @@ impl Watch {
         }
     }
 
-    fn meet(&self, Service { target, session, url }: Service) {
+    async fn meet(&self, Service { target, session, url }: Service) {
         let worker = Page::service(&self.cdp, target, session, url.clone());
-        let id = self.pages.lock().unwrap().add(worker, &self.events);
+        let (id, worker, held) = {
+            let mut pages = self.pages.lock().unwrap();
+            let id = pages.add(worker, &self.events);
+            (id, Arc::clone(&pages.open[&id]), pages.held.clone())
+        };
         self.emit("service_worker", &json!({ "page": id, "url": url }));
+        if held.is_empty() {
+            return worker.tab.let_go();
+        }
+        // Asked for before it runs, or its first requests would get past.
+        let _ = tokio::join!(worker.hold_requests(&held), async { worker.tab.let_go() });
     }
 
     fn follow_download(&self, event: &Event) -> Option<()> {

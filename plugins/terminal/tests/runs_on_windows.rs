@@ -105,16 +105,19 @@ fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
 #[test]
 fn keeps_all_that_was_printed_and_the_exit_code() {
     let mut plugin = Plugin::start();
-    let start = Instant::now();
+    let mut quickest = Duration::MAX;
     for _ in 0..20 {
         let mut terminal = plugin.open(Value::Null);
+        let start = Instant::now();
         terminal.call("run", json!(["(for /l %i in (1,1,100) do @echo %i) & exit 3"])).unwrap();
         assert_eq!(terminal.code(), 3);
+        quickest = quickest.min(start.elapsed());
         let expected: Vec<_> = (1..=100).map(|line| line.to_string()).collect();
         assert_eq!(terminal.output().lines().collect::<Vec<_>>(), expected);
         terminal.close();
     }
-    println!("20 programs took {:?}", start.elapsed());
+    // It knows that this was all, and does not just wait a while for more.
+    assert!(quickest < Duration::from_millis(100), "{quickest:?}");
 }
 
 #[test]
@@ -201,11 +204,12 @@ fn ends_a_program_with_all_that_it_started() {
 fn nothing_outlives_a_plugin_that_is_killed() {
     let mut plugin = Plugin::start();
     let mut terminal = plugin.open(Value::Null);
-    terminal.call("run", json!(["ping -n 600 127.0.0.33"])).unwrap();
-    wait_for("it starts", || callers("127.0.0.33") == 1);
+    // The first gets a console of its own, so it does not end with ours.
+    terminal.call("run", json!(["start /min ping -n 600 127.0.0.33 & ping -n 600 127.0.0.33"])).unwrap();
+    wait_for("both start", || callers("127.0.0.33") == 2);
     plugin.process.kill().unwrap();
     plugin.process.wait().unwrap();
-    wait_for("it ends", || callers("127.0.0.33") == 0);
+    wait_for("both end", || callers("127.0.0.33") == 0);
 }
 
 #[test]

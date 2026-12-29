@@ -94,9 +94,8 @@ export function seenIn(path) {
     else if (node !== undefined) effect.node.push(node);
     else (effect.pages[page] ??= [])[count] = what;
   }
-  // Whether the window gets the focus again depends in Cypress on the test before, and its Electron does not always tell of scrolling.
-  const isElectron = process.env.BROWSER === 'electron';
-  for (const { pages: all } of Object.values(effects)) for (const [page, told] of Object.entries(all)) all[page] = told.filter(([kind, target]) => !(['focus', 'blur'].includes(kind) && target === 'window') && !(isElectron && kind === 'scroll'));
+  // Whether the window gets the focus again depends in Cypress on the test before.
+  for (const { pages: all } of Object.values(effects)) for (const [page, told] of Object.entries(all)) all[page] = told.filter(([kind, target]) => !(['focus', 'blur'].includes(kind) && target === 'window'));
   for (const file of globSync('**/*.*', { cwd: WRITTEN })) of(basename(file).split('.')[0]).files[file] = readFileSync(join(WRITTEN, file)).toString('base64');
   for (const file of globSync('**/effects.cy.js/*.png', { cwd: PICTURES })) {
     if (file.includes('(failed)')) continue;

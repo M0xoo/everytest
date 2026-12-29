@@ -40,7 +40,8 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between, and
   mostly clicks at once on what CSS moves. Here an element has to stand still for a frame, unless its animation never ends.
 - `select` presses the menu twice, and an `option` never.
-- An assertion right behind a `then` that added no commands is looked at once, and not tried again.
+- An assertion right behind a `then`, `spread`, `each` or `within` whose callback added no commands is looked at once, and not tried
+  again. The same goes for a command of the project.
 - `invoke` does not wait for a promise that the function returns, though its documentation says so: the promise is what it gives.
 - 16 asks the browser's `checkVisibility` whether an element is visible; before, Cypress has rules of its own.
 

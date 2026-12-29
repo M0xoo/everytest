@@ -8,6 +8,8 @@ const record = (body) =>
       // Whether the window gets the focus again depends in Cypress on the test before.
       // Up to 15 it takes luck whether the browser tells of a selection before the next key.
       if (event.target === window || (type === 'select' && ${major < 16})) return;
+      // Up to 15 it takes luck whether Cypress sends these itself or the browser does.
+      if (event instanceof FocusEvent) return window.log.push([type, event.target.id || event.target.nodeName, event.bubbles].join(' '));
       const more = event instanceof KeyboardEvent ? [event.key, event.code, event.which, event.location, event.ctrlKey, event.shiftKey, event.altKey, event.metaKey]
         : event instanceof InputEvent ? [event.inputType, event.data]
         : event instanceof MouseEvent ? [event.button, event.buttons, event.detail, Math.round(event.clientX), Math.round(event.clientY), event.pointerType ?? null] : [];

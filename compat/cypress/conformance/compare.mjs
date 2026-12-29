@@ -23,6 +23,7 @@ const said = (error) =>
     ?.replace(/\u001b\[[\d;]*m/g, '')
     .split(/\n\s+at |\n\n/)[0]
     .replace(/after \d+ms/g, 'after …ms')
+    .replace(/(\n\n|\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
     .trim() ?? null;
 
 function cypress() {

@@ -33,7 +33,7 @@ const Commands = {
     if (commands.get(name)?.isOwn) stop(`\`Cypress.Commands.add()\` is used to create new commands, but \`${name}\` is an existing Cypress command.\n\nPlease use \`Cypress.Commands.overwrite()\` if you would like to overwrite an existing command.\n`);
     if (name in cy && !commands.has(name)) stop(`\`Cypress.Commands.add()\` cannot create a new command named \`${name}\` because that name is reserved internally by Cypress.`);
     const { prevSubject = false } = options ?? {};
-    define(name, { subject: prevSubject, run: fn });
+    define(name, { subject: prevSubject, run: fn, looksOnce: true });
   },
   addAll(options, all) {
     if (all === undefined) [options, all] = [{}, options];

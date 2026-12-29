@@ -11,14 +11,14 @@ action('then', function (subject, ...given) {
   const [options, fn] = callbackOf('then', given);
   if (options.timeout) this.set('timeout', options.timeout);
   return fn.call(state.context, subject);
-}, { subject: 'optional' });
+}, { subject: 'optional', looksOnce: true });
 
 action('spread', function (subject, ...given) {
   const [options, fn] = callbackOf('spread', given);
   if (options.timeout) this.set('timeout', options.timeout);
   if (typeof subject !== 'object' || typeof subject?.length !== 'number') stop('`cy.spread()` requires the existing subject be array-like.');
   return fn.apply(state.context, [...subject]);
-});
+}, { looksOnce: true });
 
 /** Runs the commands that a callback has added before anything after it. */
 const runNested = async (command, body) => {
@@ -39,7 +39,7 @@ action('each', async function (subject, ...given) {
   const all = isJQuery(subject) ? subject.toArray().map((one) => $(one)) : Array.from(subject);
   for (const [index, one] of all.entries()) if (!(await runNested(this, () => fn.call(state.context, one, index, subject)))) break;
   if (!this.nested.length) this.keeps = subject;
-});
+}, { looksOnce: true });
 
 action('within', async function (subject, ...given) {
   const [, fn] = callbackOf('within', given);
@@ -66,7 +66,7 @@ action('within', async function (subject, ...given) {
     state.within = outside;
   }
   this.keepsChain = true;
-}, { subject: ['element', 'document'] });
+}, { subject: ['element', 'document'], looksOnce: true });
 
 parent('wrap', async function (value, options = {}) {
   if (options.timeout) this.set('timeout', options.timeout);

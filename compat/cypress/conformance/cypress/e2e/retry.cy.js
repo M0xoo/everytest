@@ -108,6 +108,27 @@ describe('trying again', () => {
     Cypress.Commands.add('soon', soon);
     cy.soon().should('have.property', 'value', 'came');
   });
+  it('waits for what an own command wrapped', () => {
+    Cypress.Commands.add('soonWrapped', () => cy.wrap(soon()));
+    cy.soonWrapped().should('have.property', 'value', 'came');
+  });
+  it('waits for what an own command gave to a child', () => {
+    show(later);
+    Cypress.Commands.add('same', { prevSubject: true }, ($a) => $a);
+    cy.get('#a').same().should('have.text', 'y');
+  });
+  it('waits for an element behind a within with commands', () => {
+    show(later);
+    cy.get('#a').within(() => { cy.root(); }).should('have.text', 'y');
+  });
+  it('waits for a list behind an each with commands', () => {
+    const late = [soon()];
+    cy.wrap(late).each(() => { cy.wrap(1); }).should((all) => expect(all[0].value).to.equal('came'));
+  });
+  it('waits for an element behind a then with commands that gave nothing', () => {
+    show(later);
+    cy.get('#a').then(() => { cy.wrap(1); }).should('equal', 1);
+  });
   it('gives what is promised to an assertion', () => {
     failsWith('');
     cy.wrap({ soon: () => Promise.resolve('p') }).invoke('soon').should('equal', 'p');

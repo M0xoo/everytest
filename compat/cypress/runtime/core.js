@@ -328,7 +328,7 @@ const runAction = async (command, list, at) => {
   if (open.length) await runAssertions(command, open);
 };
 
-/** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a `then`. */
+/** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a callback or a command of the project. */
 const runAssertions = async (command, assertions) => {
   const chain = chainOf(command.chain);
   let base;
@@ -336,7 +336,7 @@ const runAssertions = async (command, assertions) => {
     base = subjectOf(chain);
     if (!asksForExistence(assertions)) checkAttached(assertions[0], base);
     return [hold(assertions, base, command)];
-  }, command.name === 'then' && !command.nested.length ? 0 : (command.extra.timeout ?? setting('defaultCommandTimeout')));
+  }, command.definition.looksOnce && !command.nested.length ? 0 : (command.extra.timeout ?? setting('defaultCommandTimeout')));
   assertions.forEach((assertion) => (assertion.isDone = true));
   if (result[0] !== base) state.subjects.set(command.chain, [result[0]]);
 };

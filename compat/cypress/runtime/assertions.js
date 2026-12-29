@@ -277,7 +277,7 @@ onSpies('calledOn', false, (spy, always, context) => spy[always || 'calledOn'](c
 const listed = (given) => given.map(shownInCall).join(', ');
 onSpies('calledWith', false, (spy, always, ...given) => spy[always || 'calledWith'](...given), (_, ...given) => [`have been called with arguments ${listed(given)}`]);
 onSpies('calledWithExactly', false, (spy, always, ...given) => spy[always || 'calledWithExactly'](...given), (_, ...given) => [`have been called with exact arguments ${listed(given)}`]);
-onSpies('calledOnceWith', false, (spy, _, ...given) => spy.callCount === 1 && spy.calledWith(...given), (_, ...given) => [`have been called exactly once with arguments ${listed(given)}`]);
+onSpies('calledOnceWith', false, (spy, _, ...given) => spy.callCount === 1 && spy.calledWith(...given), (spy, ...given) => [`have been called exactly once with arguments ${listed(given)}${spy.callCount ? '' : ', but it was never called'}`, `have been called exactly once with arguments ${listed(given)}`]);
 onSpies('calledOnceWithExactly', false, (spy, _, ...given) => spy.callCount === 1 && spy.calledWithExactly(...given), (_, ...given) => [`have been called exactly once with exact arguments ${listed(given)}`]);
 onSpies('calledWithMatch', false, (spy, always, ...given) => spy[always || 'calledWithMatch'](...given), (_, ...given) => [`have been called with arguments matching ${listed(given)}`]);
 onSpies('returned', false, (spy, always, value) => spy[always || 'returned'](value), (_, value) => [`have returned ${chai.util.inspect(value)}`]);

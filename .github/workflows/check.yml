@@ -101,8 +101,8 @@ jobs:
         include:
           - { version: 16.7.0, browser: chrome }
           - { version: 15.21.2, browser: chrome }
-          # its Chrome of the time is gone, so it runs in its own Electron
-          - { version: 13.17.0, browser: electron }
+          # with the Chrome of its time, as it cannot be used with one of today
+          - { version: 13.17.0, browser: 131.0.6778.264 }
     defaults:
       run:
         working-directory: compat/cypress/conformance
@@ -120,10 +120,16 @@ jobs:
           npm pkg set dependencies.cypress=${{ matrix.version }}
           npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
           npx cypress install
+      - if: matrix.browser != 'chrome'
+        run: |
+          curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
+          unzip -q chrome.zip
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        working-directory: ${{ runner.temp }}
       - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
         env:
-          BROWSER: ${{ matrix.browser }}
-          EVERYTEST_CHROMIUM: /usr/bin/google-chrome
+          BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
           OUTPUT: ${{ runner.temp }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

@@ -37,7 +37,8 @@ From outside, in the same way for every tool. `relay.mjs` stands in for the brow
 browser say to each other, notes when, and has the browser record what it does, on the same clock. `split.mjs` reads both.
 
 ```sh
-node compat/time/waits.mjs path/to/the/tests     # changes them: only in a copy of the project
+# Changes the tests: only in a copy of the project. After the folder come files to leave alone, such as a server.
+node compat/time/waits.mjs path/to/the/tests server.mjs
 node compat/time/relay.mjs install             # in the place of the browsers that Playwright installed; Linux
 TIME_FOLDER=results/playwright-1 npx playwright test --reporter=json > results/playwright-1/report.json
 TIME_FOLDER=results/everytest-1 everytest check --no-session --reporter=json > results/everytest-1/report.json
@@ -52,19 +53,20 @@ last changed after it, and when the test began and ended. Check it there with kn
 
 ## The check with known delays
 
-`known/` is an app whose delays are known, on top of a plain page. 10 rounds of 8 tests, all passed with both tools:
+`known/` is an app whose delays are known, on top of a plain page. 10 rounds of 9 tests, all passed with both tools:
 
 | what takes time | known, ms | found with Playwright | off by | found with EveryTest | off by |
 |---|---|---|---|---|---|
-| the server | 200 | 202.0 | 2.0 | 196.0 | -4.0 |
-| a timer after the click | 300 | 299.9 | -0.1 | 297.4 | -2.6 |
-| a busy script | 150 | 150.4 | 0.4 | 147.7 | -2.3 |
-| a request after the click | 250 | 252.4 | 2.4 | 248.4 | -1.6 |
-| content that comes after the load | 120 | 121.4 | 1.4 | 118.5 | -1.5 |
-| nothing, but the page changes all the time | 0 | 49.0 | 49.0 | -2.7 | -2.7 |
-| nothing, a script of the test changes it | 0 | -0.7 | -0.7 | -2.7 | -2.7 |
+| the server | 200 | 198.9 | -1.1 | 194.4 | -5.6 |
+| a timer after the click | 300 | 299.8 | -0.2 | 299.2 | -0.8 |
+| a busy script | 150 | 150.7 | 0.7 | 146.3 | -3.7 |
+| a request after the click | 250 | 252.8 | 2.8 | 248.1 | -1.9 |
+| content that comes after the load | 120 | 120.1 | 0.1 | 119.2 | -0.8 |
+| nothing, but the page changes all the time | 0 | 50.1 | 50.1 | -1.1 | -1.1 |
+| two waits that the test asks for itself | 400 | 400.3 | 0.3 | 402.0 | 2.0 |
+| nothing, a script of the test changes it | 0 | -2.2 | -2.2 | -2.2 | -2.2 |
 
-Every real delay is found within 4 ms. The page that changes all the time, every 50 ms, shows the weak spot below: with the slower
+Every real delay is found within 6 ms. The page that changes all the time, every 50 ms, shows the weak spot below: with the slower
 tool one more of its changes counted. As the lowest measurement is taken off every tool, that did not reach the comparison.
 
 These are errors of the delay on top of the plain page; how long the plain page itself takes is not known from elsewhere, so that

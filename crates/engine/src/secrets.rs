@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD as BASE64};
 use everytest_protocol::mask::HIDDEN;
 use serde_json::Value;
 
@@ -131,6 +132,22 @@ impl Secrets {
         Ok(())
     }
 
+    /// Hides them in the archives that a page has in itself.
+    fn hide_inside<'t>(&self, page: &'t str) -> io::Result<Cow<'t, str>> {
+        let mut parts = page.split(ARCHIVE);
+        let mut new = parts.next().unwrap_or_default().to_owned();
+        let mut has_some = false;
+        for part in parts {
+            let is_code = |letter: char| letter.is_ascii_alphanumeric() || "+/=".contains(letter);
+            let (code, rest) = part.split_at(part.find(|letter| !is_code(letter)).unwrap_or(part.len()));
+            // What only talks of one has nothing in it.
+            let hidden = BASE64.decode(code).ok().map(|archive| self.hide_bytes(&archive)).transpose()?.flatten();
+            has_some |= hidden.is_some();
+            new.extend([ARCHIVE, &hidden.map_or_else(|| code.to_owned(), |hidden| BASE64.encode(hidden)), rest]);
+        }
+        Ok(if has_some { Cow::Owned(new) } else { Cow::Borrowed(page) })
+    }
+
     /// `content` without them, or nothing if it has none.
     fn hide_bytes(&self, content: &[u8]) -> io::Result<Option<Vec<u8>>> {
         if content.starts_with(b"PK\x03\x04") {
@@ -146,10 +163,10 @@ impl Secrets {
             return Ok(has_some.then(|| archive.finish()));
         }
         if let Ok(text) = std::str::from_utf8(content) {
-            return Ok(match self.hide(text) {
-                Cow::Owned(hidden) => Some(hidden.into_bytes()),
-                Cow::Borrowed(_) => None,
-            });
+            let text = self.hide_inside(text)?;
+            let hidden = self.hide(&text);
+            let has_some = matches!((&text, &hidden), (Cow::Owned(_), _) | (_, Cow::Owned(_)));
+            return Ok(has_some.then(|| hidden.into_owned().into_bytes()));
         }
         // The length of a part can be written down in a file that is no text, so it stays.
         let mut hidden = None;
@@ -163,6 +180,9 @@ impl Secrets {
         Ok(hidden)
     }
 }
+
+/// How a page begins what it has of an archive, such as Playwright's report.
+const ARCHIVE: &str = "data:application/zip;base64,";
 
 fn find(content: &[u8], wanted: &[u8], from: usize) -> Option<usize> {
     let first = *wanted.first()?;
@@ -218,6 +238,8 @@ mod tests {
         inner.add("trace", b"token-4711");
         outer.add("inner.zip", &inner.finish());
         fs::write(folder.join("outer.zip"), outer.finish()).unwrap();
+        let page = |archive: &[u8]| format!("<b>{ARCHIVE}{}</b>, not {ARCHIVE}", BASE64.encode(archive));
+        fs::write(folder.join("index.html"), page(&fs::read(folder.join("outer.zip")).unwrap())).unwrap();
         let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
         assert_eq!(secrets.hide_in(std::slice::from_ref(&folder)), [folder.join("broken.zip")]);
         assert_eq!(fs::read_to_string(folder.join("•••/a.txt")).unwrap(), "is •••.");
@@ -225,6 +247,8 @@ mod tests {
         assert_eq!(fs::read(folder.join("same")).unwrap(), b"\xff\x00");
         let outer = zip::read(&fs::read(folder.join("outer.zip")).unwrap()).unwrap();
         assert_eq!(zip::read(&outer[0].1).unwrap(), [("trace".to_owned(), HIDDEN.as_bytes().to_vec())]);
+        let clean = page(&fs::read(folder.join("outer.zip")).unwrap());
+        assert_eq!(fs::read_to_string(folder.join("index.html")).unwrap(), clean);
         fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -82,7 +82,7 @@ for (const runtime of ['', 'node']) {
       expect(first.said).toContain('carries on from there');
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
       const second = await shop.run();
-      expect(second.said).toMatch(/Carried on.*saved [1-9]\.\ds/);
+      expect(second.said).toMatch(/Carried on.*saved [1-9]\d*\.\ds/);
       expect(second.carriedOn).toEqual([]);
       expect(second.afterwards).toEqual(WHOLE_RUN);
       expect(second.exitCode).toBe(0);

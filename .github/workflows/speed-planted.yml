@@ -34,8 +34,8 @@ jobs:
             echo "== $fault"
             PLANTED=$fault EVERYTEST_RUNNER=$here/runner/everytest EVERYTEST_UNDER_TEST=$here/tested/everytest node selftest/run.mjs core -- certificates < /dev/null > "$here/said" 2>&1 || true
             cat "$here/said"
-            failed=$(grep -oE '^ +[0-9]+ failed' "$here/said" | grep -oE '[0-9]+' || echo 0)
-            passed=$(grep -oE '[0-9]+ passed' "$here/said" | tail -1 | grep -oE '[0-9]+' || echo 0)
+            failed=$(grep -cE '^  ✗ certificates\.spec\.ts:.* [0-9.]+m?s$' "$here/said" || true)
+            passed=$(grep -cE '^  ✓ certificates\.spec\.ts:.* [0-9.]+m?s$' "$here/said" || true)
             echo "| $fault | $expected | $failed | $passed |" >> "$here/table"
             [ "$failed" = "$expected" ] && [ $((failed + passed)) = 9 ] || code=1
           done <<'END'

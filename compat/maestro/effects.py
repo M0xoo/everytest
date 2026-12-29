@@ -95,6 +95,8 @@ class Android:
         self.shell("am force-stop com.android.chrome")
         self.shell("cmd uimode night no; cmd connectivity airplane-mode disable")
         self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+        # It forgets the last place with this.
+        self.shell("cmd location set-location-enabled false; cmd location set-location-enabled true")
         # Android takes no place that is 0, 0.
         self.adb("emu", "geo", "fix", "1", "1")
         self.adb("logcat", "-c")

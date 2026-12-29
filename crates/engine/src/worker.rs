@@ -378,6 +378,9 @@ pub struct TestResult {
     pub annotations: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", serialize_with = "without_bodies")]
     pub attachments: Vec<serde_json::Value>,
+    /// When the videos among them begin, in milliseconds since the test did.
+    #[serde(skip)]
+    pub video_starts: Vec<(PathBuf, f64)>,
     /// What it printed.
     #[serde(skip)]
     pub said: Vec<Output>,

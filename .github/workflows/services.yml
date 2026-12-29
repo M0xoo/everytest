@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/services.yml
       - Cargo.lock
@@ -30,15 +31,18 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: services-${{ github.ref }}
+  group: services-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   build:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p everytest -p everytest-terminal -p everytest-database -p everytest-redis -p everytest-mongodb -p everytest-rabbitmq -p everytest-kafka -p everytest-mail -p everytest-storage
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -48,6 +52,7 @@ jobs:
           retention-days: 1
   # the build that judges the others
   runner:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -72,6 +77,7 @@ jobs:
           name: runner
           path: runner.tar.gz
   postgres:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     name: postgres (${{ matrix.image }})
     runs-on: ubuntu-24.04
@@ -101,6 +107,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- postgres
   mysql:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     name: mysql (${{ matrix.image }})
     runs-on: ubuntu-24.04
@@ -130,6 +137,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- mysql
   redis:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     name: redis (${{ matrix.image }})
     runs-on: ubuntu-24.04
@@ -161,6 +169,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- redis
   mongodb:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     name: mongodb (${{ matrix.image }})
     runs-on: ubuntu-24.04
@@ -193,6 +202,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- mongodb
   rabbitmq:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     name: rabbitmq (${{ matrix.image }})
     runs-on: ubuntu-24.04
@@ -224,6 +234,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- rabbitmq
   kafka:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     name: kafka (${{ matrix.image }})
     runs-on: ubuntu-24.04
@@ -254,6 +265,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- kafka
   mail:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -271,6 +283,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- mail
   storage:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     name: storage (${{ matrix.image }})
     runs-on: ubuntu-24.04
@@ -300,6 +313,7 @@ jobs:
       - if: always()
         run: node selftest/run.mjs services -- storage
   docs:
+    if: ${{ !github.event.pull_request.draft }}
     needs: [build, runner]
     runs-on: ubuntu-24.04
     timeout-minutes: 15

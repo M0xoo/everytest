@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { test as base, expect } from 'everytest';
 
 const HERE = process.env.KEYS_OUT!;
@@ -25,10 +24,6 @@ test('writes into a field that WPF draws', async ({ desktop, log }) => {
   const steps = times.slice(1).map((time, step) => time - times[step]).join(' ');
   const took = Date.now() - began;
   const verdict = isThere ? (took > 1000 ? 'LATE' : 'GOOD') : 'LOST';
-  console.log(`KEYS ${verdict} fill/press/type ${steps} then ${took} at ${began}`);
-  if (verdict !== 'GOOD') {
-    await new Promise((done) => setTimeout(done, 300));
-    console.log(fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => `  APP ${line}`).join('\n'));
-  }
+  console.log(`KEYS ${verdict} ${log.split('/').at(-1)} fill/press/type ${steps} then ${took} at ${began}`);
   expect(isThere).toBe(true);
 });

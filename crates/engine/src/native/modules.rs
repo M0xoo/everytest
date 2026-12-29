@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use everytest_language::{Export, Imported, Module, Name, Position};
@@ -149,12 +149,34 @@ enum State {
     Loaded(Rc<Exports>),
 }
 
+/// The files of a run, translated once for all its workers.
+#[derive(Default)]
+pub struct Translated {
+    files: Mutex<HashMap<(PathBuf, bool), Arc<File>>>,
+}
+
+impl Translated {
+    fn read(&self, path: &Path, is_script: bool) -> Flow<Arc<File>> {
+        let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
+        let key = (path.to_owned(), is_script);
+        let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        // A test may have written it anew.
+        if let Some(file) = files().get(&key).filter(|file| file.source == source) {
+            return Ok(Arc::clone(file));
+        }
+        let file = Arc::new(self::translated(path, source, is_script)?);
+        files().insert(key, Arc::clone(&file));
+        Ok(file)
+    }
+}
+
 /// The files read so far. They stay the same for a whole run.
 #[derive(Default)]
 pub struct Modules {
+    translated: Arc<Translated>,
     /// What `@playwright/test` exports, the same for every file.
     playwright: OnceCell<Rc<Exports>>,
-    files: RefCell<HashMap<PathBuf, Rc<File>>>,
+    files: RefCell<HashMap<PathBuf, Arc<File>>>,
     evaluated: RefCell<HashMap<PathBuf, State>>,
     suites: RefCell<HashMap<PathBuf, Rc<Suite>>>,
     /// The time and random values that test files used while they loaded.
@@ -306,9 +328,13 @@ fn complete(path: PathBuf) -> Option<PathBuf> {
 }
 
 impl Modules {
+    pub fn new(translated: Arc<Translated>) -> Self {
+        Self { translated, ..Self::default() }
+    }
+
     /// Reads `path` and everything it imports, and answers what keeps it from running.
     pub fn read(&self, path: &Path) -> Flow<Vec<Gap>> {
-        let mut read: Vec<(PathBuf, Rc<File>)> = Vec::new();
+        let mut read: Vec<(PathBuf, Arc<File>)> = Vec::new();
         let mut pending = vec![path.to_owned()];
         let mut scripts = HashSet::new();
         while let Some(path) = pending.pop() {
@@ -318,19 +344,19 @@ impl Modules {
             let known = self.files.borrow().get(&path).cloned();
             let file = match known {
                 Some(file) => file,
-                None => Rc::new(self::read(&path, scripts.contains(&path))?),
+                None => self.translated.read(&path, scripts.contains(&path))?,
             };
             scripts.extend(file.imports.values().filter_map(|found| match found {
                 Found::Script(path) => Some(path.clone()),
                 _ => None,
             }));
             pending.extend(file.files().map(Path::to_owned));
-            self.files.borrow_mut().insert(path.clone(), Rc::clone(&file));
+            self.files.borrow_mut().insert(path.clone(), Arc::clone(&file));
             read.push((path, file));
         }
         self.leave_to_node(&read);
         // Only what the test still reaches without Node counts.
-        let mut reached: Vec<(PathBuf, Rc<File>)> = Vec::new();
+        let mut reached: Vec<(PathBuf, Arc<File>)> = Vec::new();
         let mut pending = vec![path.to_owned()];
         while let Some(path) = pending.pop() {
             if reached.iter().any(|(known, _)| *known == path) {
@@ -385,7 +411,7 @@ impl Modules {
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
     /// the files they import, since a file must not run twice.
-    fn leave_to_node(&self, read: &[(PathBuf, Rc<File>)]) {
+    fn leave_to_node(&self, read: &[(PathBuf, Arc<File>)]) {
         let reach = |start: &Path, stops: &dyn Fn(&File) -> bool| {
             let mut reached = HashSet::from([start.to_owned()]);
             let mut pending = vec![start.to_owned()];
@@ -436,7 +462,7 @@ impl Modules {
     /// The files that are not what they were when they were read.
     pub fn changed(&self) -> Vec<PathBuf> {
         let files = self.files.borrow();
-        let is_changed = |(path, file): &(&PathBuf, &Rc<File>)| content(path).ok().as_ref() != Some(&file.source);
+        let is_changed = |(path, file): &(&PathBuf, &Arc<File>)| content(path).ok().as_ref() != Some(&file.source);
         files.iter().filter(is_changed).map(|(path, _)| path.clone()).collect()
     }
 
@@ -551,8 +577,7 @@ async fn remote(world: &Rc<World>, path: &Path, file: &File, from: &Name) -> Flo
     }
 }
 
-fn read(path: &Path, is_script: bool) -> Flow<File> {
-    let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
+fn translated(path: &Path, source: String, is_script: bool) -> Flow<File> {
     if path.extension().is_some_and(|extension| extension == "json") {
         let json =
             serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;

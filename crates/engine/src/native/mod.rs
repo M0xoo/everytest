@@ -28,7 +28,7 @@ mod launched;
 mod line;
 mod looks;
 mod modules;
-pub use modules::resolve;
+pub use modules::{Translated, resolve};
 mod network;
 mod overlays;
 mod plugin;
@@ -120,7 +120,7 @@ struct World {
 }
 
 impl World {
-    fn new(directory: PathBuf, console: Console, line: Line) -> Rc<Self> {
+    fn new(directory: PathBuf, console: Console, line: Line, translated: Arc<Translated>) -> Rc<Self> {
         let globals = Scope::of_file(PathBuf::new().into(), None);
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
@@ -134,7 +134,7 @@ impl World {
             selectors: Rc::default(),
             console,
             line,
-            modules: Modules::default(),
+            modules: Modules::new(translated),
             manifests: plugin::Manifests::default(),
             globals,
             environment,
@@ -217,6 +217,7 @@ pub fn launch(
     id: WorkerId,
     directory: PathBuf,
     plugins: Arc<Plugins>,
+    translated: Arc<Translated>,
     inbox: Inbox,
     console: Console,
 ) -> std::io::Result<(Outbox, oneshot::Receiver<()>)> {
@@ -236,7 +237,7 @@ pub fn launch(
             holders: RefCell::default(),
         };
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            let world = World::new(directory.clone(), console.clone(), line);
+            let world = World::new(directory.clone(), console.clone(), line, translated);
             let local = LocalSet::new();
             let send =
                 move |message: FromWorker| drop(inbox.send((id, Notice::Message(Box::new(message.with_output(&console))))));

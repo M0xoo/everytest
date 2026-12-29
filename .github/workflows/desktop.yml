@@ -2,15 +2,17 @@ name: Desktop
 # Macs are expensive: only for what can break it
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/**, selftest/desktop/**, .github/workflows/desktop.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   mac:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:

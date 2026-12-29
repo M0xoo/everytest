@@ -53,6 +53,11 @@ test('turns and gets dark', async ({ ios }) => {
   await ios.setColorScheme('light');
 });
 
+test('has all permissions', async ({ ios }) => {
+  await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+  await expect(ios.getByText('Camera yes, photos yes')).toBeVisible();
+});
+
 test.describe('asked for permissions', () => {
   test.use({ iosOptions: { app: 'app/build/Shopping.app', askPermissions: true } });
 

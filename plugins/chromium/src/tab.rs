@@ -711,7 +711,10 @@ impl Tab {
                 let ContextCreated { context } = event.parse().ok()?;
                 let Some(id) = context.aux_data.frame_id else {
                     let mut workers = state.workers.values_mut().chain(state.frames.values_mut());
-                    workers.find(|worker| worker.session == event.session)?.main = Some(context.id);
+                    let worker = workers.find(|worker| worker.session == event.session)?;
+                    if context.aux_data.is_default || worker.main.is_none() {
+                        worker.main = Some(context.id);
+                    }
                     return Some(());
                 };
                 let frame = state.frames.get_mut(&id).filter(|frame| frame.session == event.session)?;

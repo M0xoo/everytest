@@ -91,6 +91,10 @@ The number goes up only if something old gets another meaning. A plugin with a h
 
 An action named `view` is called when a test fails, with a `timeout` of 0. Tests cannot call it. List it in `hello` with the kind `read`, and answer at once with a `title` and `lines`. [An example](/docs/write-a-plugin/) is in the guide.
 
+## Keep passwords out of reports
+
+Actions named `type`, `fill`, `paste` and `submit` type their first argument. Answer `{"is_secret": true}` when it went where a password goes, and EveryTest leaves it out of the title of the step, reports, traces and everything else it writes.
+
 ## Leave pictures and videos
 
 The options `screenshot` and `video` of a test work with your plugin if you have these actions:

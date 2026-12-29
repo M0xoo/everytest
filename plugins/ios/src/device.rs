@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use everytest_app_sdk::{Area, Driver, Finger, Lock, Point, Screen};
+use everytest_app_sdk::{Area, Driver, Element, Finger, Lock, Point, Screen};
 use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
@@ -41,8 +41,10 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
-/// What every app says in the log when the system hands it a link.
+/// What the log calls a link that the system hands to an app.
 const TAKES_A_LINK: &str = "UIOpenURLAction";
+/// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
+const RECEIVED: &str = "Received action(s)";
 /// In the first second of an app a switch feels a quicker finger, and does not turn.
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
@@ -98,7 +100,7 @@ impl Way {
         let said = line["eventMessage"].as_str().unwrap_or_default();
         if let Some(app) = said.strip_prefix(&format!("Opening URL ({url}) with ")) {
             *self = Self::Given(app.to_owned());
-        } else if said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
+        } else if said.contains(RECEIVED) && said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
             *self = Self::Arrived;
         }
     }
@@ -453,8 +455,11 @@ impl Device {
             if is_behind(old, text, &now) {
                 return Ok(true);
             }
-            if now == text || Instant::now() >= end {
+            if now == text {
                 return Ok(false);
+            }
+            if Instant::now() >= end {
+                return Ok(text.is_empty() && now == old);
             }
             self.wait(screen.changes, end.saturating_duration_since(Instant::now())).await?;
         }
@@ -463,16 +468,27 @@ impl Device {
 
 /// What is in the field that has the focus.
 fn written(screen: &Screen) -> String {
-    screen.elements.iter().find(|element| element.is_focused).map(|element| element.text.clone()).unwrap_or_default()
+    focused(screen).map(|element| element.text.clone()).unwrap_or_default()
 }
 
-/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected. Passwords show as dots.
+fn focused(screen: &Screen) -> Option<&Element> {
+    screen.elements.iter().find(|element| element.is_focused)
+}
+
+/// Whether `now` is what typing `text`, or Backspace for none, makes of `old` when nothing is selected.
 fn is_behind(old: &str, text: &str, now: &str) -> bool {
-    let [old_length, length, new_length] = [old, text, now].map(|text| text.chars().count());
     if text.is_empty() {
-        return old_length > 1 && new_length + 1 == old_length && old.starts_with(now);
+        return now != text && old.chars().any(|gone| is_put_into(now, &gone.to_string(), old));
     }
-    old_length > 0 && new_length == old_length + length && now.starts_with(old)
+    !old.is_empty() && ["", "a"].iter().any(|letter| is_put_into(old, &format!("{letter}{text}"), now))
+}
+
+/// Whether `now` is `old` with `what` somewhere in it. Passwords show as dots.
+fn is_put_into(old: &str, what: &str, now: &str) -> bool {
+    let [old_length, length, new_length] = [old, what, now].map(|text| text.chars().count());
+    let is_hidden = now.chars().all(|letter| letter == '•');
+    let is_at = |(at, _)| now.starts_with(&old[..at]) && now[at..].starts_with(what) && now.ends_with(&old[at..]);
+    new_length == old_length + length && (is_hidden || old.char_indices().chain([(old.len(), ' ')]).any(is_at))
 }
 
 async fn bundle_of(app: &Path) -> Result<String> {
@@ -542,14 +558,20 @@ impl Driver for Device {
 
     async fn set_text(&self, text: &str) -> Result<()> {
         for _ in 0..3 {
-            let old = written(&self.look().await?);
-            self.press("Meta+a").await?;
+            let screen = self.look().await?;
+            let mut old = written(&screen);
+            // A busy app misses Meta and writes the letter.
+            if !old.is_empty() || text.is_empty() {
+                self.press("Meta+a").await?;
+            } else {
+                // A field with the words of its placeholder looks like an empty one.
+                old = focused(&screen).map(|field| field.placeholder.clone()).unwrap_or_default();
+            }
             if text.is_empty() {
                 self.press("Backspace").await?
             } else {
                 self.type_text(text).await?
             }
-            // A busy app misses that everything was selected.
             if !self.is_added(&old, text).await? {
                 return Ok(());
             }
@@ -630,7 +652,12 @@ mod tests {
         assert!(is_behind("camera", "cam", "cameracam"));
         assert!(is_behind("•••", "new", "••••••"));
         assert!(is_behind("cam", "", "ca"));
+        assert!(is_behind("camera", "cam", "cameraacam"));
+        assert!(is_behind("•••", "new", "•••••••"));
+        assert!(is_behind("ice cream", "cam", "ice camcream"));
+        assert!(is_behind("crème", "", "crèe"));
         assert!(!is_behind("camera", "cam", "cam"));
+        assert!(!is_behind("cam", "", ""));
         assert!(!is_behind("", "cam", "cam"));
         assert!(!is_behind("a", "", ""));
         assert!(!is_behind("+1 555", "555", "+1 555"));
@@ -647,7 +674,9 @@ mod tests {
     fn follows_a_link_to_the_app() {
         let line = |said: &str| json!({ "eventMessage": said }).to_string();
         let given = line("Opening URL (shopping://list) with org.everytest.shopping");
-        let taken = line("Received action(s) in scene-update: UIOpenURLAction");
+        let sent = line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Sending action(s) in update: UIOpenURLAction");
+        let taken =
+            line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Received action(s) in scene-create: UIOpenURLAction");
         let way = |url: &str, log: &[&str]| {
             let mut way = Way::Unknown;
             log.iter().for_each(|line| way.follow(line, url));
@@ -656,7 +685,8 @@ mod tests {
         let list = "shopping://list";
         assert_eq!(way(list, &["", "Filtering the log data"]), Way::Unknown);
         assert_eq!(way(list, &[&given]), Way::Given("org.everytest.shopping".to_owned()));
-        assert_eq!(way(list, &[&given, &taken]), Way::Arrived);
+        assert_eq!(way(list, &[&given, &sent]), Way::Given("org.everytest.shopping".to_owned()));
+        assert_eq!(way(list, &[&given, &sent, &taken]), Way::Arrived);
         // Those of another link.
         assert_eq!(way(list, &[&taken]), Way::Unknown);
         assert_eq!(way("shopping://other", &[&given, &taken]), Way::Unknown);

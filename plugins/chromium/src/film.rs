@@ -30,6 +30,7 @@ pub const SPEED: f64 = 25.0;
 const REST: f64 = 1.0;
 const PATIENCE: Duration = Duration::from_secs(60);
 
+#[derive(Clone)]
 struct Picture {
     /// Seconds since 1970.
     at: f64,
@@ -82,12 +83,8 @@ impl Film {
         Some((ACKNOWLEDGE, json!({ "sessionId": session_id })))
     }
 
-    fn is_empty(&self) -> bool {
-        self.pictures.lock().unwrap().is_empty()
-    }
-
-    /// Writes the video to `path`.
-    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path) -> Result<()> {
+    /// Writes the video to `path`, and keeps the pictures if filming goes on.
+    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path, goes_on: bool) -> Result<()> {
         #[derive(Serialize)]
         struct Frame<'a> {
             at: u64,
@@ -99,7 +96,10 @@ impl Film {
             key: bool,
             data: String,
         }
-        let pictures = std::mem::take(&mut *self.pictures.lock().unwrap());
+        let pictures = {
+            let mut pictures = self.pictures.lock().unwrap();
+            if goes_on { pictures.clone() } else { std::mem::take(&mut *pictures) }
+        };
         let Some(begin) = pictures.first().map(|picture| picture.at) else {
             return Err(PluginError::internal("the page was gone before it showed anything"));
         };
@@ -137,18 +137,21 @@ impl Film {
 }
 
 impl Page {
-    /// Sees to it that there is at least one picture, as a page may close before the browser sends any.
+    /// Adds what the page shows last, as it may close before the browser sends that.
     pub async fn complete(&self, film: &Film) {
+        if let Ok(data) = self.glance().await {
+            film.pictures.lock().unwrap().push(Picture { at: now(), data });
+        }
+    }
+
+    /// The window as it is right now, as a JPEG in base64. Nothing in the page is changed for it.
+    pub async fn glance(&self) -> Result<String> {
         #[derive(Deserialize)]
         struct Taken {
             data: String,
         }
-        if film.is_empty()
-            && let Ok(taken) = self.send("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 90 })).await
-            && let Ok(Taken { data }) = from_json(Some(&*taken))
-        {
-            film.pictures.lock().unwrap().push(Picture { at: now(), data });
-        }
+        let taken = self.send("Page.captureScreenshot", json!({ "format": "jpeg", "quality": 90 })).await?;
+        Ok(from_json::<Taken>(Some(&*taken))?.data)
     }
 
     /// Has the browser send pictures of the page to `film`.

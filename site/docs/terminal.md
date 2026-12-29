@@ -40,4 +40,14 @@ await terminal.waitForExit();
 expect((await terminal.output()).split('\n')).toHaveLength(100);
 ```
 
+## Pictures and videos
+
+```ts
+use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
+```
+
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces). EveryTest draws them itself, so they need no window. After `exec`, the picture shows what the command printed.
+
+The video is an animated GIF, `video.gif`. Next to it is `video.cast`, which `asciinema play` runs in your terminal. `terminal.screenshot({ path: 'menu.png' })` takes a picture at any time.
+
 > Everything a terminal can do is on the [plugin page](/plugins/terminal/).

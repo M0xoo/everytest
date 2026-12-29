@@ -3,7 +3,7 @@
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use crate::{Error, Result};
@@ -23,6 +23,7 @@ const FILES: &[(&str, &str)] = files![
     "devices.mjs",
     "emitter.mjs",
     "expect.mjs",
+    "files.mjs",
     "fixtures.mjs",
     "helper.mjs",
     "index.mjs",
@@ -33,7 +34,10 @@ const FILES: &[(&str, &str)] = files![
     "network.mjs",
     "page.mjs",
     "registry.mjs",
+    "reports.mjs",
     "request.mjs",
+    "silence.mjs",
+    "start.cjs",
     "values.mjs",
     "worker.mjs",
 ];
@@ -41,10 +45,19 @@ const FILES: &[(&str, &str)] = files![
 /// The variable that tells the runtime where this program is.
 pub const EXECUTABLE: &str = "EVERYTEST_EXECUTABLE";
 
+/// Where a socket for a process of ours is. A path may have 103 bytes on a Mac, and that of the folder for temporary files
+/// can be longer.
+pub fn socket(name: &str) -> PathBuf {
+    const LONGEST: usize = 103;
+    let path = env::temp_dir().join(name);
+    if path.as_os_str().len() > LONGEST { Path::new("/tmp").join(name) } else { path }
+}
+
 /// Our own folder in the user's cache.
 pub fn cache() -> Option<PathBuf> {
-    let caches = env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
-    Some(caches.or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?.join("everytest"))
+    let folder = |name: &str| env::var_os(name).filter(|path| !path.is_empty()).map(PathBuf::from);
+    let home = || if cfg!(windows) { env::home_dir() } else { folder("HOME") };
+    Some(folder("XDG_CACHE_HOME").or_else(|| Some(home()?.join(".cache")))?.join("everytest"))
 }
 
 /// Writes the runtime to the cache unless this version is there already, and answers where one of its files is.

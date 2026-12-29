@@ -235,6 +235,16 @@
     "kind": "act"
   },
   {
+    "name": "setClipboard",
+    "description": "Put a text on the clipboard that this app has for itself",
+    "kind": "act"
+  },
+  {
+    "name": "clipboard",
+    "description": "The text on the clipboard that this app has for itself",
+    "kind": "read"
+  },
+  {
     "name": "logs",
     "description": "What the app wrote to its output since it began",
     "kind": "read"

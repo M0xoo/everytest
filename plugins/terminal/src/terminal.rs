@@ -1,7 +1,7 @@
 //! One terminal and the program in it.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -16,6 +16,8 @@ use tokio::{
 };
 
 use crate::{
+    film::Film,
+    picture::Painter,
     pty::{self, Pty, Size},
     screen::Screen,
 };
@@ -46,6 +48,10 @@ pub struct Options {
 impl Options {
     pub fn parse(value: Option<&Value>) -> Result<Self> {
         let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(Self::default()) };
+        // The error of serde would quote it, and it can hold secrets.
+        if value.get("env").is_some_and(|env| !env.is_object()) {
+            return Err(PluginError::invalid("env has to be an object of names and values"));
+        }
         Self::deserialize(value).map_err(|error| PluginError::invalid(error.to_string()))
     }
 }
@@ -61,6 +67,26 @@ pub struct State {
     pub screen: Screen,
     pub program: Program,
     command: String,
+    film: Option<Film>,
+}
+
+impl State {
+    fn print(&mut self, bytes: &[u8]) {
+        self.screen.feed(bytes);
+        if let Some(film) = &mut self.film {
+            film.print(bytes);
+        }
+    }
+
+    /// Makes room for another program.
+    fn start(&mut self, size: Size, command: String) {
+        self.screen = Screen::new(size.columns.into(), size.rows.into());
+        self.program = Program::Running;
+        self.command = command;
+        if let Some(film) = &mut self.film {
+            film.start(size.columns.into(), size.rows.into());
+        }
+    }
 }
 
 struct Running {
@@ -111,8 +137,8 @@ impl Terminal {
         let options: Option<Value> = setup.options.as_deref().map(|options| from_json(Some(options))).transpose()?;
         let options = Options::parse(options.as_ref())?;
         let size = Size { columns: options.columns.unwrap_or(80), rows: options.rows.unwrap_or(24) };
-        let state =
-            State { screen: Screen::new(size.columns.into(), size.rows.into()), program: Program::None, command: String::new() };
+        let screen = Screen::new(size.columns.into(), size.rows.into());
+        let state = State { screen, program: Program::None, command: String::new(), film: None };
         let shared = Shared { state: Mutex::new(state), changed: watch::Sender::default() };
         Ok(Self {
             setup,
@@ -155,8 +181,7 @@ impl Terminal {
         checked(size)?;
         let (pty, child) = pty::start(self.command(line, options), size)
             .map_err(|error| PluginError::invalid(format!("cannot run {}: {error}", line[0])))?;
-        *self.state() =
-            State { screen: Screen::new(size.columns.into(), size.rows.into()), program: Program::Running, command: shown };
+        self.state().start(size, shown);
         let program = Arc::new(Running { pty, group: child.id().unwrap_or_default(), turn: Turn::default() });
         *running = Some(Arc::clone(&program));
         tokio::spawn(watch_program(Arc::clone(&self.shared), program, child));
@@ -204,7 +229,13 @@ impl Terminal {
         let next = Size { columns: columns.unwrap_or(size.columns), rows: rows.unwrap_or(size.rows) };
         checked(next)?;
         *size = next;
-        self.state().screen.resize(next.columns.into(), next.rows.into());
+        {
+            let mut state = self.state();
+            state.screen.resize(next.columns.into(), next.rows.into());
+            if let Some(film) = &mut state.film {
+                film.resize(next.columns.into(), next.rows.into());
+            }
+        }
         if let Some(program) = &*self.running.lock().unwrap() {
             program.pty.resize(next).map_err(PluginError::internal)?;
         }
@@ -244,11 +275,59 @@ impl Terminal {
         }
     }
 
+    pub fn film(&self) {
+        self.state().film = Some(Film::new());
+    }
+
+    /// Writes what was filmed to `to` with two extensions, and answers the one to look at.
+    pub async fn end_film(&self, to: Option<&Path>) -> Result<Option<PathBuf>> {
+        let film = self.state().film.take();
+        let (Some(film), Some(to)) = (film.filter(|film| !film.is_empty()), to.map(Path::to_owned)) else { return Ok(None) };
+        let save = move || {
+            film.save_cast(&to.with_extension("cast"))?;
+            let path = to.with_extension("gif");
+            film.save_gif(&path).map(|()| Some(path))
+        };
+        tokio::task::spawn_blocking(save).await.map_err(PluginError::internal)?.map_err(PluginError::internal)
+    }
+
+    /// A PNG of the screen, or of what the last command printed that ran without one.
+    pub async fn picture(&self) -> Result<Vec<u8>> {
+        const LETTERS: f32 = 28.0;
+        let screen = {
+            let state = self.state();
+            let size = *self.size.lock().unwrap();
+            match (state.program, &*self.last_exec.lock().unwrap()) {
+                (Program::None, Some((command, _, printed))) => {
+                    let mut screen = Screen::new(size.columns.into(), size.rows.into());
+                    screen.feed(format!("\x1b[?25l$ {command}\r\n{}", printed.trim_end().replace('\n', "\r\n")).as_bytes());
+                    screen
+                }
+                (Program::None, None) => return Err(PluginError::invalid("nothing ran in this terminal")),
+                _ => state.screen.clone(),
+            }
+        };
+        let paint = move || {
+            let (columns, rows) = (screen.rows()[0].cells.len(), screen.rows().len());
+            Painter::new(LETTERS).paint(&screen, columns, rows).png()
+        };
+        tokio::task::spawn_blocking(paint).await.map_err(PluginError::internal)?.map_err(PluginError::internal)
+    }
+
+    /// Where the project is.
+    pub fn directory(&self) -> &Path {
+        &self.setup.directory
+    }
+
     pub fn look(&self) -> View {
         let state = self.state();
         if let (Program::None, Some((command, code, printed))) = (state.program, &*self.last_exec.lock().unwrap()) {
             let lines = printed.lines().rev().take(SHOWN_LINES).map(ToOwned::to_owned).collect::<Vec<_>>();
-            return View { title: format!("{command} (ended with exit code {code})"), lines: lines.into_iter().rev().collect() };
+            return View {
+                title: format!("{command} (ended with exit code {code})"),
+                lines: lines.into_iter().rev().collect(),
+                ..View::default()
+            };
         }
         let title = match state.program {
             Program::None => "nothing ran in it".to_owned(),
@@ -262,7 +341,7 @@ impl Terminal {
             state.screen.output().lines().map(ToOwned::to_owned).collect()
         };
         lines.drain(..lines.len().saturating_sub(SHOWN_LINES));
-        View { title, lines }
+        View { title, lines, ..View::default() }
     }
 
     /// Ends the program, as closing the window of a terminal does.
@@ -295,7 +374,7 @@ async fn watch_program(shared: Arc<Shared>, program: Arc<Running>, mut child: Ch
     let draw = async |bytes: &[u8]| {
         let replies = {
             let mut state = shared.state();
-            state.screen.feed(bytes);
+            state.print(bytes);
             std::mem::take(&mut state.screen.replies)
         };
         shared.changed.send_replace(());

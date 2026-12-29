@@ -57,6 +57,11 @@ pub fn option_of(name: &str) -> Name {
     format!("{name}Options").into()
 }
 
+/// The plugin whose fixture `option` sets up.
+pub fn with_option(option: &str) -> Option<&str> {
+    option.strip_suffix("Options")
+}
+
 /// A session of a plugin.
 pub struct Connection {
     name: Name,

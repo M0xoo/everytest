@@ -249,6 +249,9 @@ export class Locator extends Finders(Object) {
   isEditable(options) {
     return this.#read('isEditable', 'editable', options);
   }
+  screenshot(options) {
+    return this._page._picture(`${this.title}.screenshot()`, options, this.parts);
+  }
 }
 
 export { Finders, timeLeft };

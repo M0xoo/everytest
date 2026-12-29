@@ -30,7 +30,7 @@ const FILES = {
       testMatch: process.env.SHOP_CASE ? 'broken.spec.ts' : 'a.spec.ts',
       globalSetup: process.env.SHOP_CASE === 'setup' ? './setup.ts' : undefined,
       use: { baseURL: 'http://127.0.0.1:4481', actionTimeout: 900, trace: 'on' },
-      reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }]],
+      reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }], ['blob', { outputFile: 'blob.zip' }]],
       webServer: { command: 'node server.mjs', port: 4481, reuseExistingServer: false } });`,
   'server.mjs': `import { createServer } from 'node:http';
     createServer((request, response) => {
@@ -39,6 +39,7 @@ const FILES = {
         : '<input aria-label="Name"><input type="password" aria-label="Password">');
     }).listen(4481, '127.0.0.1');`,
   'a.spec.ts': `import { test, expect } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
 const { SHOP_FILL: secret, SHOP_SEQUENCE, SHOP_INSERT, SHOP_KEYS, SHOP_CUT, SHOP_AFTER, SHOP_PASSWORD } = process.env as Record<string, string>;
 const [key, pin] = ['7', '123'];
 test('fills', async ({ page }) => {
@@ -67,7 +68,7 @@ test('is cut off', async ({ page }) => {
   await page.getByLabel('Name').focus();
   await page.keyboard.type('Grace\\t' + SHOP_CUT, { delay: 400 });
 });
-test('refuses ' + SHOP_PASSWORD, () => {});
+test('refuses ' + SHOP_PASSWORD, ({}, info) => writeFileSync(info.outputPath('note.txt'), info.snapshotPath?.() ?? ''));
 test.afterAll(async ({ browser }) => {
   const page = await browser.newPage();
   await page.goto('http://127.0.0.1:4481/');
@@ -135,7 +136,7 @@ const leaks = (name, text) => text.split('\n').filter((line) => titles.test(line
 /** The names of all files, and what leaks into them. */
 function search() {
   const files = [...written(directory)];
-  return { names: files.map(([name]) => name), found: files.flatMap(([name, content]) => leaks(name, content.toString('utf8'))) };
+  return { names: files.map(([name]) => name), found: files.flatMap(([name, content]) => [...leaks('a name', name), ...leaks(name, content.toString('utf8'))]) };
 }
 
 try {
@@ -158,6 +159,7 @@ try {
 
   // All of it is there, and says what it does not show.
   for (const [name, text] of Object.entries({ ...told, ...files })) assert.match(text, /•••/, name);
+  assert(names.includes('blob.zip/report.jsonl'), names.join(', '));
   if (!byNode) assert(names.some((name) => name.endsWith('.zip/test.trace')), names.join(', '));
   JSON.parse(files['report.json']);
   const last = files['.everytest/last-run.json'];

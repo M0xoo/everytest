@@ -119,7 +119,7 @@ pub async fn login(server: Option<&str>, with: Option<&str>) -> Result<()> {
     let secret = random()?;
     let page = format!("{}{SIGN_IN}{way}?port={port}&challenge={}", server.address, hash(&secret));
     println!("  Sign in here, if your browser does not open by itself:\n\n    {page}\n");
-    show(&page);
+    browse(&page);
     let late = |_| Error::Setup("nobody signed in within 10 minutes".into());
     let code = timeout(SIGNING_IN, wait(&listener)).await.map_err(late)??;
 
@@ -171,7 +171,8 @@ pub async fn show(address: &str) -> Result<()> {
     let answer = request.send().await.map_err(failed)?;
     if !answer.status().is_success() {
         let status = answer.status();
-        let refusal = answer.json::<Refusal>().await.map_or_else(|_| format!("it answered {status}"), |refusal| refusal.error);
+        let said = answer.bytes().await.unwrap_or_default();
+        let refusal = serde_json::from_slice(&said).map_or_else(|_| format!("it answered {status}"), |Refusal { error }| error);
         return Err(Error::Setup(format!("{}: {refusal}", server.address)));
     }
     print!("{}", answer.text().await.map_err(failed)?);
@@ -215,7 +216,7 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
 }
 
 /// Opens a page in the browser. If that fails, the address is on the screen.
-fn show(page: &str) {
+fn browse(page: &str) {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {

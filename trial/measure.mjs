@@ -135,13 +135,18 @@ if (mode === 'timeline') {
     // How much of the browser's temporary folder is in use at once, by the number of workers.
     console.log('| workers | most in use of /tmp, MB | passed |\n|---|---|---|');
     for (const count of process.env.ROOM.split(',')) {
-      const most = join(results, 'most');
-      const look = spawn('python3', ['-Ic', `import os, time\nmost = 0\nwhile True:\n    v = os.statvfs('/mnt/room'); most = max(most, (v.f_blocks - v.f_bfree) * v.f_frsize); open('${most}', 'w').write(str(most)); time.sleep(0.005)`]);
+      const most = join(results, `most-${count}`);
+      const look = spawn('python3', ['-Ic', `import os, time\nused = lambda: (lambda v: (v.f_blocks - v.f_bfree) * v.f_frsize)(os.statvfs('/mnt/room'))\nfirst = used(); most = 0\nwhile True:\n    now = used() - first\n    if now > most:\n        most = now; open('${most}.new', 'w').write(str(most)); os.replace('${most}.new', '${most}')\n    time.sleep(0.002)`], { stdio: 'inherit' });
       const { tests } = once('everytest_room', {}, files, count);
       look.kill();
+      if (!(Number(readFileSync(most, 'utf8')) > 0)) throw new Error('nothing was measured');
       const all = Object.values(tests);
       console.log(`| ${count} | ${Math.round(Number(readFileSync(most, 'utf8')) / 2 ** 20)} | ${all.filter(({ ok }) => ok).length} of ${all.length} |`);
     }
+  }
+  if (process.env.ROOM) {
+    process.kill(-server.pid);
+    process.exit(0);
   }
   const variants = mode.split(','), ran = [];
   for (let round = 0; round < Number(rounds); round++) {

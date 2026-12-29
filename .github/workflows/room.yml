@@ -1,12 +1,12 @@
-name: Verdicts
+name: Room in tmp
 on:
   push:
-    branches: [verdicts-trial]
+    branches: [room-trial]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: verdicts-trial
+  group: room-trial
   cancel-in-progress: true
 jobs:
   measure:
@@ -17,8 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: photo, node: 22, run: "epic-stack 10 playwright,before,late", grep: "update their profile photo" }
-          - { name: small tmp, node: 24, room: "1,2,4", run: "tiptap 10 playwright_small,playwright_small_without,everytest_small,everytest_small_without src/Examples/Default/index", grep: "React should set the correct type when (H1|Task list|Code block|Blockquote) is pressed" }
+          - { name: four tests, node: 24, room: "1,2,4", repeat: 10, run: "tiptap 1 everytest_room src/Examples/Default/index", grep: "React should set the correct type when (H1|Task list|Code block|Blockquote) is pressed" }
+          - { name: all examples, node: 24, room: "1,2,4", repeat: 1, run: "tiptap 1 everytest_room src/Examples", grep: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,13 +33,6 @@ jobs:
           run-id: 52405110117
           github-token: ${{ github.token }}
       - run: tar -xf got/built.tar -C got
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: programs
-          path: late
-          run-id: 52407627627
-          github-token: ${{ github.token }}
-      - run: tar -xf late/programs.tar.gz -C late
       - if: matrix.room
         run: |
           for at in small:64 room:4096; do
@@ -57,12 +50,12 @@ jobs:
         env:
           RUN: ${{ matrix.run }}
           GREP: ${{ matrix.grep }}
-          REPEAT: "10"
+          REPEAT: ${{ matrix.repeat }}
           ROOM: ${{ matrix.room }}
           LATE: ${{ github.workspace }}/late/target/release/everytest
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verdicts ${{ matrix.name }}
+          name: room ${{ matrix.name }}
           path: results
           retention-days: 14

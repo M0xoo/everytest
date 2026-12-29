@@ -1,9 +1,6 @@
 name: Desktop, next to somebody
 # Whether apps are tested without taking the mouse, the front window or the keyboard, and several at once
 on:
-  # until there is a pull request
-  push:
-    branches: [desktop-stays]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/**, selftest/stays/**, bench/desktop/plant.py, .github/workflows/desktop-stays.yml]

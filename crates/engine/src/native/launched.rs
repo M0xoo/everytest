@@ -137,7 +137,7 @@ impl Browser {
             forecast["config"] = json!({ "launch": launch });
         }
         if self.started.borrow_mut().insert(forecast.to_string()) {
-            let work = world.line.request(PLUGIN, Method::Prepare, None, None, &forecast);
+            let work = world.line.request(world, PLUGIN, Method::Prepare, None, None, &forecast);
             // If it cannot start, opening a context says why.
             let _ = test.apart("browser".into(), Duration::ZERO, work).await;
         }

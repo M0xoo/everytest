@@ -355,7 +355,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
         );
     }
     if let Some(given) = given {
-        if key.is_some() {
+        if proof.is_some() {
             eprintln!("  ! a run with {} is not sent to the server yet", sandbox::FILE);
         }
         options.keep_after = options.keep_after.filter(|_| use_session);

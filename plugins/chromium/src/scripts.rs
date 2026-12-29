@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
+use everytest_web::params::{Call, Elements, Outcome, Point};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep, timeout_at};
@@ -10,7 +11,6 @@ use tokio::time::{Instant, sleep, timeout_at};
 use crate::{
     cdp::SESSION_GONE,
     electron::NODE,
-    input::Point,
     page::Page,
     tab::{ExceptionDetails, State, World},
 };
@@ -22,42 +22,6 @@ const GRACE: Duration = Duration::from_millis(500);
 const PAUSE: Duration = Duration::from_millis(20);
 /// Finds nothing in any document.
 const NOTHING: &str = r#"[{"kind":"nothing"}]"#;
-
-/// Elements to run something on.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
-pub struct Elements<'a> {
-    #[serde(borrow)]
-    pub target: Option<&'a RawValue>,
-    /// Everything that matches, instead of the one that must.
-    #[serde(default)]
-    all: bool,
-    /// The field, when `target` is its label.
-    #[serde(default)]
-    control: bool,
-    /// An element of `frame` that an event told about, instead of `target`.
-    #[serde(skip_serializing)]
-    pub node: Option<i64>,
-    #[serde(borrow, skip_serializing)]
-    frame: Option<&'a str>,
-}
-
-/// A function of the caller, and what to give it after its elements.
-#[derive(Deserialize)]
-pub struct Call<'a> {
-    pub function: String,
-    #[serde(borrow, default = "null")]
-    pub argument: &'a RawValue,
-    /// Objects of the page that earlier calls kept.
-    #[serde(default)]
-    pub handles: Vec<String>,
-    /// Leaves what it answers in the page, and answers where it is.
-    #[serde(default)]
-    pub keep: bool,
-}
-
-fn null() -> &'static RawValue {
-    RawValue::NULL
-}
 
 /// What a call that kept its answer left in the page. Only objects have an `object`; the rest is its `value`.
 #[derive(Serialize)]
@@ -106,37 +70,6 @@ struct Remote {
     value: Option<Json>,
     unserializable_value: Option<String>,
     description: Option<String>,
-}
-
-/// What the injected script answers.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Outcome {
-    Ok(Json),
-    /// It came about just now, so the page may not listen to what it shows yet.
-    Fresh(Json),
-    Timeout(String),
-    Invalid(String),
-    /// It took a while: the kinds of phases, what was in the way, and how many milliseconds ago each began.
-    Waited(Vec<(String, Option<String>, f64)>, Box<Outcome>),
-}
-
-/// Each lasted until the next began, and the last until now.
-fn note_waits(waits: Vec<(String, Option<String>, f64)>, ran_out: bool) {
-    let now = Instant::now();
-    let since = |ago: f64| Duration::try_from_secs_f64(ago / 1000.0).unwrap_or_default();
-    let ends: Vec<_> = waits.iter().skip(1).map(|(_, _, ago)| *ago).chain([0.0]).collect();
-    let last = waits.len() - 1;
-    for (at, ((kind, detail, ago), end)) in waits.into_iter().zip(ends).enumerate() {
-        let began = now.checked_sub(since(ago)).unwrap_or(now);
-        let lasted = since(ago - end);
-        if ran_out && at == last {
-            let detail = detail.map_or(kind.clone(), |detail| format!("{kind} {detail}"));
-            phases::note(phases::LIMIT, Some(detail), began, lasted);
-        } else {
-            phases::note(&kind, detail, began, lasted);
-        }
-    }
 }
 
 impl Page {
@@ -201,14 +134,7 @@ impl Page {
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
         let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
-        let outcome = match from_json(Some(&*result))? {
-            Outcome::Waited(waits, outcome) => {
-                note_waits(waits, matches!(*outcome, Outcome::Timeout(_)));
-                *outcome
-            }
-            outcome => outcome,
-        };
-        match outcome {
+        match from_json::<Outcome>(Some(&*result))?.noted() {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
             Outcome::Fresh(value) => {
                 self.held().is_fresh = true;

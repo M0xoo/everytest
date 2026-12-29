@@ -171,9 +171,8 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
     let projects = projects.iter().map(|project| {
         // What the project does not say, the config says for all of them.
         let either = |name: &str| first_of([project.field(name), config.field(name)]);
-        let path = |value: Value, missing: &str| {
-            root.join(value.as_text().map_or(missing, |path| path.strip_prefix("./").unwrap_or(path)))
-        };
+        let path =
+            |value: Value, missing: &str| super::snapshots::normal(&root.join(value.as_text().map_or(missing, |path| path)));
         let options = merged(&config.field("use"), &project.field("use"));
         let usual_match = super::builtins::regex(r".*\.(spec|test)\.[cm]?[jt]sx?$".into(), "".into())?;
         let expect = merged(&config.field("expect"), &project.field("expect"));

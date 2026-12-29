@@ -17,9 +17,9 @@ use crate::{
     Error, Result,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{Report, Reporters, Run as Tried, describe, live, load_error},
+    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
     schedule::{Group, Schedule},
-    selection::{divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
+    selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
@@ -63,6 +63,8 @@ pub struct Options {
     pub last_failed: bool,
     /// Only what changed since this commit.
     pub only_changed: Option<String>,
+    /// What changed since then, if there is no Git to ask where the tests run.
+    pub changed: Option<Vec<PathBuf>>,
     /// Whether finding no tests is fine.
     pub pass_with_no_tests: bool,
     pub list: bool,
@@ -175,6 +177,7 @@ impl Engine {
             plugins: Vec::new(),
             most_in_node: 0,
             settled: None,
+            leaves: Vec::new(),
         });
         let passed = match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
@@ -192,6 +195,11 @@ impl Engine {
         };
         console.connect(None);
         passed
+    }
+
+    /// The files and folders the last run left for whoever asked for it.
+    pub fn leaves(&self) -> &[PathBuf] {
+        self.crew.run.as_ref().map_or(&[], |run| &run.leaves)
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.
@@ -305,6 +313,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     }
 
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
+    if let Some(run) = &mut crew.run {
+        run.leaves = leaves(&config, &reporters);
+    }
     for name in &reporters.unknown {
         console.error_line(format_args!("  ! there is no \"{name}\" reporter yet"));
     }
@@ -321,6 +332,20 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let tests = finder.select(wanted, &config, options, &console).await?;
     let Finder { idle, for_node, .. } = finder;
     Ok(Opened { idle, config, reporters, servers, tests, for_node })
+}
+
+/// Where a run writes what is worth keeping.
+fn leaves(config: &Config, reporters: &Reporters) -> Vec<PathBuf> {
+    let folders = config.described["projects"].as_array().into_iter().flatten();
+    let mut leaves: Vec<PathBuf> = folders.filter_map(|project| project["outputDir"].as_str().map(PathBuf::from)).collect();
+    if leaves.is_empty() {
+        leaves.push(config.root.join("test-results"));
+    }
+    leaves.extend(reporters.documents.iter().filter_map(|document| document.file.clone()));
+    leaves.push(config.root.join(LAST_RUN));
+    leaves.sort();
+    leaves.dedup();
+    leaves
 }
 
 /// Where the tests of `projects` put their files.
@@ -392,7 +417,8 @@ impl Finder<'_> {
             keep_failed(&mut tests, &failed, projects, &config.root);
         }
         if let Some(reference) = &options.only_changed {
-            keep_changed(&mut tests, reference, &config.root)?;
+            let changed = options.changed.clone().map_or_else(|| changed_since(reference, &config.root), Ok)?;
+            keep_changed(&mut tests, &changed);
         }
         let needed = |tests: &[Test]| {
             let given = tests.iter().map(|test| test.project).collect();
@@ -436,10 +462,20 @@ impl Finder<'_> {
                 files.entry(left.file).or_default().extend(left.reasons);
             }
             let filters = files.keys().flat_map(|file| narrowed(&wanted.filters, file)).collect();
+            let handed: Vec<_> = files.keys().cloned().collect();
             files.retain(|file, _| self.for_node.insert(file.clone()));
             self.explain(&files)?;
             let node = self.node().await?;
-            collected.add(self.crew.collect(node, Wanted { filters, ..wanted }).await?);
+            let found = self.crew.collect(node, Wanted { filters, ..wanted }).await?;
+            let is_silent = |file: &&PathBuf| {
+                found.declared.get(*file).is_none_or(|count| *count == 0)
+                    && !found.errors.iter().any(|error| error.file == **file)
+            };
+            if let Some(file) = handed.iter().find(is_silent) {
+                let file = file.strip_prefix(&self.crew.launcher.directory).unwrap_or(file).display();
+                return Err(Error::Setup(format!("EveryTest left ./{file} to Node, which found no tests in it")));
+            }
+            collected.add(found);
         }
         if self.crew.runtime(self.first) == Some(Runtime::Node) {
             self.for_node.extend(collected.tests.iter().map(|test| test.file.clone()));
@@ -646,7 +682,17 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             let keep =
                 has_goal && busy.is_empty() && schedule.is_last() && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
             crew.send(worker, ToWorker::Run { project, file, tests, keep });
-            busy.insert(worker, Assignment { group, running: None, has_ended: false, began: SystemTime::now(), failed: None });
+            busy.insert(
+                worker,
+                Assignment {
+                    group,
+                    running: None,
+                    has_ended: false,
+                    began: SystemTime::now(),
+                    failed: None,
+                    ended: HashSet::new(),
+                },
+            );
         }
         if schedule.is_done() {
             break;
@@ -724,6 +770,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
             FromWorker::End(result) => {
                 let Some(assignment) = busy.get_mut(&worker) else { continue };
+                assignment.ended.insert(result.index);
                 if options.live.is_some() && result.kept {
                     console.line("  Started from the beginning.");
                     console.line(live(&result, &config.root));
@@ -742,6 +789,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
             FromWorker::Done { remaining, failed, kept: is_kept } => {
                 let Some(assignment) = busy.remove(&worker) else { continue };
+                for test in assignment.lost(&remaining, &known) {
+                    console.error_line(format_args!("  ! {} ended without a result", report.title(test)));
+                }
                 assignment.left_out(&remaining, failed, &known).for_each(|test| report.leave_out(test));
                 let (again, is_retried) = assignment.again(remaining, failed, &known);
                 if failed && !is_retried {
@@ -793,9 +843,17 @@ struct Assignment {
     has_ended: bool,
     began: SystemTime,
     failed: Option<Turn>,
+    ended: HashSet<TestIndex>,
 }
 
 impl Assignment {
+    /// The tests that the worker says are over, without having said how they went.
+    fn lost<'k>(&self, remaining: &[Turn], known: &'k Known) -> impl Iterator<Item = &'k Test> {
+        let is_open = |turn: &&Turn| !self.ended.contains(&turn.index) && !remaining.iter().any(|left| left.index == turn.index);
+        let find = |turn: &Turn| known.get(&(self.group.project, self.group.file.as_path(), turn.index)).copied();
+        self.group.tests.iter().filter(is_open).filter_map(find)
+    }
+
     /// The tests after a failed one that build on it, and so do not run this time.
     fn left_out<'k>(&self, remaining: &[Turn], failed: bool, known: &'k Known) -> impl Iterator<Item = &'k Test> {
         let find = |index| known.get(&(self.group.project, self.group.file.as_path(), index)).copied();
@@ -919,6 +977,7 @@ struct Run {
     most_in_node: usize,
     /// The config as Node read it, for workers that cannot read it.
     settled: Option<Json>,
+    leaves: Vec<PathBuf>,
 }
 
 impl Crew {
@@ -1170,7 +1229,16 @@ mod tests {
             has_ended: false,
             began: SystemTime::now(),
             failed: Some(turn(failed, 0)),
+            ended: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn names_the_tests_without_a_result() {
+        let tests = tests(&[None; 4], 0);
+        let assignment = Assignment { ended: HashSet::from([0, 2]), ..assignment(&tests, 2) };
+        let lost: Vec<_> = assignment.lost(&[turn(3, 0)], &known(&tests)).map(|test| test.index).collect();
+        assert_eq!(lost, [1]);
     }
 
     #[test]

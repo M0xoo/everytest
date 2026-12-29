@@ -14,6 +14,7 @@ store: { plugin: store, file: everytest.db }
 sign-in:
   github:
     plugin: oauth
+    title: GitHub
     service: github
     client-id: Iv1.0123456789
     client-secret-env: GITHUB_SECRET
@@ -30,7 +31,7 @@ everytest server
 | `listen` | The address and port on this computer. The server speaks HTTP, so put a proxy with a certificate in front of it |
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
 | `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
-| `sign-in` | The ways to sign in, each with a name of your choice and a plugin |
+| `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
 
 ## Signing in
 

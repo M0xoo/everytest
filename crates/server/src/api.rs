@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 /// Answers [`About`].
 pub const ABOUT: &str = "/v1";
-/// Followed by a way to sign in. Sends a browser there, with [`Leaving`] in the address.
+/// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,
+/// otherwise at the path `page` of this server, with a cookie that it is signed in by.
 pub const SIGN_IN: &str = "/v1/sign-in/";
 /// Followed by a way to sign in, which sends the browser back here.
 pub const SIGNED_IN: &str = "/v1/signed-in/";
@@ -17,8 +18,15 @@ pub const ME: &str = "/v1/me";
 #[serde(rename_all = "camelCase")]
 pub struct About {
     pub version: String,
-    /// The ways to sign in.
-    pub sign_in: Vec<String>,
+    pub sign_in: Vec<Way>,
+}
+
+/// A way to sign in.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Way {
+    pub id: String,
+    /// For people to read.
+    pub name: String,
 }
 
 /// The command listens on `port` of this computer, and has a secret that only it knows.

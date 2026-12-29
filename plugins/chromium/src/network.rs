@@ -6,9 +6,9 @@ use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cdp::Event, page::Page, settings::Credentials, tab::FOLLOW_REQUESTS};
+use crate::{cdp::Event, page::Page, settings::Credentials};
 
-/// Kinds of events a test can ask for. Each costs messages, so none is told from the start.
+/// Kinds of events a test can ask for. Each costs messages, so none is on from the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Topic {
@@ -272,8 +272,8 @@ impl Page {
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
-            // The tab follows its requests in any case.
-            Topic::Network | Topic::Sockets | Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
+            Topic::Network | Topic::Sockets => self.tab.follow_requests().await,
+            Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
         }
     }
 
@@ -365,11 +365,7 @@ impl Page {
     pub async fn stop_watching(&self) -> Result<()> {
         let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
-        if topics.contains(&Topic::Network) || topics.contains(&Topic::Sockets) {
-            // That also forgets what requests were to be sent with.
-            drop(self.send("Network.disable", json!({})));
-            self.send("Network.enable", FOLLOW_REQUESTS.clone()).await?;
-        }
+        self.tab.leave_requests().await?;
         if topics.contains(&Topic::FileChooser) {
             self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false })).await?;
         }

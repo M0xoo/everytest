@@ -31,8 +31,6 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
     let all: Value = serde_json::from_str(include_str!("fonts.json")).unwrap_or_default();
     all[std::env::consts::OS].clone()
 });
-/// How requests are followed. Bodies up to this size come along with them.
-pub static FOLLOW_REQUESTS: LazyLock<Value> = LazyLock::new(|| json!({ "maxPostDataSize": 16 << 20 }));
 /// Asks for the next picture.
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
@@ -103,18 +101,22 @@ struct Traffic {
     /// Since when there are none. Unknown for a document that was there before us.
     quiet_since: Option<Instant>,
     is_quiet: bool,
+    /// Nobody followed its requests from the start, so only the browser can tell when they are over.
+    is_unseen: bool,
 }
 
 impl Default for Traffic {
     fn default() -> Self {
-        Self { open: HashSet::new(), quiet_since: Some(Instant::now()), is_quiet: false }
+        Self { open: HashSet::new(), quiet_since: Some(Instant::now()), is_quiet: false, is_unseen: false }
     }
 }
 
 impl Traffic {
     fn start(&mut self, request: String) {
         self.open.insert(request);
-        (self.quiet_since, self.is_quiet) = (None, false);
+        if !self.is_unseen {
+            (self.quiet_since, self.is_quiet) = (None, false);
+        }
     }
 
     /// Whether this was the last one.
@@ -127,14 +129,15 @@ impl Traffic {
     }
 
     /// Another document takes over, whose own request is `loader`.
-    fn restart(&mut self, loader: &str) {
+    fn restart(&mut self, loader: &str, is_followed: bool) {
         self.open.retain(|request| request == loader);
         self.quiet_since = self.open.is_empty().then(Instant::now);
         self.is_quiet = false;
+        self.is_unseen = !is_followed;
     }
 
     fn quiet_at(&self) -> Option<Instant> {
-        self.quiet_since.filter(|_| !self.is_quiet).map(|since| since + QUIET)
+        self.quiet_since.filter(|_| !self.is_quiet && !self.is_unseen).map(|since| since + QUIET)
     }
 }
 
@@ -182,6 +185,8 @@ pub struct State {
     pub is_service: bool,
     pub closed: bool,
     pub crashed: bool,
+    /// Its requests are followed. That costs messages for each of them.
+    is_followed: bool,
     /// Every origin loaded so far, in any frame of our process.
     pub origins: BTreeSet<String>,
     /// Another process has shown a part of the tab.
@@ -293,7 +298,7 @@ impl State {
     fn weigh_idle_in(&mut self, id: &str) -> bool {
         let inside = self.children(id).iter().fold(true, |all, child| self.weigh_idle_in(child) && all);
         self.frames.get_mut(id).is_none_or(|frame| {
-            frame.idle = frame.traffic.is_quiet && inside;
+            frame.idle = frame.traffic.is_quiet && (inside || frame.traffic.is_unseen);
             frame.idle
         })
     }
@@ -443,7 +448,6 @@ impl Tab {
             ("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
             ("Runtime.enable", json!({})),
             ("Log.enable", json!({})),
-            ("Network.enable", FOLLOW_REQUESTS.clone()),
             ("Page.addScriptToEvaluateOnNewDocument", script),
             ("Target.setAutoAttach", others),
             ("Page.setFontFamilies", FONTS.clone()),
@@ -460,6 +464,25 @@ impl Tab {
     pub fn send_to(&self, frame: &str, method: &str, params: impl Serialize) -> Pending {
         let session = self.state.borrow().place(frame).map(|frame| frame.session.clone());
         self.cdp.send(Some(session.as_ref().unwrap_or(&self.session)), method, params)
+    }
+
+    /// Hears of every request from here on.
+    pub async fn follow_requests(&self) -> Result<()> {
+        if self.state.borrow().is_followed {
+            return Ok(());
+        }
+        self.state.send_modify(|state| state.is_followed = true);
+        // Bodies up to this size come along with the request.
+        self.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
+    }
+
+    /// That also forgets what requests were to be sent with.
+    pub async fn leave_requests(&self) -> Result<()> {
+        if !self.state.borrow().is_followed {
+            return Ok(());
+        }
+        self.state.send_modify(|state| state.is_followed = false);
+        self.send("Network.disable", json!({})).await.map(drop)
     }
 
     /// Sends a command to every process that shows a part of the tab, now or later. It takes the place of an
@@ -857,6 +880,7 @@ impl Tab {
             | "Page.frameStoppedLoading"
             | "Page.lifecycleEvent") => {
                 let details: InFrame = event.parse().ok()?;
+                let is_followed = state.is_followed;
                 let frame = state.frames.get_mut(&details.frame_id).filter(|frame| frame.session == event.session)?;
                 let mut milestone = |name| {
                     if details.frame_id == self.root && self.topics.lock().unwrap().contains(&Topic::Lifecycle) {
@@ -880,7 +904,7 @@ impl Tab {
                     _ => match details.name.as_str() {
                         "init" => {
                             if frame.loader != details.loader_id {
-                                frame.traffic.restart(&details.loader_id);
+                                frame.traffic.restart(&details.loader_id, is_followed);
                             }
                             frame.loader = details.loader_id;
                             (frame.dom_ready, frame.loaded, frame.idle) = (false, false, false);
@@ -894,7 +918,10 @@ impl Tab {
                             milestone("load");
                         }
                         // Only the browser knows what a document asked for before we came.
-                        "networkIdle" if frame.traffic.quiet_since.is_none() && frame.traffic.open.is_empty() => {
+                        "networkIdle"
+                            if frame.traffic.is_unseen
+                                || (frame.traffic.quiet_since.is_none() && frame.traffic.open.is_empty()) =>
+                        {
                             frame.traffic.is_quiet = true;
                         }
                         _ => return None,

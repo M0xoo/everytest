@@ -278,6 +278,9 @@ impl Page {
             loader_id: Option<String>,
             error_text: Option<String>,
         }
+        if until == LoadState::NetworkIdle {
+            self.tab.follow_requests().await?;
+        }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let asked = self.tab.send_to(frame, "Page.navigate", json!({ "url": url, "frameId": frame }));
         let reply = match timeout_at(deadline, asked).await {
@@ -357,6 +360,9 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
+        if until == LoadState::NetworkIdle {
+            self.tab.follow_requests().await?;
+        }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));
         self.wait(deadline, || format!("the page did not reach {until:?}"), is_there).await
     }

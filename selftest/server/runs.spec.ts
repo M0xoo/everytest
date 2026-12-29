@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
 import { Follower } from './follow.mjs';
-import { type Server, type Somebody, bring, enter, expect, test as base } from './team';
+import { type Server, type Somebody, bring, enter, expect, onDisk, test as base } from './team';
 
 const TYPED = 'marked horse 4711';
 /** What such a picture begins with. */
@@ -65,12 +65,6 @@ async function ran(server: Server, key: string, id: string, tests: Record<string
   const text = lines(found(...Object.keys(tests)), ...each, finished(!Object.values(tests).some(Boolean)));
   expect(await send(server, key, 'POST', `/runs/${run}/events?from=0`, text)).toMatchObject({ status: 200 });
   return run;
-}
-
-/** Everything that the server has on disk. */
-function onDisk(server: Server): string {
-  const files = readdirSync(server.folder).filter(name => name.startsWith('everytest.db'));
-  return files.map(name => readFileSync(join(server.folder, name), 'latin1')).join('\n');
 }
 
 test('a run with a key is on the server as it is on disk, without passwords and names of folders', async ({ server, person, request, project }) => {

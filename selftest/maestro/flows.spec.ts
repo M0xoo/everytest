@@ -123,6 +123,22 @@ test('a page hears of two clicks, and of no double click', async ({ check }, inf
   await on(page, '- doubleTapOn: Press\n- assertVisible: Clicks 1 1\n', info, check);
 });
 
+test('both taps of two go to the same place, whatever is there by then', async ({ check }, info) => {
+  const page = `<button onclick="this.textContent = 'Pressed ' + ++times">Press</button><script>let times = 0</script>`;
+  await on(page, '- doubleTapOn: Press\n- assertVisible: Pressed 2\n', info, check);
+});
+
+test('a page hears of every key, as from a keyboard', async ({ check }, info) => {
+  const page = `<input id="field" onkeydown="keys.textContent += ' ' + event.key"><p id="keys">Keys</p>`;
+  const flow = '- tapOn:\n    id: field\n- inputText: Ab+c\n- eraseText: 2\n- assertVisible: Keys Shift A b Shift \\+ c Backspace Backspace\n';
+  await on(page, `${flow}- assertVisible:\n    id: field\n    text: Ab\n`, info, check);
+});
+
+test('a page hears once that something was chosen', async ({ check }, info) => {
+  const page = `<select id="size" oninput="heard.textContent += ' input'" onchange="heard.textContent += ' change'"><option>Small<option>Large</select><p id="heard">Heard</p>`;
+  await on(page, '- tapOn:\n    id: size\n- tapOn: Large\n- assertVisible: Heard change\n', info, check);
+});
+
 test('a place in percent is a whole pixel', async ({ check }, info) => {
   const page = `<body style="height: 600px" onpointerdown="at.textContent = innerHeight + ' ' + event.clientX + ' ' + event.clientY"><p id="at">Nowhere</p>`;
   await on(page, '- tapOn:\n    point: "50%,50%"\n- assertVisible: 625 512 312\n', info, check);

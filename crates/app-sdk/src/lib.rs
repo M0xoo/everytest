@@ -38,6 +38,10 @@ pub trait Driver: Send + Sync {
     fn type_text(&self, text: &str) -> impl Future<Output = Result<()>> + Send;
     /// Replaces what is in the field that has the focus.
     fn set_text(&self, text: &str) -> impl Future<Output = Result<()>> + Send;
+    /// Presses the key that erases a letter so often, or answers false where the text is replaced instead.
+    fn erase(&self, _: usize) -> impl Future<Output = Result<bool>> + Send {
+        async { Ok(false) }
+    }
     /// Puts the keyboard away that is on the screen, or answers false where only the app can.
     fn hide_keyboard(&self) -> impl Future<Output = Result<bool>> + Send;
     fn press(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
@@ -358,8 +362,15 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 true => Point { x: seen.left + x, y: seen.top + y },
                 false => seen.at(x, y),
             };
-            let held = Duration::from_millis(first["held"].as_u64().unwrap_or_default());
-            driver.touch(&Finger { held, ..Finger::tap(point) }).await?;
+            let after = |name: &str| Duration::from_millis(first[name].as_u64().unwrap_or_default());
+            let finger = Finger { held: after("held"), ..Finger::tap(point) };
+            // What is there may be something else after the first.
+            for time in 0..first["times"].as_u64().unwrap_or(1) {
+                if time > 0 {
+                    sleep(after("apart")).await;
+                }
+                driver.touch(&finger).await?;
+            }
         }
         "drag" => {
             let (from, to) = (place(&first["from"])?, place(&first["to"])?);
@@ -389,8 +400,10 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             driver.ready_for_keys().await?;
             let screen = driver.look().await?;
             let text = &screen.focused().ok_or_else(|| PluginError::invalid("nothing has the focus"))?.text;
-            let kept = text.chars().count().saturating_sub(count);
-            driver.set_text(&text.chars().take(kept).collect::<String>()).await?;
+            let length = text.chars().count();
+            if !driver.erase(if count == usize::MAX { length } else { count }).await? {
+                driver.set_text(&text.chars().take(length.saturating_sub(count)).collect::<String>()).await?;
+            }
         }
         "hideKeyboard" => drop(driver.hide_keyboard().await?),
         "waitUntilStill" => {

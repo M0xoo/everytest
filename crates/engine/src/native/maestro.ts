@@ -385,10 +385,7 @@ class Flow {
     const times = taps ?? count(repeat, 1);
     const before = isTrue(retryTapIfNoChange) ? await this.app.outline() : undefined;
     const touch = async () => {
-      for (let tap = 0; tap < times; tap++) {
-        if (tap > 0) await pause(Number(delay));
-        await target.tapAt({ ...place, held }, patience(given));
-      }
+      await target.tapAt({ ...place, held, times, apart: Number(delay) }, patience(given));
       await this.settle(given);
     };
     await touch();

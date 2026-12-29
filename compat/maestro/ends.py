@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -58,10 +59,10 @@ TELLS = """<script>{
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", ({ matches }) => note(matches ? "dark" : "light", []));
   // A text is whole when the next letter to go is taken out of it.
   addEventListener("input", ({ target }) => {
-    const was = last.get(target) ?? "", is = String(target.value ?? "");
-    if (is.length < was.length && !target.isShrinking) typed.push(was);
-    target.isShrinking = is.length < was.length;
-    last.set(target, target.isShrinking ? "" : is);
+    const was = target.was ?? "", is = String(target.value ?? ""), isShrinking = is.length < was.length;
+    if (isShrinking && !target.isShrinking) typed.push(was);
+    Object.assign(target, { was: is, isShrinking });
+    last.set(target, isShrinking ? "" : is);
   }, true);
   setInterval(tell, 50);
 }</script>"""
@@ -198,9 +199,11 @@ def main():
                     done.clear()
                     watch = threading.Thread(target=lambda: looks[tool].update(browsers(done)))
                     watch.start()
-                    _, _, cases = start(options, [str(flow), str(blank)], folder)
+                    told, _, cases = start(options, [str(flow), str(blank)], folder)
                     done.set()
                     watch.join()
+                if cases is None:
+                    print(f"{tool} did not take {flow.name}: {(told.stdout + told.stderr)[-1500:]}", file=sys.stderr, flush=True)
                 time.sleep(0.5)
                 ends[tool] = TOLD.ends()
                 said[tool] = {name: why for name, (why, _) in (cases or {}).items() if name != "blank"}

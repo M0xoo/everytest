@@ -224,7 +224,7 @@
 # Until the app says so: a tool that lets go of the place at its end may do so before the app hears of it.
 - name: place
   platforms: [android, ios]
-  reads: [place, may be found, heard from, starts, permissions]
+  reads: [place, heard from]
   proves: [setLocation]
   commands:
     - launchApp
@@ -232,7 +232,7 @@
     - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
 - name: journey
   platforms: [android, ios]
-  reads: [place]
+  reads: [place, heard from]
   proves: [travel]
   commands:
     - launchApp

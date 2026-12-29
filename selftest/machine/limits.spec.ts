@@ -58,6 +58,7 @@ test('goes on from what was kept, and changes nothing of it', async ({ plugin })
 
 test('stays within its limits, and works on after each', async ({ plugin }) => {
   const machine = await plugin.open({ from: 'ready', memory: 512, disk: 256, processes: 200, 'may-leave': 1 });
+  expect(Number((await plugin.run(machine, "awk '/MemTotal/ { print $2 }' /proc/meminfo")).out)).toBeLessThan(512 * 1024);
   expect((await plugin.run(machine, 'head -c 400M /dev/zero > /root/big')).said).toContain('No space left');
   await plugin.run(machine, 'rm /root/big');
   expect((await plugin.run(machine, 'tail /dev/zero')).code).not.toBe(0);

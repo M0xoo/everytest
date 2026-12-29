@@ -1,6 +1,6 @@
 ---
 title: Mac and Windows apps
-description: Test a desktop app in the background, while you go on working.
+description: Test a desktop app by the names of its buttons, fields and menus.
 short: Desktop
 ---
 

@@ -35,8 +35,11 @@ struct Options {
     app: Option<PathBuf>,
     args: Vec<String>,
     env: HashMap<String, String>,
-    /// Whether its windows are on the screen. The app in front stays there. On Windows they never are.
+    /// Whether its windows are on the screen. The app in front stays there. On Windows and Linux they never are.
     shown: bool,
+    /// What it shows its windows on: `x11` or `wayland`.
+    #[cfg(target_os = "linux")]
+    display: crate::linux::Kind,
 }
 
 pub struct Desktop;
@@ -83,6 +86,12 @@ impl Plugin for Desktop {
                 "on Windows apps run on a desktop that nobody sees, and desktopOptions: { shown: true } cannot change that",
             ));
         }
+        #[cfg(target_os = "linux")]
+        if options.shown {
+            return Err(PluginError::invalid(
+                "on Linux each app has a display of its own that nobody sees, and desktopOptions: { shown: true } cannot change that",
+            ));
+        }
         let app = options.app.as_ref().ok_or_else(|| PluginError::invalid("desktopOptions needs an `app`"))?;
         let app = setup.directory.join(app);
         if !app.exists() {
@@ -108,10 +117,16 @@ impl Plugin for Desktop {
         match action {
             VIEW => to_json(&session.view(app).await?),
             "logs" => to_json(&app.logs()),
+            #[cfg(target_os = "linux")]
+            "clipboard" => to_json(&app.clipboard().await?),
+            #[cfg(not(target_os = "linux"))]
             "clipboard" => to_json(&*app.clipboard.lock().unwrap()),
             "setClipboard" => {
                 let text = usage.args.first().and_then(|text| text.as_str());
                 let text = text.ok_or_else(|| PluginError::invalid("setClipboard() needs a text"))?;
+                #[cfg(target_os = "linux")]
+                app.set_clipboard(text).await?;
+                #[cfg(not(target_os = "linux"))]
                 text.clone_into(&mut app.clipboard.lock().unwrap());
                 to_json(&())
             }
@@ -159,6 +174,8 @@ impl Session {
             log: &log,
             #[cfg(target_os = "macos")]
             shown: self.options.shown,
+            #[cfg(target_os = "linux")]
+            display: self.options.display,
         };
         *self.app.write().await = Some(App::start(start).await?);
         Ok(())

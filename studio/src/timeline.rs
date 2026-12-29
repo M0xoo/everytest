@@ -152,7 +152,7 @@ fn film(state: &State, paint: Paint, test: &Test, lanes: El, total: f64, room: f
         let left = at as f32 * (wide + 1.0);
         let time = f64::from((left + wide / 2.0) / room) * total;
         let until = f64::from((left + wide) / room) * total;
-        let Some(frame) = test.frame_at(time).map(|at| &test.frames[at]).filter(|frame| frame.at <= until) else {
+        let Some(frame) = test.frame_at(time).or_else(|| test.frame_at(until)).map(|at| &test.frames[at]) else {
             continue;
         };
         let mut shown = el()

@@ -1,6 +1,7 @@
 set -u
 say() { found=$(grep -aE '^ *[0-9]+ (passed|failed|flaky)|[0-9]+ failed, |[0-9]+ passed \(' "$2" | tr -s ' \n' ' '); echo "RESULT $1: $found"; [ -n "$found" ] || { tail -20 "$2"; exit 1; }
-  grep -aE 'Error:|Expected:|Received:' "$2" | cut -c1-900 | sed 's/localhost:[0-9]*/site/g' | sort | uniq -c | sort -rn | head -6; }
+  grep -aE 'Error:|Expected:|Received:' "$2" | cut -c1-900 | sed 's/localhost:[0-9]*/site/g' | sort | uniq -c | sort -rn | head -6
+  grep -aE '^ +✓ .*(ms|s)$' "$2" | awk '{t=$NF; m=(t ~ /ms$/)?1:1000; sub(/m?s$/,"",t); print t*m}' | sort -n | awk '{a[NR]=$1; s+=$1; if ($1>1000) l++} END {print "   ms: median " a[int((NR+1)/2)] ", 90 % " a[int(NR*0.9)] ", 99 % " a[int(NR*0.99)] ", most " a[NR] ", mean " int(s/NR) ", over 1 s: " l+0}'; }
 log=$RUNNER_TEMP/log.txt
 cd "$GITHUB_WORKSPACE/compat/playwright/conformance/features"
 for round in 1 2; do for build in before fixed; do

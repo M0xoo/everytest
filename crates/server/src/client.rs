@@ -22,7 +22,7 @@ use tokio::{
 use url::Url;
 
 use crate::{
-    api::{ABOUT, About, Claim, Refusal, SIGN_IN, TOKENS, Token},
+    api::{ABOUT, About, Allow, Claim, Refusal, Repository, SIGN_IN, TOKENS, Token},
     config::is_safe,
     secret::{hash, random},
 };
@@ -42,7 +42,7 @@ struct Entry {
 }
 
 pub struct Server {
-    http: Client,
+    pub http: Client,
     pub address: String,
 }
 
@@ -146,6 +146,42 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
     let ended: Result<()> = server.ask(server.request(Method::DELETE, TOKENS).bearer_auth(entry.token)).await;
     ended.map_err(|error| Error::Setup(format!("signed out on this computer only, as the server did not hear it: {error}")))?;
     println!("  signed out of {}", server.address);
+    Ok(())
+}
+
+/// Lets the CI jobs of a repository send runs to the account `to`, or to the only one that this user has.
+pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Me {
+        accounts: Vec<One>,
+    }
+    #[derive(Deserialize)]
+    struct One {
+        id: String,
+    }
+    let known = read(&file()?)?;
+    let server = Server::at(&chosen(server, &known)?)?;
+    let entry = known.0.get(&server.address);
+    let token =
+        &entry.ok_or_else(|| Error::Setup(format!("you are not signed in to {}. Run `everytest login`", server.address)))?.token;
+    let to = match to {
+        Some(to) => to,
+        None => {
+            let me: Me = server.ask(server.request(Method::GET, "/v1/me").bearer_auth(token)).await?;
+            match me.accounts.as_slice() {
+                [only] => only.id.clone(),
+                several => {
+                    let several: Vec<_> = several.iter().map(|account| account.id.as_str()).collect();
+                    return Err(Error::Setup(format!("say for which account with --to: {}", several.join(", "))));
+                }
+            }
+        }
+    };
+    let allow = serde_json::to_vec(&Allow { name: repository, way }).map_err(|error| Error::Setup(error.to_string()))?;
+    let request = server.request(Method::POST, &format!("/v1/accounts/{to}/repositories"));
+    let request = request.bearer_auth(token).header("content-type", "application/json").body(allow);
+    let Repository { name, way, .. } = server.ask(request).await?;
+    println!("  CI jobs of {name} on {way} can send runs to {to}");
     Ok(())
 }
 

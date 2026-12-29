@@ -525,7 +525,8 @@ fn serve_slowly(html: &'static str) -> (String, Arc<Mutex<Option<Instant>>>) {
 fn quiet_after(html: &'static str) -> Duration {
     let (address, last) = serve_slowly(html);
     let mut plugin = Plugin::start();
-    let session = plugin.open();
+    let session = plugin.request(json!({ "method": "open", "params": { "settings": { "followsRequests": true } } }));
+    let session = session.unwrap().as_u64().unwrap();
     plugin.call(session, "goto", json!({ "url": address, "until": "commit" })).unwrap();
     plugin.call(session, "wait_for_load", json!({ "until": "networkidle" })).unwrap();
     last.lock().unwrap().expect("the network was not quiet yet").elapsed()

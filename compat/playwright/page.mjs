@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, strictApi, timeLeft } from './current.mjs';
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
+import { loaded } from './loader.mjs';
 import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
@@ -577,6 +578,7 @@ export class BrowserContext extends Emitter(Object) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
     if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
     const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
+    if ([...loaded.values()].some((source) => source.includes('networkidle'))) config.settings.followsRequests = true;
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
     const open = () => current.connection.request(PLUGIN, 'open', { params: config });

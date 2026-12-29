@@ -35,7 +35,7 @@ struct ServerArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run tests; has 32 of the 40 options of `playwright test` 1.66.1
+    /// Run tests; has 33 of the 40 options of `playwright test` 1.66.1
     #[command(visible_alias = "test")]
     Check(Box<CheckArgs>),
     /// Let coding agents run tests and try steps, over the Model Context Protocol on stdin and stdout
@@ -162,6 +162,9 @@ struct CheckArgs {
     /// When to keep a trace, whatever the config says
     #[arg(long, value_name = "WHEN", value_parser = TRACES)]
     trace: Option<String>,
+    /// The tsconfig for all files, instead of the nearest one of each
+    #[arg(long, value_name = "FILE")]
+    tsconfig: Option<PathBuf>,
     /// Only run test files that changed, or import something that did, since a commit; since the last one if nothing is said
     #[arg(long, value_name = "REF", num_args = 0..=1, default_missing_value = "HEAD")]
     only_changed: Option<String>,
@@ -317,6 +320,9 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
+    if let Some(tsconfig) = args.tsconfig.as_ref().filter(|file| !directory.join(file).exists()) {
+        return Err(Error::Setup(format!("--tsconfig \"{}\" does not exist", tsconfig.display())));
+    }
     let mut options = options(args, &directory)?;
     if options.env.get("PWDEBUG").is_some_and(|debug| !["", "0", "false"].contains(&debug.as_str())) {
         eprintln!(
@@ -399,6 +405,7 @@ fn overrides(args: &CheckArgs, directory: &Path) -> Value {
         let projects = names.iter().map(|name| json!({ "name": name, "use": { "browserName": name } }));
         all.insert("projects".to_owned(), projects.collect());
     }
+    all.extend(args.tsconfig.as_deref().map(|file| ("tsconfig".to_owned(), file.to_string_lossy().into())));
     all.into()
 }
 

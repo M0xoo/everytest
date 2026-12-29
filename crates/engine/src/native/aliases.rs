@@ -41,11 +41,25 @@ type Config = Vec<Alias>;
 
 #[derive(Default)]
 pub struct Aliases {
+    /// The tsconfig for all files, where they do not have the nearest one.
+    only: RefCell<Option<PathBuf>>,
     known: RefCell<HashMap<PathBuf, Rc<Vec<Config>>>>,
     files: RefCell<HashMap<PathBuf, Rc<Settings>>>,
 }
 
 impl Aliases {
+    pub fn with(only: Option<PathBuf>) -> Self {
+        Self { only: RefCell::new(only), ..Self::default() }
+    }
+
+    pub fn only(&self) -> Option<PathBuf> {
+        self.only.borrow().clone()
+    }
+
+    pub fn set_only(&self, file: PathBuf) {
+        *self.only.borrow_mut() = Some(file);
+    }
+
     /// The file of the project that an import of `name` in `importer` means.
     pub fn find(&self, importer: &Path, name: &str) -> Option<PathBuf> {
         let names: &[&str] = if name.starts_with('#') { &["package.json"] } else { &[] };
@@ -53,7 +67,8 @@ impl Aliases {
             let folders = importer.ancestors().skip(1);
             folders.flat_map(|folder| names.iter().map(|name| folder.join(name)).collect::<Vec<_>>()).find(|file| file.is_file())
         };
-        let found = [&["tsconfig.json", "jsconfig.json"][..], names].into_iter().filter_map(nearest).find_map(|file| {
+        let typescript = self.only().or_else(|| nearest(&["tsconfig.json", "jsconfig.json"]));
+        let found = typescript.into_iter().chain(nearest(names)).find_map(|file| {
             let configs = self.read(&file);
             configs.iter().find_map(|config| {
                 let mut fitting: Vec<_> =

@@ -34,6 +34,7 @@ everytest check --grep "places an order"
 | `--timeout <ms>` | How long a test may take |
 | `--headed` | Show the browser |
 | `--browser <name>` | The browser, for a config without projects |
+| `--tsconfig <file>` | One tsconfig for all files, instead of the nearest one of each |
 | `--trace <when>` | When to record a trace, such as `on` or `retain-on-failure` |
 | `--shuffle <seed>` | Run the tests in a random order. The same seed gives the same order; without one, the run prints it |
 | `--update-snapshots` | Write the snapshots that differ |

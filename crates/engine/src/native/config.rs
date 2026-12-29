@@ -147,6 +147,18 @@ fn merged(below: &Value, above: &Value) -> Fields {
     fields
 }
 
+/// The tsconfig that a config names for all files.
+pub fn tsconfig(config: &Value, root: &Path) -> Flow<Option<PathBuf>> {
+    match config.field("tsconfig") {
+        Value::Undefined => Ok(None),
+        Value::Text(name) => {
+            let file = root.join(name.to_string());
+            if file.exists() { Ok(Some(file)) } else { Err(Stop::error("config.tsconfig does not exist")) }
+        }
+        _ => Err(Stop::error("config.tsconfig must be a string")),
+    }
+}
+
 /// The config with what the command line replaces in it, for every project.
 pub fn replaced(config: &Value, overrides: &Json) -> Flow<Value> {
     let overrides = Value::from_json(overrides);

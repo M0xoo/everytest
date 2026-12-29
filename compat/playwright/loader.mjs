@@ -34,10 +34,20 @@ export const loaded = new Map();
 
 const aliasCache = new Map();
 
+/** The tsconfig for all files, where they do not have the nearest one. */
+let only;
+
+/** Takes names from this tsconfig, in all files that are read from now on. */
+export function useTsconfig(file) {
+  only = file;
+  aliasCache.clear();
+  runtimes.clear();
+}
+
 /** `compilerOptions.paths` of the nearest tsconfig. */
 function aliasesFor(directory) {
   if (aliasCache.has(directory)) return aliasCache.get(directory);
-  const file = ['tsconfig.json', 'jsconfig.json'].map((name) => join(directory, name)).find(existsSync);
+  const file = only ?? ['tsconfig.json', 'jsconfig.json'].map((name) => join(directory, name)).find(existsSync);
   const parent = dirname(directory);
   const aliases = file ? readAliases(file) : parent === directory ? [] : aliasesFor(parent);
   aliasCache.set(directory, aliases);
@@ -118,7 +128,7 @@ function resolveAlias(specifier, directory) {
 function elementSource(directory) {
   let folder = directory;
   while (!existsSync(join(folder, 'tsconfig.json')) && folder !== dirname(folder)) folder = dirname(folder);
-  for (let file = join(folder, 'tsconfig.json'); file && existsSync(file); ) {
+  for (let file = only ?? join(folder, 'tsconfig.json'); file && existsSync(file); ) {
     const config = readConfig(file);
     if (config.compilerOptions?.jsxImportSource) return config.compilerOptions.jsxImportSource;
     file = baseOf(file, config);

@@ -35,7 +35,7 @@ test('every page names its address on everytest.dev', async ({ site }) => {
 
 test('what is not there yet leaves no trace, and what is shown needs its pictures', async ({ terminal }) => {
   const copy = mkdtempSync('/tmp/everytest-site-');
-  cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|\.webp$/.test(file) || file.includes('/plugins/') });
+  cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });
   symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
   cpSync(join(ROOT, 'install.sh'), join(copy, 'install.sh'));
   const build = (features: Record<string, boolean>, show = '') => {

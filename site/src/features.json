@@ -1,6 +1,6 @@
 {
-  "studio": false,
-  "earlier-runs": false,
+  "studio": true,
+  "earlier-runs": true,
   "profiler": false,
   "teams": false
 }

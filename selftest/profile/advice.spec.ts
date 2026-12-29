@@ -10,7 +10,7 @@ const page = (body, script = '') => \`<!doctype html><title>app</title>\${body}<
 const pages = {
   '/late-text': page('<p>-</p>', "setTimeout(() => (document.querySelector('p').textContent = 'done'), 300)"),
   '/plain': page('<button>Go</button><p>done</p>'),
-  '/orders': page('<p>-</p>', "fetch('/api/orders?key=secret-key').then(() => (document.querySelector('p').textContent = 'done'))"),
+  '/orders': page('<p>-</p>', "fetch('/api/orders?key=secret-key').then((answer) => answer.json()).then(() => (document.querySelector('p').textContent = 'done'))"),
   '/sign-in': page('<label>Name <input></label><label>Password <input type="password"></label><button>Sign in</button><p></p>',
     "document.querySelector('button').onclick = () => setTimeout(() => (document.querySelector('p').textContent = 'done'), 500)"),
 };

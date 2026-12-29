@@ -47,7 +47,7 @@ Every moment of a test belongs to one phase:
 | `visible`, `enabled`, `still` | The element is there, and not yet visible, enabled or at rest |
 | `covered` | Something is in front of it, and the profile says what |
 | `condition` | What a check expects is not so yet |
-| `request` | A server has not answered yet |
+| `request` | A server has not answered yet. If the page never reads the answer, this is `condition` |
 | `handle` | The app reacts to input, or a command runs |
 | `sleep` | A pause of a fixed length |
 | `code` | The test's own code |

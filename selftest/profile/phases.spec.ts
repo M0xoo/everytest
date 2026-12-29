@@ -12,7 +12,7 @@ import { createServer } from 'node:http';
 const page = (body, script = '') => \`<!doctype html><title>app</title>\${body}<script>\${script}</script>\`;
 const pages = {
   '/plain': page('<button>Go</button>'),
-  '/answers': page('<p>-</p>', "fetch('/late').then(() => (document.querySelector('p').textContent = 'done'))"),
+  '/answers': page('<p>-</p>', "fetch('/late').then((answer) => answer.text()).then(() => (document.querySelector('p').textContent = 'done'))"),
   '/covered': page('<button>Go</button><div id="veil" class="busy" title="typed-secret" style="position:fixed;inset:0">typed-secret</div>',
     "setTimeout(() => document.querySelector('#veil').remove(), 400)"),
   '/disabled': page('<button disabled>Go</button>', "setTimeout(() => (document.querySelector('button').disabled = false), 400)"),

@@ -25,7 +25,7 @@ use super::{
     steps::record,
     value::{Flow, Host, Local, Stop, Value},
 };
-use crate::{plugins, worker::SubjectView};
+use crate::{event::Shown, plugins, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -39,13 +39,9 @@ impl Manifests {
         let hello = json!(Hello { protocol: PROTOCOL_VERSION });
         let answer = world.line.request(world, name, Method::Hello, None, None, &hello).await;
         let manifest = answer.and_then(|answer| parsed(answer.as_ref()));
-        let manifest: Rc<Manifest> = Rc::new(manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?);
-        if manifest.protocol != PROTOCOL_VERSION {
-            let theirs = manifest.protocol;
-            return Err(Stop::error(format!(
-                "starting the {name} plugin: it speaks version {theirs} of the protocol, and this EveryTest speaks {PROTOCOL_VERSION}"
-            )));
-        }
+        let manifest: Manifest = manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?;
+        let manifest = manifest.understood().map_err(|problem| Stop::error(format!("starting the {name} plugin: {problem}")))?;
+        let manifest = Rc::new(manifest);
         self.0.borrow_mut().insert(Arc::clone(name), Rc::clone(&manifest));
         Ok(manifest)
     }
@@ -155,6 +151,18 @@ impl Connection {
         self.action(VIEW)?;
         let view = parsed(self.request(world, VIEW, Vec::new()).await.ok()?.as_ref()).ok()?;
         Some(SubjectView { name: self.name.to_string(), view })
+    }
+
+    /// How its screen looks, for those who watch.
+    pub async fn glance(&self, world: &World) -> Option<Shown> {
+        let text = self.action("text").filter(|action| action.kind == ActionKind::Read);
+        let (action, shown): (_, fn(String) -> Shown) = match text {
+            Some(action) => (action, Shown::Text),
+            None => (self.action(SCREENSHOT)?, Shown::Picture),
+        };
+        let usage = json!(Usage { timeout: 1000, ..Usage::default() });
+        let answer = world.line.request(world, &self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
+        parsed(answer.ok()?.as_ref()).ok().map(shown)
     }
 
     async fn request(&self, world: &World, action: &str, args: Vec<serde_json::Value>) -> Result<Option<Json>, PluginError> {

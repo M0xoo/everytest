@@ -62,10 +62,30 @@ test.describe('a plugin that does not start', () => {
     expect(exitCode).toBe(1);
   });
 
+  test('as it speaks an older protocol than any', async ({ project }) => {
+    project.env.PLUGIN_IS = 'ancient';
+    const { stdout, exitCode } = await project.check();
+    expect(stdout).toContain('it speaks version 0 of the protocol, and this EveryTest needs 1 or later. Update the plugin');
+    expect(exitCode).toBe(1);
+  });
+
   test('as it speaks a newer protocol', async ({ project }) => {
     project.env.PLUGIN_IS = 'newer';
     const { stdout, exitCode } = await project.check();
-    expect(stdout).toContain('starting the odd plugin: it speaks version 99 of the protocol, and this EveryTest speaks 1');
+    expect(stdout).toContain('starting the odd plugin: it speaks version 99 of the protocol, and this EveryTest speaks 1. Update EveryTest');
     expect(exitCode).toBe(1);
   });
+});
+
+test('what a plugin has that this EveryTest does not know changes nothing', async ({ project }) => {
+  project.env.PLUGIN_IS = 'ahead';
+  project.write({
+    'a.spec.ts': `import { expect, test } from 'everytest';\n${greets('works')}
+test('says what a new code is about', async ({ odd }) => { await odd.wait(); });
+test('has no method for a new kind of action', async ({ odd }) => { await odd.stream(); });\n${greets('works after them')}`,
+  });
+  const { stdout } = await project.check();
+  expect(stdout).toContain('2 failed, 2 passed');
+  expect(stdout).toContain('odd.wait(): come back later');
+  expect(stdout).toContain('TypeError: odd.stream is not a function.');
 });

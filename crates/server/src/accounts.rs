@@ -3,6 +3,9 @@
 //! A browser goes from the command to this server, to the service that knows the person, back here, and to the port on which
 //! the command listens. What it carries at the end is worth nothing without the secret that never left the command, so a link
 //! that somebody else made signs nobody in for them.
+//!
+//! A browser that stays on the pages of this server gets a cookie when it leaves, and has to have it when it is back. So nobody can
+//! send it a link that signs it in as somebody else.
 
 use std::{
     collections::BTreeMap,
@@ -12,12 +15,13 @@ use std::{
 use everytest_protocol::{
     ErrorCode, PluginError,
     sign_in::{BEGIN, Begin, FINISH, Finish, Page, Person},
+    store::Change,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    api::{Claim, Leaving, Me, SIGNED_IN, Token},
+    api::{Claim, Leaving, Me, SIGNED_IN, Token, Way},
     http::Refused,
     secret::{hash, random},
     store::{Found, Opened, Store, new, removed},
@@ -30,10 +34,16 @@ const CLAIMING: u64 = 2 * 60;
 const SIGNED_IN_FOR: u64 = 90 * 24 * 60 * 60;
 /// What a token begins with, so that people and scanners recognise one that got lost.
 const TOKEN: &str = "everytest_login_";
+const SESSION_TOKEN: &str = "everytest_session_";
+
+/// The cookie of a browser that is signed in.
+pub const SESSION: &str = "session";
+/// The cookie of a browser that is at the service now.
+pub const LEFT: &str = "signing-in";
 
 pub struct Accounts {
     pub store: Store,
-    pub ways: BTreeMap<String, Opened>,
+    pub ways: BTreeMap<String, (Way, Opened)>,
     /// How others reach this server.
     pub address: Url,
 }
@@ -43,7 +53,23 @@ pub struct Accounts {
 struct Pending {
     way: String,
     kept: String,
-    leaving: Leaving,
+    then: Then,
+}
+
+/// Where a browser goes once it is signed in.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Then {
+    /// To the command that waits for it.
+    Command(Leaving),
+    /// To a page of this server, if it has the cookie that this is the hash of.
+    Page { url: String, left: String },
+}
+
+/// Where a browser goes now, and the cookie that it takes along.
+pub struct Going {
+    pub url: String,
+    pub cookie: Option<String>,
 }
 
 /// Somebody who is back, but whose command has not asked for its token yet.
@@ -68,6 +94,11 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// What is kept of a token.
+fn signed_in(token: &str, person: String) -> Change {
+    new(format!("token/{}", hash(token)), &Login { person }, Some(now() + SIGNED_IN_FOR))
+}
+
 fn unknown_way(way: &str) -> Refused {
     Refused::not_found(format!("this server has no way to sign in called {way}"))
 }
@@ -77,41 +108,87 @@ impl Accounts {
         format!("{}{SIGNED_IN}{way}", self.address.as_str().trim_end_matches('/'))
     }
 
-    /// Where the browser goes to sign in.
-    pub async fn leave(&self, way: &str, leaving: Leaving) -> Result<String, Refused> {
-        let plugin = self.ways.get(way).ok_or_else(|| unknown_way(way))?;
+    /// A cookie that only this server gets, and no script in a page.
+    pub fn cookie(&self, name: &str, value: &str, path: &str, seconds: u64) -> String {
+        let secure = if self.address.scheme() == "https" { "; Secure" } else { "" };
+        format!("{name}={value}; Path={path}; Max-Age={seconds}; HttpOnly; SameSite=Lax{secure}")
+    }
+
+    /// Where the browser goes to sign in for the command.
+    pub async fn leave_for_command(&self, way: &str, leaving: Leaving) -> Result<Going, Refused> {
+        Ok(Going { url: self.leave(way, Then::Command(leaving)).await?, cookie: None })
+    }
+
+    /// Where the browser goes to sign in for the pages of this server, one of which is `page`.
+    pub async fn leave_for_page(&self, way: &str, page: &str) -> Result<Going, Refused> {
+        let left = random()?;
+        let then = Then::Page { url: self.page(page).into(), left: hash(&left) };
+        let url = self.leave(way, then).await?;
+        Ok(Going { url, cookie: Some(self.cookie(LEFT, &left, SIGNED_IN, SIGNING_IN)) })
+    }
+
+    /// The page at a path of this server. Whatever would leave it becomes the first page.
+    fn page(&self, path: &str) -> Url {
+        let page = self.address.join(path).ok().filter(|page| path.starts_with('/') && page.origin() == self.address.origin());
+        page.unwrap_or_else(|| self.address.clone())
+    }
+
+    async fn leave(&self, way: &str, then: Then) -> Result<String, Refused> {
+        let (_, plugin) = self.ways.get(way).ok_or_else(|| unknown_way(way))?;
         let state = random()?;
         let page: Page = plugin.ask(BEGIN, &Begin { back: self.back(way), state: state.clone() }).await?;
-        let pending = Pending { way: way.to_owned(), kept: page.kept, leaving };
+        let pending = Pending { way: way.to_owned(), kept: page.kept, then };
         self.store.write(vec![new(format!("pending/{}", hash(&state)), &pending, Some(now() + SIGNING_IN))]).await?;
         Ok(page.url)
     }
 
-    /// Where the browser goes when the service sent it back: to the command.
-    pub async fn come_back(&self, way: &str, query: BTreeMap<String, String>) -> Result<String, Refused> {
-        let plugin = self.ways.get(way).ok_or_else(|| unknown_way(way))?;
-        let late = || Refused::invalid("this took too long, or was done before. Run `everytest login` again");
+    /// Where the browser goes when the service sent it back. `left` is the cookie it got when it left.
+    pub async fn come_back(&self, way: &str, query: BTreeMap<String, String>, left: Option<&str>) -> Result<Going, Refused> {
+        let (_, plugin) = self.ways.get(way).ok_or_else(|| unknown_way(way))?;
+        let late = || Refused::invalid("this took too long, was done before, or began in another browser. Sign in again");
         let key = format!("pending/{}", hash(query.get("state").map_or("", String::as_str)));
         let Found { value: pending, version } = self.store.read::<Pending>(key.clone()).await?.ok_or_else(late)?;
-        if pending.way != way || !self.store.write(vec![removed(key, version)]).await? {
+        let is_same = match &pending.then {
+            Then::Command(_) => true,
+            Then::Page { left: hashed, .. } => left.is_some_and(|left| hash(left) == *hashed),
+        };
+        if pending.way != way || !is_same || !self.store.write(vec![removed(key, version)]).await? {
             return Err(late());
         }
         let finish = Finish { back: self.back(way), kept: pending.kept, query };
-        let mut command = Url::parse(&format!("http://127.0.0.1:{}/", pending.leaving.port)).map_err(PluginError::internal)?;
-        match plugin.ask::<Person>(FINISH, &finish).await {
-            Ok(person) => {
-                let person = self.person(way, person).await?;
-                let code = random()?;
-                let grant = Grant { person, challenge: pending.leaving.challenge };
-                self.store.write(vec![new(format!("grant/{}", hash(&code)), &grant, Some(now() + CLAIMING))]).await?;
-                command.query_pairs_mut().append_pair("code", &code);
-            }
-            Err(error) if error.code == ErrorCode::Invalid => {
-                command.query_pairs_mut().append_pair("error", &error.message);
-            }
+        let person = match plugin.ask::<Person>(FINISH, &finish).await {
+            Ok(person) => Ok(self.person(way, person).await?),
+            Err(error) if error.code == ErrorCode::Invalid => Err(error.message),
             Err(error) => return Err(error.into()),
+        };
+        match (pending.then, person) {
+            (Then::Command(leaving), person) => {
+                let command = format!("http://127.0.0.1:{}/", leaving.port);
+                let mut command = Url::parse(&command).map_err(PluginError::internal)?;
+                match person {
+                    Ok(person) => {
+                        let code = random()?;
+                        let grant = Grant { person, challenge: leaving.challenge };
+                        self.store.write(vec![new(format!("grant/{}", hash(&code)), &grant, Some(now() + CLAIMING))]).await?;
+                        command.query_pairs_mut().append_pair("code", &code);
+                    }
+                    Err(reason) => {
+                        command.query_pairs_mut().append_pair("error", &reason);
+                    }
+                }
+                Ok(Going { url: command.into(), cookie: None })
+            }
+            (Then::Page { url, .. }, Ok(person)) => {
+                let token = format!("{SESSION_TOKEN}{}", random()?);
+                self.store.write(vec![signed_in(&token, person)]).await?;
+                Ok(Going { url, cookie: Some(self.cookie(SESSION, &token, "/", SIGNED_IN_FOR)) })
+            }
+            (Then::Page { .. }, Err(reason)) => {
+                let mut page = self.page("/sign-in");
+                page.query_pairs_mut().append_pair("error", &reason);
+                Ok(Going { url: page.into(), cookie: None })
+            }
         }
-        Ok(command.into())
     }
 
     /// The account of somebody whom the service knows, made when they come for the first time.
@@ -140,9 +217,7 @@ impl Accounts {
         }
         let account = self.store.read::<Account>(format!("person/{}", grant.person)).await?.ok_or_else(refused)?;
         let token = format!("{TOKEN}{}", random()?);
-        let login = Login { person: grant.person };
-        let kept = new(format!("token/{}", hash(&token)), &login, Some(now() + SIGNED_IN_FOR));
-        if !self.store.write(vec![removed(key, version), kept]).await? {
+        if !self.store.write(vec![removed(key, version), signed_in(&token, grant.person)]).await? {
             return Err(refused());
         }
         Ok(Token { token, name: account.value.name })

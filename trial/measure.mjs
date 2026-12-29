@@ -38,8 +38,8 @@ Object.assign(VARIANTS, { playwright_without: null, everytest_with: '', everytes
 const LIGHT = existsSync(join(process.env.HOME, '.cache/ms-playwright')) && readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true }).map((at) => join(process.env.HOME, '.cache/ms-playwright', at)).find((at) => /\/(chrome-headless-shell|headless_shell)$/.test(at));
 console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
 const BEFORE = 'owner_spares,batch';
-Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up', light_all_at_commit: 'spare_before_commit', light_all_at_load: 'spare_early' });
-Object.assign(STAND_IN, { before_with: 'with' });
+Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up', light_all_at_commit: 'spare_before_commit', light_all_at_load: 'spare_early', all_with: '', all_with_colors: 'still' });
+Object.assign(STAND_IN, { before_with: 'with', all_with: 'with', all_with_colors: 'with' });
 const started = {};
 const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 const state = () => {

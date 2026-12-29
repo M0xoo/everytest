@@ -332,6 +332,7 @@ impl Tab {
     fn set_up(&self, session: &str) -> Vec<Pending> {
         let watching = "whenDrawn(() => (isTreeFresh = false));\n  }).observe(document, { childList: true, subtree: true });";
         let source = if crate::log::without("observer") { INJECTED.replace(watching, "});") } else { INJECTED.to_owned() };
+        let source = if crate::log::without("still") { source.replace("!STILL.test(property)", "true") } else { source };
         let script = json!({ "source": source, "worldName": WORLD, "runImmediately": true });
         // Frames of other sites, and sandboxed ones, get a process of their own. They wait for us before they load, and
         // so do workers.

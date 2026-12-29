@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        part: ['mcp --repeat-each=15', 'carry-on -g Rust --repeat-each=8', 'carry-on -g Node --repeat-each=8']
+        part: ['--reporter=list', 'mcp -g "running tests" --repeat-each=60', 'carry-on --repeat-each=4']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -32,15 +32,11 @@ jobs:
           node-version: 24
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
         working-directory: compat/playwright/conformance
-      - run: cargo build --locked -p everytest -p everytest-terminal -p everytest-chromium -p everytest-database && cargo build --locked -p everytest-engine --example who
+      - run: cargo build --locked -p everytest -p everytest-terminal -p everytest-chromium -p everytest-database
       - name: Self-tests
         timeout-minutes: 12
         run: |
-          export WHO="$PWD/target/debug/examples/who.exe"
-          export HELD="$(cygpath -m "$RUNNER_TEMP")/held.txt"
           export PATH="$PATH:/c/Program Files/Git/usr/bin"
           mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
-          EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs core -- ${{ matrix.part }} || true
-      - if: always()
-        run: echo "=== held"; cat "$RUNNER_TEMP/held.txt" || echo never
+          EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs core -- ${{ matrix.part }}
 

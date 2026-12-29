@@ -1,6 +1,6 @@
 // A project of its own for every test, in which the EveryTest under test runs.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -74,45 +74,6 @@ export class Project {
   /** What `everytest check` wrote about the last run. */
   lastRun() {
     return JSON.parse(this.read('.everytest/last-run.json'));
-  }
-}
-
-/** Every path that is still there and cannot be deleted, with the reason. */
-function stuck(path: string): string[] {
-  let isFolder = false;
-  try {
-    isFolder = lstatSync(path).isDirectory();
-  } catch (error: any) {
-    return [`${path}: cannot be looked at: ${error.message}`];
-  }
-  const found: string[] = [];
-  if (isFolder) for (const name of readdirSync(path)) found.push(...stuck(join(path, name)));
-  try {
-    if (isFolder) rmdirSync(path);
-    else unlinkSync(path);
-  } catch (error: any) {
-    found.push(`${path}: ${error.message}`);
-  }
-  return found;
-}
-
-/** What keeps a folder from being deleted, and for how long. */
-function remove(directory: string) {
-  const began = performance.now();
-  try {
-    rmSync(directory, { recursive: true, force: true });
-    return;
-  } catch (error: any) {
-    const log = [`${(performance.now() - began).toFixed(1)} ms: ${test.info().titlePath.join(' > ')}: ${error.message}`];
-    log.push('    ' + execFileSync(process.env.WHO!, [directory]).toString().trim().replaceAll('\n', '\n    '));
-    let last = '';
-    while (existsSync(directory) && performance.now() - began < 10_000) {
-      const now = stuck(directory).join('\n    ');
-      if (now !== last) log.push(`  ${(performance.now() - began).toFixed(1)} ms\n    ${now}`);
-      last = now;
-    }
-    log.push(`  gone after ${(performance.now() - began).toFixed(1)} ms`);
-    appendFileSync(process.env.HELD!, log.join('\n') + '\n');
   }
 }
 

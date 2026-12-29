@@ -1,12 +1,13 @@
 // Fails a test, fixes it or its app, and checks what the next run does again and what it does not.
+import { spawn } from 'node:child_process';
 import { expect, freePort, Project, test as base } from '../project';
 
 const SPEC = `import { test, expect } from '@playwright/test';
 import { appendFileSync } from 'node:fs';
 import { word } from './helper';
 const started = Date.now();
-test.beforeEach(() => appendFileSync('log', 'beforeEach\\n'));
-test.afterEach(() => appendFileSync('log', 'afterEach\\n'));
+test.beforeEach(() => appendFileSync('.log', 'beforeEach\\n'));
+test.afterEach(() => appendFileSync('.log', 'afterEach\\n'));
 test('buys', async ({ page, request }) => {
   await request.post('/api', { data: { id: Math.random(), started, uuid: crypto.randomUUID(), at: new Date() } });
   await page.goto('/');
@@ -27,7 +28,7 @@ const files = (port: number) => ({
   // Every request leaves a line in the log, which is how a test knows what was done again.
   'server.mjs': `import { createServer } from 'node:http'; import { appendFileSync, readFileSync } from 'node:fs';
     createServer((request, response) => {
-      if (request.url !== '/favicon.ico') appendFileSync('log', request.method + ' ' + request.url + '\\n');
+      if (request.url !== '/favicon.ico') appendFileSync('.log', request.method + ' ' + request.url + '\\n');
       if (request.url === '/api') return response.end('made');
       response.setHeader('content-type', 'text/html').end(readFileSync(request.url === '/second' ? 'second.html' : 'first.html'));
     }).listen(${port}, '127.0.0.1');`,
@@ -50,7 +51,7 @@ class Shop {
 
   /** Runs the test and answers what it printed and what the server and the hooks saw meanwhile. */
   async run(...given: string[]) {
-    this.project.write({ log: '' });
+    this.project.write({ '.log': '' });
     const { said, exitCode } = await this.project.checkAgain(...given);
     const log = this.log();
     const end = log.indexOf('afterEach');
@@ -58,8 +59,15 @@ class Shop {
     return { said, exitCode, log, carriedOn: log.slice(0, end), afterwards: log.slice(end + 1) };
   }
 
+  /** Has the server read its pages only once, and say so. */
+  readOnce() {
+    this.edit('server.mjs', 'createServer((request', "const pages = { '/second': readFileSync('second.html') };\n    createServer((request");
+    this.edit('server.mjs', "readFileSync(request.url === '/second' ? 'second.html' : 'first.html')", "pages[request.url] ?? readFileSync('first.html')");
+    this.edit('server.mjs', "'127.0.0.1')", "'127.0.0.1', () => appendFileSync('.log', 'start\\n'))");
+  }
+
   log() {
-    return this.project.read('log').split('\n').filter(Boolean);
+    return this.project.read('.log').split('\n').filter(Boolean);
   }}
 
 const test = base.extend<{ runtime: string; shop: Shop }>({
@@ -107,6 +115,68 @@ for (const runtime of ['', 'node']) {
       expect(second.exitCode).toBe(0);
     });
 
+    test('the test and the app are fixed: the page loads again', async ({ shop }) => {
+      await shop.run();
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('fine',");
+      shop.edit('second.html', 'wrong', 'fine');
+      const second = await shop.run();
+      expect(second.said).toMatch(/Carried on with the app as it is now, and \d steps? done again/);
+      expect(second.carriedOn).toEqual(['GET /second']);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('the app is fixed, and its server has to start again', async ({ shop }) => {
+      shop.readOnce();
+      expect((await shop.run()).log).toEqual(['start', ...FAILED_RUN]);
+      shop.edit('second.html', 'wrong', 'right');
+      const second = await shop.run();
+      expect(second.said).toMatch(/`node server\.mjs` is restarted[^]*Carried on with the app as it is now/);
+      expect(second.carriedOn).toEqual(['GET /second', 'start', 'GET /second']);
+      expect(second.afterwards).toEqual(['start', ...WHOLE_RUN]);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('only the test is changed, and not enough: the server goes on', async ({ shop }) => {
+      shop.readOnce();
+      await shop.run();
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('fine',");
+      const second = await shop.run();
+      expect(second.said).toContain('Starting over: it stops at the same step.');
+      expect(second.carriedOn).toEqual(['GET /second']);
+      expect(second.exitCode).toBe(1);
+    });
+
+    test('a server that forgets when it starts again: the test starts over', async ({ shop }) => {
+      shop.readOnce();
+      shop.edit('server.mjs', "if (request.url === '/api') return", "if (request.url === '/api') return (pages.isKnown = true) &&");
+      shop.edit('server.mjs', 'pages[request.url] ??', '(pages.isKnown && pages[request.url]) ||');
+      await shop.run();
+      shop.edit('second.html', 'wrong', 'right');
+      const second = await shop.run();
+      expect(second.said).toContain('Starting over: the server was restarted, and an earlier step fails now.');
+      expect(second.carriedOn).toEqual(['GET /second', 'start', 'GET /second']);
+      expect(second.afterwards).toEqual(['start', ...WHOLE_RUN]);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('a server that somebody else started is left alone', async ({ project, shop }) => {
+      shop.readOnce();
+      shop.edit('playwright.config.ts', 'reuseExistingServer: false', 'reuseExistingServer: true');
+      project.write({ '.log': '' });
+      const server = spawn(process.execPath, ['server.mjs'], { cwd: project.directory, stdio: 'ignore' });
+      try {
+        await expect.poll(() => shop.log()).toEqual(['start']);
+        await shop.run();
+        shop.edit('second.html', 'wrong', 'right');
+        const second = await shop.run();
+        expect(second.said).toMatch(/was already running[^]*restart it yourself[^]*Starting over: it stops at the same step\./);
+        expect(second.carriedOn).toEqual(['GET /second']);
+        expect(second.afterwards).toEqual(FAILED_RUN);
+      } finally {
+        server.kill();
+      }
+    });
+
     test('it stops again further on, twice', async ({ shop }) => {
       shop.edit('a.spec.ts', "'1');\n", "'2', { timeout: 700 });\n  await page.getByRole('button').click();\n");
       await shop.run();
@@ -125,7 +195,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       const second = await shop.run();
       expect(second.exitCode).toBe(1);
-      expect(second.said).toMatch(/Starting over: it stops at the same step\.[^]*carries on from there/);
+      expect(second.said).toMatch(/Starting over: it stops at the same step, and no file has changed since\.[^]*carries on from there/);
       expect(second.afterwards).toEqual(FAILED_RUN);
     });
 

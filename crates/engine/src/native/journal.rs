@@ -108,7 +108,8 @@ impl Journal {
     /// A journal whose first entries are those of this one.
     pub fn go_on(&self, began: Instant, resume: Resume, saved: f64, go_live: GoLive) -> Rc<Self> {
         let kept = self.entries.borrow()[..resume.keep].to_vec();
-        Rc::new(Self::with(began, kept, self.loaded_at.get(), saved, resume.stored, self.stopped_at(), Some(go_live)))
+        let stored = self.stored.borrow().clone();
+        Rc::new(Self::with(began, kept, self.loaded_at.get(), saved, stored, self.stopped_at(), Some(go_live)))
     }
 
     pub fn is_replaying(&self) -> bool {
@@ -161,9 +162,22 @@ impl Journal {
     }
 
     /// The entry that has to succeed for a new attempt to be ahead of this one.
-    fn stopped_at(&self) -> usize {
+    pub fn stopped_at(&self) -> usize {
+        if self.target > 0 && !self.is_ahead.get() {
+            return self.target;
+        }
         let entries = self.entries.borrow();
         entries.len() - usize::from(entries.last().is_some_and(|entry| entry.has_failed))
+    }
+
+    /// Whether it got to the step it had to get past.
+    pub fn has_got_there(&self) -> bool {
+        self.entries.borrow().len() > self.target
+    }
+
+    /// Whether that step is over. One that acts and was given up may still do so later.
+    pub fn is_stuck(&self) -> bool {
+        self.entries.borrow().get(self.target).is_some_and(|entry| entry.is_read || entry.end.is_some())
     }
 
     /// Milliseconds after which going on is no longer quicker than starting over.

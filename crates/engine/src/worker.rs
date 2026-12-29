@@ -343,6 +343,10 @@ pub struct CarriedOn {
     pub result: Option<TestResult>,
     /// Milliseconds of steps that were not run again.
     pub saved: f64,
+    /// Whether it stopped at the same step, and can be tried once more.
+    pub stuck: bool,
+    /// How many steps were done again, if the app was taken for the one that changed.
+    pub repeated: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

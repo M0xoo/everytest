@@ -36,6 +36,19 @@ Pictures, videos and traces that the test asks for are written when it stops, an
 
 - **You changed the test.** It goes on with the page as it is.
 - **You changed the app.** The page is loaded again with what it had stored, and the steps since then are repeated.
+- **You changed both.** It first goes on with the page as it is. If it stops at the same step, the page is loaded again.
+
+## When the server has to start again
+
+Some servers only show a change after a restart. If the test still stops at the same step, and a file next to the server has changed, EveryTest restarts the `webServer` it started, loads the page again and repeats the steps since:
+
+```out
+  It stops at the same step, so `npm start` is restarted.
+  Carried on with the app as it is now, and 2 steps done again, which saved 1.7s:
+```
+
+- A server that was already running is not restarted. Do that yourself.
+- A server that keeps logins or orders only in memory loses them. The test then starts over.
 
 ## When it starts over
 

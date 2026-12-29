@@ -91,6 +91,7 @@ struct Kept {
     worker: WorkerId,
     /// The worker that did the global setup.
     global: Option<WorkerId>,
+    since: SystemTime,
 }
 
 /// Variables that differ from one command to the next without meaning anything to a test.
@@ -212,16 +213,40 @@ impl Engine {
 async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
-    crew.send(kept.worker, ToWorker::CarryOn {});
-    let attempt =
-        crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
+    let has_changed = kept.config.web_servers.iter().any(|server| server.has_changed(kept.since, &kept.test.file));
+    let mut has_restarted = false;
+    let mut has_test_changed = false;
+    let attempt = loop {
+        crew.send(kept.worker, ToWorker::CarryOn {});
+        let attempt = crew
+            .expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None })
+            .await;
+        match &attempt {
+            // The worker knows the changed test by now, so next it takes the app for what changed.
+            Ok(CarriedOn { stuck: true, repeated: None, .. }) => has_test_changed = true,
+            Ok(CarriedOn { stuck: true, .. }) if has_changed && !has_restarted && !crew.servers.is_empty() => {
+                let commands: Vec<_> = crew.servers.iter().map(|server| format!("`{}`", server.command())).collect();
+                console.line(format_args!("  It stops at the same step, so {} is restarted.", commands.join(" and ")));
+                if let Err(error) = crew.restart_servers(options.color).await {
+                    break Err(error);
+                }
+                has_restarted = true;
+            }
+            _ => break attempt,
+        }
+    };
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), .. }) if options.live.is_some() => {
             console.line(live(&result, &kept.config.root));
             return Ok(true);
         }
-        Ok(CarriedOn { result: Some(result), saved, .. }) => {
-            console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
+        Ok(CarriedOn { result: Some(result), saved, repeated, .. }) => {
+            let how = match repeated {
+                None => "from where the test stopped".to_owned(),
+                Some(1) => "with the app as it is now, and 1 step done again".to_owned(),
+                Some(steps) => format!("with the app as it is now, and {steps} steps done again"),
+            };
+            console.line(format_args!("  Carried on {how}, which saved {:.1}s:", saved / 1000.0));
             let (goes_on, passed) = (result.kept, result.status == Status::Passed);
             let tests = std::slice::from_ref(&kept.test);
             let reporters = Reporters::read(&kept.config.reporter, &options.env, &kept.config.root, &crew.launcher.directory);
@@ -238,10 +263,27 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             }
             "it cannot be carried on again".to_owned()
         }
-        Ok(CarriedOn { problem, .. }) => problem.unwrap_or_default(),
+        Ok(CarriedOn { problem, stuck, .. }) => {
+            for server in kept.config.web_servers.iter().filter(|_| stuck && has_changed) {
+                if let Some(url) = server.url().filter(|_| !crew.servers.iter().any(|running| running.is(server))) {
+                    console.line(format_args!(
+                        "  The server at {url} was already running. If it needs a restart, restart it yourself."
+                    ));
+                }
+            }
+            let is_same = !has_changed && !has_test_changed && !kept.config.web_servers.is_empty();
+            match problem.unwrap_or_default() {
+                problem if has_restarted => format!("the server was restarted, and {problem}"),
+                problem if stuck && is_same => format!("{problem}, and no file has changed since"),
+                // Why it could not be tried another way matters less.
+                _ if has_test_changed => "it stops at the same step".to_owned(),
+                problem => problem,
+            }
+        }
         Err(error) => error.to_string(),
     };
-    console.line(format_args!("  Starting over: {problem}."));
+    let end = if problem.ends_with('?') { "" } else { "." };
+    console.line(format_args!("  Starting over: {problem}{end}"));
     Ok(false)
 }
 
@@ -538,7 +580,7 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     };
     let (passed, kept) = execute(crew, work).await?;
     if let (Some(worker), Some(test)) = (kept, goal) {
-        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global })));
+        return Ok(Outcome::Kept(Box::new(Kept { options, config, test, worker, global, since: SystemTime::now() })));
     }
     if let Some(global) = global {
         crew.global(global, Stage::Teardown).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
@@ -1085,6 +1127,15 @@ impl Crew {
             self.launcher.console.error_line(format_args!("  ! {error}"));
         }
         self.stop().await;
+    }
+
+    async fn restart_servers(&mut self, color: bool) -> Result<()> {
+        let console = &self.launcher.console;
+        let restarting: JoinSet<_> = self.servers.drain(..).map(|server| server.restart(console.clone(), color)).collect();
+        for restarted in restarting.join_all().await {
+            self.servers.extend(restarted?);
+        }
+        Ok(())
     }
 
     /// Stops the workers, then the servers. The next run may need their ports at once.

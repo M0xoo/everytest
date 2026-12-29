@@ -1,6 +1,12 @@
 //! The servers a config asks for: started before the tests, stopped after them.
 
-use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, SystemTime},
+};
 
 use serde::Deserialize;
 use tokio::{
@@ -32,6 +38,7 @@ pub struct WebServer {
 
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
+    server: WebServer,
     process: Child,
     printing: JoinSet<()>,
     address: Option<String>,
@@ -65,6 +72,21 @@ impl Running {
         let _ = timeout(Duration::from_millis(200), async { while self.printing.join_next().await.is_some() {} }).await;
     }
 
+    /// Starts it anew, as whoever changed it expects.
+    pub async fn restart(self, console: Console, color: bool) -> Result<Option<Self>> {
+        let server = self.server.clone();
+        self.stop().await;
+        server.start(console, color).await
+    }
+
+    pub fn command(&self) -> &str {
+        &self.server.command
+    }
+
+    pub fn is(&self, server: &WebServer) -> bool {
+        self.server.command == server.command && self.server.url == server.url
+    }
+
     /// The command runs in a shell, which may end before the server it started.
     async fn ended(&mut self) {
         let _ = self.process.wait().await;
@@ -77,6 +99,37 @@ impl Running {
 }
 
 impl WebServer {
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
+
+    /// Whether a file of the server is newer than `then`, leaving out what tools make and the file of the test.
+    pub fn has_changed(&self, then: SystemTime, test: &Path) -> bool {
+        // Beyond that, looking would take longer than a restart.
+        const MOST: usize = 20_000;
+        let mut folders = vec![self.cwd.clone()];
+        let mut seen = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                if name == "node_modules" || name == "test-results" || name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if entry.path() == test {
+                    continue;
+                }
+                seen += 1;
+                let Ok(about) = entry.metadata() else { continue };
+                if about.is_dir() {
+                    folders.push(entry.path());
+                } else if seen > MOST || about.modified().is_ok_and(|modified| modified > then) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Starts the server and waits until it accepts connections; `None` when one already does.
     pub async fn start(self, console: Console, color: bool) -> Result<Option<Running>> {
         let address = self.url.as_deref().map(address_of).transpose()?;
@@ -108,7 +161,7 @@ impl WebServer {
         if let Some(err) = process.stderr.take() {
             printing.spawn(forward(err, move |line| Output::Err(format!("{prefix}{line}")), console));
         }
-        let mut running = Running { process, printing, address: address.clone() };
+        let mut running = Running { server: self.clone(), process, printing, address: address.clone() };
         let Some(address) = address else { return Ok(Some(running)) };
         let deadline = Instant::now() + Duration::from_millis(self.timeout);
         while !accepts(&address).await {

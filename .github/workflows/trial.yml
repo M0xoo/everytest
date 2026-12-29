@@ -19,6 +19,7 @@ jobs:
         shell: pwsh
       # the first WPF app of a machine, several at once, as in the job that failed
       - run: |
+          set +e
           for how in first idle busy; do
             mkdir -p "$KEYS_OUT/$how"
             rounds=4; [ $how = idle ] && rounds=20; [ $how = busy ] && rounds=60
@@ -27,10 +28,11 @@ jobs:
             echo "=== $how"
             KEYS_OUT="$KEYS_OUT/$how" DESKTOP_TRACE="$KEYS_OUT/$how/we.log" ../target/release/everytest check --no-session --reporter=line --repeat-each=$rounds --workers=4 > "$KEYS_OUT/$how/said.txt" 2>&1 || true
             [ ${#burners[@]} = 0 ] || kill "${burners[@]}"
+            grep -q KEYS "$KEYS_OUT/$how/said.txt" || { head -60 "$KEYS_OUT/$how/said.txt"; exit 1; }
             grep -E 'KEYS|  APP|passed|failed' "$KEYS_OUT/$how/said.txt" | awk '!seen[$0]++' | cut -c1-240 | head -400
             for log in $(grep -ohE 'KEYS (LATE|LOST) [^ ]+' "$KEYS_OUT/$how/said.txt" | awk '{print $3}' | sort -u | head -5); do echo "--- $log"; cat "$KEYS_OUT/$how/$log"; done
           done
-      - run: for how in first idle busy; do echo "$how"; grep -ohE 'KEYS (GOOD|LATE|LOST) .*' "$KEYS_OUT/$how/said.txt" | sort -u | awk '{print $2}' | sort | uniq -c; grep -cE 'in vain|does not answer' "$KEYS_OUT/$how/we.log" || true; done
+      - run: set +e; for how in first idle busy; do echo "$how"; grep -ohE 'KEYS (GOOD|LATE|LOST) .*' "$KEYS_OUT/$how/said.txt" | sort -u | awk '{print $2}' | sort | uniq -c; grep -cE 'in vain|does not answer' "$KEYS_OUT/$how/we.log" || true; done
         if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}

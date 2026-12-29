@@ -5,8 +5,8 @@ const test = base.extend<{ log: string }>({
   log: async ({}, use, info) => {
     await use(`${HERE}/app-${info.workerIndex}-${info.repeatEachIndex}.log`);
   },
-  desktopOptions: async ({ desktopOptions, log }, use) => {
-    await use({ ...desktopOptions, env: { ORDER_LOG: log } });
+  desktopOptions: async ({ log }, use) => {
+    await use({ app: '../examples/desktop/windows/build/Order.exe', env: { ORDER_LOG: log } });
   },
 });
 

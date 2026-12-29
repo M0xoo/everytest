@@ -223,6 +223,35 @@ impl File {
     }
 }
 
+/// Methods that some value has here.
+static KNOWN_METHODS: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
+    let known = [
+        artifacts::METHODS,
+        builtins::METHODS,
+        process::METHODS,
+        selector::METHODS,
+        windows::METHODS,
+        history::METHODS,
+        workers::METHODS,
+        browser::METHODS,
+        launched::METHODS,
+        clock::METHODS,
+        sockets::METHODS,
+        tracing::METHODS,
+        request::METHODS,
+        expect::METHODS,
+        declare::METHODS,
+        expect::UTILITIES,
+        &["env", "defineConfig", "mergeExpects", "mergeTests"],
+    ];
+    known.into_iter().flatten().copied().collect()
+});
+
+/// Names that every file can use.
+static KNOWN: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
+    builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect()
+});
+
 /// What Node knows besides what is known here. Any other name is not defined there either.
 const OF_NODE: &[&str] = &[
     "Atomics",
@@ -372,26 +401,7 @@ impl Modules {
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
         let is_known = |name: &Name| {
-            let known = [
-                artifacts::METHODS,
-                builtins::METHODS,
-                process::METHODS,
-                selector::METHODS,
-                windows::METHODS,
-                history::METHODS,
-                workers::METHODS,
-                browser::METHODS,
-                launched::METHODS,
-                clock::METHODS,
-                sockets::METHODS,
-                tracing::METHODS,
-                request::METHODS,
-                expect::METHODS,
-                declare::METHODS,
-                expect::UTILITIES,
-                &["env", "defineConfig", "mergeExpects", "mergeTests"],
-            ];
-            known.iter().any(|methods| methods.contains(&&**name))
+            KNOWN_METHODS.contains(&**name)
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
         };
@@ -583,9 +593,7 @@ fn translated(path: &Path, source: String, is_script: bool) -> Flow<File> {
             serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
         return Ok(File { json: Some(json), source, ..File::default() });
     }
-    let known: HashSet<_> =
-        builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
-    let is_known = |name: &str| known.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
+    let is_known = |name: &str| KNOWN.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
     let translated = match () {
         () if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
         () if is_script => everytest_maestro::script(&source, path, is_known),
@@ -596,7 +604,7 @@ fn translated(path: &Path, source: String, is_script: bool) -> Flow<File> {
     let Translation { module, mut obstacles, globals, methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
     let mut borrowed = HashSet::new();
-    for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
+    for (name, at) in globals.iter().filter(|(name, _)| !KNOWN.contains(&**name)) {
         if bridge::GLOBALS.contains(&&**name) {
             borrowed.insert(Arc::clone(name));
         } else if OF_NODE.contains(&&**name) {

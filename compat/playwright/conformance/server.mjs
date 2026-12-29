@@ -70,6 +70,7 @@ const api = async (request, response, url) => {
       const script = `oninstall = () => skipWaiting(); onactivate = (event) => event.waitUntil(clients.claim()); onfetch = (event) => event.respondWith(fetch(event.request));`;
       return answer(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }, script);
     }
+    case '/api/service.js': return answer(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }, '/* nothing */');
     default: return answer(404, {});
   }
 };

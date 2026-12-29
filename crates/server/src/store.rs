@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_engine::{Error, Result};
 use everytest_protocol::{
     Method, PluginError, SessionId,
     connection::Target,
     from_json,
-    store::{Change, Entry, KIND, LIST, List, READ, Read, WRITE, Write},
+    store::{Change, DROP, Drop, Entry, FETCH, Fetch, KEEP, KIND, Keep, LIST, List, READ, Read, WRITE, Write},
 };
 use everytest_remote::plugin::{Plugin, locate};
 use serde::{Serialize, de::DeserializeOwned};
@@ -66,21 +67,46 @@ impl Store {
     /// All entries whose keys begin with `prefix`, with what comes after it.
     pub async fn list<T: DeserializeOwned>(&self, prefix: &str) -> std::result::Result<Vec<(String, Found<T>)>, PluginError> {
         let mut all = Vec::new();
-        let mut after = None;
         loop {
-            let list = List { prefix: prefix.to_owned(), after: after.take(), limit: PAGE };
-            let entries: Vec<Entry> = self.0.ask(LIST, &list).await?;
-            let is_last = entries.len() < PAGE;
-            after = entries.last().map(|entry| entry.key.clone());
-            for Entry { key, value, version } in entries {
-                let value = serde_json::from_value(value);
-                let value = value.map_err(|error| PluginError::internal(format!("cannot read the entry {key}: {error}")))?;
-                all.push((key.strip_prefix(prefix).unwrap_or_default().to_owned(), Found { value, version }));
-            }
+            let after = all.last().map(|(rest, _): &(String, _)| rest.clone());
+            let page = self.page(prefix, after.as_deref(), PAGE).await?;
+            let is_last = page.len() < PAGE;
+            all.extend(page);
             if is_last {
                 return Ok(all);
             }
         }
+    }
+
+    /// The first `limit` of them that come later than `after`.
+    pub async fn page<T: DeserializeOwned>(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> std::result::Result<Vec<(String, Found<T>)>, PluginError> {
+        let list = List { prefix: prefix.to_owned(), after: after.map(|after| format!("{prefix}{after}")), limit };
+        let entries: Vec<Entry> = self.0.ask(LIST, &list).await?;
+        let read = |Entry { key, value, version }| {
+            let value = serde_json::from_value(value);
+            let value = value.map_err(|error| PluginError::internal(format!("cannot read the entry {key}: {error}")))?;
+            Ok((key.strip_prefix(prefix).unwrap_or_default().to_owned(), Found { value, version }))
+        };
+        entries.into_iter().map(read).collect()
+    }
+
+    pub async fn keep(&self, name: String, bytes: &[u8], expires: u64) -> std::result::Result<(), PluginError> {
+        self.0.ask(KEEP, &Keep { name, bytes: BASE64_STANDARD.encode(bytes), expires: Some(expires) }).await
+    }
+
+    pub async fn fetch(&self, name: String) -> std::result::Result<Option<Vec<u8>>, PluginError> {
+        let bytes: Option<String> = self.0.ask(FETCH, &Fetch { name }).await?;
+        bytes.map(|bytes| BASE64_STANDARD.decode(bytes).map_err(PluginError::internal)).transpose()
+    }
+
+    /// Removes all files whose names begin with `prefix`.
+    pub async fn drop(&self, prefix: String) -> std::result::Result<(), PluginError> {
+        self.0.ask(DROP, &Drop { prefix }).await
     }
 
     /// Whether all of it was written. If not, something else was faster, and nothing was.

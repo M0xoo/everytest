@@ -146,4 +146,5 @@ class App(Gtk.Application):
         print("Notes is ready", flush=True)
 
 
-App().run()
+if __name__ == "__main__":
+    App().run()

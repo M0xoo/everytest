@@ -305,6 +305,7 @@ impl Page {
             }
             Ok(reply) => reply?,
         };
+        LOADED.notify_waiters();
         let navigated: Navigated = from_json(Some(&*reply))?;
         if let Some(error) = navigated.error_text {
             return Err(PluginError::internal(format!("{error} at {url}")));

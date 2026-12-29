@@ -10,7 +10,6 @@ mod run;
 mod runtime;
 mod schedule;
 mod selection;
-#[cfg_attr(windows, path = "no_session.rs")]
 pub mod session;
 mod socket;
 mod web_server;

@@ -49,8 +49,11 @@ jobs:
         shell: bash
         run: |
           unset CI
-          for _ in 1 2; do ../../../target/release/everytest check; done
-          ../../../target/release/everytest stop > "$RUNNER_TEMP/stopped"; cat "$RUNNER_TEMP/stopped"
+          # started by hand, as nothing here may outlive its step, which is what a session asks for
+          ../../../target/release/everytest session &
+          for _ in 1 2; do ../../../target/release/everytest check 2>&1 | tee "$RUNNER_TEMP/said"; done
+          if grep 'no session could start' "$RUNNER_TEMP/said"; then exit 1; fi
+          ../../../target/release/everytest stop | tee "$RUNNER_TEMP/stopped"
           grep 'stopped 1 session' "$RUNNER_TEMP/stopped"
       # with a server that has to be started and ended
       - run: ../../target/release/everytest check

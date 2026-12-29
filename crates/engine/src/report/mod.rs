@@ -509,12 +509,24 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            #[serde(flatten)]
+            place: Option<Place>,
             /// What it printed the last time.
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             output: &'a [Output],
             #[serde(flatten)]
             result: Option<&'a TestResult>,
         }
+        /// Where and when its last try ran.
+        #[derive(Serialize)]
+        struct Place {
+            worker: usize,
+            /// Milliseconds since the run began.
+            began: u128,
+        }
+        let started = SystemTime::now().checked_sub(elapsed).unwrap_or(SystemTime::UNIX_EPOCH);
+        let place =
+            |run: &Run| Place { worker: run.place.1, began: run.began.duration_since(started).unwrap_or_default().as_millis() };
         let tests = self
             .entries
             .iter()
@@ -524,6 +536,7 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                place: entry.runs.last().map(place),
                 result: entry.result(),
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })

@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_language::Name;
-use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, from_json, mask::HIDDEN};
+use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed, from_json, mask::HIDDEN, phase};
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
@@ -37,7 +37,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, Typing, record, record_typing},
+    steps::{LastCall, Typing, record, record_typing, spend},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -132,7 +132,7 @@ impl Context {
         if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
         }
-        let work = world.line.request(PLUGIN, Method::Open, None, None, &config);
+        let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
@@ -377,7 +377,7 @@ impl Context {
 
     /// Straight to the plugin, as no part of what the test does.
     pub async fn ask(&self, world: &World, action: &str, params: &serde_json::Value) -> Reply {
-        world.line.request(PLUGIN, Method::Call, Some(self.session), Some(action), params).await
+        world.line.request(world, PLUGIN, Method::Call, Some(self.session), Some(action), params).await
     }
 
     /// For requests that share the cookies of the pages.
@@ -684,7 +684,7 @@ impl Context {
         self.services.borrow_mut().clear();
         self.main.take();
         self.downloads.take().iter().for_each(|download| download.forget());
-        let closed = world.line.request(PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
+        let closed = world.line.request(world, PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
         if self.is_whole {
             self.browser.lose(world);
         }
@@ -1141,7 +1141,7 @@ pub async fn slow_down(world: &World, kind: &str, method: &str) {
         && let Some(pause) = world.option("launchOptions").field("slowMo").as_number().filter(|pause| *pause > 0.0)
     {
         let work = async {
-            sleep(milliseconds(pause)).await;
+            spend(world, phase::SLEEP, Some("slowMo"), sleep(milliseconds(pause))).await;
             Flow::Ok(())
         };
         let _ = perform(world, || "slowMo".into(), false, None, work).await;
@@ -1547,7 +1547,7 @@ impl Page {
             };
             self.ask(world, "press", params([("key", key.into())]), None).await?;
             if let Some(delay) = delay {
-                sleep(milliseconds(delay)).await;
+                spend(world, phase::SLEEP, Some("delay"), sleep(milliseconds(delay))).await;
             }
         }
         Ok(None)
@@ -1607,7 +1607,7 @@ impl Host for Page {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
                         let work = async {
-                            sleep(pause).await;
+                            spend(&world, phase::SLEEP, None, sleep(pause)).await;
                             Flow::Ok(())
                         };
                         perform(&world, || format!("wait {shown}"), false, None, work)
@@ -2313,7 +2313,7 @@ impl Keyboard {
         for name in &names {
             press("key_down", name).await?;
         }
-        sleep(milliseconds(delay)).await;
+        spend(world, phase::SLEEP, Some("delay"), sleep(milliseconds(delay))).await;
         for name in names.iter().rev() {
             press("key_up", name).await?;
         }
@@ -2409,7 +2409,7 @@ impl Host for Mouse {
                 for (action, asked) in calls {
                     self.0.ask(&world, action, asked, None).await.map_err(|error| failed(&title, &error))?;
                     if let Some(pause) = held.filter(|_| action == "mouse_down") {
-                        sleep(milliseconds(pause)).await;
+                        spend(&world, phase::SLEEP, Some("delay"), sleep(milliseconds(pause))).await;
                     }
                 }
                 Ok(Value::Undefined)

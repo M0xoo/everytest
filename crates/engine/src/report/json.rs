@@ -43,10 +43,10 @@ pub fn write(report: &Report, totals: &Totals, duration: f64) -> Value {
     json!({
         "config": report.config.described,
         "suites": suites,
-        "errors": [],
+        "errors": report.stopped.iter().map(|why| json!({ "message": why })).collect::<Vec<_>>(),
         "stats": {
             "startTime": day(report.began), "duration": duration,
-            "expected": totals.passed, "skipped": totals.skipped + totals.did_not_run,
+            "expected": totals.passed, "skipped": totals.skipped + totals.did_not_run + totals.interrupted,
             "unexpected": totals.failed, "flaky": totals.flaky,
         },
     })
@@ -82,7 +82,7 @@ fn test(report: &Report, entry: &Entry) -> Value {
             Verdict::Passed => "expected",
             Verdict::Failed => "unexpected",
             Verdict::Flaky => "flaky",
-            Verdict::Skipped | Verdict::DidNotRun => "skipped",
+            Verdict::Skipped | Verdict::DidNotRun | Verdict::Interrupted => "skipped",
         },
     })
 }
@@ -126,7 +126,7 @@ fn result(run: &Run, retry: usize) -> Value {
     told
 }
 
-fn error(failure: &Failure) -> Value {
+pub fn error(failure: &Failure) -> Value {
     let mut told = json!({ "message": failure.message });
     if let Some(location) = &failure.location {
         told["location"] = json!(location);

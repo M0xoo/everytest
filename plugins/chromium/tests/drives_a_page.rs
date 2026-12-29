@@ -190,6 +190,23 @@ fn a_click_waits_for_what_a_script_moves() {
     );
 }
 
+#[test]
+fn a_click_waits_for_a_frame_that_a_script_moves() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<iframe srcdoc='<button onclick=\"parent.o.textContent=parent.isMoving\">Pay</button>'></iframe><p id=o>-</p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    let begin = "() => { globalThis.isMoving = true; const frame = document.querySelector('iframe'), start = performance.now(); \
+        const step = () => { const part = Math.min((performance.now() - start) / 500, 1); \
+          frame.style.marginLeft = part * 300 + 'px'; \
+          if (part < 1) requestAnimationFrame(step); else isMoving = false; }; step(); }";
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    let button =
+        json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "role", "role": "button", "name": "Pay" }]);
+    plugin.call(session, "click", json!({ "target": button })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the frame was still moving");
+}
+
 /// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.
 fn click_while(html: &str, begin: &str) {
     let mut plugin = Plugin::start();

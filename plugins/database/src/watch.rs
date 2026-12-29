@@ -92,7 +92,10 @@ impl Watch {
         let rested = self.read.map(|read| Instant::now() + (read.elapsed() * RESTS).clamp(PAUSE, SELDOM));
         loop {
             let now = Instant::now();
-            let has_changed = self.files.iter_mut().fold(false, |changed, file| file.look() || changed);
+            let mut has_changed = false;
+            for file in &mut self.files {
+                has_changed |= file.look();
+            }
             if has_changed {
                 (self.changed, self.next) = (now, now);
             }

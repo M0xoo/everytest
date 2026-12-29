@@ -532,3 +532,20 @@ fn flags_of_the_browser(launch: &Value) -> String {
     assert!(flags.contains("--remote-debugging-pipe"), "{flags}");
     flags
 }
+
+#[test]
+fn sessions_with_an_owner_are_prepared_ahead() {
+    let mut plugin = Plugin::start();
+    plugin.request(json!({ "method": "prepare", "params": { "sessions": 3, "at_once": 1 } })).unwrap();
+    let mut open = || {
+        let session = plugin.request(json!({ "method": "open", "params": { "owner": "a" } })).unwrap().as_u64().unwrap();
+        let browser = plugin.call(session, "cdp_attach", json!({ "browser": true })).unwrap();
+        let asked = json!({ "session": browser, "method": "Target.getBrowserContexts", "params": {} });
+        let contexts = plugin.call(session, "cdp_send", asked).unwrap();
+        (session, contexts["browserContextIds"].as_array().unwrap().len())
+    };
+    // The session's own, and one or two that wait.
+    assert!(open().1 > 1);
+    assert_eq!(open().1, 3);
+    assert_eq!(open().1, 3);
+}

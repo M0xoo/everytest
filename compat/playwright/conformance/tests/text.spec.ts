@@ -86,3 +86,19 @@ test('cuts, copies and pastes', async ({ page, context }) => {
   await name.press('ControlOrMeta+Shift+Z');
   await expect(name).toHaveValue('AdaAda');
 });
+
+test('compares the text that is shown when it is asked to', async ({ page }) => {
+  await page.setContent(`<style>b { text-transform: uppercase }</style>
+    <h1>January<i style="display: none"> 2017</i></h1>
+    <ul><li>one<br>two</li><li><b>three</b><i hidden>four</i></li></ul>`);
+  const shown = { useInnerText: true };
+  await expect(page.locator('h1')).toHaveText('January 2017');
+  await expect(page.locator('h1')).toHaveText('January', shown);
+  await expect(page.locator('h1')).not.toHaveText('January 2017', shown);
+  await expect(page.locator('h1')).not.toContainText('2017', shown);
+  await expect(page.locator('h1')).toHaveText(/^January$/, shown);
+  await expect(page.locator('h1')).toHaveText('january', { useInnerText: true, ignoreCase: true });
+  await expect(page.locator('li')).toHaveText(['one two', 'THREE'], shown);
+  await expect(page.locator('li')).toContainText(['two', 'THREE'], shown);
+  await expect(page.locator('li')).toHaveText(['onetwo', 'threefour']);
+});

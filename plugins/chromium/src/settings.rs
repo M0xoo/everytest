@@ -54,6 +54,9 @@ impl Page {
         if settings.java_script_disabled {
             sent.push(self.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
         }
+        if settings.follows_requests {
+            self.tab.follow_requests().await?;
+        }
         if settings.service_workers.as_deref() == Some("block") {
             sent.push(self.tab.add_to_all("Page.addScriptToEvaluateOnNewDocument", json!({ "source": NO_SERVICE_WORKERS })));
         }

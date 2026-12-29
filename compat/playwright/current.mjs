@@ -66,10 +66,18 @@ export async function apiCall(title, run) {
   }
 }
 
-/** Makes missing members fail loudly, so an unported test never passes by accident. */
-export function strictApi(object, name) {
+/** Fails for options that would be left out. */
+export function refuse(title, options) {
+  const names = Object.keys(options).filter((name) => options[name] !== undefined && options[name] !== false);
+  if (!names.length) return;
+  throw new Error(`${title} with the option${names.length > 1 ? 's' : ''} "${names.join('", "')}" is not supported by EveryTest yet`);
+}
+
+/** Makes missing members fail loudly, so an unported test never passes by accident. `onUse` hears of every use. */
+export function strictApi(object, name, onUse) {
   return new Proxy(object, {
     get(target, property) {
+      if (typeof property === 'string' && property !== 'then') onUse?.();
       if (property in target || typeof property === 'symbol' || property === 'then' || property === 'toJSON') {
         const value = target[property];
         return typeof value === 'function' ? value.bind(target) : value;

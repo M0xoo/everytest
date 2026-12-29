@@ -2,6 +2,7 @@
 
 mod browser;
 mod cdp;
+mod electron;
 mod film;
 mod input;
 mod keys;
@@ -436,7 +437,7 @@ impl Session {
         let mut news = news.ok_or_else(|| PluginError::invalid("only a session with a whole browser can meet it, once"))?;
         let watch = self.watch();
         let mut found = watch.catch_up(&mut news).await;
-        if found.is_empty() && !self.config.launch.is_running() {
+        if found.is_empty() && !self.config.launch.has_own_pages() {
             found.push(Page::open(&self.cdp, &self.context).await?);
         }
         let mut known = Vec::new();
@@ -448,6 +449,19 @@ impl Session {
         }
         tokio::spawn(watch.run(news));
         Ok(known)
+    }
+
+    /// Lets an app made with Electron begin, and answers the page that stands for its main process.
+    async fn begin_main(&self) -> Result<serde_json::Value> {
+        let browser = self.desk.browser.lock().await;
+        let (browser, main) = browser
+            .as_ref()
+            .and_then(|browser| Some((browser, browser.main.as_ref()?)))
+            .ok_or_else(|| PluginError::invalid("only an app made with Electron has a main process"))?;
+        let page = main.page().await?;
+        let id = self.pages.lock().unwrap().add(page, &self.events);
+        main.begin().await?;
+        Ok(json!({ "page": id, "pid": browser.number().await }))
     }
 
     async fn set_up(&self, page: &Page) -> Result<()> {
@@ -499,6 +513,7 @@ impl Scope {
 const ACTIONS: &[(&str, &str)] = &[
     ("endpoint", "Where others can join the browser of a session that has a whole public one"),
     ("meet", "Begin with a session that has a whole browser; answers the pages it shows already"),
+    ("begin_main", "Let an app made with Electron begin; answers the page id of its main process, which runs scripts"),
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
     ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
@@ -637,6 +652,9 @@ impl Plugin for Chromium {
         }
         if action == "meet" {
             return to_json(&session.meet().await?);
+        }
+        if action == "begin_main" {
+            return to_json(&session.begin_main().await?);
         }
         if action == "new_page" {
             let page = Page::open(&session.cdp, &session.context).await?;

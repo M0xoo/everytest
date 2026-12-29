@@ -226,6 +226,9 @@ pub struct Collected {
     /// Files this worker cannot run.
     #[serde(skip)]
     pub left: Vec<LeftOver>,
+    /// How many tests Node found in each file it read, wanted or not.
+    #[serde(default)]
+    pub declared: HashMap<PathBuf, usize>,
 }
 
 impl Collected {

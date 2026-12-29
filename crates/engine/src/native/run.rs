@@ -369,7 +369,7 @@ impl Worker {
         chosen.retain(|(test, _)| !left.iter().any(|left| left.file == test.file));
         let has_only = chosen.iter().any(|(_, is_chosen)| *is_chosen);
         let tests = chosen.into_iter().filter(|(_, is_chosen)| *is_chosen || !has_only).map(|(test, _)| test).collect();
-        Ok(Collected { tests, errors, has_only, left })
+        Ok(Collected { tests, errors, has_only, left, declared: HashMap::new() })
     }
 
     /// Whether a test asks for something this worker cannot give it.

@@ -462,10 +462,20 @@ impl Finder<'_> {
                 files.entry(left.file).or_default().extend(left.reasons);
             }
             let filters = files.keys().flat_map(|file| narrowed(&wanted.filters, file)).collect();
+            let handed: Vec<_> = files.keys().cloned().collect();
             files.retain(|file, _| self.for_node.insert(file.clone()));
             self.explain(&files)?;
             let node = self.node().await?;
-            collected.add(self.crew.collect(node, Wanted { filters, ..wanted }).await?);
+            let found = self.crew.collect(node, Wanted { filters, ..wanted }).await?;
+            let is_silent = |file: &&PathBuf| {
+                found.declared.get(*file).is_none_or(|count| *count == 0)
+                    && !found.errors.iter().any(|error| error.file == **file)
+            };
+            if let Some(file) = handed.iter().find(is_silent) {
+                let file = file.strip_prefix(&self.crew.launcher.directory).unwrap_or(file).display();
+                return Err(Error::Setup(format!("EveryTest left ./{file} to Node, which found no tests in it")));
+            }
+            collected.add(found);
         }
         if self.crew.runtime(self.first) == Some(Runtime::Node) {
             self.for_node.extend(collected.tests.iter().map(|test| test.file.clone()));
@@ -672,7 +682,17 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             let keep =
                 has_goal && busy.is_empty() && schedule.is_last() && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
             crew.send(worker, ToWorker::Run { project, file, tests, keep });
-            busy.insert(worker, Assignment { group, running: None, has_ended: false, began: SystemTime::now(), failed: None });
+            busy.insert(
+                worker,
+                Assignment {
+                    group,
+                    running: None,
+                    has_ended: false,
+                    began: SystemTime::now(),
+                    failed: None,
+                    ended: HashSet::new(),
+                },
+            );
         }
         if schedule.is_done() {
             break;
@@ -750,6 +770,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
             FromWorker::End(result) => {
                 let Some(assignment) = busy.get_mut(&worker) else { continue };
+                assignment.ended.insert(result.index);
                 if options.live.is_some() && result.kept {
                     console.line("  Started from the beginning.");
                     console.line(live(&result, &config.root));
@@ -768,6 +789,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             }
             FromWorker::Done { remaining, failed, kept: is_kept } => {
                 let Some(assignment) = busy.remove(&worker) else { continue };
+                for test in assignment.lost(&remaining, &known) {
+                    console.error_line(format_args!("  ! {} ended without a result", report.title(test)));
+                }
                 assignment.left_out(&remaining, failed, &known).for_each(|test| report.leave_out(test));
                 let (again, is_retried) = assignment.again(remaining, failed, &known);
                 if failed && !is_retried {
@@ -819,9 +843,17 @@ struct Assignment {
     has_ended: bool,
     began: SystemTime,
     failed: Option<Turn>,
+    ended: HashSet<TestIndex>,
 }
 
 impl Assignment {
+    /// The tests that the worker says are over, without having said how they went.
+    fn lost<'k>(&self, remaining: &[Turn], known: &'k Known) -> impl Iterator<Item = &'k Test> {
+        let is_open = |turn: &&Turn| !self.ended.contains(&turn.index) && !remaining.iter().any(|left| left.index == turn.index);
+        let find = |turn: &Turn| known.get(&(self.group.project, self.group.file.as_path(), turn.index)).copied();
+        self.group.tests.iter().filter(is_open).filter_map(find)
+    }
+
     /// The tests after a failed one that build on it, and so do not run this time.
     fn left_out<'k>(&self, remaining: &[Turn], failed: bool, known: &'k Known) -> impl Iterator<Item = &'k Test> {
         let find = |index| known.get(&(self.group.project, self.group.file.as_path(), index)).copied();
@@ -1197,7 +1229,16 @@ mod tests {
             has_ended: false,
             began: SystemTime::now(),
             failed: Some(turn(failed, 0)),
+            ended: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn names_the_tests_without_a_result() {
+        let tests = tests(&[None; 4], 0);
+        let assignment = Assignment { ended: HashSet::from([0, 2]), ..assignment(&tests, 2) };
+        let lost: Vec<_> = assignment.lost(&[turn(3, 0)], &known(&tests)).map(|test| test.index).collect();
+        assert_eq!(lost, [1]);
     }
 
     #[test]

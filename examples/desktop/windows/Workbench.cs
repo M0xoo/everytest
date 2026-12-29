@@ -55,7 +55,10 @@ sealed class Workbench : Form {
         card.MouseUp += delegate { status.Text = card.Left > 100 ? "Moved Card" : "Card stays"; };
         var parcel = new Label { Text = "Parcel", BackColor = Color.Tan, Size = new Size(60, 30), Location = new Point(10, 60) };
         parcel.MouseMove += delegate(object sender, MouseEventArgs e) {
-            if (e.Button == MouseButtons.Left) status.Text = "Sent " + parcel.DoDragDrop("Parcel", DragDropEffects.Copy);
+            if (e.Button != MouseButtons.Left) return;
+            // as an app that has to fetch it first
+            System.Threading.Thread.Sleep(1000);
+            status.Text = "Sent " + parcel.DoDragDrop("Parcel", DragDropEffects.Copy);
         };
         tray.Controls.AddRange(new Control[] { card, parcel });
 

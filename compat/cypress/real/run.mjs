@@ -1,8 +1,9 @@
 // Runs the Cypress tests of a real project with Cypress and with EveryTest: how each test ends, what reached the app's server, how
-// long it takes, and whether both notice a server that is wrong.
+// long it takes without what the app itself needs, and whether both notice a server that is wrong.
 // usage: node run.mjs <project> <everytest binary> <output> [rounds]   (its app is served already, its server listens on 3011)
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { stand } from './between.mjs';
 
@@ -43,6 +44,27 @@ const ofEveryTest = (path) => {
   return tests;
 };
 
+/** What the pages say of their own work, each by the last it said. */
+const pages = new Map();
+const listener = createServer(async (request, response) => {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const { searchParams } = new URL(request.url, 'http://localhost');
+  const from = Number(searchParams.get('from'));
+  const parts = JSON.parse(Buffer.concat(chunks).toString() || '[]');
+  pages.set(searchParams.get('page'), parts.map(([start, end], index) => [from + start, from + Math.min(end, parts[index + 1]?.[0] ?? Infinity)]));
+  response.writeHead(204).end();
+});
+await new Promise((done) => listener.listen(3002, done));
+const union = (spans) => {
+  let [sum, until] = [0, 0];
+  for (const [start, end] of spans.toSorted(([a], [b]) => a - b)) {
+    sum += Math.max(0, end - Math.max(start, until));
+    until = Math.max(until, end);
+  }
+  return sum;
+};
+
 async function run(tool, name) {
   const report = join(output, name);
   rmSync(report, { recursive: true, force: true });
@@ -54,6 +76,8 @@ async function run(tool, name) {
   if (tool === 'cypress') delete env.XDG_CACHE_HOME;
   for (const variable of ['CI', 'GITHUB_ACTIONS']) delete env[variable];
   between.take();
+  between.busy();
+  pages.clear();
   const began = performance.now();
   const child = spawn(command, args, { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let text = '';
@@ -67,11 +91,12 @@ async function run(tool, name) {
   if (tool === 'everytest' && !existsSync(path)) console.log(`${name} wrote no report:\n${text.slice(-6000)}`);
   const tests = tool === 'cypress' ? ofCypress(report) : existsSync(path) ? ofEveryTest(path) : {};
   const effect = between.take();
+  const app = union([...between.busy(), ...[...pages.values()].flat()]) / 1000;
   writeFileSync(join(output, `${name}.effect.json`), effect.map((one) => JSON.stringify(one)).join('\n'));
   for (const line of text.split('\n').filter((one) => /is tried again|\(failed\)/.test(one))) console.log(`${name}: ${line.trim()}`);
   const count = (state) => Object.values(tests).filter(([one]) => one === state).length;
   console.log(`${name}: ${seconds.toFixed(1)} s, exit code ${code}, ${count('passed')} passed, ${count('failed')} failed, ${count('left out')} left out, ${effect.length} requests that change something`);
-  return { seconds, tests, effect };
+  return { seconds, tests, effect, app };
 }
 
 /** Every test that ends differently. Answers how many end the same. */
@@ -108,10 +133,41 @@ for (let round = 1; round <= Number(rounds); round++) {
   for (const tool of order) all[tool].push((now[tool] = await run(tool, `${tool}-${round}`)));
   console.log(`round ${round}: ${compare(now.cypress, now.everytest)} tests end the same, ${isSame(now.cypress, now.everytest)} are the same`);
 }
+const middle = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
+for (const [tool, runs] of Object.entries(all)) console.log(`${tool}: ${middle(runs.map(({ seconds }) => seconds)).toFixed(1)} s (${runs.map(({ seconds }) => seconds.toFixed(1)).join(', ')})`);
+
+// A test that ends right after an action leaves the page before the app has asked for all it wants. With a pause at the end of each
+// test both tools have to see the same requests.
+const support = join(project, 'cypress/support/e2e.ts');
+const before = readFileSync(support, 'utf8');
+appendFileSync(support, '\nafterEach(() => { cy.wait(1000); });\n');
+const paused = { cypress: await run('cypress', 'cypress-paused'), everytest: await run('everytest', 'everytest-paused') };
+console.log(`with a pause behind each test: ${compare(paused.cypress, paused.everytest)} tests end the same, ${isSame(paused.cypress, paused.everytest)} are the same`);
+writeFileSync(support, before);
+
+// How long the app works, in runs of their own, as recording takes time too: its server, and its pages from a load or an input to the
+// last change. The lower of the two is taken off both.
+const index = join(project, 'build/index.html');
+const page = readFileSync(index, 'utf8');
+const recorder = readFileSync(join(import.meta.dirname, '../speed/recorder.js'), 'utf8').replace('`/worked?', '`http://localhost:3002/worked?from=${performance.timeOrigin}&');
+writeFileSync(index, page.replace('<head>', () => `<head><script>${recorder}</script>`));
+const works = { cypress: [], everytest: [] };
+for (let round = 1; round <= 3; round++) {
+  for (const tool of round % 2 ? ['cypress', 'everytest'] : ['everytest', 'cypress']) {
+    works[tool].push((await run(tool, `${tool}-app-${round}`)).app);
+    if (!pages.size) throw new Error('no page told of its work');
+  }
+}
+writeFileSync(index, page);
+const app = Math.min(...Object.values(works).map(middle));
+for (const [tool, runs] of Object.entries(works)) {
+  const total = middle(all[tool].map(({ seconds }) => seconds));
+  console.log(`${tool}: the app works ${middle(runs).toFixed(1)} s (${runs.map((one) => one.toFixed(1)).join(', ')}), ${(total - app).toFixed(1)} s of ${total.toFixed(1)} s are its own`);
+}
+
 between.state.isWrong = true;
 const wrong = { cypress: await run('cypress', 'cypress-wrong'), everytest: await run('everytest', 'everytest-wrong') };
 console.log(`with a server that is wrong: ${compare(wrong.cypress, wrong.everytest)} tests end the same`);
 between.close();
-const middle = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
-for (const [tool, runs] of Object.entries(all)) console.log(`${tool}: ${middle(runs.map(({ seconds }) => seconds)).toFixed(1)} s (${runs.map(({ seconds }) => seconds.toFixed(1)).join(', ')})`);
-writeFileSync(join(output, 'result.json'), JSON.stringify({ all, wrong }));
+listener.close();
+writeFileSync(join(output, 'result.json'), JSON.stringify({ all, paused, works, wrong }));

@@ -187,7 +187,7 @@ const requests = {
     if (!known) return;
     const { seen, listeners, run } = known;
     // Before 16 nobody hears of one that only the server still thinks about.
-    if (isUnderWay && !isVersion(16) && !listeners.response.length) return;
+    if (isUnderWay && !isVersion(16)) return;
     for (const one of seen) {
       if (one.state === 'Complete') continue;
       this.gone.add(one);

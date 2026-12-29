@@ -14,8 +14,11 @@ const plain = (path) => path.replace(/\?.*/, '').replace(/\/[\w-]{8,}(?=\/|$)/g,
 /** `faults`: [does it concern this request?, what to answer instead]. */
 export const stand = async ({ port, server, faults = [] }) => {
   const seen = [];
+  const busy = [];
   const state = { isWrong: false };
   const between = createServer(async (request, response) => {
+    const began = Date.now();
+    response.on('close', () => busy.push([began, Date.now()]));
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = Buffer.concat(chunks);
@@ -39,5 +42,5 @@ export const stand = async ({ port, server, faults = [] }) => {
     passed.end(body);
   });
   await new Promise((resolve) => between.listen(port, resolve));
-  return { state, take: () => seen.splice(0), close: () => between.close() };
+  return { state, take: () => seen.splice(0), busy: () => busy.splice(0), close: () => between.close() };
 };

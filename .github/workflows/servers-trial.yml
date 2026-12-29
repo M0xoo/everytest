@@ -1,0 +1,40 @@
+name: Servers trial
+on:
+  push:
+    branches: [servers-end-whole-trial]
+permissions:
+  contents: read
+concurrency:
+  group: servers-trial
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  servers:
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [before, after]
+    name: ${{ matrix.code }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-terminals
+          save-if: false
+      - if: matrix.code == 'before'
+        run: cp .github/trial/before.rs crates/engine/src/web_server.rs
+      - run: cargo test --locked -p everytest-engine --lib --no-run
+      - name: Three rounds
+        run: |
+          failed=0
+          for round in 1 2 3; do cargo test --locked -p everytest-engine --lib -- web_server || failed=$((failed + 1)); done
+          echo "=== ${{ matrix.code }}: $failed of 3 rounds failed"
+          test $failed = 0
+      - if: ${{ !cancelled() && matrix.code == 'after' }}
+        run: cargo clippy --locked -p everytest-engine --all-targets -- -D warnings

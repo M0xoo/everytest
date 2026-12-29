@@ -2,7 +2,9 @@ import { expect, test } from '@playwright/test';
 import { ConfigurationPage } from '../e2e/page-models/configuration-page';
 import { Navigation } from '../e2e/page-models/navigation';
 
-test('amounts of a split', async ({ browser }) => {
+for (const place of ['before the second cell', 'before the button'])
+for (const pause of [0, 20, 40, 60, 80, 100])
+test(`amounts of a split, ${pause} ms ${place}`, async ({ browser }) => {
   const page = await browser.newPage();
   await page.goto('/');
   await new ConfigurationPage(page).createTestFile();
@@ -34,18 +36,21 @@ test('amounts of a split', async ({ browser }) => {
   await page.getByTestId('split-transaction-button').click();
   const amounts = account.transactionTableRow.getByTestId('debit');
   for (const [index, amount] of ['10.00', '30.00'].entries()) {
+    if (index === 1 && place === 'before the second cell' && pause) await new Promise((done) => setTimeout(done, pause));
     const cell = amounts.nth(index + 1);
     await cell.click();
     const input = cell.getByRole('textbox');
     await input.fill(amount);
     await input.press('Tab');
   }
+  if (place === 'before the button' && pause) await new Promise((done) => setTimeout(done, pause));
   await page.getByTestId('distribute-split-button').click();
   await page.waitForTimeout(1500);
   const titles = await amounts.evaluateAll((cells) => cells.map((cell) => cell.getAttribute('title')));
   const seen: string[] = await page.evaluate(() => (window as any).seen);
   let frames = 0;
   const short = seen.flatMap((line) => (/ frame$/.test(line) ? (frames++, []) : [`${frames ? `(${frames} frames) ` : ''}${line}`].map((text) => ((frames = 0), text))));
-  console.log(`PROBE ${titles.join(' ')}\n${short.slice(0, 160).join('\n')}\nPROBE end`);
+  const isRight = titles.join(' ') === '100.00 25.00 75.00';
+  console.log(`PROBE ${pause} ms ${place}: ${titles.join(' ')}${isRight ? '' : `\n${short.slice(0, 160).join('\n')}\nPROBE end`}`);
   expect(titles).toEqual(['100.00', '25.00', '75.00']);
 });

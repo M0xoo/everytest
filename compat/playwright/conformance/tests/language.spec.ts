@@ -85,3 +85,11 @@ test.describe('a long list', () => {
 test('all of a long list is declared', () => {
   expect(declared).toBe(300);
 });
+
+test('what is there for every file, read from globalThis', () => {
+  const btoa = () => 'my own';
+  expect([globalThis.btoa('tea'), global.atob('dGVh'), btoa()]).toEqual(['dGVh', 'tea', 'my own']);
+  expect(globalThis.process === process).toBe(true);
+  expect(new globalThis.URL('/b', 'http://a.test').href).toBe('http://a.test/b');
+  expect(typeof globalThis.setTimeout).toBe('function');
+});

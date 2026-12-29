@@ -6,6 +6,7 @@ use everytest_language::{
     Binary, Class, Entry, Expr, ExprKind, Function, Item, Logical, Method, MethodKind, Name, Parameter, Pattern, Stmt, StmtKind,
     Unary,
 };
+use everytest_playwright::GLOBAL;
 
 use super::{
     World,
@@ -875,7 +876,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         ExprKind::Function(function) => closure(function, scope),
         ExprKind::InPage(source) => Value::InPage(Arc::clone(source)),
         ExprKind::Gap(what) => return Err(Stop::gap(what)),
-        ExprKind::Name(name) => match scope.get(name) {
+        ExprKind::Name(name) => match scope.get(name).or_else(|| world.globals.get(name.strip_prefix(GLOBAL)?)) {
             Some(value) => value,
             None => return Err(Stop::named("ReferenceError", format!("{name} is not defined"))),
         },

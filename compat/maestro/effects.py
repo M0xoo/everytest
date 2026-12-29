@@ -90,6 +90,9 @@ class Android:
     def begin(self):
         self.shell("input keyevent KEYCODE_HOME; am force-stop com.android.settings")
         self.shell(f"pm clear {APP}")
+        # As if someone had chosen the app for its links, which a browser gets otherwise.
+        self.shell(f"pm set-app-links-user-selection --user 0 --package {APP} true effects.example")
+        self.shell("am force-stop com.android.chrome")
         self.shell("cmd uimode night no; cmd connectivity airplane-mode disable")
         self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
         # Android takes no place that is 0, 0.

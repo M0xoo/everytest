@@ -35,6 +35,8 @@ const NOT_THERE = {
   ],
 };
 
+const BROWSERS = ["com.android.chrome", "org.mozilla.firefox"];
+
 const NEEDS_CLOUD = "is not supported: it needs Maestro's cloud, and EveryTest sends your screens nowhere";
 
 /** How long something may take to show up, and how long if it does not have to. */
@@ -367,8 +369,9 @@ class Flow {
     await this.app.allow(appId, permissions);
   }
 
-  async openLink({ link }) {
-    await this.app.openUrl(link);
+  async openLink({ link, browser }) {
+    if (this.platform === "android" && isTrue(browser)) await this.openInBrowser(String(link));
+    else await this.app.openUrl(link);
     await this.settle();
   }
 
@@ -510,6 +513,16 @@ class Flow {
     }
     await this.app.press(known);
     await this.settle();
+  }
+
+  /** Even if an app is there that opens such links. */
+  async openInBrowser(link) {
+    const { stdout } = await this.app.shell("pm list packages");
+    const installed = stdout.split("\n").map((line) => line.trim().replace("package:", ""));
+    const browser = BROWSERS.find((name) => installed.includes(name)) ?? "";
+    const quoted = `'${link.replaceAll("'", "'\\''")}'`;
+    const { exitCode, stderr } = await this.app.shell(`am start -W -a android.intent.action.VIEW -d ${quoted} ${browser}`);
+    if (exitCode) throw new Error(`openLink: ${stderr.trim()}`);
   }
 
   async back() {

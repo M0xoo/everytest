@@ -152,6 +152,18 @@
   proves: [scroll]
   commands: [launchApp, scroll]
 - {name: link, platforms: [android, ios], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
+- name: link-of-the-app
+  platforms: [android]
+  after: 3
+  reads: [link, in front]
+  proves: [openLink]
+  commands: [launchApp, assertVisible: Tap me, pressKey: Home, openLink: "https://effects.example/list"]
+- name: link-in-the-browser
+  platforms: [android]
+  after: 3
+  reads: [in front]
+  proves: [openLink.browser]
+  commands: [launchApp, assertVisible: Tap me, openLink: {link: "https://effects.example/list", browser: true}]
 - {name: link, platforms: [web], reads: [link], proves: [openLink], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1&more=2"]}
 # A page only gets to say that it is dark when the browser is not closed at once.
 - {name: dark, platforms: [android, ios], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}

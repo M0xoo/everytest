@@ -142,8 +142,16 @@ test('workers that go on by themselves wait for the projects before', async ({ p
 });
 
 test('nothing goes on after an interruption', async ({ project }) => {
-  project.write({ 'a.spec.ts': parallel(150, 'await new Promise((resolve) => setTimeout(resolve, 20));') });
-  const script = `"$0" check -j 1 & while ! test -s ran; do sleep 0.02; done; kill $!; sleep 0.5; cp ran then; sleep 0.5`;
+  const port = await freePort();
+  project.write({
+    'everytest.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port}, reuseExistingServer: false } };`,
+    // The session waits for it, and its workers must not use the time.
+    'server.mjs': `import { createServer } from 'node:http';
+process.on('SIGTERM', () => setTimeout(process.exit, 1500));
+createServer((_, response) => response.end()).listen(${port});`,
+    'a.spec.ts': parallel(150, 'await new Promise((resolve) => setTimeout(resolve, 20));'),
+  });
+  const script = `"$0" check -j 1 & while ! test -s ran; do sleep 0.02; done; kill $!; sleep 0.3; cp ran then; sleep 1`;
   await project.run(['sh', '-c', script, everytest]);
   expect(project.read('ran')).toBe(project.read('then'));
   expect(project.read('ran').split(' ').length).toBeLessThan(100);

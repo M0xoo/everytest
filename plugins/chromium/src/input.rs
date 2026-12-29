@@ -369,6 +369,8 @@ impl Page {
             self.focus(target, deadline).await?;
             self.before_input(None, Some(target)).await;
         }
+        // Between selecting and typing, the page could set a value that the text then follows.
+        self.catch_up().await;
         // Inputs such as dates take a value directly; text is typed over the selection.
         let (is_typed, _): (bool, _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
@@ -376,7 +378,7 @@ impl Page {
             if text.is_empty() {
                 self.press("Delete", deadline).await?;
             } else {
-                self.insert_text(text).await?;
+                self.send("Input.insertText", json!({ "text": text })).await?;
             }
         }
         Ok(())
@@ -406,12 +408,14 @@ impl Page {
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
+        self.let_draw().await;
         let (moves_caret, _): (bool, _) = self.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
         self.held().is_ahead |= moves_caret;
         Ok(())
     }
 
     pub async fn select_text(&self, target: &RawValue, deadline: Instant) -> Result<()> {
+        self.let_draw().await;
         let ((), _) = self.inject_at(target, "select_text", RawValue::to_owned, deadline).await?;
         self.held().is_ahead = true;
         Ok(())

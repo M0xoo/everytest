@@ -679,24 +679,6 @@ fn playwright(world: &World) -> Fields {
 mod survey {
     use super::*;
 
-    fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(folder) else { return };
-        for entry in entries.flatten() {
-            let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if kind.is_dir() && name != "node_modules" && name != ".git" {
-                walk(&path, found);
-            } else if kind.is_file() {
-                let mut parts = name.rsplit('.');
-                let is_code = parts.next().is_some_and(|end| ["ts", "tsx", "js", "jsx", "mjs", "mts", "cjs"].contains(&end));
-                if is_code && parts.next().is_some_and(|kind| ["spec", "test", "e2e", "setup", "pw", "e2e-spec"].contains(&kind))
-                {
-                    found.push(path);
-                }
-            }
-        }
-    }
-
     fn look(path: &Path) -> Option<serde_json::Value> {
         let source = fs::read_to_string(path).ok()?;
         if ["'vitest'", "\"vitest\"", "@jest/globals", "'bun:test'", "'node:test'"].iter().any(|other| source.contains(other)) {
@@ -727,37 +709,12 @@ mod survey {
     #[test]
     #[ignore = "asks for the sources of other projects"]
     fn what_goes_to_node() {
-        const MOST: usize = 120;
-        let mut projects: Vec<Vec<PathBuf>> = Vec::new();
-        for project in fs::read_dir(std::env::var("SURVEY").unwrap()).unwrap().flatten() {
-            let mut found = Vec::new();
-            walk(&project.path(), &mut found);
-            found.retain(|path| {
-                fs::read_to_string(path).is_ok_and(|source| source.contains("playwright") || source.contains("async ({"))
-            });
-            found.sort();
-            println!("FOUND {} {}", found.len(), project.path().display());
-            let all = found.len();
-            projects.push((0..all.min(MOST)).map(|at| found[at * all / all.min(MOST)].clone()).collect());
-        }
-        // One file of each project in turn, so that a slow project cannot keep the others from being read.
-        let turns: Vec<PathBuf> =
-            (0..MOST).flat_map(|turn| projects.iter().filter_map(move |project| project.get(turn).cloned())).collect();
-        let next = std::sync::atomic::AtomicUsize::new(0);
         let run = || {
-            while let Some(path) = turns.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                match std::panic::catch_unwind(|| look(path)) {
-                    Ok(Some(said)) => println!("GAPS {said}"),
-                    Ok(None) => {}
-                    Err(_) => println!("GAPS {}", serde_json::json!({ "test": path, "error": "panic", "gaps": [], "files": [] })),
-                }
+            let path = PathBuf::from(std::env::var("SURVEY").unwrap());
+            if let Some(said) = look(&path) {
+                println!("GAPS {said}");
             }
-            println!("ALL READ");
         };
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(scope, run).unwrap();
-            }
-        });
+        std::thread::Builder::new().stack_size(1 << 28).spawn(run).unwrap().join().unwrap();
     }
 }

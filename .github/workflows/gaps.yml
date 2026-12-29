@@ -37,11 +37,15 @@ jobs:
           GIT_TERMINAL_PROMPT: 0
           GIT_LFS_SKIP_SMUDGE: 1
       - run: |
-          SURVEY=$RUNNER_TEMP/survey timeout 1500 cargo test --release --locked -p everytest-engine --lib -- --ignored --nocapture what_goes_to_node > "$RUNNER_TEMP/gaps.txt" || echo "the survey stopped early"
-          python3 trial/count.py "$RUNNER_TEMP/gaps.txt" "$RUNNER_TEMP/survey"
+          export OUT=$RUNNER_TEMP/out READER=$(cargo test --release --locked -p everytest-engine --lib --no-run --message-format=json | python3 -c "import json, sys; print([m['executable'] for m in map(json.loads, sys.stdin) if m.get('executable')][-1])")
+          mkdir -p "$OUT" && echo "$READER"
+          python3 trial/list.py "$RUNNER_TEMP/survey" 40 > "$OUT/files.txt" 2> "$OUT/gaps.txt"
+          wc -l "$OUT/files.txt"
+          timeout 2100 xargs -P 4 -d '\n' -n 1 bash trial/one.sh < "$OUT/files.txt" && echo "ALL READ" >> "$OUT/gaps.txt" || echo "xargs ended with $?"
+          python3 trial/count.py "$OUT/gaps.txt" "$RUNNER_TEMP/survey"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gaps
-          path: ${{ runner.temp }}/gaps.txt
+          path: ${{ runner.temp }}/out
           retention-days: 14

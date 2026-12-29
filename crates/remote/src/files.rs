@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{Error, Result, is_script};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
 use crate::{
@@ -25,6 +25,8 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// Files that look like secrets and are not in Git.
     pub secrets: Vec<String>,
+    /// Files whose names are no text, as they look without the odd bytes.
+    pub unnamed: Vec<String>,
 }
 
 /// The folder a project is in: that of its repository, if it has one.
@@ -34,18 +36,27 @@ pub fn root(directory: &Path) -> PathBuf {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
-    let output = Command::new("git").arg("-C").arg(directory).args(arguments).stderr(Stdio::null()).output()?;
+    let output = Command::new("git").arg("-C").arg(directory).args(arguments).output();
+    let output = output.map_err(|error| io::Error::other(format!("cannot run `git`: {error}")))?;
     if !output.status.success() {
-        return Err(io::Error::other("git failed"));
+        return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().replace('\n', "\n    ")));
     }
-    String::from_utf8(output.stdout).map_err(io::Error::other)
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Lists what is in the project: with Git, what is not ignored, and without it, everything.
 pub fn list(root: &Path) -> Result<Listing> {
     let mut paths = Vec::new();
     let mut secrets = Vec::new();
-    if collect(root, "", &mut paths, &mut secrets).is_err() {
+    if root.ancestors().any(|folder| folder.join(".git").exists()) {
+        // Without Git nobody knows what it ignores, and that may be a secret.
+        collect(root, "", &mut paths, &mut secrets).map_err(|error| {
+            Error::Setup(format!(
+                "nothing was sent, as Git does not say which files of {} it ignores:\n\n    {error}",
+                root.display()
+            ))
+        })?;
+    } else {
         paths = walk(root, None);
         paths.retain(|path| !path.starts_with("test-results/"));
         secrets.extend(paths.extract_if(.., |path| is_secret(path)));
@@ -54,10 +65,14 @@ pub fn list(root: &Path) -> Result<Listing> {
     paths.retain(|path| !path.split('/').any(|name| name == ".everytest"));
     paths.sort_unstable();
     paths.dedup();
+    let unnamed = paths.extract_if(.., |path| path.contains(char::REPLACEMENT_CHARACTER)).collect();
     // One that is still in Git but no longer there is simply left out.
-    let entries = paths.into_iter().filter_map(|path| entry(root, path).transpose()).collect::<io::Result<_>>();
-    let entries = entries.map_err(|source| Error::Io { context: "cannot read the project".to_owned(), source })?;
-    Ok(Listing { entries, secrets })
+    let read = |path: String| {
+        let context = format!("cannot read {path} on this computer, so nothing was sent");
+        entry(root, path).map_err(|source| Error::Io { context, source }).transpose()
+    };
+    let entries = paths.into_iter().filter_map(read).collect::<Result<_>>()?;
+    Ok(Listing { entries, secrets, unnamed })
 }
 
 /// Lists a repository and those inside of it.
@@ -87,12 +102,10 @@ fn collect(root: &Path, folder: &str, paths: &mut Vec<String>, secrets: &mut Vec
 fn is_secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let is_example = [".example", ".sample", ".template", ".dist"].iter().any(|end| name.ends_with(end));
-    let is_environment = name == ".env" || name.starts_with(".env.");
+    let is_environment = [".env", ".envrc", ".netrc", ".npmrc"].contains(&name) || name.starts_with(".env.");
     (is_environment && !is_example)
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
+        || [".pem", ".key", ".crt", ".cer", ".p12", ".pfx", ".jks", ".keystore"].iter().any(|end| name.ends_with(end))
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|start| name.starts_with(start))
 }
 
 /// The files under `root`, or only those written since then.
@@ -282,6 +295,14 @@ pub fn stays(root: &Path) -> Vec<String> {
     text.unwrap_or_default().split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect()
 }
 
+/// Scripts among them, which may be tests.
+pub fn scripts_that_stay(root: &Path) -> Vec<PathBuf> {
+    let below = |folder: &str| walk(&root.join(folder), None).into_iter().map(|path| format!("{folder}{path}")).collect();
+    let paths = stays(root).into_iter().filter(|path| !path.split('/').any(|name| NEVER.contains(&name)));
+    let files = paths.flat_map(|path| if path.ends_with('/') { below(&path) } else { vec![path] });
+    files.map(|path| root.join(path)).filter(|path| is_script(path)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,10 +326,40 @@ mod tests {
 
     #[test]
     fn knows_secrets_by_their_names() {
-        let secret = [".env", "a/.env.local", "tls/server.key", "id_ed25519"];
+        let secret =
+            [".env", "a/.env.local", "tls/server.key", "id_ed25519", ".envrc", ".npmrc", "id_ecdsa", "a.p12", "tls/a.crt"];
         let open = [".env.example", "env.ts", "keys.ts", "environment"];
         assert!(secret.iter().all(|path| is_secret(path)));
         assert!(!open.iter().any(|path| is_secret(path)));
+    }
+
+    #[test]
+    fn sends_nothing_that_git_ignores_whatever_git_says() {
+        let root = std::env::temp_dir().join(format!("everytest-ignored-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for (path, content) in [(".gitignore", "local.json"), ("local.json", "secret"), ("a.txt", "1")] {
+            write(&root, path, Kind::File, content.as_bytes()).unwrap();
+        }
+        git(&root, &["init", "-q"]).unwrap();
+        // As committed on a system whose names are bytes.
+        let mut index = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        index.stdin.take().unwrap().write_all(b"100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\tcaf\xe9.txt\n").unwrap();
+        assert!(index.wait().unwrap().success());
+        let listing = list(&root).unwrap();
+        assert_eq!(listing.entries.iter().map(|entry| &entry.path).collect::<Vec<_>>(), [".gitignore", "a.txt"]);
+        assert_eq!(listing.unnamed, ["caf\u{FFFD}.txt"]);
+        // As when Git does not trust the folder.
+        fs::write(root.join(".git/config"), "[broken").unwrap();
+        let problem = list(&root).err().unwrap().to_string();
+        assert!(problem.contains("nothing was sent") && problem.contains("config"), "{problem}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

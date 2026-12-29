@@ -41,7 +41,18 @@
   reads: [side]
   proves: [tapOn.point]
   commands: [launchApp, tapOn: {id: ".*pair", point: "90%,50%"}]
-- {name: tap-twice, platforms: [android], reads: [doubles], proves: [doubleTapOn], commands: [launchApp, doubleTapOn: Double me]}
+- name: tap-twice
+  platforms: [android]
+  reads: [touches, doubles, apart]
+  proves: [doubleTapOn]
+  commands: [launchApp, assertVisible: Double me, doubleTapOn: Double me]
+  on purpose: {Maestro: {touches: 2, doubles: 0}, EveryTest: {touches: 2, doubles: 1}}
+- name: tap-twice
+  platforms: [web]
+  reads: [clicks, doubles, apart]
+  proves: [doubleTapOn]
+  commands: [launchApp, doubleTapOn: Double me]
+  on purpose: {Maestro: {clicks: [1, 1], doubles: 0}, EveryTest: {clicks: [1, 2], doubles: 1}}
 - {name: hold, platforms: [android, web], reads: [holds], proves: [longPressOn], commands: [launchApp, longPressOn: Hold me]}
 - name: type
   platforms: [android, web]
@@ -97,13 +108,13 @@
   proves: [inputRandomNumber, inputRandomNumber.length]
   like: "[0-9]{5}"
   commands: [launchApp, tapOn: Write here, inputRandomNumber: {length: 5}]
-- {name: scroll, platforms: [android, web], reads: [scrolled], proves: [scroll], commands: [launchApp, scroll]}
-- {name: swipe-direction, platforms: [android, web], reads: [scrolled], proves: [swipe], commands: [launchApp, swipe: {direction: UP}]}
+- {name: scroll, platforms: [android, web], reads: [scrolled], proves: [scroll], commands: [launchApp, assertVisible: Tap me, scroll]}
+- {name: swipe-direction, platforms: [android, web], reads: [scrolled], proves: [swipe], commands: [launchApp, assertVisible: Tap me, swipe: {direction: UP}]}
 - name: swipe-points
   platforms: [android]
   reads: [scrolled]
   proves: [swipe]
-  commands: [launchApp, swipe: {start: "50%,70%", end: "50%,40%", duration: 1500}]
+  commands: [launchApp, assertVisible: Tap me, swipe: {start: "50%,70%", end: "50%,40%", duration: 1500}]
 - name: swipe-from
   platforms: [android]
   reads: [scrolled]
@@ -116,8 +127,11 @@
   commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
 - {name: link, platforms: [android], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
 - {name: link, platforms: [web], reads: [link], proves: [openLink], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1&more=2"]}
-- {name: dark, platforms: [android, web], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
-- {name: dark-toggled, platforms: [android, web], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
+# A page only gets to say that it is dark when the browser is not closed at once.
+- {name: dark, platforms: [android], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
+- {name: dark, platforms: [web], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
+- {name: dark-toggled, platforms: [android], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
+- {name: dark-toggled, platforms: [web], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode, assertVisible: It is dark]}
 - {name: offline, platforms: [android], reads: [is offline], proves: [setAirplaneMode], commands: [setAirplaneMode: enabled]}
 - {name: offline-toggled, platforms: [android], reads: [is offline], proves: [toggleAirplaneMode], commands: [toggleAirplaneMode]}
 - {name: turned, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, setOrientation: LANDSCAPE_LEFT]}

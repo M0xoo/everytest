@@ -7,7 +7,8 @@
 Each tool runs every flow of effects/effects.yaml twice in a row, from the same beginning. After each run the state is read
 from outside both tools: from the phone itself, from the log of an app, or from what a page tells its server. An effect is
 proven when that state is the same for both after each run, and another one once the command is taken out of the flow. The
-last is how a command is found that says it passed and does nothing.
+last is how a command is found that says it passed and does nothing. Where the tools differ on purpose, the file says what each
+of them has to leave.
 
 What changes nothing is in effects/both-ways.yaml: it has to pass in both tools where the screen is as it says, and to fail in
 both where it is not. --planted instead sees to it that the bugs of effects/planted.yaml are found. It needs PyYAML.
@@ -83,9 +84,13 @@ class Android:
         self.shell(f"pm clear {APP}")
         self.shell("cmd uimode night no; cmd connectivity airplane-mode disable")
         self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
-        self.adb("emu", "geo", "fix", "0", "0")
+        # Android takes no place that is 0, 0.
+        self.adb("emu", "geo", "fix", "1", "1")
         self.adb("logcat", "-c")
         self.pictures = self.gallery()
+        turned = self.shell("settings get system user_rotation").strip()
+        if turned != "0":
+            print(f"the phone does not turn back: user_rotation is {turned}", flush=True)
 
     def state(self):
         lines = self.adb("logcat", "-d", "-v", "raw", "-s", "Effects:I").splitlines()
@@ -115,7 +120,7 @@ def without(commands, wanted):
     name, _, option = wanted.partition(".")
     left = []
     for command in copy.deepcopy(commands):
-        if command == name:
+        if command == name and not option:
             continue
         if isinstance(command, dict) and name in command:
             if not option:
@@ -191,11 +196,13 @@ def both_ways(options, phone):
     for at, check in enumerate(checks):
         wrong = []
         for tool, cases in said.items():
-            for way, is_right in (("holds", lambda why: why is None), ("not", lambda why: why is not None)):
+            fails = lambda why: why is not None
+            holds = fails if tool in check.get("never holds in", []) else lambda why: why is None
+            for way, is_right in (("holds", holds), ("not", fails)):
                 why = cases.get(f"{way}-{at}", ("it did not run",))[0]
                 if f"{way}-{at}" not in cases or not is_right(why):
                     wrong.append(f"{tool} {'fails where it holds: ' + ' '.join(why.split())[:200] if why else 'passes where it does not hold'}")
-        results.append({"proves": check["proves"], "wrong": wrong})
+        results.append({"proves": check["proves"], "wrong": wrong, "is alike": "never holds in" not in check})
     return results
 
 
@@ -240,8 +247,12 @@ def compared(options, phone, effect):
             if why is not None:
                 found["wrong"].append(f"{tool} fails in run {at + 1}: {' '.join(why.split())[:300]}")
     theirs, ours = found["runs"].values()
+    for tool, meant in effect.get("on purpose", {}).items():
+        for at, (_, state) in enumerate(found["runs"][tool]):
+            if any(state[name] != value for name, value in meant.items()):
+                found["wrong"].append(f"after run {at + 1} {tool} leaves {json.dumps(state)} instead of {json.dumps(meant)}")
     for at in range(2):
-        if not is_same(theirs[at][1], ours[at][1]):
+        if "on purpose" not in effect and not is_same(theirs[at][1], ours[at][1]):
             found["wrong"].append(f"after run {at + 1} Maestro leaves {json.dumps(theirs[at][1])}, EveryTest {json.dumps(ours[at][1])}")
     for wanted in effect["proves"]:
         phone.begin()
@@ -281,9 +292,10 @@ def main():
         results.append(compared(options, phone, effect))
         options.output.write_text(json.dumps({"platform": options.platform, "effects": results, "both ways": ways}, indent=1))
         proves, wrong = ", ".join(effect["proves"]), "<br>".join(results[-1]["wrong"])
-        print(f"| {effect['name']} | {proves} | {wrong.replace('|', '/') or 'same effect'} |", flush=True)
+        said = wrong.replace("|", "/") or ("differs on purpose: " + json.dumps(results[-1]["runs"]) if "on purpose" in effect else "same effect")
+        print(f"| {effect['name']} | {proves} | {said} |", flush=True)
     wrong = sum(bool(result["wrong"]) for result in results)
-    print(f"\n{len(results) - wrong} of {len(results)} effects are the same, {sum(not way['wrong'] for way in ways)} of {len(ways)} checks are proven both ways")
+    print(f"\n{len(results) - wrong} of {len(results)} effects are as they have to be, {sum(not way['wrong'] for way in ways)} of {len(ways)} checks are proven both ways")
     raise SystemExit(wrong > 0 or any(way["wrong"] for way in ways))
 
 

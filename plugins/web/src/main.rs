@@ -30,7 +30,7 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
 #[derive(Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
-    /// The size of the window.
+    /// The size of the page.
     viewport: Value,
     /// Whether the window of the test before is used again, with all it stored.
     keep_data: bool,
@@ -38,7 +38,8 @@ struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { viewport: json!({ "width": 1024, "height": 768 }), keep_data: false }
+        // What Chrome leaves of the 1024 by 768 window that Maestro opens.
+        Self { viewport: json!({ "width": 1024, "height": 625 }), keep_data: false }
     }
 }
 

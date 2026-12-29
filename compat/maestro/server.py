@@ -10,8 +10,9 @@ PAGES = Path(__file__).resolve().parent / "web" / "pages"
 
 class Echo(BaseHTTPRequestHandler):
     def answer(self):
-        if self.path.endswith(".html"):
-            content = (PAGES / Path(self.path).name).read_bytes()
+        path = self.path.partition("?")[0]
+        if path.endswith(".html"):
+            content = (PAGES / Path(path).name).read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(content)))

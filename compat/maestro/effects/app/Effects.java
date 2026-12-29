@@ -24,6 +24,7 @@ import org.json.JSONObject;
 /** Says in the log of the phone what reached it. */
 public class Effects extends Activity {
   private final JSONObject state = new JSONObject();
+  private long touched;
 
   private void tell(String name, Object value) {
     try {
@@ -51,7 +52,7 @@ public class Effects extends Activity {
     super.onCreate(saved);
     SharedPreferences kept = getSharedPreferences("kept", MODE_PRIVATE);
     kept.edit().putInt("starts", kept.getInt("starts", 0) + 1).commit();
-    for (String name : new String[] {"taps", "doubles", "holds", "backs", "scrolled"}) tell(name, 0);
+    for (String name : new String[] {"taps", "touches", "apart", "doubles", "holds", "backs", "scrolled"}) tell(name, 0);
     tell("text", "");
     tell("side", "");
     tell("starts", kept.getInt("starts", 0));
@@ -71,7 +72,15 @@ public class Effects extends Activity {
           }
         };
     GestureDetector gestures = new GestureDetector(this, doubles);
-    button(list, "Double me").setOnTouchListener((view, event) -> gestures.onTouchEvent(event));
+    button(list, "Double me").setOnTouchListener(
+        (view, event) -> {
+          if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            tell("apart", touched == 0 ? 0 : event.getEventTime() - touched);
+            touched = event.getEventTime();
+            count("touches");
+          }
+          return gestures.onTouchEvent(event);
+        });
     button(list, "Hold me").setOnLongClickListener(
         view -> {
           count("holds");
@@ -125,6 +134,7 @@ public class Effects extends Activity {
       TextView text = new TextView(this);
       text.setText("Row " + row);
       text.setHeight((int) (60 * dp));
+      if (row % 2 == 1) text.setBackgroundColor(0xff999999);
       list.addView(text);
     }
     ScrollView page = new ScrollView(this);

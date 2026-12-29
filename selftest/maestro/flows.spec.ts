@@ -1,5 +1,7 @@
 // Runs flows of Maestro with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 
@@ -73,6 +75,26 @@ for (const [name, place, message] of [
     expect(said).not.toContain('passed');
   });
 }
+
+test('a page with a service worker', async ({ check }, info) => {
+  const page = `<button onclick="told.textContent = 'Pressed'">Press</button><p id="told"></p>
+    <script>navigator.serviceWorker.register('worker.js'); navigator.serviceWorker.ready.then(() => (told.textContent = 'It works'));</script>`;
+  const server = createServer(({ url }, answer) => {
+    const isWorker = url === '/worker.js';
+    answer.setHeader('Content-Type', isWorker ? 'text/javascript' : 'text/html').end(isWorker ? 'onfetch = () => {};' : page);
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  const path = info.outputPath('worker.yaml');
+  writeFileSync(path, `url: http://127.0.0.1:${port}/\n---\n- launchApp\n- assertVisible: It works\n- tapOn: Press\n- assertVisible: Pressed\n`);
+  try {
+    const { exitCode, said } = await check(path);
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  } finally {
+    server.close();
+  }
+});
 
 test('a flow that records, up to its end at the latest', async ({ check }) => {
   const { exitCode, said } = await check(flow('records'));

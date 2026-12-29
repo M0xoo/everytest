@@ -97,7 +97,11 @@ impl Server {
 
     fn start(mut command: Command, ports: Vec<u16>) -> Result<Self> {
         // In a group of its own, as Ctrl-C would end it before it has cleaned up.
-        command.process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut process = command.spawn().map_err(|error| PluginError::internal(format!("cannot start the server: {error}")))?;
         let said = Arc::default();
         let (end, ended) = watch::channel(false);

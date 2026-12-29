@@ -168,7 +168,7 @@ mod tests {
         let context = ContextId::default();
         tokio::select! {
             biased;
-            _ = settings.apply(&page, &context) => panic!("nothing has answered yet"),
+            _ = page.apply(&settings, &context) => panic!("nothing has answered yet"),
             () = std::future::ready(()) => {}
         }
 

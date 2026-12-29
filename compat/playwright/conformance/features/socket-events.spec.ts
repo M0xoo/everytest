@@ -74,6 +74,15 @@ test('tells what went wrong', async ({ page }) => {
   expect(errors[0]).toContain('403');
 });
 
+test('tells what went wrong while the test was busy', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('websocket', (socket) => socket.on('socketerror', (error) => errors.push(error)));
+  await page.evaluate(open, `ws://${address}/refused`);
+  const end = Date.now() + 300;
+  while (Date.now() < end);
+  await expect.poll(() => errors.length).toBe(1);
+});
+
 test('stops waiting when the socket closes', async ({ page }) => {
   const [socket] = await Promise.all([page.waitForEvent('websocket'), page.evaluate(open, `ws://${address}/talk`)]);
   const waiting = socket.waitForEvent('framesent', { predicate: () => false }).catch((error) => error.message);

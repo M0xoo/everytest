@@ -1,0 +1,372 @@
+// Runs the test files of a Cypress project. They run in the browser, next to the page; this is their way to Node.
+import { spawnSync } from 'node:child_process';
+import { globSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { basename, dirname, extname, join, matchesGlob, relative, resolve } from 'node:path';
+// The next two are those of `compat/playwright`, which lie here when it runs.
+import { Connection } from '../connection.mjs';
+import '../loader.mjs';
+import { runtime } from './assemble.mjs';
+import { keepPicture, Tab } from './browser.mjs';
+import { readFixture, readForTest, request, runProgram, runTask, writeForTest } from './node.mjs';
+import { placeOf, snippetAt } from './places.mjs';
+import { loadProject } from './project.mjs';
+
+let connection;
+let project;
+let tab = null;
+/** By file: its script, and the modules in it. */
+const bundled = new Map();
+const scripts = new Map();
+const sharedSessions = new Map();
+/** By file: how many `describe` there are. */
+const suites = new Map();
+const totals = { totalTests: 0, totalPassed: 0, totalFailed: 0, totalPending: 0, totalSkipped: 0, runs: [], startedTestsAt: new Date().toISOString() };
+
+// --- scripts ---
+
+/** Puts files together with what they import: with the project's own means where it has some, otherwise with ours. */
+const bundle = async (files) => {
+  const wanted = files.filter((file) => !bundled.has(file));
+  if (!wanted.length) return;
+  const own = project.handlers.get('file:preprocessor');
+  if (own) {
+    for (const file of wanted) {
+      const outputPath = join(tmpdir(), `everytest-${process.pid}`, `${relative(project.root, file).replace(/[/\\]/g, '-')}.js`);
+      const made = await own({ filePath: file, outputPath, shouldWatch: false, on() {}, once() {}, emit() {} });
+      keep(file, readFileSync(made ?? file, 'utf8'), []);
+    }
+    return;
+  }
+  const output = mkdtempSync(join(tmpdir(), 'everytest-cypress-'));
+  try {
+    const { status, stderr } = spawnSync(process.env.EVERYTEST_EXECUTABLE, ['for-cypress', output, ...wanted], { encoding: 'utf8' });
+    if (status !== 0) throw new Error(stderr.trim() || 'the test files could not be read');
+    const index = JSON.parse(readFileSync(join(output, 'index.json'), 'utf8'));
+    for (const [file, { script, modules }] of Object.entries(index)) keep(file, readFileSync(join(output, script), 'utf8'), modules);
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+};
+const keep = (file, text, modules) => {
+  const name = `${bundled.size}-${basename(file).replace(/[^\w.-]/g, '_').replace(/\.[^.]+$/, '')}.js`;
+  scripts.set(name, modules);
+  bundled.set(file, { name, text });
+};
+const scriptsFor = (files) => new Map([['runtime.js', runtimeText()], ...files.map((file) => [bundled.get(file).name, bundled.get(file).text])]);
+let runtimeKept;
+const runtimeText = () => (runtimeKept ??= runtime());
+
+const ENDINGS = ['', ...['.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.json'].flatMap((ending) => [ending, `/index${ending}`])];
+/** The file that a test file means with this name. */
+const whereIs = (name, from) => {
+  if (!/^[./]/.test(name)) return createRequire(from).resolve(name);
+  const found = ENDINGS.map((ending) => resolve(dirname(from), `${name}${ending}`)).find((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
+  if (!found) throw new Error(`Cannot find module '${name}', which ${relative(project.root, from)} wants to have in \`cy.origin()\``);
+  return found;
+};
+
+// --- what a page is told ---
+
+const HIDDEN = ['env', 'e2e', 'component', 'setupNodeEvents'];
+const originOf = () => {
+  const { baseUrl } = project.config;
+  return baseUrl ? new URL(baseUrl).origin : 'http://localhost:4599';
+};
+const specOf = (file) => {
+  const local = relative(project.root, file);
+  const name = basename(file);
+  return { name, relative: local, absolute: file, fileName: name.replace(/\..*$/, ''), fileExtension: extname(file), baseName: name, specFileExtension: name.slice(name.indexOf('.')), specType: 'integration' };
+};
+const givenFor = (file, resumed = null) => {
+  const { config, major, version } = project;
+  const values = Object.fromEntries(Object.entries(config).filter(([name, value]) => !HIDDEN.includes(name) && typeof value !== 'function'));
+  if (major < 16) values.env = config.env;
+  if (resumed?.values) Object.assign(values, Object.fromEntries(Object.entries(resumed.values).filter(([, value]) => value)));
+  const browserVersion = tab.version;
+  const browser = { name: 'chrome', family: 'chromium', channel: 'stable', displayName: 'Chrome', version: browserVersion, majorVersion: String(Number.parseInt(browserVersion, 10)), path: '', isHeadless: true, isHeaded: false };
+  return { config: values, major, version, spec: file ? specOf(file) : null, browser, platform: config.platform, arch: config.arch, resumed };
+};
+
+const openTab = async (heard) => {
+  tab = await Tab.open(connection, { ...project.config, major: project.major, headed: project.headed, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
+  if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
+};
+
+// --- errors ---
+
+const describeError = ({ name, message, stack, place }, file) => {
+  const location = placeOf(place, scripts) ?? placeOf(stack, scripts);
+  return { message: name ? `${name}: ${message}` : String(message), location: location ?? (file ? { file, line: 1, column: 1 } : null), snippet: location ? snippetAt(location) : null };
+};
+const ownError = (error, file = null) => ({ message: String(error?.message ?? error), location: file ? { file, line: 1, column: 1 } : null, snippet: null });
+
+// --- finding tests ---
+
+const specFiles = () => {
+  const { specPattern, excludeSpecPattern } = project.config;
+  const excluded = [excludeSpecPattern].flat().filter(Boolean);
+  const isExcluded = (path) => excluded.some((pattern) => matchesGlob(path, pattern) || matchesGlob(basename(path), pattern));
+  const found = [specPattern].flat().flatMap((pattern) => globSync(pattern, { cwd: project.root }));
+  return [...new Set(found)].filter((path) => !isExcluded(path) && !path.split('/').includes('node_modules')).sort().map((path) => join(project.root, path));
+};
+const selects = ({ file }, path) => {
+  if (path.includes(file)) return true;
+  try {
+    return new RegExp(file, 'i').test(path);
+  } catch {
+    return false;
+  }
+};
+
+/** Stands for the tests of a file that could not be read. */
+const UNREAD = 1e9;
+
+const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = grepInvert }) => {
+  const files = specFiles().filter((path) => !filters.length || filters.some((filter) => selects(filter, path)));
+  const { support } = project;
+  const tests = [];
+  const errors = [];
+  const declared = {};
+  if (!files.length) return { tests, errors, has_only: false };
+  await bundle([...(support ? [support] : []), ...files]);
+  try {
+    await openTab(() => {});
+  } catch (error) {
+    // Each file says so, as nobody knows its tests.
+    const title = `EveryTest could not open a page to read this file: ${error.message.split('\n').map((line) => line.trim()).filter(Boolean).join(' ')}`;
+    const unread = files.map((file) => ({ project: 0, file, index: UNREAD, titles: [title], suites: [], all_tags: [], line: 1, column: 1, only: false, timeout: 0, group: `0:${file}`, is_divisible: false, serial: null, retries: 0 }));
+    return { tests: unread, errors, has_only: false, declared: Object.fromEntries(files.map((file) => [file, 1])) };
+  }
+  try {
+    await tab.show(originOf(), scriptsFor([]), givenFor(null));
+    for (const path of files) {
+      const parts = [...(support ? [support] : []), path].map((file) => bundled.get(file));
+      for (const { name, text } of parts) tab.add(name, text);
+      const list = JSON.parse(await tab.evaluate(`(async () => { __everytest_forget(${JSON.stringify(specOf(path))}); for (const src of ${JSON.stringify(parts.map(({ name }) => `/__everytest/${name}`))}) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next }))); return __everytest_list(); })()`));
+      // The other files run all the same, and this one fails as a whole.
+      if (list.errors.length) Object.assign(list, { only: false, tests: [{ titles: ['An uncaught error was detected outside of a test'], written: null, suites: [] }] });
+      suites.set(path, new Set(list.tests.flatMap(({ titles }) => titles.slice(0, -1).map((_, index) => JSON.stringify(titles.slice(0, index + 1))))).size);
+      declared[path] = list.tests.length;
+      const local = relative(project.root, path);
+      for (const [index, { titles, written, suites: around }] of list.tests.entries()) {
+        const at = (place) => {
+          const { line, column } = placeOf(place, scripts) ?? { line: 1, column: 1 };
+          return { line, column };
+        };
+        const { line, column } = at(written);
+        const full = [local, ...titles].join(' ');
+        if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === line))) continue;
+        if (grep && !new RegExp(grep).test(full)) continue;
+        if (invert && new RegExp(invert).test(full)) continue;
+        tests.push({ project: 0, file: path, index, titles, suites: around.map((suite) => ({ title: suite.title, ...at(suite.written) })), all_tags: titles.join(' ').match(/@\S+/g) ?? [], line, column, only: list.only, timeout: 0, group: `0:${path}`, is_divisible: false, serial: null, retries: 0 });
+      }
+    }
+  } finally {
+    await tab.close();
+    tab = null;
+  }
+  // `only` counts within its file here, not for all of them.
+  return { tests, errors, has_only: false, declared };
+};
+
+// --- running tests ---
+
+const told = async (event, ...given) => project.handlers.get(event)?.(...given);
+
+/** The page tells the time of day, a timeline begins with its test. */
+const sinceBegin = (steps, began) =>
+  steps.map((step) => ({
+    ...step,
+    start: Math.max(0, step.start - began),
+    duration: step.unfinished ? Math.max(0, performance.timeOrigin + performance.now() - step.start) : step.duration,
+    steps: sinceBegin(step.steps, began),
+  }));
+
+/** Answers which tests still have to run, in a page of their own. */
+const runFile = async ({ file, tests }) => {
+  const { support, config } = project;
+  const spec = specOf(file);
+  const chosen = tests.map(({ index }) => index);
+  const left = new Set(chosen);
+  const begun = new Map();
+  const seen = [];
+  /** What the application showed when the test failed. */
+  let shown = null;
+  let finish;
+  const over = new Promise((resolve, reject) => (finish = { resolve, reject }));
+  await bundle([...(support ? [support] : []), file]);
+
+  const begin = (index) => {
+    if (begun.has(index)) return;
+    begun.set(index, performance.now());
+    connection.send({ begin: { index } });
+  };
+  const end = (index, status, errors = [], state = status, steps = []) => {
+    if (!left.delete(index)) return;
+    begin(index);
+    seen.push({ index, state });
+    connection.send({ end: { index, status, duration: performance.now() - begun.get(index), errors: errors.map((error) => describeError(error, file)), steps: sinceBegin(steps, performance.timeOrigin + begun.get(index)), page_errors: [], page: status === 'failed' ? shown : null } });
+    shown = null;
+  };
+  const load = async (origin, resumed) => {
+    await tab.show(origin, scriptsFor([...(support ? [support] : []), file]), givenFor(file, resumed));
+    await tab.send('Runtime.evaluate', { expression: `__everytest_run(${JSON.stringify(chosen)})` });
+  };
+  const says = {
+    begin: ({ index }) => begin(index),
+    end: ({ index, errors, steps }) => end(index, errors.length ? 'failed' : 'passed', errors, undefined, steps),
+    again: ({ titles, errors }) => console.error(`  ! ${file} › ${titles.join(' › ')} is tried again, as it failed: ${errors[0]?.message.split('\n')[0]}`),
+    skip: ({ index }) => end(index, 'skipped', [], 'pending'),
+    leave: ({ index }) => end(index, 'skipped'),
+    broken({ errors }) {
+      const [first, ...others] = [...left];
+      if (first !== undefined) end(first, 'failed', errors);
+      for (const index of others) end(index, 'skipped');
+      finish.resolve();
+    },
+    over: () => finish.resolve(),
+  };
+  const picture = async (given) => {
+    const details = await keepPicture(tab, { folder: config.screenshotsFolder, spec: relative(commonFolder(), file), ...given });
+    const changed = await told('after:screenshot', details);
+    return changed && typeof changed === 'object' ? { ...details, ...changed } : details;
+  };
+  const asked = {
+    move: ({ origin, ...resumed }) => {
+      load(origin, resumed).catch(finish.reject);
+    },
+    /** Files that a callback of `cy.origin` wants to have there. */
+    requireFor: async ({ names }) => {
+      const paths = names.map((name) => whereIs(name, file));
+      await bundle(paths);
+      return Object.fromEntries(
+        names.map((name, index) => {
+          const { name: script, text } = bundled.get(paths[index]);
+          tab.add(script, text);
+          return [name, script];
+        }),
+      );
+    },
+    task: (given) => runTask(project, given),
+    exec: (given) => runProgram(project, given),
+    readFile: (given) => readForTest(project, given),
+    writeFile: (given) => writeForTest(project, given),
+    fixture: (given) => readFixture(project, given),
+    request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major }),
+    env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
+    screenshot: picture,
+    failed: async ({ titles, attempt, view, hasPicture }) => {
+      if (view) shown = await tab.view(view.missing);
+      if (hasPicture) await picture({ titles, attempt, isFailure: true, clip: { x: 0, y: 0, width: tab.width, height: tab.height } });
+    },
+    sharedSession: ({ key, session, clear }) => {
+      if (clear) sharedSessions.clear();
+      else if (session) sharedSessions.set(key, session);
+      else return sharedSessions.get(key) ?? null;
+    },
+  };
+  const heard = async ({ id, name, given }, contextId) => {
+    if (id === undefined) return says[name]?.(given);
+    try {
+      const answer = asked[name] ?? tab.asked[name];
+      if (!answer) throw new Error(`the worker does not know "${name}"`);
+      tab.tell({ id, value: (await answer(given, contextId)) ?? null }, contextId);
+    } catch (error) {
+      tab?.tell({ id, error: { message: error.message } }, contextId);
+    }
+  };
+
+  const startedAt = new Date();
+  await told('before:spec', spec);
+  try {
+    await openTab(heard);
+  } catch (error) {
+    const [first, ...others] = tests;
+    end(first.index, 'failed', [{ message: `EveryTest could not open a page to run the test in: ${error.message}` }]);
+    return others;
+  }
+  tab.lost = (why) => says.broken({ errors: [{ message: `EveryTest lost the page that runs the tests: ${why}.` }] });
+  try {
+    await load(originOf(), null);
+    await over;
+  } finally {
+    await tab.close();
+    tab = null;
+  }
+  const count = (state) => seen.filter((one) => one.state === state).length;
+  const endedAt = new Date();
+  const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('pending'), skipped: count('skipped'), startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
+  const results = { stats, spec, tests: seen.map(({ state }) => ({ state, attempts: [{ state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
+  await told('after:spec', spec, results);
+  totals.runs.push(results);
+  totals.totalTests += stats.tests;
+  totals.totalPassed += stats.passes;
+  totals.totalFailed += stats.failures;
+  totals.totalPending += stats.pending;
+  totals.totalSkipped += stats.skipped;
+  return [];
+};
+
+/** The folder that all test files are in, as pictures are kept below it. */
+let common;
+const commonFolder = () => {
+  if (common) return common;
+  const folders = specFiles().map((path) => path.split('/').slice(0, -1));
+  const [first = []] = folders;
+  let depth = 0;
+  while (depth < first.length && folders.every((one) => one[depth] === first[depth])) depth++;
+  return (common = first.slice(0, depth).join('/') || project.root);
+};
+
+const HANDLERS = {
+  async start({ config: path, overrides, env, worker_index, parallel_index }) {
+    for (const name of Object.keys(process.env)) if (!(name in env) && name !== 'EVERYTEST_EXECUTABLE') delete process.env[name];
+    Object.assign(process.env, env, { TEST_WORKER_INDEX: String(worker_index), TEST_PARALLEL_INDEX: String(parallel_index) });
+    const { retries, reporter = null, maxFailures = 0, globalTimeout = 0, workers = 1, shard = null, forbidOnly = false, failOnFlakyTests = false, quiet = false, use } = overrides ?? {};
+    project = await loadProject(path ?? undefined, process.cwd(), retries === undefined ? {} : { retries });
+    project.headed = use?.headless === false;
+    connection.send({
+      ready: {
+        root: project.root, workers: String(workers), forbid_only: forbidOnly, max_failures: maxFailures, shard, global_timeout: globalTimeout, fail_on_flaky_tests: failOnFlakyTests, quiet, test_root: project.root, reporter, described: {},
+        global_setup: project.handlers.has('before:run'), global_teardown: project.handlers.has('after:run'), web_servers: [], projects: [{ name: '', dependencies: [], teardown: null, browser: 'chromium' }], settled: null,
+      },
+    });
+  },
+  async collect(asked) {
+    connection.send({ collected: await collectAll(asked) });
+  },
+  async run(group) {
+    const [first] = group.tests;
+    let remaining = [];
+    try {
+      if (first.index === UNREAD) throw new Error('EveryTest could not open a page to read this file.');
+      remaining = await runFile(group);
+    } catch (error) {
+      connection.send({ end: { index: first.index, status: 'failed', duration: 0, errors: [ownError(error, group.file)], steps: [], page_errors: [], page: null } });
+    }
+    connection.send({ done: { remaining, failed: remaining.length > 0, kept: false } });
+  },
+  async global({ stage }) {
+    const { config } = project;
+    if (stage === 'globalSetup') await told('before:run', { config, specs: specFiles().map(specOf), specPattern: config.specPattern, browser: { name: 'chrome', family: 'chromium' }, system: { osName: config.platform, osVersion: '' }, cypressVersion: project.version });
+    else await told('after:run', { ...totals, endedTestsAt: new Date().toISOString(), config, cypressVersion: project.version, status: 'finished' });
+    connection.send({ global_done: { env: { ...process.env } } });
+  },
+  async stop() {
+    process.exit(0);
+  },
+};
+
+process.on('uncaughtException', (error) => {
+  console.error(error);
+  process.exit(1);
+});
+
+connection = await Connection.open(process.argv[2]);
+let queue = Promise.resolve();
+connection.onmessage = (message) => {
+  const [[kind, payload]] = Object.entries(message);
+  queue = queue.then(() => HANDLERS[kind]?.(payload)).catch((error) => connection.send({ broken: ownError(error) }));
+};

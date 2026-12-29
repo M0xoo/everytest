@@ -14,7 +14,9 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use everytest_plugin_sdk::{Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Usage, VIEW, View};
+use everytest_plugin_sdk::{
+    Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Typed, Usage, VIEW, View, phases,
+};
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
@@ -24,11 +26,25 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 /// How a platform does what every app needs.
 pub trait Driver: Send + Sync {
+    /// Whether it touches places, so that what moves has to come to rest first.
+    const TOUCHES_PLACES: bool = true;
     fn look(&self) -> impl Future<Output = Result<Screen>> + Send;
     /// Answers once something happened after `changes`, or after `limit`.
     fn wait(&self, changes: u64, limit: Duration) -> impl Future<Output = Result<()>> + Send;
     /// Answers false when the system did not let the touch begin.
     fn touch(&self, finger: &Finger) -> impl Future<Output = Result<bool>> + Send;
+    /// Answers false where two touches do the same.
+    fn double_touch(&self, _: &Finger) -> impl Future<Output = Result<bool>> + Send {
+        async { Ok(false) }
+    }
+    /// Takes what is under the finger along, where that is something else than to scroll. Answers as `touch` does.
+    fn drag(&self, finger: &Finger) -> impl Future<Output = Result<bool>> + Send {
+        self.touch(finger)
+    }
+    /// Brings an element of the last look into sight at once, or answers false where that takes swipes.
+    fn show(&self, _: usize) -> impl Future<Output = Result<bool>> + Send {
+        async { Ok(false) }
+    }
     /// Waits until the field that has the focus takes keys. The app may move the focus in the meantime.
     fn ready_for_keys(&self) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
@@ -62,73 +78,70 @@ pub fn film_actions() -> [Action; 2] {
         .map(|(name, about)| Action { name: name.into(), description: about.into(), kind: ActionKind::Act })
 }
 
+const ACTIONS: &[(ActionKind, &str, &str)] = &[
+    (ActionKind::Act, "tap", "Tap what was selected, once it can be; { position: { x, y } }"),
+    (ActionKind::Act, "click", "The same as tap"),
+    (ActionKind::Act, "doubleTap", "Tap it twice"),
+    (ActionKind::Act, "longPress", "Hold a finger on it; { duration } in milliseconds"),
+    (
+        ActionKind::Act,
+        "swipe",
+        "Move a finger `up`, `down`, `left` or `right` over it, or over the screen; { distance } from 0 to 1",
+    ),
+    (
+        ActionKind::Act,
+        "drag",
+        "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
+    ),
+    (
+        ActionKind::Act,
+        "tapAt",
+        "Tap a place; { x, y, held } as parts of the screen, or of what was selected, or { pixels: true } to count those",
+    ),
+    (ActionKind::Act, "eraseText", "Remove so many characters from the end of the field that has the focus"),
+    (ActionKind::Act, "hideKeyboard", "Put the keyboard away"),
+    (ActionKind::Act, "waitUntilStill", "Wait until nothing has moved for { still } milliseconds, for { limit } at most"),
+    (ActionKind::Act, "scrollIntoView", "Scroll until it can be seen; { direction: 'down' | 'up' | 'left' | 'right' }"),
+    (ActionKind::Act, "fill", "Replace the text of a field"),
+    (ActionKind::Act, "clear", "Empty a field"),
+    (ActionKind::Act, "type", "Type a text into what has the focus, or into what was selected"),
+    (ActionKind::Act, "press", "Press a key such as `Enter` or `Back`"),
+    (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
+    (ActionKind::Read, "textContent", "The text of what was selected, or of the whole screen"),
+    (ActionKind::Read, "area", "Where it is: { left, top, right, bottom } as parts of the screen"),
+    (ActionKind::Read, "count", "How many elements match"),
+    (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
+    (ActionKind::Read, VIEW, "What there is to see"),
+    (ActionKind::Read, "outline", "What is on the screen, one element per line"),
+    (ActionKind::Select, "getByText", "By the words on it: a part of them in any case, a regular expression, or { exact: true }"),
+    (ActionKind::Select, "getByRole", "By its role; { name, exact, checked, selected, disabled }"),
+    (ActionKind::Select, "getByLabel", "By its label for accessibility"),
+    (ActionKind::Select, "getByPlaceholder", "By the hint of an empty field"),
+    (ActionKind::Select, "getByTestId", "By its identifier"),
+    (
+        ActionKind::Select,
+        "matching",
+        "The first one that is like { text, id, enabled, below, childOf, index, … }, all as in Maestro",
+    ),
+    (ActionKind::Select, "filter", "Of the matches, those with { hasText, hasNotText }"),
+    (ActionKind::Select, "first", "The first match"),
+    (ActionKind::Select, "last", "The last match"),
+    (ActionKind::Select, "nth", "The match at a position; negative ones count from the end"),
+    (ActionKind::Expect, "toBeVisible", "It can be seen"),
+    (ActionKind::Expect, "toBeHidden", "It is not there or cannot be seen"),
+    (ActionKind::Expect, "toHaveCount", "So many elements match"),
+    (ActionKind::Expect, "toHaveText", "Its text is this, or fits a regular expression"),
+    (ActionKind::Expect, "toContainText", "This is a part of its text"),
+    (ActionKind::Expect, "toHaveValue", "The field holds this"),
+    (ActionKind::Expect, "toBeEnabled", "It can be used"),
+    (ActionKind::Expect, "toBeDisabled", "It cannot be used"),
+    (ActionKind::Expect, "toBeChecked", "It is checked or switched on"),
+    (ActionKind::Expect, "toBeSelected", "It is selected"),
+    (ActionKind::Expect, "toBeFocused", "It has the focus"),
+];
+
 /// The actions that [`answer`] knows for every platform.
 pub fn actions() -> Vec<Action> {
-    const ACTIONS: &[(ActionKind, &str, &str)] = &[
-        (ActionKind::Act, "tap", "Tap what was selected, once it can be; { position: { x, y } }"),
-        (ActionKind::Act, "click", "The same as tap"),
-        (ActionKind::Act, "doubleTap", "Tap it twice"),
-        (ActionKind::Act, "longPress", "Hold a finger on it; { duration } in milliseconds"),
-        (
-            ActionKind::Act,
-            "swipe",
-            "Move a finger `up`, `down`, `left` or `right` over it, or over the screen; { distance } from 0 to 1",
-        ),
-        (
-            ActionKind::Act,
-            "drag",
-            "Move a finger from one place to another; { from: { x, y }, to: { x, y }, duration }, as parts of the screen from 0 to 1",
-        ),
-        (
-            ActionKind::Act,
-            "tapAt",
-            "Tap a place; { x, y, held } as parts of the screen, or of what was selected, or { pixels: true } to count those",
-        ),
-        (ActionKind::Act, "eraseText", "Remove so many characters from the end of the field that has the focus"),
-        (ActionKind::Act, "hideKeyboard", "Put the keyboard away"),
-        (ActionKind::Act, "waitUntilStill", "Wait until nothing has moved for { still } milliseconds, for { limit } at most"),
-        (ActionKind::Act, "scrollIntoView", "Scroll until it can be seen; { direction: 'down' | 'up' | 'left' | 'right' }"),
-        (ActionKind::Act, "fill", "Replace the text of a field"),
-        (ActionKind::Act, "clear", "Empty a field"),
-        (ActionKind::Act, "type", "Type a text into what has the focus, or into what was selected"),
-        (ActionKind::Act, "press", "Press a key such as `Enter` or `Back`"),
-        (ActionKind::Act, "screenshot", "A PNG of the screen, in base64; { path } to write it there"),
-        (ActionKind::Read, "textContent", "The text of what was selected, or of the whole screen"),
-        (ActionKind::Read, "area", "Where it is: { left, top, right, bottom } as parts of the screen"),
-        (ActionKind::Read, "count", "How many elements match"),
-        (ActionKind::Read, "isVisible", "Whether it can be seen right now"),
-        (ActionKind::Read, VIEW, "What there is to see"),
-        (ActionKind::Read, "outline", "What is on the screen, one element per line"),
-        (
-            ActionKind::Select,
-            "getByText",
-            "By the words on it: a part of them in any case, a regular expression, or { exact: true }",
-        ),
-        (ActionKind::Select, "getByRole", "By its role; { name, exact, checked, selected, disabled }"),
-        (ActionKind::Select, "getByLabel", "By its label for accessibility"),
-        (ActionKind::Select, "getByPlaceholder", "By the hint of an empty field"),
-        (ActionKind::Select, "getByTestId", "By its identifier"),
-        (
-            ActionKind::Select,
-            "matching",
-            "The first one that is like { text, id, enabled, below, childOf, index, … }, all as in Maestro",
-        ),
-        (ActionKind::Select, "filter", "Of the matches, those with { hasText, hasNotText }"),
-        (ActionKind::Select, "first", "The first match"),
-        (ActionKind::Select, "last", "The last match"),
-        (ActionKind::Select, "nth", "The match at a position; negative ones count from the end"),
-        (ActionKind::Expect, "toBeVisible", "It can be seen"),
-        (ActionKind::Expect, "toBeHidden", "It is not there or cannot be seen"),
-        (ActionKind::Expect, "toHaveCount", "So many elements match"),
-        (ActionKind::Expect, "toHaveText", "Its text is this, or fits a regular expression"),
-        (ActionKind::Expect, "toContainText", "This is a part of its text"),
-        (ActionKind::Expect, "toHaveValue", "The field holds this"),
-        (ActionKind::Expect, "toBeEnabled", "It can be used"),
-        (ActionKind::Expect, "toBeDisabled", "It cannot be used"),
-        (ActionKind::Expect, "toBeChecked", "It is checked or switched on"),
-        (ActionKind::Expect, "toBeSelected", "It is selected"),
-        (ActionKind::Expect, "toBeFocused", "It has the focus"),
-    ];
     let action = |(kind, name, about): &(ActionKind, &str, &str)| Action {
         name: (*name).into(),
         description: (*about).into(),
@@ -151,25 +164,63 @@ const STANDS_FOR: Duration = Duration::from_millis(200);
 /// Looks whenever something changes, until `seen` is content.
 pub async fn until<T>(driver: &impl Driver, end: Instant, seen: impl Fn(&Screen) -> Result<Outcome<T>>) -> Result<T> {
     let mut last = "the screen did not answer".to_owned();
+    // What is waited for, and since when.
+    let mut waiting: Option<(&str, Instant)> = None;
     loop {
+        let looked = Instant::now();
         let Ok(screen) = timeout_at(end + Duration::from_secs(1), driver.look()).await else {
             return Err(PluginError::timeout(last));
         };
         let screen = screen?;
         match seen(&screen)? {
-            Ok(outcome) => return Ok(outcome),
-            Err(reason) => last = reason,
+            Ok(outcome) => {
+                if let Some((kind, since)) = waiting {
+                    phases::note(kind, None, since, looked - since);
+                    phases::note(phases::NOTICE, None, looked, looked.elapsed());
+                }
+                return Ok(outcome);
+            }
+            Err(reason) => {
+                let kind = hindrance(&reason);
+                if waiting.is_none_or(|(before, _)| before != kind) {
+                    if let Some((before, since)) = waiting {
+                        phases::note(before, None, since, looked - since);
+                    }
+                    waiting = Some((kind, looked));
+                }
+                last = reason;
+            }
         }
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            if let Some((kind, since)) = waiting {
+                phases::note(phases::LIMIT, Some(kind.to_owned()), since, since.elapsed());
+            }
             return Err(PluginError::timeout(last));
         }
         driver.wait(screen.changes, left.min(LONGEST_WAIT)).await?;
     }
 }
 
+const NOTHING: &str = "nothing on the screen matches";
+const DISABLED: &str = " is disabled";
+const COVERED: &str = " is covered by another window";
+
 fn nothing() -> String {
-    "nothing on the screen matches".to_owned()
+    NOTHING.to_owned()
+}
+
+/// The kind of phase that a wait for this reason is.
+fn hindrance(reason: &str) -> &'static str {
+    if reason == NOTHING {
+        phases::FIND
+    } else if reason.ends_with(DISABLED) {
+        phases::ENABLED
+    } else if reason.ends_with(COVERED) {
+        phases::COVERED
+    } else {
+        phases::CONDITION
+    }
 }
 
 /// The one element that is meant. Those out of sight only count if there is no other.
@@ -186,49 +237,55 @@ fn only_one(screen: &Screen, usage: &Usage) -> Result<Outcome<usize>> {
 }
 
 enum Found {
-    At(Point),
-    OutOfSight,
+    At(Point, usize),
+    OutOfSight(Option<Screen>),
     UnderKeyboard,
 }
 
 /// Where to put a finger on what was selected, once that works.
-async fn reach(driver: &impl Driver, usage: &Usage, end: Instant) -> Result<Point> {
+async fn reach<D: Driver>(driver: &D, usage: &Usage, end: Instant) -> Result<Finger> {
     let position = usage.args.iter().find_map(|options| {
         let position = options.get("position")?;
         Some(Point { x: position["x"].as_f64()?, y: position["y"].as_f64()? })
     });
     let mut before = None;
+    let mut seen: Option<Screen> = None;
     loop {
-        let found = until(driver, end, |screen| {
+        let find = |screen: &Screen| {
             let index = match only_one(screen, usage)? {
                 Ok(index) => index,
                 Err(reason) => return Ok(Err(reason)),
             };
             let element = &screen.elements[index];
             if !element.is_enabled {
-                return Ok(Err(format!("{} is disabled", screen.describe(index))));
+                return Ok(Err(format!("{}{DISABLED}", screen.describe(index))));
             }
             let point = match position {
                 Some(Point { x, y }) => Point { x: element.area.left + x, y: element.area.top + y },
                 None => element.area.middle(),
             };
             if !element.is_visible || element.area.is_empty() {
-                return Ok(Ok(Found::OutOfSight));
+                return Ok(Ok(Found::OutOfSight(keep::<D>(screen))));
             }
             Ok(match screen.covering(index, point) {
-                None => Ok(Found::At(point)),
+                None => Ok(Found::At(point, index)),
                 window if window == screen.keyboard => Ok(Found::UnderKeyboard),
-                _ => Err(format!("{} is covered by another window", screen.describe(index))),
+                _ => Err(format!("{}{COVERED}", screen.describe(index))),
             })
-        })
-        .await?;
+        };
+        let found = match seen.take().map(|screen| find(&screen)).transpose()? {
+            Some(Ok(found)) => found,
+            _ => until(driver, end, find).await?,
+        };
         match found {
-            Found::At(point) if before.replace(point) == Some(point) => return Ok(point),
-            Found::At(_) => sleep(STILL_FOR).await,
-            Found::OutOfSight => scroll_to(driver, usage, None, end).await?,
+            Found::At(point, element) if before.replace(point) == Some(point) || (!D::TOUCHES_PLACES && position.is_none()) => {
+                return Ok(Finger { on: position.is_none().then_some(element), ..Finger::tap(point) });
+            }
+            Found::At(..) => phases::spend(phases::NOTICE, sleep(STILL_FOR)).await,
+            Found::OutOfSight(screen) => seen = scroll_to(driver, usage, None, end, screen).await?,
             Found::UnderKeyboard => {
                 if !driver.hide_keyboard().await? {
-                    scroll_to(driver, usage, None, end).await?;
+                    scroll_to(driver, usage, None, end, None).await?;
                     continue;
                 }
                 let is_gone = |screen: &Screen| match screen.keyboard {
@@ -252,7 +309,7 @@ async fn touch(driver: &impl Driver, finger: &Finger, end: Instant) -> Result<()
 /// Taps what was selected, wherever it is by the time the system lets it.
 async fn tap(driver: &impl Driver, usage: &Usage, held: Duration, end: Instant) -> Result<Finger> {
     loop {
-        let finger = Finger { held, ..Finger::tap(reach(driver, usage, end).await?) };
+        let finger = Finger { held, ..reach(driver, usage, end).await? };
         if driver.touch(&finger).await? {
             return Ok(finger);
         }
@@ -264,15 +321,30 @@ async fn refused(end: Instant) -> Result<()> {
     if Instant::now() >= end {
         return Err(PluginError::timeout("the system refuses the touch"));
     }
-    sleep(STILL_FOR).await;
+    phases::spend(phases::LOAD, sleep(STILL_FOR)).await;
     Ok(())
 }
 
-/// Swipes until what was selected can be seen, or nothing moves any more.
-async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direction>, end: Instant) -> Result<()> {
+/// Where scrolling is over at once, what was seen last is still what there is to see.
+fn keep<D: Driver>(screen: &Screen) -> Option<Screen> {
+    (!D::TOUCHES_PLACES).then(|| screen.clone())
+}
+
+/// Swipes until what was selected can be seen, or nothing moves any more. `seen` is what there is to see, and so is the answer, if known.
+async fn scroll_to<D: Driver>(
+    driver: &D,
+    usage: &Usage,
+    direction: Option<Direction>,
+    end: Instant,
+    mut seen: Option<Screen>,
+) -> Result<Option<Screen>> {
     let mut in_vain = 0;
+    let mut is_new = true;
     loop {
-        let screen = driver.look().await?;
+        let screen = match seen.take() {
+            Some(screen) => screen,
+            None => driver.look().await?,
+        };
         let found = find(&screen, &usage.target)?;
         let is_in_sight = |element: &usize| {
             let Element { is_visible, area, .. } = &screen.elements[*element];
@@ -280,7 +352,24 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
             *is_visible && !area.is_empty() && (front.is_none() || front != screen.keyboard)
         };
         if found.iter().any(is_in_sight) {
-            return Ok(());
+            return Ok(keep::<D>(&screen));
+        }
+        let soon = end.min(Instant::now() + SCROLLS_WITHIN);
+        if std::mem::take(&mut is_new)
+            && let Some(element) = found.first()
+            && driver.show(*element).await?
+        {
+            let moved = |now: &Screen| {
+                Ok(if now.elements == screen.elements { Err("nothing moved".to_owned()) } else { Ok(keep::<D>(now)) })
+            };
+            match until(driver, soon, moved).await {
+                Ok(now) => {
+                    seen = now;
+                    continue;
+                }
+                Err(PluginError { code: ErrorCode::Timeout, .. }) => continue,
+                Err(error) => return Err(error),
+            }
         }
         let is_scroller = |index: &usize| screen.elements[*index].is_scrollable && screen.elements[*index].is_visible;
         let around = found.first().and_then(|element| screen.around(*element).find(is_scroller));
@@ -302,15 +391,15 @@ async fn scroll_to(driver: &impl Driver, usage: &Usage, direction: Option<Direct
         let towards = found.first().map(|element| Direction::towards(&area, &screen.elements[*element].area));
         // What is further down comes up when the finger moves up.
         let finger = direction.or(towards).unwrap_or(Direction::Down).opposite();
-        touch(driver, &stroke(&area, finger, 0.6), end).await?;
+        touch(driver, &stroke(&area, finger, if D::TOUCHES_PLACES { 0.6 } else { 0.9 }), end).await?;
         // An app that is busy moves later, and one swipe can be lost to a keyboard that just came up.
         let soon = end.min(Instant::now() + SCROLLS_WITHIN);
         let moved = until(driver, soon, |now| {
             let is_same = now.elements == screen.elements && now.above_keyboard(area) == area;
-            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(()) })
+            Ok(if is_same { Err("nothing moved".to_owned()) } else { Ok(keep::<D>(now)) })
         });
         match moved.await {
-            Ok(()) => in_vain = 0,
+            Ok(now) => (in_vain, seen) = (0, now),
             Err(PluginError { code: ErrorCode::Timeout, .. }) => in_vain += 1,
             Err(error) => return Err(error),
         }
@@ -337,6 +426,16 @@ pub async fn view(driver: &impl Driver, title: &str) -> Result<View> {
 
 /// Answers an action that [`actions`] lists.
 pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
+    let is_act = ACTIONS.iter().any(|(kind, name, _)| *name == action && *kind == ActionKind::Act);
+    let whole = match action {
+        "screenshot" | FILM | END_FILM => phases::EVIDENCE,
+        _ if is_act => phases::INPUT,
+        _ => phases::ENGINE,
+    };
+    phases::spend(whole, perform(driver, action, usage, directory)).await
+}
+
+async fn perform(driver: &impl Driver, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
     let first = usage.args.first().unwrap_or(&Value::Null);
     // What was there in the meantime counts as well.
     let since_touch = usage.args.last().is_some_and(|options| options["sinceTouch"] == true);
@@ -347,8 +446,14 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
     match action {
         "tap" | "click" => drop(tap(driver, usage, Duration::ZERO, end).await?),
         "doubleTap" => {
-            let finger = tap(driver, usage, Duration::ZERO, end).await?;
-            touch(driver, &finger, end).await?;
+            let mut finger = reach(driver, usage, end).await?;
+            if !driver.double_touch(&finger).await? {
+                if !driver.touch(&finger).await? {
+                    refused(end).await?;
+                    finger = tap(driver, usage, Duration::ZERO, end).await?;
+                }
+                touch(driver, &finger, end).await?;
+            }
         }
         "longPress" => {
             let duration = Duration::from_millis(first["duration"].as_u64().unwrap_or(600));
@@ -400,7 +505,10 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
                 true => Point { y: start.y, ..goal },
                 false => goal,
             };
-            touch(driver, &gesture::line(start, goal, duration), end).await?;
+            let line = gesture::line(start, goal, duration);
+            while !driver.drag(&line).await? {
+                refused(end).await?;
+            }
         }
         "eraseText" => {
             let count = first.as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or(usize::MAX);
@@ -446,16 +554,29 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
         }
         "scrollIntoView" => {
             let direction = first["direction"].as_str().map(Direction::parse).transpose()?;
-            scroll_to(driver, usage, direction, end).await?;
+            scroll_to(driver, usage, direction, end, None).await?;
         }
         "fill" | "clear" | "type" => {
             let text = if action == "clear" { "" } else { text()? };
-            if has_target {
-                focus(driver, usage, end, action == "type").await?;
-            } else if action == "type" {
-                driver.ready_for_keys().await?;
+            let is_secret = if has_target {
+                focus(driver, usage, end, action == "type").await?
+            } else {
+                if action == "type" {
+                    driver.ready_for_keys().await?;
+                }
+                let screen = driver.look().await?;
+                let mut focused = screen.elements.iter().filter(|element| element.is_focused).peekable();
+                // Nobody knows about a field that cannot be seen.
+                focused.peek().is_none() || focused.any(|element| element.is_secret)
+            };
+            if action == "type" {
+                driver.type_text(text).await?
+            } else {
+                driver.set_text(text).await?
             }
-            if action == "type" { driver.type_text(text).await? } else { driver.set_text(text).await? }
+            if action != "clear" {
+                return Ok(json!(Typed { is_secret }));
+            }
         }
         "press" => {
             if has_target {
@@ -538,18 +659,19 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
     Ok(Value::Null)
 }
 
-/// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any.
-async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<()> {
-    let has_focus = |screen: &Screen, element: usize| {
-        let inner = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused);
-        inner.is_some_and(|(inner, _)| inner == element || screen.around(inner).any(|outer| outer == element))
+/// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any. Answers
+/// whether that field hides what is typed.
+async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<bool> {
+    let focused_in = |screen: &Screen, element: usize| {
+        let (inner, field) = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused)?;
+        (inner == element || screen.around(inner).any(|outer| outer == element)).then_some(field.is_secret)
     };
     let mut is_ready = !for_keys;
     loop {
         let screen = driver.look().await?;
-        if only_one(&screen, usage)?.is_ok_and(|element| has_focus(&screen, element)) {
+        if let Some(is_secret) = only_one(&screen, usage)?.ok().and_then(|element| focused_in(&screen, element)) {
             if is_ready {
-                return Ok(());
+                return Ok(is_secret);
             }
             driver.ready_for_keys().await?;
             is_ready = true;
@@ -565,16 +687,12 @@ async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool
         let soon = end.min(Instant::now() + Duration::from_secs(1));
         let focused = until(driver, soon, |screen| {
             Ok(only_one(screen, usage)?.and_then(|element| {
-                if has_focus(screen, element) {
-                    Ok(())
-                } else {
-                    Err(format!("{} did not get the focus", screen.describe(element)))
-                }
+                focused_in(screen, element).ok_or_else(|| format!("{} did not get the focus", screen.describe(element)))
             }))
         });
         match focused.await {
             Err(PluginError { code: ErrorCode::Timeout, .. }) if Instant::now() < end => {}
-            Ok(()) if for_keys => {}
+            Ok(_) if for_keys => {}
             outcome => return outcome,
         }
     }
@@ -683,6 +801,16 @@ mod tests {
         let (answer, typed) = types(2, 5000).await;
         answer.unwrap();
         assert_eq!(typed, " x");
+    }
+
+    #[tokio::test]
+    async fn a_field_nobody_can_see_may_be_for_a_password() {
+        for (blank, is_secret) in [(0, false), (usize::MAX, true)] {
+            let app = App { is_focused: Mutex::new(true), blank: Mutex::new(blank), ..App::default() };
+            let usage = Usage { target: Vec::new(), args: vec![json!("x")], not: false, timeout: 5000 };
+            let typed = answer(&app, "type", &usage, std::path::Path::new(".")).await.unwrap();
+            assert_eq!(typed["is_secret"], is_secret);
+        }
     }
 
     #[tokio::test]

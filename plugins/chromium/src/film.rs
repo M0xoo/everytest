@@ -10,6 +10,7 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{PluginError, Result, from_json, to_json};
+use everytest_web::params::{Call, LoadState};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::Instant;
@@ -18,8 +19,7 @@ use crate::{
     cdp::{Cdp, Event},
     page::Page,
     prepare,
-    scripts::Call,
-    tab::{ACKNOWLEDGE, LoadState},
+    tab::ACKNOWLEDGE,
     webm,
 };
 
@@ -83,8 +83,8 @@ impl Film {
         Some((ACKNOWLEDGE, json!({ "sessionId": session_id })))
     }
 
-    /// Writes the video to `path`, and keeps the pictures if filming goes on.
-    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path, goes_on: bool) -> Result<()> {
+    /// Writes the video to `path`, and keeps the pictures if filming goes on. Answers when it begins, in seconds since 1970.
+    pub async fn save(&self, cdp: &Arc<Cdp>, path: &Path, goes_on: bool) -> Result<f64> {
         #[derive(Serialize)]
         struct Frame<'a> {
             at: u64,
@@ -122,14 +122,14 @@ impl Film {
         });
         let video = webm::file(self.width, self.height, &parts.collect::<Result<Vec<_>>>()?, end / 1000);
         let saved = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(path, video));
-        return saved.map_err(|error| PluginError::internal(format!("cannot write {}: {error}", path.display())));
+        return saved.map(|()| begin).map_err(|error| PluginError::internal(format!("cannot write {}: {error}", path.display())));
 
         async fn encode(page: &Page, argument: &serde_json::value::RawValue) -> Result<Vec<Encoded>> {
             let deadline = Instant::now() + PATIENCE;
             // Encoders are only there for pages the browser trusts, such as files.
             let place = env::temp_dir().join(format!("everytest-{}-encoder.html", process::id()));
             fs::write(&place, "<!doctype html>").map_err(PluginError::internal)?;
-            page.goto(&page.root(), &format!("file://{}", place.display()), LoadState::Load, deadline).await?;
+            page.goto(&page.root(), &format!("file://{}", place.display()), None, LoadState::Load, deadline).await?;
             let call = Call { function: ENCODE.to_owned(), argument, handles: Vec::new(), keep: false };
             from_json(Some(&*page.evaluate(&page.root(), &call, deadline).await?))
         }

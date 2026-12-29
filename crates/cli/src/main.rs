@@ -10,8 +10,9 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
+use everytest_server as server;
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -22,6 +23,13 @@ use tokio::sync::mpsc;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Args)]
+struct ServerArgs {
+    /// Its address; can be left out if you use only one
+    #[arg(long, value_name = "URL", env = "EVERYTEST_SERVER")]
+    server: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -39,6 +47,28 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Sign in to the server that your team shares, in the browser
+    Login {
+        #[command(flatten)]
+        server: ServerArgs,
+        /// How to sign in, if the server has several ways, such as `github`
+        #[arg(long, value_name = "WAY")]
+        with: Option<String>,
+    },
+    /// Sign out of a server
+    Logout {
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Change what the server that your team shares allows
+    #[command(subcommand)]
+    Cloud(CloudCommand),
+    /// Run a server for a team
+    Server {
+        /// What it uses and where it listens
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+    },
     /// Write plugins, and see whether they do what they have to
     #[command(subcommand)]
     Plugin(PluginCommand),
@@ -57,6 +87,26 @@ enum Command {
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
+    #[command(hide = true)]
+    ForCypress { output: PathBuf, files: Vec<PathBuf> },
+}
+
+#[derive(Subcommand)]
+enum CloudCommand {
+    /// Let the CI jobs of a repository send runs, without a key
+    Allow {
+        /// Such as `acme/shop`
+        repository: String,
+        /// The account that gets the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        /// Where the repository is, if the server knows several services
+        #[arg(long, value_name = "SERVICE")]
+        at: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -176,6 +226,11 @@ struct CheckArgs {
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
     #[arg(long)]
     watch: bool,
+    /// Whether to keep the run in `.everytest/runs`, for EveryTest Studio to open later. `pictures` keeps the screen after
+    /// every step too, and not only of a failure, which takes longer. The default is `false` when `CI` is set, and
+    /// neither `EVERYTEST_KEY` nor `EVERYTEST_PROJECT` is
+    #[arg(long, value_name = "WHICH", value_parser = ["true", "false", "pictures"])]
+    record: Option<String>,
     #[command(flatten)]
     flows: FlowArgs,
 }
@@ -190,7 +245,7 @@ enum CarryOn {
 impl CarryOn {
     fn keep_after(self) -> Option<u32> {
         match self {
-            Self::Auto => Some(1000),
+            Self::Auto => Some(KEEP_AFTER),
             Self::Always => Some(0),
             Self::Never => None,
         }
@@ -205,11 +260,21 @@ async fn main() -> ExitCode {
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
+        Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
+        Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
+            server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
+        }
+        Command::Server { config } => server::serve(&config).await.map(|()| true),
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::ForCypress { output, files } => {
+            let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
+            everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
+        }
     };
     match passed {
         Ok(true) => ExitCode::SUCCESS,
@@ -229,6 +294,10 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     }
 }
 
+/// Why a run is on its own, and may find the ports of its servers taken.
+const BUSY: &str =
+    "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
+
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
     let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
@@ -247,22 +316,47 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
+    let proof = server::Proof::from_env();
     let mut options = options(args, &directory);
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
+        if proof.is_some() {
+            eprintln!("  ! a run on another machine is not sent to the server yet");
+        }
         return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
     }
+    let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
+    options.tells_where = sender.is_some();
+    let take = sender.as_ref().map(server::Sender::folder);
+    let show = move |output| match (output, &take) {
+        (Output::Kept(folder), Some(take)) => take(folder),
+        (output, _) => output.print(),
+    };
+    let passed = check_here(directory, options, use_session, show).await;
+    if let Some(sender) = sender {
+        sender.finish().await;
+    }
+    passed
+}
+
+async fn check_here(
+    directory: PathBuf,
+    mut options: Options,
+    use_session: bool,
+    show: impl Fn(Output) + Send + 'static,
+) -> Result<bool> {
     if use_session {
         // A run there can also leave a failed test there to carry on with.
-        match session::run(&directory, &options, |output| output.print()).await {
+        match session::run(&directory, &options, &show).await {
             Ok(Some(outcome)) => return outcome,
+            Ok(None) if !options.list => eprintln!("{BUSY}"),
             Ok(None) => {}
             Err(error) => eprintln!("  ! {error}"),
         }
     }
     options.keep_after = None;
-    run_here(directory, options, |output| output.print()).await
+    run_here(directory, options, show).await
 }
 
 async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + Send + 'static) -> Result<bool> {
@@ -329,13 +423,21 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         last_failed: args.last_failed,
         only_changed: args.only_changed,
         changed: None,
+        kept_back: Vec::new(),
         pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
         keep_after: args.carry_on.keep_after(),
         live: None,
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
+        record: args
+            .record
+            .as_ref()
+            .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
+        pictures: args.record.as_deref() == Some("pictures"),
+        tells_where: false,
     };
     args.flows.apply(&mut options, directory);
     options

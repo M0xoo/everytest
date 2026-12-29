@@ -45,6 +45,23 @@ test('a new plugin passes its checks, and is asked about again when it changes',
   expect((await office.run(AFAR, elsewhere)).stderr).toContain('is not in everytest.lock');
 });
 
+test('a plugin can be a folder, of which every file counts', async ({ terminal, office }) => {
+  await office.run(['plugin', 'new', 'connection', 'tools/tunnel/plugin.mjs']);
+  office.write({
+    'tools/tunnel/lib/more.mjs': 'export {};\n',
+    'tools/tunnel/plugin.mjs': office.read('tools/tunnel/plugin.mjs') + "\nawait import('./lib/more.mjs');\n",
+    'machines.yml': 'office:\n  connection: { plugin: ./tools/tunnel }\n',
+  });
+  await ask({ terminal, office }, 'y');
+  await expect(terminal).toHaveExitCode(0);
+  const elsewhere = { CI: '1', XDG_CONFIG_HOME: `${office.folder}/nothing` };
+  expect((await office.run(AFAR, elsewhere)).exitCode).toBe(0);
+  // As when only some of it was copied.
+  await office.here('rm tools/tunnel/lib/more.mjs');
+  expect((await office.run(AFAR)).stderr).toContain('which is not the version in the lock file');
+  expect((await office.run(AFAR, elsewhere)).stderr).toContain('is not what everytest.lock has a checksum of');
+});
+
 test('a plugin that answers `invalid` when it connects again ends the run at once', async ({ terminal, office }) => {
   await office.run(['plugin', 'new', 'connection', 'tools/tunnel.mjs']);
   const over = JSON.stringify(`${office.folder}/over`);
@@ -103,6 +120,6 @@ test.describe('the checks find a plugin that', () => {
     await office.run(['plugin', 'new', 'connection', 'tools/tunnel.mjs']);
     office.write({ 'tools/tunnel.mjs': office.read('tools/tunnel.mjs').replace('protocol: 1', 'protocol: 9') });
     const { stderr } = await office.run(['plugin', 'check', './tools/tunnel.mjs']);
-    expect(stderr).toContain('speaks version 9 of the messages, and this EveryTest version 1');
+    expect(stderr).toContain('speaks version 9 of the protocol, and this EveryTest speaks 1. Update EveryTest');
   });
 });

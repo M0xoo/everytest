@@ -1,6 +1,16 @@
 //! The servers a config asks for: started before the tests, stopped after them.
 
-use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use reqwest::{Client, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
@@ -11,6 +21,15 @@ use tokio::{
     sync::mpsc,
     task::JoinSet,
     time::{Instant, sleep, timeout},
+};
+
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::HANDLE,
+    System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+    },
 };
 
 use crate::{
@@ -73,12 +92,17 @@ impl Pattern {
 
 /// The variables that what a server printed gives to the tests.
 type Told = HashMap<String, String>;
+/// The last lines of a server that nobody was shown.
+type Unshown = Arc<Mutex<VecDeque<String>>>;
 /// Whether a text goes to our output or to that for errors.
 type Kind = fn(String) -> Output;
 
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
+    server: WebServer,
     process: Child,
+    #[cfg(windows)]
+    job: Group,
     printing: JoinSet<()>,
     address: Option<String>,
     shutdown: Option<Shutdown>,
@@ -87,12 +111,19 @@ pub struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        end(self.process.id(), self.shutdown.as_ref().map_or(Ending::Kill, |shutdown| shutdown.signal));
+        end(&self.group(), self.shutdown.as_ref().map_or(Ending::Kill, |shutdown| shutdown.signal));
     }
 }
 
+/// The shell and what it started. The id is that of the shell, as long as it runs.
 #[cfg(unix)]
-fn end(group: Option<u32>, ending: Ending) {
+type Group = Option<u32>;
+/// The shell and what it started. They end with the last handle, also when we are killed.
+#[cfg(windows)]
+type Group = Arc<OwnedHandle>;
+
+#[cfg(unix)]
+fn end(group: &Group, ending: Ending) {
     let signal = match ending {
         Ending::Interrupt => libc::SIGINT,
         Ending::Terminate => libc::SIGTERM,
@@ -104,13 +135,29 @@ fn end(group: Option<u32>, ending: Ending) {
     }
 }
 
-/// Ends the shell and what it started. Windows has no way to ask programs without a window, so that all are the same.
+/// Windows has no way to ask programs without a window, so that all are the same.
 #[cfg(windows)]
-fn end(leader: Option<u32>, _: Ending) {
-    if let Some(leader) = leader {
-        let mut command = std::process::Command::new("taskkill");
-        command.args(["/T", "/F", "/PID", &leader.to_string()]);
-        let _ = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+fn end(group: &Group, _: Ending) {
+    // SAFETY: the job is open as long as `group` is. It fails only when all of it is already gone.
+    let _ = unsafe { TerminateJobObject(HANDLE(group.as_raw_handle()), 1) };
+}
+
+/// Puts a shell in a job of its own, before it had time to start anything.
+#[cfg(windows)]
+fn grouped(shell: &Child) -> std::io::Result<Group> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let process = shell.raw_handle().ok_or_else(|| std::io::Error::other("it ended at once"))?;
+    // SAFETY: the new handle is ours to close, `limits` is what this kind of information is made of, and `shell` keeps
+    // the handle of its process open.
+    unsafe {
+        let job = OwnedHandle::from_raw_handle(CreateJobObjectW(None, None)?.0);
+        let to = HANDLE(job.as_raw_handle());
+        let size = size_of_val(&limits) as u32;
+        SetInformationJobObject(to, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)?;
+        // It fails only when the shell has already ended.
+        let _ = AssignProcessToJobObject(to, HANDLE(process));
+        Ok(Arc::new(job))
     }
 }
 
@@ -118,6 +165,14 @@ fn end(leader: Option<u32>, _: Ending) {
 fn shell(command: &str) -> Command {
     let mut shell = Command::new("sh");
     shell.args(["-c", command]).process_group(0);
+    // A script that runs us with `&` ignores the signal for all that it starts, and a shell cannot trap it then.
+    // SAFETY: `signal` is async-signal-safe.
+    unsafe {
+        shell.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
     shell
 }
 
@@ -130,13 +185,23 @@ fn shell(command: &str) -> Command {
 }
 
 impl Running {
+    #[cfg(unix)]
+    fn group(&self) -> Group {
+        self.process.id()
+    }
+
+    #[cfg(windows)]
+    fn group(&self) -> Group {
+        Arc::clone(&self.job)
+    }
+
     /// Stops the server and waits until its port is free again.
     pub async fn stop(mut self) {
         const PATIENCE: Duration = Duration::from_secs(5);
         // Once the leader has ended it no longer has an id, but others of its group may go on.
-        let group = self.process.id();
+        let group = self.group();
         if let Some(Shutdown { signal: ending, timeout: limit }) = self.shutdown {
-            end(group, ending);
+            end(&group, ending);
             if limit == 0 {
                 self.ended().await;
                 return self.printed().await;
@@ -144,7 +209,7 @@ impl Running {
             let _ = timeout(Duration::from_millis(limit), self.ended()).await;
         }
         // Some may have closed the port and still be there.
-        end(group, Ending::Kill);
+        end(&group, Ending::Kill);
         let _ = timeout(PATIENCE, self.ended()).await;
         self.printed().await;
     }
@@ -152,6 +217,21 @@ impl Running {
     /// Waits for the last it printed. A process it left behind can keep the pipes open forever.
     async fn printed(&mut self) {
         let _ = timeout(Duration::from_millis(200), async { while self.printing.join_next().await.is_some() {} }).await;
+    }
+
+    /// Starts it anew, as whoever changed it expects.
+    pub async fn restart(self, console: Console, color: bool) -> Result<Option<Self>> {
+        let server = self.server.clone();
+        self.stop().await;
+        server.start(console, color).await
+    }
+
+    pub fn command(&self) -> &str {
+        &self.server.command
+    }
+
+    pub fn is(&self, server: &WebServer) -> bool {
+        self.server.command == server.command && self.server.url == server.url
     }
 
     /// The command runs in a shell, which may end before the server it started.
@@ -166,6 +246,41 @@ impl Running {
 }
 
 impl WebServer {
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
+
+    /// The files of the server with their time and size, leaving out what tools make and the file of the test.
+    /// None if there are too many to look at.
+    pub fn files(&self, test: &Path) -> Option<HashMap<PathBuf, (SystemTime, u64)>> {
+        // Beyond that, looking would take longer than a restart.
+        const MOST: usize = 20_000;
+        let mut folders = vec![self.cwd.clone()];
+        let mut found = HashMap::new();
+        let mut seen = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                if name == "node_modules" || name == "test-results" || name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                seen += 1;
+                if seen > MOST {
+                    return None;
+                }
+                let (path, Ok(about)) = (entry.path(), entry.metadata()) else { continue };
+                if about.is_dir() {
+                    folders.push(path);
+                } else if path != test
+                    && let Ok(modified) = about.modified()
+                {
+                    found.insert(path, (modified, about.len()));
+                }
+            }
+        }
+        Some(found)
+    }
+
     /// Starts the server and waits until it is ready; `None` when one already runs.
     pub async fn start(self, console: Console, color: bool) -> Result<Option<Running>> {
         let address = self.url.as_deref().map(address_of).transpose()?;
@@ -175,7 +290,10 @@ impl WebServer {
             if self.reuse {
                 return Ok(None);
             }
-            return Err(Error::Setup(format!("{address} is already in use; stop that server or set reuseExistingServer")));
+            return Err(Error::Setup(format!(
+                "{address} is already in use. If a failed test still waits there with its server, `everytest stop --all` ends it. \
+                 If not, stop that server or set reuseExistingServer"
+            )));
         }
         let mut process = shell(&self.command)
             .current_dir(&self.cwd)
@@ -189,24 +307,34 @@ impl WebServer {
         let (ready, mut is_ready) = mpsc::unbounded_channel();
         let name = self.name.as_deref().unwrap_or("WebServer");
         let prefix = if color { format!("\x1b[2m[{name}]\x1b[22m ") } else { format!("[{name}] ") };
+        let unshown = Unshown::default();
         let mut printing = JoinSet::new();
         let waits_for_text = self.out_when_ready.is_some() || self.err_when_ready.is_some();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             let compile = |pattern: &Option<Pattern>| pattern.as_ref().map(Pattern::compile).transpose();
-            let listen =
-                |kind: fn(String) -> Output, prints: bool| (kind, prints.then(|| console.clone()), prefix.clone(), ready.clone());
+            let listen = |kind: fn(String) -> Output, prints: bool| {
+                (kind, prints.then(|| console.clone()), prefix.clone(), ready.clone(), Arc::clone(&unshown))
+            };
             printing.spawn(follow(out, compile(&self.out_when_ready)?, listen(Output::Out, self.prints_out)));
             printing.spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
         }
-        let mut running =
-            Running { process, printing, address: address.clone(), shutdown: self.shutdown.clone(), told: Told::new() };
+        let mut running = Running {
+            server: self.clone(),
+            #[cfg(windows)]
+            job: grouped(&process).map_err(Error::io(format!("cannot run `{}`", self.command)))?,
+            process,
+            printing,
+            address: address.clone(),
+            shutdown: self.shutdown.clone(),
+            told: Told::new(),
+        };
         if address.is_none() && !waits_for_text {
             return Ok(Some(running));
         }
         let deadline = Instant::now() + Duration::from_millis(self.timeout);
-        let late = |what: &str| Error::Setup(format!("`{}` {what} within {}ms", self.command, self.timeout));
+        let late = |what: &str| format!("`{}` {what} within {}ms", self.command, self.timeout);
         // Whatever comes first: that it answers, or that it says so.
-        loop {
+        let problem = loop {
             if let Ok(told) = is_ready.try_recv() {
                 running.told = told;
                 return Ok(Some(running));
@@ -217,17 +345,20 @@ impl WebServer {
                 return Ok(Some(running));
             }
             if let Ok(Some(status)) = running.process.try_wait() {
-                return Err(Error::Setup(format!("`{}` stopped before it was ready ({status})", self.command)));
+                break format!("`{}` stopped before it was ready ({status})", self.command);
             }
             if Instant::now() > deadline {
-                return Err(match &self.url {
+                break match &self.url {
                     Some(url) if !self.by_port => late(&format!("did not answer at {url}")),
                     Some(_) => late(&format!("did not listen on {}", address.unwrap_or_default())),
                     None => late("did not print what `wait` looks for"),
-                });
+                };
             }
             sleep(Duration::from_millis(20)).await;
-        }
+        };
+        running.printed().await;
+        let lines: String = unshown.lock().unwrap().iter().map(|line| format!("\n    {line}")).collect();
+        Err(Error::Setup(if lines.is_empty() { problem } else { format!("{problem}. It printed:{lines}") }))
     }
 
     /// Whether the server is there: it listens, and its URL answers with something other than an error.
@@ -260,8 +391,9 @@ impl WebServer {
 async fn follow(
     from: impl AsyncRead + Unpin,
     mut pattern: Option<regress::Regex>,
-    (kind, console, prefix, ready): (Kind, Option<Console>, String, mpsc::UnboundedSender<Told>),
+    (kind, console, prefix, ready, unshown): (Kind, Option<Console>, String, mpsc::UnboundedSender<Told>, Unshown),
 ) {
+    const KEPT: usize = 20;
     // Text without an end of line may be all it says.
     const PAUSE: Duration = Duration::from_millis(50);
     let mut reader = BufReader::new(from);
@@ -284,8 +416,16 @@ async fn follow(
             }
         }
         if read.is_ok() && !line.is_empty() {
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\r', '\n']);
             if let Some(console) = &console {
-                console.told(kind(format!("{prefix}{}\n", String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']))));
+                console.told(kind(format!("{prefix}{text}\n")));
+            } else {
+                let mut unshown = unshown.lock().unwrap();
+                unshown.push_back(text.to_owned());
+                if unshown.len() > KEPT {
+                    unshown.pop_front();
+                }
             }
             line.clear();
         }
@@ -334,15 +474,14 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use std::time::Duration;
 
     #[cfg(unix)]
     use tokio::time::sleep;
 
     #[cfg(unix)]
-    use super::{Ending, Pattern, Shutdown};
-    use super::{WebServer, accepts, address_of, without_colors};
+    use super::{Ending, Shutdown};
+    use super::{Pattern, WebServer, accepts, address_of, without_colors};
     use crate::output::Console;
 
     #[cfg(unix)]
@@ -416,6 +555,9 @@ while True: listener.accept()";
     #[cfg(unix)]
     #[tokio::test]
     async fn asks_a_server_to_end_only_if_the_config_says_so() {
+        // As in a script that runs us with `&`.
+        // SAFETY: only changes what this process does with the signal.
+        let before = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
         for (shutdown, said) in [(None, ""), (Some(Shutdown { signal: Ending::Interrupt, timeout: 5000 }), "bye")] {
             let kind = if shutdown.is_some() { "asked" } else { "ended" };
             let file = std::env::temp_dir().join(format!("everytest-{kind}-{}", std::process::id()));
@@ -433,24 +575,93 @@ while True: listener.accept()";
             assert_eq!(std::fs::read_to_string(&file).unwrap(), said);
             std::fs::remove_file(&file).unwrap();
         }
+        // SAFETY: as above.
+        unsafe { libc::signal(libc::SIGINT, before) };
+    }
+
+    /// The server of the next test, which runs this program again.
+    #[test]
+    #[ignore = "it only ends when it is ended"]
+    fn listens() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        println!("port {}", listener.local_addr().unwrap().port());
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    fn listening() -> WebServer {
+        let program = std::env::current_exe().unwrap();
+        WebServer {
+            command: format!("\"{}\" --exact web_server::tests::listens --ignored --nocapture", program.display()),
+            cwd: std::env::temp_dir(),
+            timeout: 20_000,
+            env: std::env::vars().collect(),
+            out_when_ready: Some(Pattern { source: r"port (?<port>\d+)".to_owned(), flags: String::new() }),
+            ..WebServer::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn ends_what_the_shell_started() {
+        let mut running = listening().start(Console::default(), false).await.unwrap().unwrap();
+        let address = format!("127.0.0.1:{}", running.told["PORT"]);
+        assert!(accepts(&address).await);
+        running.address = Some(address.clone());
+        running.stop().await;
+        assert!(!accepts(&address).await);
+    }
+
+    #[tokio::test]
+    async fn a_restart_ends_what_the_shell_started() {
+        let mut running = listening().start(Console::default(), false).await.unwrap().unwrap();
+        let before = format!("127.0.0.1:{}", running.told["PORT"]);
+        running.address = Some(before.clone());
+        let again = running.restart(Console::default(), false).await.unwrap().unwrap();
+        let after = format!("127.0.0.1:{}", again.told["PORT"]);
+        assert_ne!(before, after);
+        assert!(!accepts(&before).await && accepts(&after).await);
+        again.stop().await;
+    }
+
+    #[tokio::test]
+    async fn says_what_a_server_printed_that_did_not_start() {
+        let server = WebServer {
+            command: "echo no licence&& exit 3".to_owned(),
+            cwd: std::env::temp_dir(),
+            timeout: 20_000,
+            env: std::env::vars().collect(),
+            out_when_ready: Some(Pattern { source: "ready".to_owned(), flags: String::new() }),
+            ..WebServer::default()
+        };
+        let Err(error) = server.start(Console::default(), false).await else { panic!("it started") };
+        let error = error.to_string();
+        assert!(error.contains("stopped before it was ready") && error.ends_with("It printed:\n    no licence"), "{error}");
     }
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn ends_what_the_shell_started() {
-        let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
-        let server = WebServer {
-            command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
-            cwd: std::env::temp_dir(),
-            url: Some("http://127.0.0.1:47319".to_owned()),
-            timeout: 20_000,
-            env: std::env::vars().collect(),
-            ..WebServer::default()
-        };
-        let running = server.start(Console::default(), false).await.unwrap().unwrap();
-        assert!(accepts("127.0.0.1:47319").await);
-        running.stop().await;
-        assert!(!accepts("127.0.0.1:47319").await);
+    async fn ends_what_the_shell_starts_meanwhile() {
+        use tokio::time::{sleep, timeout};
+
+        let folder = std::env::temp_dir().join(format!("everytest-early-{}", std::process::id()));
+        for delay in (100..300).step_by(20) {
+            std::fs::create_dir_all(&folder).unwrap();
+            let server = WebServer {
+                command: "for /L %i in (1,1,200) do start /b ping -n 60 127.0.0.119".to_owned(),
+                cwd: folder.clone(),
+                timeout: 20_000,
+                env: std::env::vars().collect(),
+                out_when_ready: Some(Pattern { source: "never".to_owned(), flags: String::new() }),
+                ..WebServer::default()
+            };
+            let _ = timeout(Duration::from_millis(delay), server.start(Console::default(), false)).await;
+            // Nobody can delete the folder that a program is in.
+            let gone = async {
+                while std::fs::remove_dir(&folder).is_err() {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            };
+            assert!(timeout(Duration::from_secs(10), gone).await.is_ok(), "still there when stopped after {delay} ms");
+        }
     }
 
     #[test]

@@ -1,0 +1,151 @@
+//! Reads `server.yml`.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+use everytest_engine::{Error, Result};
+use everytest_remote::read_yaml;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use url::{Host, Url};
+
+use crate::limits::Limits;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct File {
+    listen: SocketAddr,
+    address: Option<Url>,
+    #[serde(default = "on")]
+    on: String,
+    #[serde(default = "keep_runs")]
+    keep_runs: u32,
+    store: Chosen,
+    sign_in: BTreeMap<String, Chosen>,
+    #[serde(default)]
+    ci: BTreeMap<String, Chosen>,
+    machines: Option<Chosen>,
+    #[serde(default)]
+    limits: Limits,
+}
+
+fn on() -> String {
+    "everytest".into()
+}
+
+fn keep_runs() -> u32 {
+    30
+}
+
+/// A plugin, and what it gets told.
+#[derive(Deserialize)]
+pub struct Chosen {
+    pub plugin: String,
+    /// What people read, if not the name it has in the file.
+    pub title: Option<String>,
+    #[serde(flatten)]
+    pub options: Map<String, Value>,
+}
+
+pub struct Config {
+    /// Where the file is.
+    pub directory: PathBuf,
+    pub listen: SocketAddr,
+    /// How others reach this server, if not at `listen`.
+    pub address: Option<Url>,
+    /// What `--on` calls it.
+    pub on: String,
+    /// For how many days.
+    pub keep_runs: u32,
+    pub store: Chosen,
+    pub sign_in: BTreeMap<String, Chosen>,
+    pub ci: BTreeMap<String, Chosen>,
+    pub machines: Option<Chosen>,
+    pub limits: Limits,
+}
+
+pub fn read(file: &Path) -> Result<Config> {
+    let text =
+        fs::read_to_string(file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })?;
+    let directory = file.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let directory = directory
+        .canonicalize()
+        .map_err(|source| Error::Io { context: format!("cannot open {}", directory.display()), source })?;
+    parse(&text, directory).map_err(|problem| Error::Setup(format!("{}{problem}", file.display())))
+}
+
+fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
+    let File { listen, address, on, keep_runs, store, sign_in, ci, machines, limits } =
+        serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
+    if sign_in.is_empty() {
+        return Err(": `sign-in` has to name at least one way to sign in".into());
+    }
+    if let Some(odd) = sign_in
+        .keys()
+        .chain(ci.keys())
+        .find(|name| !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+    {
+        return Err(format!(": the name {odd:?} can only have small letters, digits and -"));
+    }
+    if let Some(address) = &address
+        && !is_safe(address)
+    {
+        return Err(": `address` has to begin with https://, as people send their tokens there".into());
+    }
+    if limits.longest == 0 {
+        return Err(": `longest` has to be at least 1 minute".into());
+    }
+    if let Some(tell) = &limits.tell
+        && !is_safe(tell)
+    {
+        return Err(": `tell` has to begin with https://".into());
+    }
+    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in, ci, machines, limits })
+}
+
+/// Whether nobody on the way can read what is sent there.
+pub fn is_safe(address: &Url) -> bool {
+    let is_here = match address.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    address.scheme() == "https" || (address.scheme() == "http" && is_here)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "
+listen: 127.0.0.1:4300
+address: https://tests.acme.com
+store: { plugin: store, file: everytest.db }
+sign-in:
+  github: { plugin: oauth, title: GitHub, service: github, client-id: abc, client-secret-env: GITHUB_SECRET }
+";
+
+    #[test]
+    fn reads_the_plugins_and_what_they_get() {
+        let config = parse(TEXT, PathBuf::new()).unwrap();
+        assert_eq!((config.store.plugin.as_str(), &config.store.options["file"]), ("store", &"everytest.db".into()));
+        assert_eq!(config.sign_in["github"].title.as_deref(), Some("GitHub"));
+        assert_eq!(config.sign_in["github"].options.len(), 3);
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        let problem = |text: String| parse(&text, PathBuf::new()).err().unwrap();
+        assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
+        assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
+        assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
+        assert!(problem(format!("{TEXT}limits: {{ longest: 0 }}")).contains("longest"));
+        assert!(problem(format!("{TEXT}limits: {{ tell: \"http://acme.com/\" }}")).contains("tell"));
+        assert!(problem(TEXT.replace("  github", "  Git/Hub")).contains("Git/Hub"));
+    }
+}

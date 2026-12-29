@@ -7,7 +7,9 @@ export const ROOT = join(__dirname, '../..');
 export const read = (file: string) => readFileSync(join(ROOT, file), 'utf8');
 
 export const SKILL = 'skills/everytest/SKILL.md';
-export const PAGES: string[] = JSON.parse(read('site/docs/order.json')).flatMap((group) => group.pages);
+const FEATURES = JSON.parse(read('site/src/features.json'));
+const isShown = (page: string) => FEATURES[read(`site/docs/${page}.md`).match(/^feature: (.+)$/m)?.[1]!] ?? true;
+export const PAGES: string[] = JSON.parse(read('site/docs/order.json')).flatMap((group) => group.pages).filter(isShown);
 export const FILES = [...PAGES.map((page) => `site/docs/${page}.md`), SKILL];
 export const CATALOG = JSON.parse(read('site/plugins/catalog.json')).plugins;
 
@@ -45,8 +47,7 @@ export const test = base.extend<{ shop: Shop }>({
     project.copy(join(__dirname, 'shop'));
     const port = String(await freePort());
     const run = async (command: string[], { env = {}, input = '' } = {}) => {
-      // Nothing here is a terminal, so there are no colors anyway, and Node would warn that its server has FORCE_COLOR, too.
-      const settings = { cwd: project.directory, env: { ...project.env, NO_COLOR: null, PORT: port, ...env }, input };
+      const settings = { cwd: project.directory, env: { ...project.env, PORT: port, ...env }, input };
       const { stdout, stderr, exitCode } = await terminal.exec(command, settings);
       return { exitCode, stdout, said: stdout + stderr };
     };

@@ -3,6 +3,8 @@ import { inPage, pack, unpack } from './values.mjs';
 
 export const pattern = (value) => (value instanceof RegExp ? { regex: value.source, flags: value.flags } : value);
 const show = (value) => (value instanceof RegExp ? String(value) : typeof value === 'string' ? `'${value}'` : JSON.stringify(value));
+/** Whether a key, or the last one of a chord, types a character. */
+export const isCharacter = (key) => /^(?:.*\+)?.$/su.test(key);
 const showOptions = (options) => {
   const entries = Object.entries(options ?? {}).filter(([, value]) => value !== undefined);
   return entries.length ? `{ ${entries.map(([key, value]) => `${key}: ${value?.parts ? value : show(value)}`).join(', ')} }` : '';
@@ -142,13 +144,15 @@ export class Locator extends Finders(Object) {
     return this.#act('dispatchEvent', 'dispatch_event', { type, init }, options, show(type));
   }
   fill(text, options) {
-    return this.#act('fill', 'fill', { text: String(text) }, options, show(text));
+    const typing = { title: `${this.title}.fill(${show(text)})`, hidden: `${this.title}.fill('•••')`, text: String(text) };
+    return this.#act('fill', 'fill', { text: String(text), typing }, options, show(text));
   }
   clear(options) {
     return this.#act('clear', 'fill', { text: '' }, options);
   }
   press(key, options) {
-    return this.#act('press', 'press', { key }, options, show(key));
+    const typing = isCharacter(key) ? { title: `${this.title}.press(${show(key)})`, hidden: `${this.title}.press('•••')`, text: key } : undefined;
+    return this.#act('press', 'press', { key, typing }, options, show(key));
   }
   async pressSequentially(text, { delay = 0, timeout } = {}) {
     await this.focus({ timeout });
@@ -244,6 +248,9 @@ export class Locator extends Finders(Object) {
   }
   isEditable(options) {
     return this.#read('isEditable', 'editable', options);
+  }
+  screenshot(options) {
+    return this._page._picture(`${this.title}.screenshot()`, options, this.parts);
   }
 }
 

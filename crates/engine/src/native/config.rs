@@ -1,6 +1,7 @@
 //! What a Playwright config says, settled for each project.
 
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -55,6 +56,8 @@ pub struct Config {
     pub global_teardown: Vec<PathBuf>,
     /// As it was written.
     pub value: Value,
+    /// As tests see it, all of them the same.
+    described: OnceCell<Value>,
 }
 
 pub struct Project {
@@ -172,10 +175,13 @@ fn usual_address(config: &Value, environment: &Value) -> Fields {
     if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
 }
 
-/// The variables a server gets from the config, beside those it names.
+/// The variables a server gets from the config, beside those it names. `NO_COLOR` is for servers, too, where Playwright gives
+/// them colors all the same.
 fn variables(environment: &Value, server: &Value) -> HashMap<String, String> {
-    let usual = [("BROWSER", "none"), ("FORCE_COLOR", "1"), ("DEBUG_COLORS", "1")];
-    let mut all: HashMap<_, _> = usual.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    let mut all = HashMap::from([("BROWSER".to_owned(), "none".to_owned())]);
+    if !environment.field("NO_COLOR").is_true() {
+        all.extend(["FORCE_COLOR", "DEBUG_COLORS"].map(|name| (name.to_owned(), "1".to_owned())));
+    }
     let given = merged(environment, &server.field("env")).into_iter().filter(|(name, value)| {
         !matches!(value, Value::Undefined) && !matches!(&**name, "TEST_WORKER_INDEX" | "TEST_PARALLEL_INDEX")
     });
@@ -298,6 +304,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
         global_setup: paths(&config.field("globalSetup")),
         global_teardown: paths(&config.field("globalTeardown")),
         value: config.clone(),
+        described: OnceCell::new(),
     })
 }
 
@@ -368,6 +375,10 @@ impl Config {
 
     /// The config as tests see it.
     pub fn describe(&self) -> Value {
+        self.described.get_or_init(|| self.to_value()).clone()
+    }
+
+    fn to_value(&self) -> Value {
         let workers = std::thread::available_parallelism().map_or(1, usize::from).div_ceil(2);
         let fields: [(&str, Value); 8] = [
             ("rootDir", self.test_root().display().to_string().into()),

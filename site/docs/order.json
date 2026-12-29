@@ -21,7 +21,9 @@
     "studio",
     "reports",
     "speed",
-    "remote"
+    "remote",
+    "server",
+    "teams"
   ] },
   { "title": "For agents", "pages": [
     "skill",

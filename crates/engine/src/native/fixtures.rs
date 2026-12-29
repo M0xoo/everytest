@@ -8,6 +8,7 @@ use std::{
 };
 
 use everytest_language::Name;
+use everytest_protocol::phase;
 use indexmap::IndexMap;
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
@@ -50,6 +51,7 @@ pub const OPTIONS: &[&str] = &[
     "proxy",
     "reducedMotion",
     "screen",
+    "serviceWorkers",
     "storageState",
     "testIdAttribute",
     "timezoneId",
@@ -99,7 +101,7 @@ pub struct Definition {
 }
 
 /// The fixtures visible to a test, by name.
-pub type Table = Rc<IndexMap<Name, Rc<Definition>>>;
+pub type Table = Rc<Fixtures>;
 
 /// Options that are the same for all tests of a worker, in Playwright.
 const WORKER_OPTIONS: &[&str] = &[
@@ -124,7 +126,20 @@ pub fn are_shared(table: &Table, names: &[Name]) -> bool {
 #[derive(Default)]
 pub struct Tables {
     built_in: Option<Table>,
-    extended: HashMap<(usize, usize, bool), (Table, Value, Table)>,
+    extended: HashMap<(usize, usize, Kind), (Table, Value, Table)>,
+}
+
+/// Where a layer of fixtures comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    /// `test.extend()`, with the address of the config that sets the options it declares.
+    Extend(usize),
+    /// `test.use()`.
+    Use,
+    /// Values of the config for options that are there already.
+    Config,
+    /// Values of the config that nothing asks for.
+    Rest,
 }
 
 fn built_in() -> Table {
@@ -196,48 +211,109 @@ fn address<T: ?Sized>(shared: &Rc<T>) -> usize {
 }
 
 impl Tables {
-    /// `table` with one more layer on top. `only_options` leaves fixtures alone, as a config does.
-    fn extend(&mut self, table: &Table, layer: &Value, only_options: bool) -> Flow<Table> {
+    /// `table` with one more layer on top. The same layers give the same table.
+    fn extend(
+        &mut self,
+        table: &Table,
+        layer: &Value,
+        kind: Kind,
+        add: impl Fn(&mut Fixtures, &Name, &Value) -> Flow<()>,
+    ) -> Flow<Table> {
         let Value::Object(object) = layer else { return Err(Stop::gap("fixtures that are not an object")) };
-        let key = (address(table), address(object), only_options);
+        let key = (address(table), address(object), kind);
         if let Some((_, _, known)) = self.extended.get(&key) {
             return Ok(Rc::clone(known));
         }
         let mut next = (**table).clone();
         for (name, value) in &*object.fields.borrow() {
-            let known = table.get(name).cloned().or_else(|| from_plugin(name));
-            let known = known.as_ref();
-            if only_options {
-                if known.is_none_or(|known| known.is_option) && !matches!(value, Value::Undefined) {
-                    let option = Definition {
-                        source: Source::Value(value.clone()),
-                        needs: Vec::new(),
-                        ..define(name, &Value::Undefined, known)?
-                    };
-                    next.insert(Arc::clone(name), Rc::new(Definition { is_option: true, ..option }));
-                }
-            } else {
-                next.insert(Arc::clone(name), Rc::new(define(name, value, known)?));
-            }
+            add(&mut next, name, value)?;
         }
         let next = Rc::new(next);
+        if matches!(kind, Kind::Extend(_) | Kind::Use) {
+            for name in object.fields.borrow().keys() {
+                check(&next[name], &next, &mut Vec::new())?;
+            }
+        }
         // Keeping what it was made from keeps their addresses from being used again.
         self.extended.insert(key, (Rc::clone(table), layer.clone(), Rc::clone(&next)));
         Ok(next)
     }
 
-    /// Later layers wrap earlier ones, the config sets options, and suites have the last word.
+    /// Later layers wrap earlier ones, and suites have the last word. The config sets an option where that is declared, so
+    /// fixtures that build on the option get what the config says.
     pub fn resolve(&mut self, layers: &[Value], project: &Value, uses: &[Value]) -> Flow<Table> {
+        let Value::Object(config) = project else { return Err(Stop::gap("options that are not an object")) };
         let mut table = Rc::clone(self.built_in.get_or_insert_with(built_in));
+        table = self.extend(&table, project, Kind::Config, |table, name, value| {
+            if known(table, name).is_some_and(|known| known.is_option) { set(table, name, value) } else { Ok(()) }
+        })?;
         for layer in layers {
-            table = self.extend(&table, layer, false)?;
+            table = self.extend(&table, layer, Kind::Extend(address(config)), |table, name, value| {
+                declare(table, name, value)?;
+                let configured = project.field(name);
+                if declared(value).1.field("option").is_true() {
+                    return set(table, name, &configured);
+                }
+                if table[name].is_option || matches!(configured, Value::Undefined) {
+                    return Ok(());
+                }
+                Err(Stop::error(format!(
+                    "the config sets the \"{name}\" fixture, but only options can be set there: declare it with {{ option: true }}"
+                )))
+            })?;
         }
-        table = self.extend(&table, project, true)?;
+        table = self.extend(&table, project, Kind::Rest, |table, name, value| {
+            if known(table, name).is_none() { set(table, name, value) } else { Ok(()) }
+        })?;
         for layer in uses {
-            table = self.extend(&table, layer, false)?;
+            table = self.extend(&table, layer, Kind::Use, declare)?;
         }
         Ok(table)
     }
+}
+
+type Fixtures = IndexMap<Name, Rc<Definition>>;
+
+fn known(table: &Fixtures, name: &str) -> Option<Rc<Definition>> {
+    table.get(name).cloned().or_else(|| from_plugin(name))
+}
+
+fn declare(table: &mut Fixtures, name: &Name, value: &Value) -> Flow<()> {
+    let definition = define(name, value, known(table, name).as_ref())?;
+    table.insert(Arc::clone(name), Rc::new(definition));
+    Ok(())
+}
+
+/// Gives an option what the config says for it, if it says something.
+fn set(table: &mut Fixtures, name: &Name, value: &Value) -> Flow<()> {
+    if !matches!(value, Value::Undefined) {
+        let option = define(name, &Value::Undefined, known(table, name).as_ref())?;
+        table.insert(Arc::clone(name), Rc::new(Definition { source: Source::Value(value.clone()), is_option: true, ..option }));
+    }
+    Ok(())
+}
+
+/// Fails for a fixture that cannot be set up before itself.
+fn check(item: &Rc<Definition>, table: &Table, above: &mut Vec<Rc<Definition>>) -> Flow<()> {
+    if let Some(start) = above.iter().position(|other| Rc::ptr_eq(other, item)) {
+        let circle: Vec<_> = above[start..].iter().chain([item]).map(|item| format!("\"{}\"", item.name)).collect();
+        return Err(Stop::error(format!("the fixtures {} form a dependency cycle", circle.join(" -> "))));
+    }
+    above.push(Rc::clone(item));
+    let options = matches!(item.source, Source::Plugin).then(|| plugin::option_of(&item.name));
+    for name in item.needs.iter().chain(&options) {
+        match &item.previous {
+            Some(previous) if *name == item.name => check(previous, table, above)?,
+            None if *name == item.name => {
+                let what = "references itself, but does not have a base implementation";
+                return Err(Stop::error(format!("the \"{name}\" fixture {what}")));
+            }
+            // What is not there is for the test to tell.
+            _ => find(table, name).map_or(Ok(()), |needed| check(&needed, table, above))?,
+        }
+    }
+    above.pop();
+    Ok(())
 }
 
 /// Which life fixtures share: a test's, a `beforeAll` or `afterAll` hook's, or a worker's.
@@ -385,11 +461,14 @@ impl Pool {
                     let factory = [
                         (Name::from("request"), Value::Host(Rc::new(RequestFactory)) as Value),
                         ("chromium".into(), Value::Host(Rc::new(BrowserType))),
-                        ("devices".into(), super::config::devices()),
+                        ("devices".into(), Value::clone(&world.devices)),
                     ];
                     (Value::object(factory.into_iter().collect()), Ending::None)
                 }
-                Source::Value(function) => run(world, &item.name, function, Value::object(needs), info).await?,
+                Source::Value(function) => {
+                    let work = run(world, &item.name, function, Value::object(needs), info);
+                    steps::spend(world, phase::CODE, Some(&of_fixture(&item.name)), work).await?
+                }
             };
             is_setting_up(None);
             self.live.borrow_mut().push(Live { definition: Rc::clone(item), sources, value: value.clone(), ending });
@@ -407,8 +486,9 @@ impl Pool {
                     let _ = release.send(());
                     // A test has a limit of its own for this.
                     let limit = world.project.borrow().as_ref().map(|project| project.timeout);
+                    let shown = of_fixture(&live.definition.name);
                     match limit.filter(|limit| self.life == Life::Worker && !limit.is_zero()) {
-                        None => finished.await.unwrap_or(Ok(())),
+                        None => steps::spend(world, phase::CODE, Some(&shown), finished).await.unwrap_or(Ok(())),
                         Some(limit) => timeout(limit, finished).await.map_or_else(
                             |_| {
                                 let name = &live.definition.name;
@@ -475,9 +555,12 @@ pub fn plugins(table: &Table, names: &[Name]) -> Flow<BTreeSet<Need>> {
     plugins.into_iter().map(need).collect()
 }
 
+fn of_fixture(name: &str) -> String {
+    format!("fixture \"{name}\"")
+}
+
 fn find(table: &Table, name: &str) -> Flow<Rc<Definition>> {
-    let found = table.get(name).cloned().or_else(|| from_plugin(name));
-    found.ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")))
+    known(table, name).ok_or_else(|| Stop::error(format!("unknown fixture \"{name}\", and there is no plugin everytest-{name}")))
 }
 
 thread_local! {
@@ -485,18 +568,23 @@ thread_local! {
     static FROM_PLUGINS: RefCell<HashMap<Name, Rc<Definition>>> = RefCell::default();
 }
 
-/// Every plugin is a fixture, unless a test means another one by its name.
+/// Every plugin is a fixture, and what sets it up is an option, unless a test means another one by its name.
 fn from_plugin(name: &str) -> Option<Rc<Definition>> {
     FROM_PLUGINS.with_borrow_mut(|known| {
-        if !known.contains_key(name) && plugin::exists(name) {
-            let (name, source, scope) = (Name::from(name), Source::Plugin, Scope::Test);
+        if known.contains_key(name) {
+            return known.get(name).cloned();
+        }
+        let is_option = plugin::with_option(name).is_some_and(plugin::exists);
+        if is_option || plugin::exists(name) {
+            let source = if is_option { Source::Value(Value::Undefined) } else { Source::Plugin };
+            let (name, scope) = (Name::from(name), Scope::Test);
             let definition = Definition {
                 name: Arc::clone(&name),
                 source,
                 previous: None,
                 scope,
                 is_auto: false,
-                is_option: false,
+                is_option,
                 needs: Vec::new(),
             };
             known.insert(name, Rc::new(definition));

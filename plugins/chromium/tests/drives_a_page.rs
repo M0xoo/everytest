@@ -462,6 +462,30 @@ fn waits_for_frames_and_says_when_there_is_none() {
     assert_eq!(error["message"], "no frame matches");
 }
 
+/// A page may load what comes next in a second frame, and show that one instead of the first.
+#[test]
+fn looks_again_which_frame_matches() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "seen = []; setTimeout(() => { a.className = ''; b.className = 'shown' }, 700)";
+    let frames = "<iframe id=a class=shown srcdoc='<p>old</p>'></iframe><iframe id=b \
+                  srcdoc='<button onclick=\"parent.seen.push(1)\">New</button><input type=file>'></iframe>";
+    let inside = |css: &str| json!([{ "kind": "css", "value": ".shown" }, { "kind": "frame" }, { "kind": "css", "value": css }]);
+    let ways = [
+        ("expect", json!({ "target": inside("button"), "matcher": "toHaveText", "expected": "New" })),
+        ("click", json!({ "target": inside("button") })),
+        ("dispatch_event", json!({ "target": inside("button"), "type": "click", "init": {} })),
+        ("read", json!({ "target": inside("button"), "property": "text" })),
+        ("set_files", json!({ "target": inside("input"), "paths": [] })),
+    ];
+    for (action, asked) in ways {
+        plugin.call(session, "goto", page(&format!("{frames}<script>{script}</script>"))).unwrap();
+        plugin.call(session, action, asked).unwrap_or_else(|error| panic!("{action}: {error}"));
+        let clicks = usize::from(matches!(action, "click" | "dispatch_event"));
+        assert_eq!(plugin.evaluate(session, "() => seen.length"), clicks, "{action}");
+    }
+}
+
 /// An editor that keeps its own caret learns of a new one from `selectionchange`, which comes when the page draws.
 #[test]
 fn keys_wait_until_the_page_heard_where_the_caret_is() {
@@ -482,6 +506,32 @@ fn keys_wait_until_the_page_heard_where_the_caret_is() {
         plugin.call(session, "press", json!({ "target": editor, "key": "x" })).unwrap();
         let seen = plugin.evaluate(session, "() => seen");
         assert_eq!(seen[0], "caret", "{action}: {seen}");
+    }
+}
+
+/// Editors put the caret behind what was typed once they have drawn it, also when a key has moved it by then.
+#[test]
+fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "const box = document.querySelector('div'); box.oninput = () => requestAnimationFrame(() => { \
+                  getSelection().selectAllChildren(box); getSelection().collapseToEnd(); })";
+    let editor = json!([{ "kind": "css", "value": "div" }]);
+    let (x, home) = (json!({ "key": "x" }), json!({ "key": "Home" }));
+    for (typing, text, moving) in [
+        ("press", &x, "press"),
+        ("press", &x, "key_down"),
+        ("key_down", &x, "press"),
+        ("insert_text", &json!({ "text": "x" }), "press"),
+        ("fill", &json!({ "target": editor, "text": "x" }), "press"),
+    ] {
+        plugin.call(session, "goto", page(&format!("<div contenteditable>one</div><script>{script}</script>"))).unwrap();
+        plugin.call(session, "focus", json!({ "target": editor })).unwrap();
+        plugin.call(session, typing, text.clone()).unwrap();
+        plugin.call(session, moving, home.clone()).unwrap();
+        let caret =
+            "() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(getSelection().anchorOffset))))";
+        assert_eq!(plugin.evaluate(session, caret), 0, "{typing}, then {moving}");
     }
 }
 

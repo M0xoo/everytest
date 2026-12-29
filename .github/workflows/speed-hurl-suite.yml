@@ -1,0 +1,54 @@
+name: Hurl suite
+# Does our Hurl suite say the same whatever else is in the list, and does it still see a wrong list?
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-hurl-suite.yml]
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - shell: bash
+        run: |
+          version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
+          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
+          echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
+          tar -xzf hurl.tar.gz; hurl=$PWD/$name/bin/hurl
+          mkdir fx; export EFFECTS=$PWD/fx; cp -R bench/suites/api/hurl new; cp -R new old; code=0
+          sed -i 's/^jsonpath "$\[?(@.id == {{id}})\].title" == "Water the plants"$/jsonpath "$[*].id" contains {{id}}/' old/lists-only-what-is-done.hurl
+          diff old new || true; cmp -s old/lists-only-what-is-done.hurl new/lists-only-what-is-done.hurl && exit 1
+          serve() { node "$1" & server=$!; sleep 1; }
+          end() { kill $server; wait $server 2> /dev/null || true; }
+          try() { # what, expected, command...
+            what=$1 expected=$2; shift 2
+            if "$@" > said 2>&1; then got=passes; else got=fails; fi
+            echo "$what: $got"; [ $got = $expected ] || { cat said; code=1; }
+          }
+          serve bench/suites/api/server.mjs
+          try "old, the only todo" fails "$hurl" --test old/lists-only-what-is-done.hurl
+          curl -s http://127.0.0.1:4311/forget
+          try "new, the only todo" passes "$hurl" --test new/lists-only-what-is-done.hurl
+          try "new, one of two" passes "$hurl" --test new/lists-only-what-is-done.hurl
+          for suite in old new; do
+            failed=0
+            for _ in $(seq 1000); do curl -s http://127.0.0.1:4311/forget; (cd $suite && "$hurl" --test --jobs 4 *.hurl) > /dev/null 2>&1 || failed=$((failed + 1)); done
+            echo "$suite, all 8 at 4 at once, 1000 runs: $failed failed"
+          done
+          [ $failed = 0 ] || code=1
+          end
+          sed 's/if (request.method === .GET. && !id) {/&\n    if (true) return answer(200, [...todos.values()].filter((todo) => todo.done).map((todo) => ({ ...todo, title: "Something else" })));/' bench/suites/api/server.mjs > wrong-title.mjs
+          sed 's/String(todo.done) === done/true/' bench/suites/api/server.mjs > lists-all.mjs
+          serve wrong-title.mjs; try "new, a server that gives another title" fails "$hurl" --test new/lists-only-what-is-done.hurl; end
+          serve lists-all.mjs
+          curl -s -X POST -H 'Authorization: Bearer test-token' -d '{"title":"open"}' http://127.0.0.1:4311/todos > /dev/null
+          try "new, a server that lists what is not done too" fails "$hurl" --test new/lists-only-what-is-done.hurl; end
+          exit $code

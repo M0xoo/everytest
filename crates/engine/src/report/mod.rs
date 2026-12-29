@@ -1,6 +1,7 @@
 //! What a run says: lines for people as tests finish, and a file agents can read.
 
 mod blob;
+mod html;
 mod json;
 mod junit;
 mod reporters;
@@ -50,10 +51,14 @@ pub struct Report<'a> {
     env: &'a HashMap<String, String>,
     console: &'a Console,
     color: bool,
+    /// Whether somebody is at the terminal.
+    interactive: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// Whether the command that a failure names is all that was asked for.
+    pub is_plain: bool,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
 }
@@ -173,9 +178,22 @@ impl<'a> Report<'a> {
         tests: &'a [Test],
         console: &'a Console,
         color: bool,
+        interactive: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, stopped: None }
+        Self {
+            config,
+            reporters,
+            env,
+            console,
+            color,
+            interactive,
+            began: SystemTime::now(),
+            entries,
+            done: 0,
+            is_plain: false,
+            stopped: None,
+        }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -347,6 +365,18 @@ impl<'a> Report<'a> {
                     self.console.mask().clean_json(&mut report);
                     serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?.into_bytes()
                 }
+                Format::Html => {
+                    let Some(file) = &document.file else { continue };
+                    html::write(self, elapsed, file, &document.options)
+                        .map_err(Error::io(format!("cannot write {}", file.display())))?;
+                    if self.reporters.screen != Screen::Nothing {
+                        self.console.line(format_args!("  The report: {}", relative(file, &self.config.root)));
+                    }
+                    if self.interactive && html::opens(&document.options, self.env, totals.failed + totals.flaky == 0) {
+                        html::open(file, self.env);
+                    }
+                    continue;
+                }
                 Format::Junit => {
                     junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()).into_bytes()
                 }
@@ -419,7 +449,12 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
-            text += "\n    It is kept where it stopped: the same command again carries on from there.";
+            text.push_str("\n    It waits where it stopped, for ten minutes");
+            text.push_str(if self.is_plain {
+                ": this command carries on from there."
+            } else {
+                ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
+            });
         }
         text
     }

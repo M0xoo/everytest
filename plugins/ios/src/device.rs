@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout, timeout_at},
 };
 
-use crate::{keys, screen, simctl};
+use crate::{ahead, keys, permissions, screen, simctl};
 
 /// Built from `device/` by `device/build.sh`.
 const HELPER: &[u8] = include_bytes!("../device/helper");
@@ -68,6 +68,8 @@ pub struct Device {
     film: Mutex<Option<Film>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
+    /// What the test should know about its last start.
+    remark: std::sync::Mutex<Option<String>>,
     /// Where the switches were when it was last looked at.
     switches: std::sync::Mutex<Vec<Area>>,
     _lock: Option<Lock>,
@@ -260,6 +262,7 @@ impl Device {
             approved: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
+            remark: std::sync::Mutex::default(),
             switches: std::sync::Mutex::default(),
             _lock: lock,
         };
@@ -323,7 +326,7 @@ impl Device {
         }
         simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
         if grants {
-            simctl::run(&["privacy", &self.udid, "grant", "all", &bundle]).await?;
+            permissions::grant_all(&self.udid, &bundle).await?;
         }
         installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, is_untouched: true });
         Ok(bundle)
@@ -394,6 +397,10 @@ impl Device {
         *self.touched.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
+    pub fn take_remark(&self) -> Option<String> {
+        self.remark.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
     /// Starts the app, and answers its process once it is in front.
     pub async fn launch(&self, bundle: &str, anew: bool, arguments: &[String]) -> Result<u64> {
         if let Some(app) = self.installed.lock().await.values_mut().find(|app| app.bundle == bundle) {
@@ -404,8 +411,19 @@ impl Device {
         command.extend(anew.then_some("--terminate-running-process"));
         command.extend([&*self.udid, bundle]);
         command.extend(arguments.iter().map(String::as_str));
-        let said = simctl::run(&command).await?;
-        let said = String::from_utf8_lossy(&said).into_owned();
+        let began = Instant::now();
+        let start = simctl::run(&command);
+        // Nothing is changed about somebody's own simulator.
+        let (said, before) = if self.is_ours { ahead::make_way(&self.udid, start).await } else { (start.await, Vec::new()) };
+        if !before.is_empty() {
+            *self.remark.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!(
+                "The start of {bundle} took {:.1} s on this busy Mac. iOS was starting {} first, which got no processor time until \
+                 EveryTest gave it a higher priority.",
+                began.elapsed().as_secs_f64(),
+                before.join(", "),
+            ));
+        }
+        let said = String::from_utf8_lossy(&said?).into_owned();
         let pid = said.rsplit(':').next().and_then(|pid| pid.trim().parse::<u64>().ok());
         let pid = pid.ok_or_else(|| PluginError::internal(format!("{bundle} did not start: {said}")))?;
         let end = Instant::now() + STARTS_WITHIN;

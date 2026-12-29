@@ -44,7 +44,7 @@ impl Search {
         }
         for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
             let name = entry.file_name();
-            if name == "node_modules" || name.to_string_lossy().starts_with(".git") {
+            if name == "node_modules" || name == ".everytest" || name.to_string_lossy().starts_with(".git") {
                 continue;
             }
             let path = entry.path();

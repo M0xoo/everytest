@@ -185,7 +185,7 @@ impl Context {
             context.record(world, Rc::new(Recorder::from_option(world, &context, &archive)?))?;
         }
         artifacts::trace_context(world, &context).await?;
-        if world.console.is_watched() {
+        if world.console.is_followed() {
             context.expect(world, "request")?;
         }
         if is_whole {
@@ -1035,6 +1035,10 @@ async fn change_routes(
     record(world, || format!("{}.{method}({shown})", owner.kind()), "call", async {
         for page in context.open_pages() {
             page.hold_requests(world).await;
+        }
+        if owner.kind() == "context" {
+            let held = context.ask(world, "hold_worker_requests", &json!({ "patterns": routes.patterns() })).await;
+            held.map_err(|error| failed("context.route()", &error))?;
         }
         Ok(())
     })

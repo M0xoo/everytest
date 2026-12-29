@@ -44,7 +44,7 @@ From top to bottom:
 3. Every step so far, with how long it took.
 4. What went wrong in the page itself.
 5. The page as text, at the moment of the failure. A terminal shows its screen, an app what is on the phone.
-6. The command that runs only this test, and [carries on](/docs/carry-on/) after your fix.
+6. The command that runs only this test, and [carries on](/docs/carry-on/) after your fix. If you ran it with other options, repeat those too.
 
 You can often fix the cause from this alone, without running anything again.
 

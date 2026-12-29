@@ -86,6 +86,8 @@ export class Tab {
   #changes = new Map();
   /** Visits by their network id, as a server may send them on. */
   #visits = new Map();
+  /** The requests that a test hears of, by the name the network has for them. */
+  #heardOf = new Map();
   #isAway = false;
   /** The address of our own page, and that of the application. */
   #own = null;
@@ -108,26 +110,39 @@ export class Tab {
     connection.listen(PLUGIN, tab.#session, (event, data) => {
       if (event === 'cdp') tab.#event(data.data ?? data);
     });
-    tab.#cdp = await tab.#call('cdp_attach', {});
-    const { userAgent, product } = await tab.send('Browser.getVersion');
-    tab.userAgent = config.userAgent ?? userAgent;
-    tab.version = product.split('/').at(-1);
-    await Promise.all([
-      tab.send('Page.enable'),
-      tab.send('Runtime.enable'),
-      tab.send('Runtime.addBinding', { name: '__everytest_send' }),
-      tab.send('Page.addScriptToEvaluateOnNewDocument', { source: BEGIN + COOKIES_IN_PAGE }),
-      tab.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
-      tab.send('Security.setIgnoreCertificateErrors', { ignore: true }),
-      tab.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: config.downloadsFolder }),
-      tab.resize(config.viewportWidth, config.viewportHeight),
-      config.userAgent && tab.send('Emulation.setUserAgentOverride', { userAgent: config.userAgent }),
-      // Bodies are read elsewhere, so the browser need not keep them for us.
-      tab.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }),
-      config.blockHosts && tab.send('Network.setBlockedURLs', { urls: [config.blockHosts].flat().map((host) => `*://${host}/*`) }),
-      tab.#listen(),
-    ]);
+    try {
+      await tab.#begin();
+    } catch (error) {
+      // Only a page knows all calls, so it matters what the browser had opened.
+      const about = await Promise.race([tab.send('Target.getTargetInfo').catch(() => null), new Promise((done) => setTimeout(done, 1000))]);
+      const { type, url } = about?.targetInfo ?? {};
+      await tab.close().catch(() => {});
+      throw new Error(`${error.message.trim()} (${type ? `the browser had opened a ${type} at ${url || 'no address'}` : 'the browser did not tell what it had opened'})`);
+    }
     return tab;
+  }
+
+  async #begin() {
+    const { config } = this;
+    this.#cdp = await this.#call('cdp_attach', {});
+    const { userAgent, product } = await this.send('Browser.getVersion');
+    this.userAgent = config.userAgent ?? userAgent;
+    this.version = product.split('/').at(-1);
+    await Promise.all([
+      this.send('Page.enable'),
+      this.send('Runtime.enable'),
+      this.send('Runtime.addBinding', { name: '__everytest_send' }),
+      this.send('Page.addScriptToEvaluateOnNewDocument', { source: BEGIN + COOKIES_IN_PAGE }),
+      this.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
+      this.send('Security.setIgnoreCertificateErrors', { ignore: true }),
+      this.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: config.downloadsFolder }),
+      this.resize(config.viewportWidth, config.viewportHeight),
+      config.userAgent && this.send('Emulation.setUserAgentOverride', { userAgent: config.userAgent }),
+      // Bodies are read elsewhere, so the browser need not keep them for us.
+      this.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }),
+      config.blockHosts && this.send('Network.setBlockedURLs', { urls: [config.blockHosts].flat().map((host) => `*://${host}/*`) }),
+      this.#listen(),
+    ]);
   }
 
   #call(action, params) {
@@ -190,6 +205,7 @@ export class Tab {
     if (method === 'Page.frameNavigated' && !params.frame.parentId && /^https?:/.test(this.#own ?? '') && params.frame.url !== this.#own) this.lost?.('the application has left it');
     else if (method === 'Inspector.targetCrashed') this.lost?.('it has crashed');
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
+    else if (method === 'Network.loadingFailed' && params.canceled && this.#heardOf.has(params.requestId)) this.tell({ news: { kind: 'left', id: this.#heardOf.get(params.requestId), isUnderWay: true } });
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {
       const { origin } = new URL(params.frame.url);
       this.#at = params.frame.url;
@@ -279,6 +295,7 @@ export class Tab {
     if (routes.length) {
       const bytes = Buffer.concat((request.postDataEntries ?? []).map((entry) => Buffer.from(entry.bytes ?? '', 'base64')));
       const body = visit?.text !== undefined ? { text: visit.text } : isText(headers['content-type']) ? { text: bytes.toString() } : { bytes: bytes.toString('base64') };
+      this.#heardOf.set(params.networkId, requestId);
       return this.tell({ news: { kind: 'request', id: requestId, routes, request: { ...about, ...body } } });
     }
     return this.#pass(requestId, request);
@@ -356,6 +373,17 @@ export class Tab {
     return cookies.filter((one) => !host || isFor(one.domain));
   }
 
+  /** A page that is left takes its requests along, also those that a test still thinks about. Answers whether this one was there. */
+  async #unlessGone(sent) {
+    try {
+      await sent;
+      return true;
+    } catch (error) {
+      if (!/Invalid InterceptionId/.test(error.message)) throw error;
+      return false;
+    }
+  }
+
   /** What the page can ask for. */
   asked = {
     origins: () => [...this.#origins],
@@ -368,9 +396,11 @@ export class Tab {
     goOn: async ({ id, changes, wantsResponse }) => {
       const response = this.#watched.get(id);
       this.#watched.delete(id);
-      if (response) return this.#show(response);
+      if (response) return this.#unlessGone(this.#show(response));
       if (wantsResponse) this.#watched.set(id, null);
-      return this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {});
+      const isThere = await this.#unlessGone(this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {}));
+      if (!isThere) this.#watched.delete(id);
+      return isThere;
     },
     answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
       for (const known of [this.#headers, this.#changes, this.#watched]) known.delete(id);
@@ -378,9 +408,9 @@ export class Tab {
       let body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
       if (this.config.modifyObstructiveCode !== false && given.some(({ name, value }) => /^content-type$/i.test(name) && /html/i.test(value))) body = settled(body) ?? body;
       if (throttleKbps) await new Promise((next) => setTimeout(next, (body.length * 8) / throttleKbps));
-      await this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') });
+      return this.#unlessGone(this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') }));
     },
-    fail: ({ id }) => this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' }),
+    fail: ({ id }) => this.#unlessGone(this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' })),
     visitWith: async ({ url, method, headers, body, auth, isFirst = false }) => {
       this.#cookies.visits(url);
       const more = { accept: 'text/html,*/*', ...lowered(headers ?? {}) };
@@ -394,6 +424,7 @@ export class Tab {
     begin: async ({ keeps }) => {
       this.#visit = null;
       this.#visits.clear();
+      this.#heardOf.clear();
       if (this.#routes.size) await this.asked.routes({ clear: true });
       if (keeps) return;
       this.#origins.clear();

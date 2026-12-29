@@ -130,13 +130,30 @@ fn explains_why_a_click_cannot_happen() {
 #[test]
 fn a_click_waits_until_the_element_stands_still() {
     let mut plugin = Plugin::start();
-    let session = plugin.open();
-    let html =
-        "<button style='transition: all 500ms' onclick=\"o.textContent=this.getAnimations().length\">Pay</button><p id=o></p>";
-    plugin.call(session, "goto", page(html)).unwrap();
-    assert_eq!(plugin.evaluate(session, &change("transform", "translate(300px, 200px)")), json!(["transform"]));
-    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
-    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0");
+    let html = "<div style='transition: all 500ms'><button style='transition: all 500ms' \
+                onclick=\"o.textContent=document.getAnimations().length\">Pay</button></div><p id=o>-</p>";
+    for (what, begin) in [
+        ("the element", "button.style.transform = 'translate(300px, 200px)'"),
+        ("what it is in", "button.parentElement.style.transform = 'translate(300px, 200px)'"),
+        ("its size", "button.style.width = '300px'"),
+        ("its place, with its color", "button.style.color = 'red'; button.style.marginLeft = '300px'"),
+        ("a script's animation", "button.animate([{ transform: 'translateX(300px)' }, { transform: 'none' }], 500)"),
+        ("something unknown", "button.animate([{ '--gap': '1px' }, { '--gap': '9px' }], 500)"),
+        (
+            "what begins during the wait",
+            "button.disabled = true; \
+             setTimeout(() => { button.disabled = false; button.style.transform = 'translate(300px, 200px)'; }, 200)",
+        ),
+    ] {
+        let session = plugin.open();
+        plugin.call(session, "goto", page(html)).unwrap();
+        let begin =
+            format!("() => {{ const button = document.querySelector('button'); button.getBoundingClientRect(); {begin}; }}");
+        plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0", "{what} was still moving");
+        plugin.close(session);
+    }
 }
 
 #[test]

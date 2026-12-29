@@ -21,6 +21,32 @@ test('chooses from a table', async ({ desktop }) => {
   await expect(desktop.getByTestId('status')).toHaveText('Sorted by Weight');
 });
 
+test('opens the menu of one row of many', async ({ desktop }) => {
+  await desktop.getByRole('tab', { name: 'Tools' }).click();
+  await desktop.getByText('Tool 2', { exact: true }).first().click();
+  await desktop.getByText('Tool 4', { exact: true }).first().openMenu();
+  await desktop.getByRole('menuitem', { name: 'Lend out' }).click();
+  await expect(desktop.getByTestId('status')).toHaveText('Lent out Tool 4');
+});
+
+test('checks a box in one row of many', async ({ desktop }) => {
+  await desktop.getByRole('tab', { name: 'Tools' }).click();
+  await desktop.getByRole('checkbox', { name: 'Tool 3', exact: true }).click();
+  await expect(desktop.getByTestId('status')).toHaveText('Packed Tool 3');
+  await expect(desktop.getByRole('checkbox', { name: 'Tool 3', exact: true })).toBeChecked();
+  await expect(desktop.getByRole('checkbox', { name: 'Tool 2', exact: true })).not.toBeChecked();
+});
+
+test('renames one row of many', async ({ desktop }) => {
+  await desktop.getByRole('tab', { name: 'Tools' }).click();
+  await desktop.getByText('Tool 3', { exact: true }).first().click();
+  await desktop.press('F2');
+  await desktop.press('Control+a');
+  await desktop.type('Saw');
+  await desktop.press('Enter');
+  await expect(desktop.getByTestId('status')).toHaveText('Renamed Tool 3 to Saw');
+});
+
 test('uses radio buttons, a number and a long text', async ({ desktop }) => {
   await desktop.getByRole('tab', { name: 'Inputs' }).click();
   await desktop.getByRole('radio', { name: 'Pine' }).click();

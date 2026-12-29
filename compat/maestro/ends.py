@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -197,9 +198,12 @@ def main():
                     blank = Path(folder, "blank.yaml")
                     blank.write_text(f"url: http://127.0.0.1:{compare.PORT}{BLANK}\n---\n- launchApp\n")
                     done.clear()
+                    # Given files, Maestro only knows of the pictures that are named beside them.
+                    for picture in flow.parent.glob("parts/*.png"):
+                        shutil.copy(picture, folder)
                     watch = threading.Thread(target=lambda: looks[tool].update(browsers(done)))
                     watch.start()
-                    told, _, cases = start(options, [str(flow), str(blank)], folder)
+                    told, _, cases = start(options, [str(flow), folder], folder)
                     done.set()
                     watch.join()
                 if cases is None:

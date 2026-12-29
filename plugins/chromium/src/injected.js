@@ -690,22 +690,37 @@
     return false;
   }
 
-  /** Where elements were when we last looked. */
+  function placeOf(element) {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return `${x} ${y} ${width} ${height}`;
+  }
+
+  /** The elements being looked at, with where they stood still. */
   const looks = new WeakMap();
 
-  /** Whether an element is where it was one picture ago. Scripts and neighbors move elements too, and nothing tells. */
+  /**
+   * Whether an element was in the same place in two pictures, one after the other: what has just begun to move is still where it
+   * was in the first. Scripts and neighbors move elements too, and nothing tells. What waits looks again once it is known.
+   */
   function stoodStill(element) {
-    const { x, y, width, height } = element.getBoundingClientRect();
-    const place = `${x} ${y} ${width} ${height}`;
-    const last = looks.get(element);
-    if (last?.place === place) return last.isOver;
-    const look = { place, isOver: false };
+    const known = looks.get(element);
+    if (known) return known.place === placeOf(element);
+    const look = {};
     looks.set(element, look);
-    beforeDrawing(() => {
-      look.isOver = true;
-      for (const wake of waiting) wake();
-      setTimeout(() => looks.get(element) === look && looks.delete(element), 100);
-    });
+    const compare = (before) =>
+      beforeDrawing(() => {
+        const place = placeOf(element);
+        if (place === before) {
+          look.place = place;
+          for (const wake of waiting) wake();
+          setTimeout(() => looks.delete(element));
+        } else if (before === undefined || waiting.size > 0) {
+          compare(place);
+        } else {
+          looks.delete(element);
+        }
+      });
+    compare();
     return false;
   }
 
@@ -759,9 +774,10 @@
     if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
-    if (!stoodStill(element) && !isFirstLook) return `${describe(element)} is still moving`;
+    const isStill = stoodStill(element);
     const hit = hitTest(point);
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
+    if (!isStill && !isFirstLook) return `${describe(element)} is still moving`;
     return { element, point };
   }
 
@@ -796,12 +812,11 @@
       here = place();
       hit = hitTest(here);
     }
-    stoodStill(owner);
+    const inPicture = () => new Promise((resolve) => beforeDrawing(() => resolve(placeOf(owner))));
+    const places = inPicture().then(async (first) => [first, await inPicture()]);
     if (isForeign) await settleFor(owner);
-    if (!stoodStill(owner)) {
-      await new Promise(beforeDrawing);
-      if (!stoodStill(owner)) return { Err: `${describe(owner)} is still moving` };
-    }
+    const [first, second] = await places;
+    if (first !== second || second !== placeOf(owner)) return { Err: `${describe(owner)} is still moving` };
     if (hit !== owner) return { Err: `${describe(owner)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}` };
     return { Ok: here };
   }

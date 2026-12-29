@@ -12,13 +12,14 @@ use std::{
 
 use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
-use everytest_playwright::{Obstacle, Translation, translate};
+use everytest_playwright::{GLOBAL, Obstacle, Translation, translate};
 
 use super::{
     World,
     aliases::Aliases,
     artifacts, bridge, browser, builtins, clock,
     declare::{self, Suite},
+    electron::{self, Electron},
     expect::{self, Expect},
     history,
     interpret::{call_and_wait, hoist, statement},
@@ -266,9 +267,12 @@ const OF_NODE: &[&str] = &[
 ];
 
 const PLAYWRIGHT: [&str; 2] = ["@playwright/test", "playwright/test"];
+/// The same without its test runner. Tests get apps made with Electron from there too.
+const LIBRARY: [&str; 2] = ["playwright", "playwright-core"];
 /// What tests import that were written for EveryTest. It has everything Playwright has.
 const OURS: &str = "everytest";
 const PLAYWRIGHT_EXPORTS: &[&str] = &[
+    "_electron",
     "chromium",
     "default",
     "defineConfig",
@@ -375,6 +379,7 @@ impl Modules {
                 workers::METHODS,
                 browser::METHODS,
                 launched::METHODS,
+                electron::METHODS,
                 clock::METHODS,
                 sockets::METHODS,
                 tracing::METHODS,
@@ -531,7 +536,7 @@ impl Modules {
             );
         }
         for name in &file.borrowed {
-            scope.declare(name, world.bridge.global(world, name).await?);
+            scope.declare(name, world.bridge.global(world, name.strip_prefix(GLOBAL).unwrap_or(name)).await?);
         }
         // A file that this one imports may import this one, and gets to its functions right away.
         hoist(&file.module.body, &scope);
@@ -617,10 +622,16 @@ fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
         if is_common && matches!(&**name, "module" | "exports") {
             continue;
         }
-        if bridge::GLOBALS.contains(&&**name) {
+        let member = name.strip_prefix(GLOBAL);
+        if member.is_some_and(|member| known.contains(member) && !member.starts_with("__")) {
+            continue;
+        }
+        if bridge::GLOBALS.contains(&member.unwrap_or(&**name)) {
             borrowed.insert(Arc::clone(name));
         } else if OF_NODE.contains(&&**name) {
             gap(*at, format!("`{name}`"));
+        } else if member.is_some() {
+            gap(*at, "`globalThis`".to_owned());
         }
     }
     let top = Position { line: 1, column: 1 };
@@ -632,7 +643,13 @@ fn read(path: &Path, is_script: bool, aliases: &Aliases) -> Flow<File> {
         Export::Local { .. } => None,
     });
     for (from, what) in wanted.chain(handed_on) {
-        if PLAYWRIGHT.contains(&&**from) || &**from == OURS {
+        let is_for_electron = LIBRARY.contains(&&**from)
+            && module
+                .imports
+                .iter()
+                .filter(|import| import.from == *from)
+                .all(|import| matches!(&import.what, Imported::Name(name) if &**name == "_electron"));
+        if PLAYWRIGHT.contains(&&**from) || &**from == OURS || is_for_electron {
             if let Some(Imported::Name(name)) = what
                 && !PLAYWRIGHT_EXPORTS.contains(&&**name)
             {
@@ -688,6 +705,7 @@ fn playwright(world: &World) -> Fields {
         ("mergeExpects", Value::pure("mergeExpects", expect::merge)),
         ("request", Value::Host(Rc::new(RequestFactory))),
         ("chromium", Value::Host(Rc::new(BrowserType))),
+        ("_electron", Value::Host(Rc::new(Electron))),
     ]
     .into_iter()
     .map(|(name, value)| (Name::from(name), value))

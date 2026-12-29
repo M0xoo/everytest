@@ -8,10 +8,12 @@ description = "A test runner for browsers, terminals, phone apps, APIs and more"
 
 [dependencies]
 clap.workspace = true
+everytest-cypress.workspace = true
 everytest-engine.workspace = true
 everytest-maestro.workspace = true
 everytest-protocol.workspace = true
 everytest-remote.workspace = true
+everytest-server.workspace = true
 everytest-webdriver.workspace = true
 rmcp.workspace = true
 serde.workspace = true

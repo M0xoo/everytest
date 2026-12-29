@@ -3,7 +3,7 @@ name: Workers
 on:
   push:
     branches: [speed-board-trial]
-    paths: [.github/workflows/speed-workers.yml, 'bench/trial/**']
+    paths: [.github/workflows/speed-workers.yml]
 permissions:
   contents: read
 jobs:
@@ -31,13 +31,11 @@ jobs:
             mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
           done
           if cmp -s all/everytest ahead/everytest; then echo "the same build"; exit 1; fi
-          rustc --edition 2024 -O -o ceiling bench/trial/ceiling.rs
           rustc --edition 2024 -O -o quick-server bench/trial/server.rs
           version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
           curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
           echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
           tar -xzf hurl.tar.gz; mv "$name/bin/hurl" hurl-program
-      - run: lscpu | grep -E 'Model name|Thread|Core|^CPU\(s\)'; ./ceiling | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - run: node bench/trial/workers.mjs all/everytest ahead/everytest hurl-program quick-server | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: sudo apt-get install -qy strace > /dev/null; lscpu | grep -E 'Model name|Thread|Core|^CPU\(s\)'
+      - run: node bench/trial/spread.mjs all/everytest ahead/everytest hurl-program quick-server | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

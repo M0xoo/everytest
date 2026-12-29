@@ -50,6 +50,11 @@ extension UIWindow {
             Diary.note("touch \(touch.phase.rawValue) made \(touch.timestamp) on \(touch.view.map { String(describing: type(of: $0)) } ?? "nothing")")
         }
         noted(event)
+        for touch in event.allTouches ?? [] where touch.phase == .began || touch.phase == .ended || touch.phase == .cancelled {
+            let place = touch.location(in: nil)
+            let known = (touch.gestureRecognizers ?? []).map { "\(type(of: $0)):\($0.state.rawValue)\($0.isEnabled ? "" : " off")" }
+            Diary.note("gestures \(touch.phase.rawValue) at \(Int(place.x)),\(Int(place.y)) \(known.joined(separator: " "))")
+        }
     }
 }
 
@@ -77,6 +82,7 @@ struct ShoppingList: View {
                 Section {
                     TextField("What to buy", text: $item)
                     Toggle("Urgent", isOn: $isUrgent).onChange(of: isUrgent) { Diary.note("switched") }
+                    Button("Press") { Diary.note("pressed") }
                     Button("Add") {
                         stored += (isUrgent ? "\(item)!" : item) + "\n"
                         item = ""

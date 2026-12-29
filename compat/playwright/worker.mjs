@@ -87,8 +87,19 @@ function selects({ file }, path) {
   }
 }
 
-async function collectAll({ projects, filters, grep, grepInvert }) {
+function optionPattern(option, text) {
+  if (!text) return undefined;
+  try {
+    return new RegExp(text);
+  } catch (error) {
+    throw new Error(`${option} "${text}" is not a regular expression: ${error.message.split(': ').at(-1)}`);
+  }
+}
+
+async function collectAll({ projects, filters, ...given }) {
   const { config } = current;
+  const grep = optionPattern('--grep', given.grep);
+  const grepInvert = optionPattern('--grep-invert', given.grepInvert);
   const tests = [];
   const errors = [];
   for (const [projectIndex, project] of config.projects.entries()) {
@@ -112,8 +123,8 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
         if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === test.line))) continue;
         if (project.grep.length && !matchesAny(project.grep, full)) continue;
         if (project.grepInvert.length && matchesAny(project.grepInvert, full)) continue;
-        if (grep && !new RegExp(grep).test(full)) continue;
-        if (grepInvert && new RegExp(grepInvert).test(full)) continue;
+        if (grep && !grep.test(full)) continue;
+        if (grepInvert?.test(full)) continue;
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({

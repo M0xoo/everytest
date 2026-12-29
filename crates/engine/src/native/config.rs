@@ -105,9 +105,12 @@ impl Patterns {
     }
 
     /// One regular expression from the command line.
-    pub fn from_text(text: Option<&str>) -> Flow<Self> {
-        let pattern = text.map(|text| Regex::new(text.into(), "".into()).map(Rc::new).map_err(Stop::error)).transpose()?;
-        Ok(Self(pattern.into_iter().collect()))
+    pub fn from_option(option: &str, text: Option<&str>) -> Flow<Self> {
+        let pattern = text.map(|text| {
+            let failed = |error| Stop::error(format!("{option} \"{text}\" is not a regular expression: {error}"));
+            Regex::new(text.into(), "".into()).map(Rc::new).map_err(failed)
+        });
+        Ok(Self(pattern.transpose()?.into_iter().collect()))
     }
 
     pub fn is_empty(&self) -> bool {

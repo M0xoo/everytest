@@ -68,7 +68,7 @@ export function table(rows, machines) {
       const where = `${machines[row.machine] ?? row.machine}, ${row.commit}${row.run ? `, [${row.date}](https://github.com/M0xoo/everytest/actions/runs/${row.run})` : ''}`;
       lines.push(`| ${[
         `${row.suite}, ${row.count}${row.scope ? `, ${row.scope}` : ''}`, MODES[row.mode], row.atOnce ?? 'not known', `${row.tool} ${row.versions.tool}${row.how ? `, ${row.how}` : ''}`,
-        ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), row.app === null ? 'not measured' : seconds(row.app), row.own === undefined ? 'not measured' : seconds(row.own), browserIn(row), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
+        ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), row.app === null ? 'not measured' : `${seconds(row.app)}${row.appRun ? `, [measured apart](https://github.com/M0xoo/everytest/actions/runs/${row.appRun})` : ''}`, row.own === undefined ? 'not measured' : seconds(row.own), browserIn(row), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
         row.planted ? row.planted.join(' of ') : 'not tried', isSpeed ? `${word}, ${times.toFixed(times < 10 ? 2 : 0)}x` : word, bar, where,
       ].join(' | ')} |`);
     }

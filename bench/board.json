@@ -3510,7 +3510,8 @@
           "high": 22.9863
         }
       },
-      "app": null
+      "app": 15.46,
+      "appRun": 52421961757
     },
     {
       "id": "web-todomvc-long-playwright-next-1",
@@ -3556,7 +3557,8 @@
           "high": 22.746
         }
       },
-      "app": null
+      "app": 15.46,
+      "appRun": 52421961757
     },
     {
       "id": "web-todomvc-long-playwright-first-4",

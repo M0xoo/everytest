@@ -28,6 +28,9 @@ for pull requests.
 The bar is met when EveryTest is faster and its own time is at most half. The time of the app is not part of it, nor are the waits that the
 tests themselves ask for, such as `waitForTimeout`: a row has them as `app` and `own`.
 
+The app's time is measured in a run of its own, `appRun`, with one test at a time: recording it takes time too. Tests that run at once have none,
+as their app times overlap. A wait for a change of colour is the app's time.
+
 ## The kinds of run
 
 | Run | EveryTest | Others |

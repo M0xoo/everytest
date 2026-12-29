@@ -53,6 +53,7 @@ pub const OPTIONS: &[&str] = &[
     "proxy",
     "reducedMotion",
     "screen",
+    "serviceWorkers",
     "storageState",
     "testIdAttribute",
     "timezoneId",

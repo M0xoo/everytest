@@ -52,11 +52,12 @@ pub fn of_subject(subject: &mut SubjectView) -> Seen {
 }
 
 /// What there is to say about a run of the project in `root` before it starts.
-pub async fn run(root: &Path, env: &HashMap<String, String>) -> Run {
+pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let (place, branch, remote) = tokio::join!(
-        git(root, &["rev-parse", "--show-prefix", "HEAD"]),
-        git(root, &["symbolic-ref", "--short", "HEAD"]),
-        git(root, &["config", "--get", "remote.origin.url"]),
+        git(&root, &["rev-parse", "--show-prefix", "HEAD"]),
+        git(&root, &["symbolic-ref", "--short", "HEAD"]),
+        git(&root, &["config", "--get", "remote.origin.url"]),
     );
     let known = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
     let (folder, commit) = place.as_deref().and_then(|place| place.split_once('\n')).unzip();
@@ -66,7 +67,6 @@ pub async fn run(root: &Path, env: &HashMap<String, String>) -> Run {
     });
     // A service checks out a commit, not a branch.
     let checked_out = || known("GITHUB_HEAD_REF").or_else(|| known("GITHUB_REF_NAME")).or_else(|| known("CI_COMMIT_REF_NAME"));
-    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let agents = [("CLAUDECODE", "Claude Code"), ("CURSOR_AGENT", "Cursor"), ("GEMINI_CLI", "Gemini CLI")];
     let services = [("GITHUB_ACTIONS", "GitHub Actions"), ("GITLAB_CI", "GitLab CI"), ("CI", "CI")];
     let first = |names: &[(&str, &str)]| names.iter().find(|(name, _)| known(name).is_some()).map(|(_, said)| (*said).to_owned());
@@ -74,7 +74,7 @@ pub async fn run(root: &Path, env: &HashMap<String, String>) -> Run {
         version: VERSION,
         id: format!("{:016x}", RandomState::new().hash_one((started, std::process::id()))),
         started: u64::try_from(started.as_millis()).unwrap_or_default(),
-        root: root.to_owned(),
+        root,
         project,
         branch: branch.or_else(checked_out),
         commit: commit.map(ToOwned::to_owned),
@@ -148,6 +148,7 @@ pub fn clean(event: &mut Event, mask: &Mask) {
         Event::Ended { errors, page_errors, .. } => {
             errors.iter_mut().map(|error| &mut error.message).chain(page_errors).for_each(clean);
         }
+        Event::Finished { problem, .. } => problem.iter_mut().for_each(clean),
         _ => {}
     }
 }

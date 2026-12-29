@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 test.describe('a place', () => {
   test.use({ locale: 'fr-FR', timezoneId: 'Asia/Tokyo', geolocation: { latitude: 48.8, longitude: 2.3 }, permissions: ['geolocation'] });
@@ -79,4 +79,32 @@ test.describe('a password', () => {
     await expect(stranger.locator('body')).toHaveText('Basic YWRhOndyb25n');
     await stranger.close();
   });
+});
+
+const registered = (page: Page) =>
+  page.evaluate(async () => {
+    await navigator.serviceWorker.register('/api/service.js', { scope: '/' });
+    return (await navigator.serviceWorker.getRegistrations()).length;
+  });
+
+test('service workers are let in unless told otherwise', async ({ page }) => {
+  await page.goto('/');
+  expect(await registered(page)).toBe(1);
+});
+
+test.describe('without service workers', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('none is registered', async ({ page }) => {
+    await page.goto('/');
+    expect(await registered(page)).toBe(0);
+  });
+});
+
+test('a context of its own is without service workers', async ({ browser }) => {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  const page = await context.newPage();
+  await page.goto('/');
+  expect(await registered(page)).toBe(0);
+  await context.close();
 });

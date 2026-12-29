@@ -312,9 +312,6 @@ const typed = async (command, subject, text, options) => {
   if (typeof text !== 'string' && typeof text !== 'number') stop(`\`cy.type()\` can only accept a string or number. You passed in: \`${describeSubject(text)}\``);
   if (text === '') stop('`cy.type()` cannot accept an empty string. You need to actually type something.');
   const [first] = subject;
-  if (!isTypeable(first)) {
-    stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${first.outerHTML.slice(0, 100)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
-  }
   const [pattern, form] = DATES[nameOf(first) === 'input' ? first.type : ''] ?? [];
   if (pattern) {
     const value = String(text).replace(/\{.*?\}/g, '');
@@ -327,12 +324,17 @@ const typed = async (command, subject, text, options) => {
     moveTo(options.force ? element : target, point);
     press(options.force ? element : target, point);
     if (options.force || !isInside(activeOf(doc), element)) focusOn(element);
-    if (isTextField(element) && !carets.has(element)) setCaret(element, element.value.length);
+    // What is no field itself may give the focus to one inside.
+    if (!options.force && !isTypeable(first) && [null, doc.body].includes(activeOf(doc))) {
+      stop(`\`cy.type()\` failed because it requires a valid typeable element.\n\nThe element typed into was:\n\n  > \`${shortHtml(first)}\`\n\n  A typeable element matches one of the following selectors:\n  ${TYPEABLE.map((one) => `\`${one}\``).join('\n  ')}`);
+    }
+    const field = isTextField(element) ? element : activeOf(doc);
+    if (field && isTextField(field) && !carets.has(field)) setCaret(field, field.value.length);
     await page.nextFrame();
     await breathe();
   } else if (!isWhole) await ready(command, options, undefined, { mayBeReadonly: false });
   const now = isWhole ? null : command.ask()[0];
-  if (now && isTextField(now)) rememberField(now);
+  if (now) rememberField(isTextField(now) ? now : activeOf(doc));
   if (pattern) {
     const value = String(text).replace(/\{.*?\}/g, '');
     writeValue(now, value);
@@ -353,7 +355,7 @@ action('clear', async function (subject, options = {}) {
   await retry(() => {
     for (const element of ask().toArray()) {
       if (!isTextField(element) && !element.isContentEditable) {
-        stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${element.outerHTML.slice(0, 100)}\`\n\n${CLEARABLE()}`);
+        stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${shortHtml(element)}\`\n\n${CLEARABLE()}`);
       }
     }
   }, options.timeout ?? setting('defaultCommandTimeout'));

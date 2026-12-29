@@ -1,4 +1,6 @@
+import AVFoundation
 import CoreLocation
+import Photos
 import SwiftUI
 
 @main
@@ -14,6 +16,7 @@ struct ShoppingList: View {
     @State private var isUrgent = false
     @State private var opened = ""
     @State private var location = CLLocationManager()
+    @State private var pictures = ""
 
     private var items: [String] { stored.split(separator: "\n").map(String.init) }
 
@@ -35,6 +38,8 @@ struct ShoppingList: View {
                 Section("More") {
                     if !opened.isEmpty { Text("Opened \(opened)") }
                     Button("Shops nearby") { location.requestWhenInUseAuthorization() }
+                    Button("Keep a receipt") { Task { await keepReceipt() } }
+                    if !pictures.isEmpty { Text(pictures) }
                     ForEach(1..<30) { Text("Idea \($0)") }
                     TextField("Another idea", text: .constant("")).accessibilityIdentifier("idea")
                     Button("Crash") { fatalError("out of milk") }
@@ -43,5 +48,11 @@ struct ShoppingList: View {
             .navigationTitle("Shopping")
         }
         .onOpenURL { opened = $0.host() ?? "" }
+    }
+
+    private func keepReceipt() async {
+        let camera = await AVCaptureDevice.requestAccess(for: .video)
+        let photos = await PHPhotoLibrary.requestAuthorization(for: .readWrite) == .authorized
+        pictures = "Camera \(camera ? "yes" : "no"), photos \(photos ? "yes" : "no")"
     }
 }

@@ -9,16 +9,24 @@ Runs Playwright suites unchanged, without starting Node, and tests terminal prog
 
 ## Set up
 
-There is no release yet, so it is built from source and needs Rust (`cargo`). Ask before you install Rust. Clone it outside the project you test:
+If `everytest --version` or `npx --no-install everytest --version` works, it is there.
+
+Otherwise see whether https://github.com/M0xoo/everytest/releases has a release. If it has none, build it from source, as below, and install nothing called `everytest` from npm: it is not from this project. If it has one, in a project with a `package.json`:
 
 ```sh
-git clone https://github.com/M0xoo/everytest
-cd everytest && cargo build --release
+npm i -D everytest        # or pnpm, yarn, bun; then call it with `npx everytest`
 ```
 
-`everytest` and its plugins are then in `target/release`. Keep them together. Call it by its full path, or put that folder on the `PATH`. There is no npm package: do not add `everytest` to `package.json`.
+Everywhere else, on macOS or Linux. This also adds a line to the file of the user's shell:
 
-- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. `EVERYTEST_CHROMIUM=/path` names another one.
+```sh
+curl -fsSL https://everytest.dev/install.sh | sh
+~/.everytest/bin/everytest --version
+```
+
+To build it from source: `git clone https://github.com/M0xoo/everytest`, outside the project you test, and `cargo build --release` in it. Ask before you install Rust. `everytest` and its plugins are then in `target/release`. Keep them together.
+
+- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`, on Linux with `--with-deps`, which uses `sudo`. `EVERYTEST_CHROMIUM=/path` names another one.
 - **Android:** needs the Android SDK and a virtual device.
 - **iPhone, iPad:** needs a Mac with Xcode, and an app built for the simulator.
 
@@ -42,7 +50,7 @@ everytest check --list                # what there is, without running it
 - It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
 - There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.
-- A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends all of them, those of other projects too.
+- A session stays in the background to make the next run faster, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
 ## Try steps
 

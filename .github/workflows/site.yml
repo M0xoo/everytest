@@ -1,6 +1,7 @@
 name: Site
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['site/**', '.github/workflows/site.yml']
   # Not on a push to main: what the site says has to be there for everybody.
   release:
@@ -10,8 +11,10 @@ permissions:
   contents: read
 concurrency:
   group: site-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

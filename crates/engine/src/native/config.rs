@@ -221,6 +221,9 @@ pub fn settle(config: &Value, root: &Path) -> Flow<Config> {
             "reuse": server.field("reuseExistingServer").is_true(),
             "timeout": whole(&server.field("timeout")).unwrap_or(60_000),
             "env": server.field("env").to_json().unwrap_or_else(|| json!({})),
+            "name": server.field("name").as_text().map_or_else(|| "WebServer".to_owned(), |name| name.to_string()),
+            "shows_stdout": server.field("stdout").as_text().is_some_and(|mode| &**mode == "pipe"),
+            "shows_stderr": server.field("stderr").as_text().is_none_or(|mode| &**mode != "ignore"),
         });
         serde_json::from_value(described).map_err(|error| Stop::error(format!("the `webServer` of the config: {error}")))
     });

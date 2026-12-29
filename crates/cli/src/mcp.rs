@@ -56,6 +56,14 @@ const PAGES: &[(&str, &str)] = pages![
     "web",
     "api",
     "database",
+    "postgres",
+    "mysql",
+    "redis",
+    "mongodb",
+    "rabbitmq",
+    "kafka",
+    "mail",
+    "s3",
     "terminal",
     "android",
     "ios",
@@ -158,6 +166,14 @@ struct ReadDocs {
     /// - web
     /// - api
     /// - database
+    /// - postgres
+    /// - mysql
+    /// - redis
+    /// - mongodb
+    /// - rabbitmq
+    /// - kafka
+    /// - mail
+    /// - s3
     /// - terminal
     /// - android
     /// - ios

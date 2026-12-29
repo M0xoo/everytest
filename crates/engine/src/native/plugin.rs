@@ -26,7 +26,7 @@ use super::{
     steps::{Typing, record_typing},
     value::{Flow, Host, Local, Stop, Value},
 };
-use crate::{event::Shown, plugins, worker::SubjectView};
+use crate::{event::Shown, plugins, secrets::without_passwords, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -306,7 +306,7 @@ impl Subject {
             let reply = perform(world, || key, action.kind != ActionKind::Act, None, call).await;
             let answer: Option<Json> = reply.unwrap_or_else(|_| Err(diverged())).map_err(|error| {
                 let name = if error.code == everytest_protocol::ErrorCode::Timeout { "TimeoutError" } else { "Error" };
-                Stop::named(name, format!("{}{separator}{}", title(), error.message))
+                Stop::named(name, &*without_passwords(&format!("{}{separator}{}", title(), error.message)))
             })?;
             let answer = answer.as_ref().map(|answer| parsed::<serde_json::Value>(Some(answer))).transpose();
             let answer = answer.map_err(|error| failed(&title(), &error))?;

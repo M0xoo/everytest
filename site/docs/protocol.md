@@ -77,6 +77,16 @@ The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` an
 
 EveryTest treats any other code like `internal`. `timeout` is shown as a `TimeoutError`, the rest only with their message. Keep that to one line.
 
+## Notes
+
+A plugin can tell the test something between answers, such as why a step took long. It appears in the test's trace, with what the test printed:
+
+```json
+{ "event": "note", "session": 2, "data": { "text": "Waited for the disk" } }
+```
+
+EveryTest knows a session once `open` is answered, so send the note after that.
+
 ## Versions
 
 `protocol` is 1. It stays 1 when something is added: a field, an action, a kind, a method, an event or a code. So a plugin you write today works with later versions of EveryTest, and one that uses something new works with older ones, without the new part. This needs one thing from you: **do without what you do not know**.

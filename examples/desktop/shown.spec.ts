@@ -1,6 +1,6 @@
 import { test, expect } from 'everytest';
 
-// What macOS keeps from apps that are hidden. The windows are behind the one in front.
+// What macOS keeps from apps that are hidden. Another app stays in front.
 test.use({ desktopOptions: { app: 'app/build/Workbench.app', shown: true } });
 
 test('double clicks', async ({ desktop }) => {

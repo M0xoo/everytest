@@ -35,7 +35,7 @@ struct Options {
     app: Option<PathBuf>,
     args: Vec<String>,
     env: HashMap<String, String>,
-    /// Whether its windows are on the screen, behind the one in front. On Windows they never are.
+    /// Whether its windows are on the screen. The app in front stays there. On Windows they never are.
     shown: bool,
 }
 

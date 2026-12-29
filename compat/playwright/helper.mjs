@@ -223,17 +223,18 @@ function applyEnvironment(changed) {
   environment = { ...process.env };
 }
 
-async function load({ from, specifier }) {
+async function load({ from, specifier, names: wanted }) {
   findElements(dirname(from));
   const key = `${FROM}${encodeURIComponent(pathToFileURL(from).href)}|${encodeURIComponent(specifier)}`;
   const module = await import(key);
   if (globalThis[Symbol.for('everytest.playwright')]) return { refused: `${specifier}, which uses Playwright itself` };
   // What a module that is no ES module exports is all in its default export, too.
-  const names = Object.keys(module).filter((name) => name !== 'module.exports');
+  const isWanted = (name) => !wanted || wanted.includes(name);
+  const names = Object.keys(module).filter((name) => name !== 'module.exports' && isWanted(name));
   const entries = names.map((name) => [name, share(module[name])]);
   // and `require` answers just that
   const isCommon = 'module.exports' in module || isBuiltin(specifier);
-  if (isCommon) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
+  if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
   return { ok: { $: 'object', id: 0, entries } };
 }
 

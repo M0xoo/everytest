@@ -600,8 +600,11 @@
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
+      let isOver = false;
       const check = () => {
         queued = false;
+        // What the attempt did itself, like the events it sent, queued one more.
+        if (isOver) return;
         let result;
         try {
           result = attempt();
@@ -630,6 +633,7 @@
         resolve({ timeout: reason });
       }, timeout);
       const stop = () => {
+        isOver = true;
         observer.disconnect();
         clearInterval(interval);
         clearTimeout(timer);
@@ -1312,6 +1316,13 @@
     return `${role}${name ? ` ${JSON.stringify(name.slice(0, 120))}` : ''}${notes.map((note) => ` [${note}]`).join('')}`;
   }
 
+  /** Where an element is, unless it takes no room. Text right in a shadow root has none around it. */
+  function areaOf(element) {
+    if (!element) return null;
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return width && height ? [x, y, width, height] : null;
+  }
+
   /** The visible page as indented lines. Stops early on pages too large to describe quickly. */
   function outline() {
     const lines = [];
@@ -1686,7 +1697,7 @@
       const focus = centre ? lines.findIndex(({ element }) => element && (element === centre || centre.contains(element) || element.contains(centre) && !element.children.length)) : -1;
       const missing = Boolean(target && !query(target).length);
       return {
-        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus },
+        ok: { url: location.href, title: document.title, missing, similar: similar.map(({ label }) => label), outline: lines.map(({ text }) => text), focus: focus < 0 ? null : focus, areas: lines.map(({ element }) => areaOf(element)), similar_areas: similar.map(({ element }) => areaOf(element)), size: [innerWidth, innerHeight] },
       };
     },
     title: () => ({ ok: document.title }),

@@ -22,6 +22,7 @@ use tokio::{
 use crate::{
     Error, Filter, Result,
     door::{self, Door},
+    event::Area,
     native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
@@ -118,6 +119,8 @@ pub enum ToWorker {
         stage: Stage,
     },
     Stop {},
+    /// Ends the worker in the middle of a test. One in Node is killed instead.
+    Abort {},
 }
 
 /// What turns a waiting process into a worker of this run.
@@ -224,6 +227,9 @@ pub struct Collected {
     /// Files this worker cannot run.
     #[serde(skip)]
     pub left: Vec<LeftOver>,
+    /// How many tests Node found in each file it read, wanted or not.
+    #[serde(default)]
+    pub declared: HashMap<PathBuf, usize>,
 }
 
 impl Collected {
@@ -327,6 +333,8 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    /// The run was over before it was.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -414,6 +422,14 @@ pub struct PageView {
     pub outline: Vec<String>,
     /// The line of `outline` that matters most.
     pub focus: Option<usize>,
+    /// Where the elements of `outline` are, for those who watch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<Area>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub similar_areas: Vec<Option<Area>>,
+    /// The size of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// One entry of a test's timeline.

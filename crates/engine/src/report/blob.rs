@@ -119,6 +119,7 @@ impl Blob {
             let (kind, text) = match output {
                 Output::Out(text) => ("stdout", text),
                 Output::Err(text) => ("stderr", text),
+                Output::Event(_) => continue,
             };
             self.say("onStdIO", json!({ "testId": id, "resultId": result, "type": kind, "data": text, "isBase64": false }));
         }
@@ -170,7 +171,8 @@ impl Blob {
         let mut told = json!({ "name": attachment["name"], "contentType": attachment["contentType"] });
         if let Some(path) = attachment["path"].as_str() {
             let ending = Path::new(path).extension().map_or("dat".into(), |ending| ending.to_string_lossy());
-            let name = format!("resources/{:x}.{ending}", Sha1::digest(path));
+            let mark: String = Sha1::digest(path).iter().map(|byte| format!("{byte:02x}")).collect();
+            let name = format!("resources/{mark}.{ending}");
             if !self.files.contains(&name)
                 && let Ok(content) = fs::read(path)
             {

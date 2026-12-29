@@ -32,7 +32,7 @@ use super::{
     web::{Bytes, to_base64},
 };
 use crate::{
-    Filter,
+    Event, Filter, event,
     plugins::Need,
     worker,
     worker::{
@@ -255,8 +255,8 @@ impl Worker {
         grep_invert: Option<&str>,
     ) -> Result<Collected, Refusal> {
         let config = self.config();
-        let pattern = |text: Option<&str>| Patterns::from_text(text);
-        let (grep, grep_invert) = (pattern(grep)?, pattern(grep_invert)?);
+        let grep = Patterns::from_option("--grep", grep)?;
+        let grep_invert = Patterns::from_option("--grep-invert", grep_invert)?;
         let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
@@ -344,7 +344,7 @@ impl Worker {
         chosen.retain(|(test, _)| !left.iter().any(|left| left.file == test.file));
         let has_only = chosen.iter().any(|(_, is_chosen)| *is_chosen);
         let tests = chosen.into_iter().filter(|(_, is_chosen)| *is_chosen || !has_only).map(|(test, _)| test).collect();
-        Ok(Collected { tests, errors, has_only, left })
+        Ok(Collected { tests, errors, has_only, left, declared: HashMap::new() })
     }
 
     /// Whether a test asks for something this worker cannot give it.
@@ -436,6 +436,7 @@ impl Worker {
                     return ControlFlow::Continue(());
                 }
             };
+            self.world.console.began(&attempt.running.id, turn.attempt, false, self.place.1);
             let set_up = attempt.guard(attempt.set_up(&project, &mut open)).await;
             attempt.is_ready = attempt.note(set_up);
             attempt.body_start = attempt.running.elapsed();
@@ -688,7 +689,8 @@ fn hash(text: &str) -> String {
 
 /// What Playwright calls a test: the same for as long as its file, its titles and its project are.
 fn test_id(test: &Test, project: &Project, round: usize) -> String {
-    let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
+    let file =
+        test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string().replace('\\', "/");
     let path: Vec<_> = [file.clone()].into_iter().chain(test.titles()).collect();
     let round = if round > 0 { format!(" (repeat:{round})") } else { String::new() };
     format!("{}-{}", hash(&file), hash(&format!("[project={}]{}{round}", project.name, path.join("\u{1e}"))))
@@ -878,15 +880,26 @@ impl Attempt<'_> {
 
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
-        if (!self.has_failed() && self.worker.live.is_none()) || self.is_skipped {
+        let console = &self.worker.world.console;
+        let is_shown = console.is_watched() || self.worker.live.is_some();
+        if self.is_skipped || !self.has_failed() && !is_shown {
             return;
         }
         let connections = self.running.connections.borrow().clone();
         for connection in connections {
-            self.views.extend(timeout(Duration::from_secs(2), connection.look(self.world())).await.ok().flatten());
+            let mut view = timeout(Duration::from_secs(2), connection.look(self.world())).await.ok().flatten();
+            if let Some(view) = &mut view {
+                let view = event::of_subject(view);
+                console.happened(|| Event::Seen { test: self.running.id.clone(), view });
+            }
+            self.views.extend(view);
         }
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
+        if let Some(page) = &mut self.page {
+            let view = event::of_page(page);
+            console.happened(|| Event::Seen { test: self.running.id.clone(), view });
+        }
     }
 
     /// Whether the test stopped in a way, and late enough, that carrying on from there is worth something.

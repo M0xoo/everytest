@@ -160,6 +160,25 @@ fn says_why_a_browser_does_not_start() {
     assert!(message.contains("npx playwright install-deps"), "{message}");
 }
 
+/// A whole browser takes far longer to open a page than the one that is only for tests, which had another name before.
+#[test]
+fn prefers_the_browser_without_a_window() {
+    for name in ["chrome-headless-shell", "headless_shell"] {
+        let builds = std::env::temp_dir().join(format!("everytest-builds-{}-{name}", std::process::id()));
+        for (build, program) in [("chromium_headless_shell-1/chrome-linux", name), ("chromium-1/chrome-linux", "chrome")] {
+            let folder = builds.join(build);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(program), "#!/bin/sh\necho \"this is $0\" >&2\nexit 1\n").unwrap();
+            std::fs::set_permissions(folder.join(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut plugin = Plugin::start_in(&[("PLAYWRIGHT_BROWSERS_PATH", builds.to_str().unwrap())]);
+        let error = plugin.request(json!({ "method": "open", "params": {} })).unwrap_err();
+        std::fs::remove_dir_all(&builds).unwrap();
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(&format!("/{name}")), "{message}");
+    }
+}
+
 #[test]
 fn sessions_share_nothing() {
     let mut plugin = Plugin::start();
@@ -535,4 +554,83 @@ fn acts_after_what_the_page_does_when_it_is_drawn() {
         }
     }
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn sessions_with_an_owner_are_prepared_ahead() {
+    let mut plugin = Plugin::start();
+    plugin.request(json!({ "method": "prepare", "params": { "sessions": 3, "at_once": 1 } })).unwrap();
+    let mut open = || {
+        let session = plugin.request(json!({ "method": "open", "params": { "owner": "a" } })).unwrap().as_u64().unwrap();
+        let browser = plugin.call(session, "cdp_attach", json!({ "browser": true })).unwrap();
+        let asked = json!({ "session": browser, "method": "Target.getBrowserContexts", "params": {} });
+        let contexts = plugin.call(session, "cdp_send", asked).unwrap();
+        (session, contexts["browserContextIds"].as_array().unwrap().len())
+    };
+    // The session's own, and one or two that wait.
+    assert!(open().1 > 1);
+    assert_eq!(open().1, 3);
+    assert_eq!(open().1, 3);
+}
+
+/// A page can be much slower with it. The machine these tests run on has room for the browser's files.
+/// The flags are what a test can see: a page that is only shown keeps nothing there, and how much slower it gets depends on
+/// the machine.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_browser_does_without_dev_shm() {
+    assert!(flags_of_the_browser(&json!({})).contains("--disable-dev-shm-usage"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_test_can_have_the_browser_use_dev_shm() {
+    let flags = flags_of_the_browser(&json!({ "ignored": ["--disable-dev-shm-usage"] }));
+    assert!(!flags.contains("--disable-dev-shm-usage"), "{flags}");
+}
+
+/// Needs a disk of 3 GB that it may fill, at SMALL_DISK.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn sessions_get_another_browser_when_the_room_for_its_files_runs_low() {
+    let disk = std::env::var("SMALL_DISK").unwrap();
+    let mut plugin = Plugin::start_in(&[("TMPDIR", &disk)]);
+    let a = plugin.open();
+    let first = browsers_of(&plugin);
+    assert!(first.len() == 1 && first[0].contains("--disable-dev-shm-usage"), "{first:?}");
+
+    let filler = format!("{disk}/filler");
+    let listed = Command::new("df").args(["--output=avail", "-B1M", &disk]).output().unwrap();
+    let free: u64 = String::from_utf8(listed.stdout).unwrap().lines().last().unwrap().trim().parse().unwrap();
+    assert!(Command::new("fallocate").args(["-l", &format!("{}M", free - 300), &filler]).status().unwrap().success());
+
+    let b = plugin.open();
+    let both = browsers_of(&plugin);
+    let with_flag = both.iter().filter(|flags| flags.contains("--disable-dev-shm-usage")).count();
+    assert_eq!((both.len(), with_flag), (2, 1), "{both:?}");
+    assert_eq!(plugin.evaluate(a, "() => 1 + 1"), 2);
+
+    plugin.close(a);
+    let last = browsers_of(&plugin);
+    assert!(last.len() == 1 && !last[0].contains("--disable-dev-shm-usage"), "{last:?}");
+    assert_eq!(plugin.evaluate(b, "() => 1 + 1"), 2);
+    std::fs::remove_file(filler).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn flags_of_the_browser(launch: &Value) -> String {
+    let mut plugin = Plugin::start();
+    plugin.request(json!({ "method": "open", "params": { "launch": launch } })).unwrap();
+    let flags = browsers_of(&plugin).concat();
+    assert!(flags.contains("--remote-debugging-pipe"), "{flags}");
+    flags
+}
+
+/// The flags of each browser that the plugin has started and not ended.
+#[cfg(target_os = "linux")]
+fn browsers_of(plugin: &Plugin) -> Vec<String> {
+    let id = plugin.process.id().to_string();
+    let listed = Command::new("ps").args(["-ww", "-o", "args=", "--ppid", &id]).output().unwrap();
+    String::from_utf8(listed.stdout).unwrap().lines().map(ToOwned::to_owned).collect()
 }

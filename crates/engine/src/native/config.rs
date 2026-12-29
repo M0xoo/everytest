@@ -108,9 +108,12 @@ impl Patterns {
     }
 
     /// One regular expression from the command line.
-    pub fn from_text(text: Option<&str>) -> Flow<Self> {
-        let pattern = text.map(|text| Regex::new(text.into(), "".into()).map(Rc::new).map_err(Stop::error)).transpose()?;
-        Ok(Self(pattern.into_iter().collect()))
+    pub fn from_option(option: &str, text: Option<&str>) -> Flow<Self> {
+        let pattern = text.map(|text| {
+            let failed = |error| Stop::error(format!("{option} \"{text}\" is not a regular expression: {error}"));
+            Regex::new(text.into(), "".into()).map(Rc::new).map_err(failed)
+        });
+        Ok(Self(pattern.transpose()?.into_iter().collect()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -169,10 +172,13 @@ fn usual_address(config: &Value, environment: &Value) -> Fields {
     if given.is_true() { Fields::from_iter([("baseURL".into(), given)]) } else { Fields::new() }
 }
 
-/// The variables a server gets from the config, beside those it names.
+/// The variables a server gets from the config, beside those it names. `NO_COLOR` is for servers, too, where Playwright gives
+/// them colors all the same.
 fn variables(environment: &Value, server: &Value) -> HashMap<String, String> {
-    let usual = [("BROWSER", "none"), ("FORCE_COLOR", "1"), ("DEBUG_COLORS", "1")];
-    let mut all: HashMap<_, _> = usual.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    let mut all = HashMap::from([("BROWSER".to_owned(), "none".to_owned())]);
+    if !environment.field("NO_COLOR").is_true() {
+        all.extend(["FORCE_COLOR", "DEBUG_COLORS"].map(|name| (name.to_owned(), "1".to_owned())));
+    }
     let given = merged(environment, &server.field("env")).into_iter().filter(|(name, value)| {
         !matches!(value, Value::Undefined) && !matches!(&**name, "TEST_WORKER_INDEX" | "TEST_PARALLEL_INDEX")
     });
@@ -209,9 +215,8 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
     let projects = projects.iter().map(|project| {
         // What the project does not say, the config says for all of them.
         let either = |name: &str| first_of([project.field(name), config.field(name)]);
-        let path = |value: Value, missing: &str| {
-            root.join(value.as_text().map_or(missing, |path| path.strip_prefix("./").unwrap_or(path)))
-        };
+        let path =
+            |value: Value, missing: &str| super::snapshots::normal(&root.join(value.as_text().map_or(missing, |path| path)));
         let options = merged(&shared, &project.field("use"));
         let usual_match = super::builtins::regex(r".*\.(spec|test)\.[cm]?[jt]sx?$".into(), "".into())?;
         let expect = merged(&config.field("expect"), &project.field("expect"));

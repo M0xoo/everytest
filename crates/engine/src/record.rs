@@ -30,12 +30,13 @@ enum Note {
 pub struct Record(Sender<Note>);
 
 impl Record {
-    /// Keeps a run of the project in `root`. What there is to say about the run may still be on its way.
-    pub fn begin(root: PathBuf, run: Receiver<Run>) -> Self {
+    /// Keeps a run of the project in `root`. What there is to say about the run may still be on its way. `begun` hears which
+    /// folder it is in.
+    pub fn begin(root: PathBuf, run: Receiver<Run>, begun: impl FnOnce(&Path) + Send + 'static) -> Self {
         let (notes, inbox) = channel();
         thread::spawn(move || {
             // Nobody is told when the disk is full, or the project cannot be written to: the tests matter more.
-            let _ = write(&root, &run, &inbox);
+            let _ = write(&root, &run, &inbox, begun);
         });
         Self(notes)
     }
@@ -52,7 +53,7 @@ impl Record {
     }
 }
 
-fn write(root: &Path, run: &Receiver<Run>, inbox: &Receiver<Note>) -> io::Result<()> {
+fn write(root: &Path, run: &Receiver<Run>, inbox: &Receiver<Note>, begun: impl FnOnce(&Path)) -> io::Result<()> {
     let run = run.recv().map_err(io::Error::other)?;
     let runs = root.join(RUNS);
     let folder = runs.join(format!("{:013}-{}", run.started, run.id));
@@ -77,6 +78,7 @@ fn write(root: &Path, run: &Receiver<Run>, inbox: &Receiver<Note>) -> io::Result
         passed: VecDeque::new(),
     };
     writer.write(&Event::Run(run))?;
+    begun(&writer.folder);
     writer.listen(inbox)
 }
 
@@ -267,7 +269,7 @@ mod tests {
 
     async fn record(root: &Path, events: &[&str]) -> (Record, PathBuf) {
         let (told, asked) = channel();
-        let record = Record::begin(root.to_owned(), asked);
+        let record = Record::begin(root.to_owned(), asked, |_| {});
         told.send(Run { id: "ab".into(), started: 7, root: root.to_owned(), ..Run::default() }).unwrap();
         events.iter().for_each(|json| record.add(event(json)));
         let _ = record.settle().await;

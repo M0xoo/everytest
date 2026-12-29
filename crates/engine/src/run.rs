@@ -86,6 +86,9 @@ pub struct Options {
     /// Keeps a picture after every step as well, which steps wait for.
     #[serde(default)]
     pub pictures: bool,
+    /// Whether to tell which folder that is.
+    #[serde(default)]
+    pub tells_where: bool,
 }
 
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.

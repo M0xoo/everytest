@@ -1,0 +1,558 @@
+//! Runs that a command sent: what happened in them, their pictures, and what there is to fix.
+//!
+//! Each batch of events is written together with the entry of its run, which says how many lines there are. So a batch that was
+//! sent twice is taken once, and none is ever missing between two others.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use everytest_protocol::{PluginError, event::Event, store::Change};
+use futures_util::{Stream, stream::unfold};
+use serde::{Deserialize, Serialize};
+use tokio::time::sleep;
+
+use crate::{
+    accounts::Accounts,
+    api::{Again, Begun, By, Fix, Fixes, Heard, KeyFor, Kind, NewRun, Role, Run, Runs, State, Tested},
+    http::Refused,
+    projects::{no_project, touched_project},
+    secret::hash,
+    store::{Found, changed, new, removed},
+    story::{Reason, Story, has_failed},
+};
+
+/// How much one run may take, events and pictures together.
+const MOST: u64 = 256 << 20;
+/// How long nothing may be heard of a run that goes on, in milliseconds.
+const SILENCE: u64 = 60_000;
+/// How often somebody who follows a run gets what is new.
+const PAUSE: Duration = Duration::from_millis(500);
+/// How long a branch or a name may be.
+const LONGEST: usize = 200;
+/// How many entries are removed at once.
+const AT_ONCE: usize = 50;
+const DAY: u64 = 24 * 60 * 60;
+
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    id: String,
+    number: u64,
+    project: String,
+    branch: Option<String>,
+    commit: Option<String>,
+    by: By,
+    /// Milliseconds since 1970, by the clock of the server.
+    started: u64,
+    /// When something was heard of it last.
+    heard: u64,
+    state: State,
+    duration: Option<f64>,
+    tests: usize,
+    done: usize,
+    failed: usize,
+    lines: usize,
+    bytes: u64,
+}
+
+impl Kept {
+    fn state(&self) -> State {
+        let is_silent = self.heard + SILENCE < milliseconds();
+        if self.state == State::Running && is_silent { State::Stopped } else { self.state }
+    }
+
+    fn expires(&self, days: u32) -> u64 {
+        self.started / 1000 + u64::from(days) * DAY
+    }
+
+    /// Takes in what can be told without all that was before it.
+    fn hear(&mut self, event: &Event) {
+        match event {
+            Event::Found { tests } => self.tests += tests.len(),
+            Event::Began { attempt, carries_on, .. } => {
+                self.state = State::Running;
+                if *attempt > 0 || *carries_on {
+                    self.done = self.done.saturating_sub(1);
+                    self.failed = self.failed.saturating_sub(1);
+                }
+            }
+            Event::Ended { status, .. } => {
+                self.done += 1;
+                self.failed += usize::from(has_failed(status));
+            }
+            Event::Finished { passed, duration, .. } => {
+                self.state = if *passed { State::Passed } else { State::Failed };
+                self.duration = Some(*duration);
+            }
+            _ => {}
+        }
+    }
+
+    fn shown(self, account: &str) -> Run {
+        let state = self.state();
+        let Self { id, number, project, branch, commit, by, started, duration, tests, done, failed, .. } = self;
+        let duration = duration.filter(|_| state != State::Running);
+        Run {
+            id,
+            number,
+            account: account.to_owned(),
+            project,
+            branch,
+            commit,
+            by,
+            started,
+            duration,
+            state,
+            tests,
+            done,
+            failed,
+        }
+    }
+}
+
+/// The way from the id of a run to its entry.
+#[derive(Serialize, Deserialize)]
+struct Place {
+    account: String,
+    started: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Count {
+    runs: u64,
+}
+
+/// Lines of `events.jsonl`, as they are there.
+#[derive(Serialize, Deserialize)]
+struct Lines {
+    text: String,
+}
+
+/// What the newest finished run of a project and branch says.
+#[derive(Serialize, Deserialize)]
+struct Newest {
+    run: String,
+    branch: Option<String>,
+    started: u64,
+    tests: usize,
+    failing: usize,
+    reasons: Vec<Since>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Since {
+    since: u64,
+    reason: Reason,
+}
+
+/// A run, and where it is kept.
+struct Known {
+    account: String,
+    key: String,
+    place: Found<Place>,
+    run: Found<Kept>,
+}
+
+/// The newest come first when they are sorted.
+fn run_key(account: &str, started: u64) -> String {
+    format!("run/{account}/{}", backwards(started))
+}
+
+fn backwards(time: u64) -> String {
+    format!("{:015}", 999_999_999_999_999_u64.saturating_sub(time))
+}
+
+fn place_key(id: &str) -> String {
+    format!("run-of/{id}")
+}
+
+fn events_key(id: &str, from: usize) -> String {
+    format!("events/{id}/{from:010}")
+}
+
+fn count_key(account: &str) -> String {
+    format!("count/{account}")
+}
+
+fn newest_key(account: &str, project: &str, branch: Option<&str>) -> String {
+    format!("newest/{account}/{project}/{}", hash(branch.unwrap_or_default()))
+}
+
+fn picture_name(id: &str, name: &str) -> String {
+    format!("run/{id}/{name}")
+}
+
+fn milliseconds() -> u64 {
+    u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or_default()
+}
+
+fn no_run() -> Refused {
+    Refused::not_found("there is no such run, or it was removed")
+}
+
+/// Whether the recorder names pictures like this.
+fn is_picture(name: &str) -> bool {
+    let number = name.strip_suffix(".png").or_else(|| name.strip_suffix(".jpg"));
+    number.is_some_and(|number| (1..=9).contains(&number.len()) && number.bytes().all(|digit| digit.is_ascii_digit()))
+}
+
+fn short(text: String) -> String {
+    if text.chars().count() > LONGEST { text.chars().take(LONGEST).collect() } else { text }
+}
+
+fn events(text: &str) -> impl Iterator<Item = Event> {
+    // A newer command may tell of something that is not known here.
+    text.lines().filter_map(|line| serde_json::from_str(line).ok())
+}
+
+impl Accounts {
+    async fn known(&self, id: &str) -> Result<Option<Known>, PluginError> {
+        let Some(place) = self.store.read::<Place>(place_key(id)).await? else { return Ok(None) };
+        let key = run_key(&place.value.account, place.value.started);
+        let run = self.store.read::<Kept>(key.clone()).await?;
+        Ok(run.map(|run| Known { account: place.value.account.clone(), key, place, run }))
+    }
+
+    /// The run, if it is one that `key` may write.
+    async fn own(&self, key: &KeyFor, id: &str) -> Result<Known, Refused> {
+        let known = self.known(id).await?.filter(|known| known.account == key.account);
+        known.filter(|known| known.run.value.project == key.project).ok_or_else(no_run)
+    }
+
+    /// The run, if `me` may do with it what somebody with the role `needed` can.
+    async fn seen(&self, me: &str, id: &str, needed: Role) -> Result<Known, Refused> {
+        let known = self.known(id).await?.ok_or_else(no_run)?;
+        // Whoever is not in the account does not get to know that there is one.
+        self.enter(me, &known.account, Role::Viewer).await.map_err(|_| no_run())?;
+        self.enter(me, &known.account, needed).await?;
+        Ok(known)
+    }
+
+    /// Begins a run, or says how far it is.
+    pub async fn begin_run(&self, key: &KeyFor, run: NewRun) -> Result<Begun, Refused> {
+        let NewRun { id, branch, commit, person, agent, ci } = run;
+        let id = format!("r_{}", &hash(&format!("{}/{}/{id}", key.account, key.project))[..22]);
+        let page = format!("{}/runs/{id}", self.address.as_str().trim_end_matches('/'));
+        let by = match (agent, ci, person) {
+            (Some(name), ..) => By { name: short(name), kind: Kind::Agent },
+            (_, Some(name), _) => By { name: short(name), kind: Kind::Ci },
+            (.., Some(name)) => By { name: short(name), kind: Kind::Person },
+            _ => By { name: key.name.clone(), kind: Kind::Person },
+        };
+        let (branch, commit) = (branch.map(short), commit.map(short));
+        loop {
+            if let Some(known) = self.known(&id).await? {
+                return Ok(Begun { id, lines: known.run.value.lines, page });
+            }
+            // Writing it too, a run cannot begin in a project that is deleted at the same moment.
+            let project = touched_project(&self.store, &key.account, &key.project).await?;
+            let project = project.ok_or_else(|| no_project(&key.account, &key.project))?;
+            let count = self.store.read::<Count>(count_key(&key.account)).await?;
+            let number = count.as_ref().map_or(0, |count| count.value.runs) + 1;
+            let started = milliseconds();
+            let run = Kept {
+                id: id.clone(),
+                number,
+                project: key.project.clone(),
+                branch: branch.clone(),
+                commit: commit.clone(),
+                by: by.clone(),
+                started,
+                heard: started,
+                state: State::Running,
+                duration: None,
+                tests: 0,
+                done: 0,
+                failed: 0,
+                lines: 0,
+                bytes: 0,
+            };
+            let expires = Some(run.expires(self.keep_runs));
+            let next = Count { runs: number };
+            let changes = vec![
+                new(run_key(&key.account, started), &run, expires),
+                new(place_key(&id), &Place { account: key.account.clone(), started }, expires),
+                count.map_or_else(
+                    || new(count_key(&key.account), &next, None),
+                    |count| changed(count_key(&key.account), count.version, &next),
+                ),
+                project,
+            ];
+            if self.store.write(changes).await? {
+                return Ok(Begun { id, lines: 0, page });
+            }
+        }
+    }
+
+    /// Takes in the lines of a run from the line `from` on. With no lines it only hears that the run goes on.
+    pub async fn hear(&self, key: &KeyFor, id: &str, from: usize, text: &str) -> Result<Heard, Refused> {
+        if !text.is_empty() && !text.ends_with('\n') {
+            return Err(Refused::invalid("the last line is not complete"));
+        }
+        let is_event = |line: &str| {
+            let line = serde_json::from_str::<serde_json::Value>(line);
+            line.is_ok_and(|line| line["event"].is_string())
+        };
+        if let Some(at) = text.lines().position(|line| !is_event(line)) {
+            return Err(Refused::invalid(format!("line {} is no event", from + at)));
+        }
+        loop {
+            let Known { account, key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
+            if from != run.lines {
+                return Ok(Heard { lines: run.lines });
+            }
+            run.bytes += text.len() as u64;
+            if run.bytes > MOST {
+                return Err(Refused::invalid("this run is too large to be kept"));
+            }
+            run.heard = milliseconds();
+            run.lines += text.lines().count();
+            let mut is_finished = false;
+            for event in events(text) {
+                is_finished = matches!(event, Event::Finished { .. }) || is_finished && !matches!(event, Event::Began { .. });
+                run.hear(&event);
+            }
+            let expires = Some(run.expires(self.keep_runs));
+            let mut changes = Vec::new();
+            if !text.is_empty() {
+                changes.push(new(events_key(id, from), &Lines { text: text.to_owned() }, expires));
+            }
+            if is_finished {
+                let story = self.story(id, text).await?;
+                (run.tests, run.done, run.failed) = (story.tests(), story.done(), story.failed());
+                changes.extend(self.newest(&account, &run, &story).await?);
+            }
+            changes.push(Change { expires, ..changed(key, version, &run) });
+            if self.store.write(changes).await? {
+                return Ok(Heard { lines: run.lines });
+            }
+        }
+    }
+
+    /// All that happened in a run, with `text` as the last of it.
+    async fn story(&self, id: &str, text: &str) -> Result<Story, PluginError> {
+        let mut story = Story::default();
+        for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
+            events(&lines.value.text).for_each(|event| story.hear(event));
+        }
+        events(text).for_each(|event| story.hear(event));
+        Ok(story)
+    }
+
+    /// What makes this run the newest of its project and branch, unless it is not.
+    async fn newest(&self, account: &str, run: &Kept, story: &Story) -> Result<Option<Change>, PluginError> {
+        let key = newest_key(account, &run.project, run.branch.as_deref());
+        let before = self.store.read::<Newest>(key.clone()).await?;
+        if before.as_ref().is_some_and(|before| before.value.started > run.started) {
+            return Ok(None);
+        }
+        let earlier = before.as_ref().map_or(&[][..], |before| &before.value.reasons);
+        let since =
+            |reason: &Reason| earlier.iter().find(|known| known.reason.essence() == reason.essence()).map(|known| known.since);
+        let reasons = story.reasons().into_iter().map(|reason| Since { since: since(&reason).unwrap_or(run.started), reason });
+        let newest = Newest {
+            run: run.id.clone(),
+            branch: run.branch.clone(),
+            started: run.started,
+            tests: run.tests,
+            failing: run.failed,
+            reasons: reasons.collect(),
+        };
+        let version = before.map(|before| before.version);
+        let value = Some(serde_json::json!(newest));
+        Ok(Some(Change { key, version, value, expires: Some(run.expires(self.keep_runs)) }))
+    }
+
+    /// Keeps a picture that an event is about to name.
+    pub async fn take_picture(&self, key: &KeyFor, id: &str, name: &str, bytes: &[u8]) -> Result<(), Refused> {
+        if !is_picture(name) || !(bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"\xff\xd8")) {
+            return Err(Refused::invalid("a picture is a PNG or a JPEG, and called by its number"));
+        }
+        loop {
+            let Known { key, run: Found { value: mut run, version }, .. } = self.own(key, id).await?;
+            run.bytes += bytes.len() as u64;
+            run.heard = milliseconds();
+            if run.bytes > MOST {
+                return Err(Refused::invalid("this run is too large to be kept"));
+            }
+            let expires = run.expires(self.keep_runs);
+            let change = Change { expires: Some(expires), ..changed(key, version, &run) };
+            if self.store.write(vec![change]).await? {
+                self.store.keep(picture_name(id, name), bytes, expires).await?;
+                break;
+            }
+        }
+        // It may have been removed in the meantime, and the picture came too late for that.
+        if self.known(id).await?.is_none() {
+            self.store.drop(picture_name(id, "")).await?;
+            return Err(no_run());
+        }
+        Ok(())
+    }
+
+    pub async fn run(&self, me: &str, id: &str) -> Result<Run, Refused> {
+        let known = self.seen(me, id, Role::Viewer).await?;
+        Ok(known.run.value.shown(&known.account))
+    }
+
+    pub async fn picture(&self, me: &str, id: &str, name: &str) -> Result<Vec<u8>, Refused> {
+        self.seen(me, id, Role::Viewer).await?;
+        let bytes = self.store.fetch(picture_name(id, name)).await?;
+        bytes.ok_or_else(|| Refused::not_found("there is no such picture"))
+    }
+
+    pub async fn runs(
+        &self,
+        me: &str,
+        account: &str,
+        before: Option<u64>,
+        limit: usize,
+        project: Option<&str>,
+    ) -> Result<Runs, Refused> {
+        self.enter(me, account, Role::Viewer).await?;
+        let mut runs = Vec::new();
+        let mut after = before.map(backwards);
+        loop {
+            let page = self.store.page::<Kept>(&format!("run/{account}/"), after.as_deref(), limit + 1).await?;
+            let is_last = page.len() <= limit;
+            after = page.last().map(|(key, _)| key.clone());
+            runs.extend(
+                page.into_iter().map(|(_, run)| run.value).filter(|run| project.is_none_or(|project| run.project == project)),
+            );
+            if is_last || runs.len() > limit {
+                break;
+            }
+        }
+        let more = runs.len() > limit;
+        runs.truncate(limit);
+        Ok(Runs { runs: runs.into_iter().map(|run| run.shown(account)).collect(), more })
+    }
+
+    pub async fn fixes(&self, me: &str, account: &str) -> Result<Fixes, Refused> {
+        /// Among how many of the last runs one is looked for that goes on.
+        const LAST: usize = 50;
+        self.enter(me, account, Role::Viewer).await?;
+        let going = self.store.page::<Kept>(&format!("run/{account}/"), None, LAST).await?;
+        let going: Vec<_> = going.into_iter().map(|(_, run)| run.value).filter(|run| run.state() == State::Running).collect();
+        let mut newest: Vec<_> = self
+            .store
+            .list::<Newest>(&format!("newest/{account}/"))
+            .await?
+            .into_iter()
+            .filter_map(|(rest, newest)| Some((rest.split_once('/')?.0.to_owned(), newest.value)))
+            .collect();
+        newest.sort_by_key(|(_, newest)| std::cmp::Reverse(newest.started));
+        let mut projects = BTreeMap::new();
+        let mut fixes = Vec::new();
+        for (project, Newest { run, branch, started, tests, failing, reasons }) in newest {
+            let tested = projects.entry(project.clone()).or_insert((0, 0));
+            *tested = (tested.0 + tests, tested.1 + failing);
+            let again = going.iter().find(|other| other.project == project && other.branch == branch && other.started > started);
+            let again = again.map(|run| Again { run: run.id.clone(), by: run.by.clone(), since: run.started });
+            fixes.extend(reasons.into_iter().map(|Since { since, reason }| Fix {
+                project: project.clone(),
+                branch: branch.clone(),
+                run: run.clone(),
+                reason,
+                since,
+                again: again.clone(),
+            }));
+        }
+        let projects: Vec<_> = projects.into_iter().map(|(id, (tests, failing))| Tested { id, tests, failing }).collect();
+        let sum = |count: fn(&Tested) -> usize| projects.iter().map(count).sum();
+        Ok(Fixes { tests: sum(|project| project.tests), failing: sum(|project| project.failing), fixes, projects })
+    }
+
+    /// The lines of a run from the line `from` on. While it goes on, more of them come.
+    pub async fn follow(self: Arc<Self>, me: String, id: String, from: usize) -> Result<impl Stream<Item = String>, Refused> {
+        self.seen(&me, &id, Role::Viewer).await?;
+        let begin = (self, me, id, 0);
+        Ok(unfold(begin, move |(accounts, me, id, mut at)| async move {
+            loop {
+                // Asked again each time, as somebody may be taken out while they look.
+                let run = accounts.seen(&me, &id, Role::Viewer).await.ok()?.run.value;
+                if at >= run.lines {
+                    if run.state() != State::Running {
+                        return None;
+                    }
+                    sleep(PAUSE).await;
+                    continue;
+                }
+                let text = accounts.store.read::<Lines>(events_key(&id, at)).await.ok()??.value.text;
+                let left_out = from.saturating_sub(at);
+                at += text.lines().count();
+                let rest: String = text.split_inclusive('\n').skip(left_out).collect();
+                if !rest.is_empty() {
+                    return Some((rest, (accounts, me, id, at)));
+                }
+            }
+        }))
+    }
+
+    /// Removes a run and everything that belongs to it.
+    pub async fn end_run(&self, me: &str, id: &str) -> Result<(), Refused> {
+        self.seen(me, id, Role::Owner).await?;
+        Ok(self.forget(id).await?)
+    }
+
+    async fn forget(&self, id: &str) -> Result<(), PluginError> {
+        while let Some(Known { account, key, place, run }) = self.known(id).await? {
+            let mut changes = vec![removed(key, run.version), removed(place_key(id), place.version)];
+            let newest = newest_key(&account, &run.value.project, run.value.branch.as_deref());
+            if let Some(found) = self.store.read::<Newest>(newest.clone()).await?.filter(|newest| newest.value.run == id) {
+                changes.push(removed(newest, found.version));
+            }
+            if self.store.write(changes).await? {
+                break;
+            }
+        }
+        // Nobody writes them any more, so it goes on until there are none.
+        loop {
+            let lines = self.store.page::<serde::de::IgnoredAny>(&format!("events/{id}/"), None, AT_ONCE).await?;
+            if lines.is_empty() {
+                break;
+            }
+            let changes = lines.into_iter().map(|(from, lines)| removed(format!("events/{id}/{from}"), lines.version));
+            self.store.write(changes.collect()).await?;
+        }
+        self.store.drop(picture_name(id, "")).await
+    }
+
+    /// Removes the runs of an account, or only those of one of its projects.
+    pub async fn forget_runs(&self, account: &str, project: Option<&str>) -> Result<(), PluginError> {
+        let runs = self.store.list::<Kept>(&format!("run/{account}/")).await?.into_iter().map(|(_, run)| run.value);
+        let meant: HashSet<_> =
+            runs.filter(|run| project.is_none_or(|project| run.project == project)).map(|run| run.id).collect();
+        for id in meant {
+            self.forget(&id).await?;
+        }
+        Ok(())
+    }
+
+    /// What lets an account count its runs from 1 again.
+    pub async fn without_count(&self, account: &str) -> Result<Option<Change>, PluginError> {
+        let count = self.store.read::<Count>(count_key(account)).await?;
+        Ok(count.map(|count| removed(count_key(account), count.version)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pictures_of_the_recorder_have_a_name() {
+        assert!(is_picture("1.png") && is_picture("204.jpg"));
+        for name in ["", ".png", "1.svg", "1.html", "../1.png", "a.png", "1.png/", "0000000001.png"] {
+            assert!(!is_picture(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn newer_runs_are_sorted_first() {
+        assert!(run_key("acme", 1_798_500_000_001) < run_key("acme", 1_798_500_000_000));
+        assert!(run_key("acme", 10_000_000_000_000) < run_key("acme", 1_798_500_000_000));
+    }
+}

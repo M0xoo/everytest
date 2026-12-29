@@ -2,14 +2,14 @@
 
 use std::time::Duration;
 
-use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, to_json};
+use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
+use everytest_web::params::{Call, Elements, Outcome, Point};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::{
     cdp::SESSION_GONE,
-    input::Point,
     page::Page,
     tab::{ExceptionDetails, State, World},
 };
@@ -23,42 +23,6 @@ const PAUSE: Duration = Duration::from_millis(20);
 const STAYS: [Duration; 2] = [Duration::from_millis(100), Duration::from_secs(1)];
 /// Finds nothing in any document.
 const NOTHING: &str = r#"[{"kind":"nothing"}]"#;
-
-/// Elements to run something on.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
-pub struct Elements<'a> {
-    #[serde(borrow)]
-    pub target: Option<&'a RawValue>,
-    /// Everything that matches, instead of the one that must.
-    #[serde(default)]
-    all: bool,
-    /// The field, when `target` is its label.
-    #[serde(default)]
-    control: bool,
-    /// An element of `frame` that an event told about, instead of `target`.
-    #[serde(skip_serializing)]
-    pub node: Option<i64>,
-    #[serde(borrow, skip_serializing)]
-    frame: Option<&'a str>,
-}
-
-/// A function of the caller, and what to give it after its elements.
-#[derive(Deserialize)]
-pub struct Call<'a> {
-    pub function: String,
-    #[serde(borrow, default = "null")]
-    pub argument: &'a RawValue,
-    /// Objects of the page that earlier calls kept.
-    #[serde(default)]
-    pub handles: Vec<String>,
-    /// Leaves what it answers in the page, and answers where it is.
-    #[serde(default)]
-    pub keep: bool,
-}
-
-fn null() -> &'static RawValue {
-    RawValue::NULL
-}
 
 /// What a call that kept its answer left in the page. Only objects have an `object`; the rest is its `value`.
 #[derive(Serialize)]
@@ -109,17 +73,6 @@ struct Remote {
     description: Option<String>,
 }
 
-/// What the injected script answers.
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Outcome {
-    Ok(Json),
-    /// It came about just now, so the page may not listen to what it shows yet.
-    Fresh(Json),
-    Timeout(String),
-    Invalid(String),
-}
-
 impl Page {
     /// The id of the main frame.
     pub fn root(&self) -> String {
@@ -166,7 +119,7 @@ impl Page {
                 Err(error) if Instant::now() >= deadline => {
                     return Err(PluginError::timeout(error.message.replace("no element matches", &missing)));
                 }
-                _ => sleep(PAUSE).await,
+                _ => phases::spend(phases::FIND, sleep(PAUSE)).await,
             }
         }
     }
@@ -217,11 +170,11 @@ impl Page {
         patience: Duration,
         deadline: Instant,
     ) -> Result<Option<T>> {
-        let left = patience.as_millis() as u64;
+        let left = milliseconds(patience);
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
         let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
-        match from_json(Some(&*result))? {
+        match from_json::<Outcome>(Some(&*result))?.noted() {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
             Outcome::Fresh(value) => {
                 self.held().is_fresh = true;
@@ -229,6 +182,7 @@ impl Page {
             }
             Outcome::Timeout(message) => Err(PluginError::timeout(message)),
             Outcome::Invalid(message) => Err(PluginError::invalid(message)),
+            Outcome::Waited(..) => Err(PluginError::internal("the page answered twice")),
         }
     }
 
@@ -356,7 +310,7 @@ impl Page {
             match self.locate(within).await? {
                 Place::Here { frame, .. } => return Ok(frame),
                 Place::Missing(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Place::Missing(_) => sleep(PAUSE).await,
+                Place::Missing(_) => phases::spend(phases::FIND, sleep(PAUSE)).await,
             }
         }
     }
@@ -471,7 +425,7 @@ impl Page {
     pub async fn wait_for_function(&self, within: Option<&RawValue>, call: &Call<'_>, deadline: Instant) -> Result<Json> {
         loop {
             let frame = self.frame(within, deadline).await?;
-            let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+            let left = milliseconds(deadline.saturating_duration_since(Instant::now()));
             let handles = call.handles.iter().map(|object| json!({ "objectId": object }));
             let arguments = [json!({ "value": call.argument }), json!({ "value": left })].into_iter().chain(handles).collect();
             match self.run_kept(&frame, call, arguments, deadline).await? {
@@ -686,6 +640,11 @@ fn first_stay(target: &RawValue) -> Option<Duration> {
     target.get().contains(r#""kind":"frame""#).then_some(STAYS[0])
 }
 
+/// What is left for the page. Cut to whole milliseconds, it would give up before its time.
+fn milliseconds(left: Duration) -> u64 {
+    u64::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+}
+
 fn navigated_away() -> PluginError {
     PluginError::internal("the page navigated away while the script was running")
 }
@@ -694,4 +653,16 @@ fn document_gone(message: &str) -> bool {
     ["Execution context was destroyed", "Cannot find context", "Inspected target navigated or closed", SESSION_GONE]
         .iter()
         .any(|gone| message.contains(gone))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_gets_all_of_its_time() {
+        assert_eq!(milliseconds(Duration::from_micros(899_200)), 900);
+        assert_eq!(milliseconds(Duration::from_millis(900)), 900);
+        assert_eq!(milliseconds(Duration::ZERO), 0);
+    }
 }

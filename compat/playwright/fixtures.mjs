@@ -24,8 +24,8 @@ const BUILT_IN = {
   defaultBrowserType: option('chromium'),
 
   browser: [async ({}, use) => use(new Browser({ viewport: { width: 1280, height: 720 }, ...current.project.use })), { scope: 'worker' }],
-  context: async ({ browser, contextOptions, ...options }, use) => {
-    const context = await browser.newContext({ ...options, ...contextOptions });
+  context: async ({ browser, ...options }, use) => {
+    const context = await browser.newContext(settingsOf(options));
     current.test.errorSources.push(() => context.errors);
     await use(context);
     await context.close();
@@ -39,6 +39,11 @@ const BUILT_IN = {
   },
 };
 const CONTEXT_OPTIONS = Object.keys(BUILT_IN).filter((name) => Array.isArray(BUILT_IN[name]) && BUILT_IN[name][1].option && name !== 'contextOptions');
+/** What a context is opened with: `contextOptions` go before what is usual, and what somebody set goes before them. */
+function settingsOf({ contextOptions, ...options }) {
+  const set = Object.entries(options).filter(([name, value]) => value !== undefined && value !== BUILT_IN[name]?.[0]);
+  return { ...options, ...contextOptions, ...Object.fromEntries(set) };
+}
 /** Built-in fixtures that take whole groups of options, which their parameters cannot spell out. */
 const NEEDS = { context: ['browser', 'contextOptions', ...CONTEXT_OPTIONS], request: REQUEST_OPTIONS };
 
@@ -91,9 +96,11 @@ const WORKER_OPTIONS = ['browserName', 'channel', 'connectOptions', 'defaultBrow
 /** Whether all of these are the same for all tests of a worker. */
 export const areShared = (table, names) => names.every((name) => table.get(name)?.scope === 'worker' || (table.has(name) && WORKER_OPTIONS.includes(name)));
 
-/** The options of a test that `playwright.request.newContext()` starts from. */
-export function requestDefaults(table) {
-  return Object.fromEntries(REQUEST_OPTIONS.map((name) => [name, table.get(name).value]).filter(([, value]) => typeof value !== 'function'));
+const given = (table, names) => Object.fromEntries(names.map((name) => [name, table.get(name).value]).filter(([, value]) => typeof value !== 'function'));
+
+/** The options of a test that `playwright.request.newContext()` and `browser.newContext()` start from. */
+export function defaultsOf(table) {
+  return { requestDefaults: given(table, REQUEST_OPTIONS), contextDefaults: settingsOf(given(table, ['contextOptions', ...CONTEXT_OPTIONS])) };
 }
 
 /** The names a function destructures from its first parameter. */

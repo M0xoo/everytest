@@ -1,5 +1,5 @@
 // What a person or an agent reads after a run: on the screen, and in .everytest/last-run.json.
-import { existsSync } from 'node:fs';
+import { existsSync, symlinkSync } from 'node:fs';
 import { expect, test } from '../project';
 
 const SHOP = `import { test, expect } from 'everytest';
@@ -202,13 +202,15 @@ const plain = (name: string) => `import { test } from '@playwright/test';\ntest(
 // Something that only Node can run.
 const GAP = 'const read = () => new Response().body!.pipeThrough(new TextDecoderStream());\n';
 
-for (const testDir of ['.', './', 'tests/..']) {
+for (const testDir of ['.', './', './tests', 'tests/', 'tests/../tests', '../project/tests', 'linked']) {
   test(`Node finds the tests of a file that is left to it, with testDir ${testDir}`, async ({ project }) => {
+    const name = project.directory.split('/').pop()!;
     project.write({
-      'playwright.config.ts': `export default { testDir: '${testDir}' };`,
+      'playwright.config.ts': `export default { testDir: '${testDir.replace('project', name)}' };`,
       'tests/a.spec.ts': plain('in Rust'),
-      'b.spec.ts': plain('in Node') + GAP,
+      'tests/b.spec.ts': plain('in Node') + GAP,
     });
+    if (testDir === 'linked') symlinkSync(project.at('tests'), project.at('linked'));
     const { stdout, said, exitCode } = await project.check();
     expect(said).toContain('b.spec.ts:3: `TextDecoderStream`');
     expect(stdout).toContain('in Node');

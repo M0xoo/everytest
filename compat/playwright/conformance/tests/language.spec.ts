@@ -86,6 +86,25 @@ test('all of a long list is declared', () => {
   expect(declared).toBe(300);
 });
 
+class Shelf {
+  static Book = class Book {
+    pages = 3;
+    constructor(readonly title: string) {}
+    itself() { return Book; }
+  };
+  first = new Shelf.Book('first');
+}
+
+test('classes that are values', () => {
+  const { first } = new Shelf();
+  expect([first.title, first.pages, first.itself() === Shelf.Book, first instanceof Shelf.Book]).toEqual(['first', 3, true, true]);
+  const longer = (by: number) => new (class extends Shelf.Book {
+    get length() { return this.pages + by; }
+  })('second');
+  expect([longer(1).length, longer(2).length, longer(1).title, longer(1) instanceof Shelf.Book]).toEqual([4, 5, 'second', true]);
+  expect(Shelf.Book.name).toBe('Book');
+});
+
 test('what is there for every file, read from globalThis', () => {
   const btoa = () => 'my own';
   expect([globalThis.btoa('tea'), global.atob('dGVh'), btoa()]).toEqual(['dGVh', 'tea', 'my own']);

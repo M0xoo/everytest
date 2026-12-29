@@ -874,6 +874,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             Value::Undefined
         }
         ExprKind::Function(function) => closure(function, scope),
+        ExprKind::Class(class) => define_class(world, class, scope).await?,
         ExprKind::InPage(source) => Value::InPage(Arc::clone(source)),
         ExprKind::Gap(what) => return Err(Stop::gap(what)),
         ExprKind::Name(name) => match scope.get(name).or_else(|| world.globals.get(name.strip_prefix(GLOBAL)?)) {

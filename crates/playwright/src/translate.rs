@@ -693,6 +693,7 @@ impl Translator<'_> {
                 Some(function) => ExprKind::Function(Arc::new(function)),
                 None => NOTHING,
             },
+            ast::Expression::ClassExpression(class) => ExprKind::Class(Arc::new(self.class(class, ""))),
             ast::Expression::AwaitExpression(wait) => return self.wait(&wait.argument),
             ast::Expression::CallExpression(found) => {
                 let called = self.call(found);

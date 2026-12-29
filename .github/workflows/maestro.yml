@@ -23,7 +23,7 @@ jobs:
           xcrun simctl bootstatus "$phone" -b > /dev/null
           plain="$RUNNER_TEMP/Effects.app"; named="$RUNNER_TEMP/named/Effects.app"
           mkdir -p "$RUNNER_TEMP/named" shots; cp -R "$plain" "$named"
-          /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Automatic" -c "Add :MinimumOSVersion string 17.0" -c "Add :DTSDKName string iphonesimulator26.0" "$named/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Automatic" -c "Add :DTSDKName string iphonesimulator26.0" "$named/Info.plist"
           codesign --force --sign - "$named"
           app=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plain/Info.plist")
           for of in plain named; do
@@ -32,7 +32,7 @@ jobs:
             xcrun simctl install "$phone" "${!of}"
             xcrun simctl launch "$phone" "$app"
             told="$(xcrun simctl get_app_container "$phone" "$app" data)/Documents/told.json"
-            say() { echo "$of, $1: $(xcrun simctl ui "$phone" appearance) $(python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print(t["was dark"], t.get("styles"))' "$told")"; xcrun simctl io "$phone" screenshot "shots/$of-$2.png" 2> /dev/null; }
+            say() { echo "$of, $1: $(xcrun simctl ui "$phone" appearance) $(python3 -c 'import json,sys; t=json.load(open(sys.argv[1])); print(t["was dark"], t.get("styles"))' "$told")"; xcrun simctl io "$phone" screenshot "shots/$of-$2.png" 2> /dev/null || true; }
             sleep 6; say "light" 1
             xcrun simctl ui "$phone" appearance dark
             for at in 2 3 4; do sleep 3; say "dark for $(((at - 1) * 3)) s" $at; done

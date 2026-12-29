@@ -11,9 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: before, commit: 044c93f27bf92ac1f8ea72606052fde2c7a4d7b3 }
-          - { name: binary, commit: 868bc31437b63dd855f180342f1aa6c6516d62cb }
-          - { name: listeners, commit: 3955480b0573cf60d3db3b53558c0ccea997cde3 }
+          - { name: fixed, commit: 0421c72939a34a60a4e90b945a6c28718a8657d0 }
+          - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,15 +32,17 @@ jobs:
           name: built-${{ matrix.name }}
           path: built-${{ matrix.name }}.tar
           retention-days: 3
-  spec:
+  actual:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: "--config probe/playwright.config.ts --repeat-each=5", build: fixed }
+          - { what: "--config probe/playwright.config.ts --repeat-each=5", build: moved }
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: 3955480b0573cf60d3db3b53558c0ccea997cde3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -55,28 +56,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: |
-          curl -fsSL -o tests/binary-bodies.spec.ts https://raw.githubusercontent.com/M0xoo/everytest/868bc31437b63dd855f180342f1aa6c6516d62cb/compat/playwright/conformance/tests/binary-bodies.spec.ts
-          ARGS="--retries=0 --workers=2 --reporter=list"
-          echo "##### bodies Playwright"; npx playwright test tests/binary-bodies.spec.ts $ARGS || true
-          for build in before binary; do for runtime in native node; do
-            echo "##### bodies $build $runtime"
-            EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check tests/binary-bodies.spec.ts $ARGS || true
-          done; done
-          cd features
-          echo "##### busy Playwright"; ../node_modules/.bin/playwright test socket-events -g 'went wrong' --repeat-each=10 $ARGS || true
-          for build in before listeners; do
-            echo "##### busy $build"
-            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session socket-events -g 'busy' --repeat-each=20 $ARGS || true
-          done
-          for round in 1 2 3; do for build in before listeners; do
-            echo "##### refused $build"
-            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session socket-events -g 'tells what went wrong$' --repeat-each=300 --retries=0 --workers=4 --reporter=list 2>&1 | tail -1
-          done; done
-          for build in before listeners; do
-            echo "##### all features $build"
-            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session --retries=0 --reporter=list 2>&1 | grep -E '✗|passed' || true
-          done
-        working-directory: compat/playwright/conformance
+      - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json built/${{ matrix.build }}/everytest "$WHAT"
+        env:
+          WHAT: ${{ matrix.what }}

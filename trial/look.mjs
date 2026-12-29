@@ -20,7 +20,7 @@ const args = '--retries=0 --workers=1 --reporter=list';
 for (const what of wanted) {
   console.log(`\n##### Playwright: ${what}`);
   // The pause is EveryTest's alone, and Playwright has run these without it.
-  if (process.env.EVERYTEST_TRIAL_PAUSE === '0') run(`playwright test ${what} ${args}`, folder);
+  if (process.env.EVERYTEST_TRIAL_PAUSE !== '1') run(`playwright test ${what} ${args}`, folder);
   for (const runtime of ['']) {
     console.log(`\n##### EveryTest ${runtime || 'as it chooses'}: ${what}`);
     run(`${resolve(binary)} check --no-session ${what} ${args}`, folder, runtime && { EVERYTEST_RUNTIME: runtime });

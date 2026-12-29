@@ -1,0 +1,13 @@
+<testsuites id="" name="" tests="3" failures="0" skipped="2" errors="0" time="">
+<testsuite name="b.spec.ts" timestamp="" hostname="one" tests="3" failures="0" skipped="2" time="" errors="0">
+<testcase name="is over" classname="b.spec.ts" time="">
+</testcase>
+<testcase name="goes on" classname="b.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+<testcase name="comes later" classname="b.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+</testsuite>

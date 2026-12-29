@@ -60,13 +60,15 @@ impl Pool {
         loop {
             let returned = self.returned.notified();
             if let Some(device) = self.find(wanted).await? {
+                device.is_taken().await;
                 return Ok(device);
             }
             returned.await;
         }
     }
 
-    pub async fn give_back(&self, device: &Device) {
+    pub async fn give_back(&self, device: &Arc<Device>) {
+        device.let_go().await;
         self.state.lock().await.in_use.remove(&device.adb.serial);
         self.returned.notify_waiters();
     }
@@ -351,5 +353,46 @@ mod tests {
         let touch = async |x, y| device.touch(&Finger::tap(Point { x, y })).await.unwrap();
         assert!(!touch(-50.0, -50.0).await, "there is nothing outside of the screen");
         assert!(touch(200.0, 600.0).await);
+    }
+
+    /// What Appium and others need the device for as well: the system lets one at a time have it.
+    async fn others_can_use(adb: &Adb) -> bool {
+        let said = adb.run("uiautomator dump /data/local/tmp/everytest-dump.xml 2>&1").await.unwrap();
+        said.stdout.contains("dumped to")
+    }
+
+    #[tokio::test]
+    #[ignore = "starts an emulator"]
+    async fn a_device_that_nobody_uses_is_free_for_others() {
+        let pool = Pool::default();
+        let wanted = Wanted { serial: None, avd: None, at_most: 1 };
+        let device = pool.take(&wanted).await.unwrap();
+        device.look().await.unwrap();
+        assert!(!others_can_use(&device.adb).await, "it is in use");
+        pool.give_back(&device).await;
+        let next = Device::new(device.adb.serial.clone(), None);
+        let had = next.look().await.map(drop);
+        drop(next);
+        sleep(Duration::from_secs(5)).await;
+        let is_free = others_can_use(&device.adb).await;
+        // The session finds it as before.
+        let again = pool.take(&wanted).await.unwrap().look().await.map(drop);
+        pool.stop().await;
+        assert!(had.is_ok() && is_free && again.is_ok(), "another run: {had:?}, another tool: {is_free}, itself: {again:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "starts an emulator"]
+    async fn says_who_has_the_device() {
+        let pool = Pool::default();
+        let device = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
+        device.look().await.unwrap();
+        let said = Device::new(device.adb.serial.clone(), None).look().await.unwrap_err().to_string();
+        pool.stop().await;
+        let folder = env::current_dir().unwrap();
+        for part in [&*device.adb.serial, &folder.display().to_string(), "everytest stop"] {
+            assert!(said.contains(part), "no {part:?} in {said:?}");
+        }
+        assert!(!said.contains(|letter: char| letter.is_control() || letter == '\u{fffd}'), "{said:?}");
     }
 }

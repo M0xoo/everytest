@@ -43,7 +43,7 @@ jobs:
       - name: Build what runs on the device
         run: plugins/android/device/build.sh && compat/appium/app/build.sh
       - run: cargo test --locked -p everytest-webdriver
-      - run: cargo build --release --locked -p everytest -p everytest-android
+      - run: cargo build --release --locked -p everytest -p everytest-android -p everytest-chromium
       - name: Install Appium and its client
         run: |
           mkdir "$RUNNER_TEMP/appium" && cd "$RUNNER_TEMP/appium"

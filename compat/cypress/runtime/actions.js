@@ -125,19 +125,19 @@ const ready = async (command, options, place, { mayBeReadonly = true, mayBeCover
   }, timeout);
 };
 
-const hiddenBecause = (element) => {
+const hiddenBecause = (element, shown = describeElement(element)) => {
   if (isModern()) {
     const { display, visibility, opacity, contentVisibility } = styleOf(element);
-    return `This element \`${describeElement(element)}\` is not visible per \`Element.checkVisibility()\`. Computed: \`display: ${display}\`, \`visibility: ${visibility}\`, \`opacity: ${opacity}\`, \`content-visibility: ${contentVisibility}\`.`;
+    return `This element \`${shown}\` is not visible per \`Element.checkVisibility()\`. Computed: \`display: ${display}\`, \`visibility: ${visibility}\`, \`opacity: ${opacity}\`, \`content-visibility: ${contentVisibility}\`.`;
   }
   const { width, height } = element.getBoundingClientRect();
   for (let one = element; one; one = parentOf(one)) {
     const { display, visibility } = styleOf(one);
     const whose = one === element ? 'it has' : `its parent \`${describeElement(one)}\` has`;
-    if (display === 'none') return `This element \`${describeElement(element)}\` is not visible because ${whose} CSS property: \`display: none\``;
-    if (visibility === 'hidden' || visibility === 'collapse') return `This element \`${describeElement(element)}\` is not visible because ${whose} CSS property: \`visibility: ${visibility}\``;
+    if (display === 'none') return `This element \`${shown}\` is not visible because ${whose} CSS property: \`display: none\``;
+    if (visibility === 'hidden' || visibility === 'collapse') return `This element \`${shown}\` is not visible because ${whose} CSS property: \`visibility: ${visibility}\``;
   }
-  if (!width || !height) return `This element \`${describeElement(element)}\` is not visible because it has an effective width and height of: \`${Math.round(width)} x ${Math.round(height)}\` pixels.`;
+  if (!width || !height) return `This element \`${shown}\` is not visible because it has an effective width and height of: \`${Math.round(width)} x ${Math.round(height)}\` pixels.`;
   return 'Cypress could not determine why this element is not visible.';
 };
 

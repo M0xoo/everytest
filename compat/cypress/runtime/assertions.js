@@ -158,8 +158,9 @@ onElements('descendants', function ($found, selector) {
 });
 
 const STATES = {
-  visible: ($found) => $found.toArray().every((element) => !whyHidden(element)),
-  hidden: ($found) => $found.toArray().every((element) => Boolean(whyHidden(element))),
+  // Of several, one is enough for each.
+  visible: ($found) => $found.is(':visible'),
+  hidden: ($found) => $found.is(':hidden'),
   selected: ($found) => $found.is(':selected'),
   checked: ($found) => $found.is(':checked'),
   enabled: ($found) => $found.is(':enabled'),
@@ -182,7 +183,7 @@ for (const [name, holds] of Object.entries(STATES)) {
 }
 const hiddenAmong = ($found) => {
   const hidden = $found.toArray().find((element) => whyHidden(element));
-  return hidden ? `\n\n${hiddenBecause(hidden)}` : '';
+  return hidden ? `\n\n${hiddenBecause(hidden, isModern() ? undefined : describeElements($found))}` : '';
 };
 
 Assertion.overwriteProperty('empty', (original) =>

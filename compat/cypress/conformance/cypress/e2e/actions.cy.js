@@ -496,6 +496,21 @@ describe('what is in the way', () => {
     });
   }
 
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+    it(`opens at ${type}`, () => {
+      record(`<button id="b" ${box}><span id="s">open</span></button><div id="over" ${box.replace('style="', 'style="display:none;z-index:1;')}>menu</div>
+        <script>b.addEventListener('${type}', () => { over.style.display = 'block'; });</script>`);
+      cy.get('#b').click();
+      events();
+    });
+  }
+
+  it('goes away when it is pressed', () => {
+    record(`<button id="b" ${box}>open</button><div id="over" ${box}>menu</div><script>over.addEventListener('pointerdown', () => over.remove());</script>`);
+    cy.get('#over').click();
+    events();
+  });
+
   it('is a field that is disabled, and the focus still moves', () => {
     record('<main tabindex="-1" id="m"><input id="i"><button id="off" disabled>off</button></main>');
     cy.get('#i').focus();

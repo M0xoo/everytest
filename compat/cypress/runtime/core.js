@@ -219,9 +219,9 @@ const hold = (assertions, subject, command) => {
   return subject;
 };
 
-/** Whether the test itself says something about how many there are, or whether there is one. */
+/** Whether the test itself says something about how many there are, or whether there is one, or about what every list has. */
 const asksForExistence = (assertions) =>
-  assertions.some(({ args: [chainer] }) => typeof chainer === 'string' && /(^|\.)(exist|length|lengthOf|undefined|null)(\.|$)|^be\.(undefined|null)$/.test(chainer));
+  assertions.some(({ args: [chainer] }) => typeof chainer === 'string' && /(^|\.)(exist|length|lengthOf|undefined|null|property)(\.|$)|^be\.(undefined|null)$/.test(chainer));
 
 const runQuery = async (command, list, at) => {
   const chain = chainOf(command.chain);

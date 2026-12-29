@@ -158,9 +158,10 @@ const dom = {
   isUndefinedOrHTMLBodyDoc: (value) => !value?.[0] || ['body', 'html'].includes(nameOf(value[0])),
   getActiveElByDocument: (value) => value[0].ownerDocument.activeElement,
   getElementAtPointFromViewport: (doc, x, y) => doc.elementFromPoint(x, y),
-  isVisible: (value) => $(value).toArray().every((element) => !whyHidden(element)),
-  isHidden: (value) => $(value).toArray().some((element) => Boolean(whyHidden(element))),
-  isStrictlyHidden: (value) => $(value).toArray().some((element) => Boolean(whyHidden(element))),
+  // Up to 15 the first of several decides.
+  isHidden: (value) => $(value).toArray().slice(0, isModern() ? undefined : 1).some((element) => Boolean(whyHidden(element))),
+  isVisible: (value) => !dom.isHidden(value),
+  isStrictlyHidden: (value) => dom.isHidden(value),
   isFocusable: (value) => $(value).toArray().every(isFocusable),
   isFocused: (value) => isFocused($(value)),
   isInputElement: (value) => nameOf($(value)[0]) === 'input',

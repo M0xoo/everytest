@@ -98,6 +98,20 @@ describe('a property', () => {
     cy.on('fail', (error) => { note('failure', error.message); });
     cy.get('#none', { timeout: 100 }).should('not.have.a.property', 'hidden');
   });
+
+  const OF_NOTHING = [
+    ['have.property', 'length'], ['have.property', 'length', 0], ['have.property', 'nothing'], ['not.have.property', 'nothing'], ['have.prop', 'hidden'], ['not.have.prop', 'hidden'],
+    ['be.an', 'object'], ['not.be.an', 'array'], ['be.ok'], ['not.be.ok'], ['equal', 1], ['not.equal', 1], ['not.deep.equal', []], ['not.include', 'x'], ['not.contain', 'x'], ['be.empty'], ['not.be.empty'],
+    ['satisfy', () => true], ['not.be.visible'], ['be.hidden'], ['not.have.class', 'a'], ['not.have.attr', 'a'], ['not.be.disabled'], ['not.contain.text', 'x'], ['not.match', '.a'],
+  ];
+  for (const [chainer, ...wanted] of OF_NOTHING) {
+    it(`of nothing: ${chainer} ${wanted.join(', ')}`, () => {
+      show('');
+      cy.on('fail', (error) => { note('failure', error.message); });
+      cy.get('#none', { timeout: 100 }).should(chainer, ...wanted);
+      cy.then(() => { note('passes', true); });
+    });
+  }
 });
 
 describe('a button', () => {

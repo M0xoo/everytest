@@ -158,12 +158,18 @@ async function copy(command, button) {
 function evidence(attachments) {
   const nothing = { seek() {}, follow() {} }, seen = attachments.filter(one => /^(image|video)\//.test(one.contentType)), files = attachments.filter(one => !seen.includes(one));
   if (!attachments.length) return nothing;
-  let watch = () => {}, video;
+  let watch = () => {}, video, newest;
   const screen = el('div', { class: 'screen' }), kinds = el('div', { class: 'kinds' });
   const begins = one => one.start ?? 0;
-  const put = one => {
+  const put = (one, to) => {
     video = one.contentType.startsWith('video/') ? el('video', { src: one.path, controls: true, playsinline: true, preload: 'auto', ontimeupdate: event => watch(event.target.currentTime * 1000 + begins(one)) }) : undefined;
-    screen.replaceChildren(video ?? el('img', { src: one.path, alt: one.name }));
+    const made = newest = video ?? el('img', { src: one.path, alt: one.name });
+    const show = () => made === newest && screen.replaceChildren(made);
+    if (to === undefined) show();
+    else {
+      video.currentTime = to;
+      for (const event of ['seeked', 'error']) made.addEventListener(event, show, { once: true });
+    }
     [...kinds.children].forEach(button => button.dataset.at && button.setAttribute('aria-pressed', String(seen[button.dataset.at] === one)));
   };
   const name = one => one.name[0].toUpperCase() + one.name.slice(1);
@@ -176,8 +182,10 @@ function evidence(attachments) {
     seek(start) {
       const one = seen.find(one => one.contentType.startsWith('video/'));
       if (!one) return;
-      if (!video) put(one);
-      video.currentTime = Math.max(0, start - begins(one)) / 1000 + .001;
+      const to = Math.max(0, start - begins(one)) / 1000 + .001;
+      if (video && !video.paused) video.currentTime = to;
+      // A new one, shown once it is there: browsers can go on showing the picture that they draw when the jump comes.
+      else put(one, to);
     },
   };
 }

@@ -177,7 +177,13 @@ impl Phone {
     async fn begin(device: &Arc<Device>, pool: &Arc<Pool>, directory: PathBuf, options: Options) -> Result<Self> {
         device.prepare().await?;
         let package = match &options.app {
-            Some(app) => Some(device.install(&directory.join(app), !options.ask_permissions).await?),
+            Some(app) => {
+                let app = directory.join(app);
+                if options.leaves_running {
+                    device.look_again(&app).await?;
+                }
+                Some(device.install(&app, !options.ask_permissions).await?)
+            }
             None => options.package,
         };
         for port in options.ports {
@@ -306,7 +312,9 @@ impl Phone {
             "about" => json!({ "serial": self.device.adb.serial, "package": self.package }),
             "install" => {
                 let app = first["app"].as_str().ok_or_else(|| PluginError::invalid("expected { app }"))?;
-                self.device.install(&self.directory.join(app), first["grants"] == true).await?.into()
+                let app = self.directory.join(app);
+                self.device.look_again(&app).await?;
+                self.device.install(&app, first["grants"] == true).await?.into()
             }
             _ => return Ok(None),
         }))

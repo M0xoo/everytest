@@ -73,6 +73,7 @@ class Outside:
         if not adb("shell", f"pm path {SHOP}").strip():
             adb("install", "-r", APP)
         adb("shell", f"am force-stop {SHOP}; pm clear {SHOP}; pm revoke {SHOP} android.permission.CAMERA; pm grant {SHOP} android.permission.ACCESS_FINE_LOCATION")
+        adb("emu", "geo", "fix", "13.4", "52.5")
         for _ in range(2):
             adb("shell", f"am force-stop {SHOP}; am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {SHOP}/.Main")
             self.settled()

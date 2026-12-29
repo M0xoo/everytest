@@ -81,7 +81,7 @@ class Swallowing(http.server.BaseHTTPRequestHandler):
 
 def start(name, options, folder):
     command = {
-        "Appium": [options.appium, "--address", "127.0.0.1", "--port", str(PORTS[name]), "--log-level", "error"],
+        "Appium": [options.appium, "--address", "127.0.0.1", "--port", str(PORTS[name]), "--log-level", "error", "--allow-insecure", "uiautomator2:adb_shell"],
         "EveryTest": [options.everytest, "appium", "--port", str(PORTS[name])],
     }[name]
     server = subprocess.Popen(command, stdout=open(folder / f"{name}.log", "w"), stderr=subprocess.STDOUT)

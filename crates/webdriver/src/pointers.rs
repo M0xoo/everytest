@@ -27,7 +27,7 @@ struct Event {
 }
 
 /// Where a finger comes down, and where it goes.
-type Way = ((f64, f64), (f64, f64));
+pub type Way = ((f64, f64), (f64, f64));
 
 /// How often a finger that moves says where it is.
 const STEP: f64 = 10.0;
@@ -69,10 +69,12 @@ impl Gesture {
         for (finger, (from, to)) in fingers.iter().enumerate() {
             gesture.add(finger, Kind::Down, *from, 0.0);
             gesture.glide(finger, *from, *to, held, takes);
+            // Android guesses where a finger will be, and keeps to its guess until the finger is somewhere else.
+            let end = (to.0, to.1 + 0.01);
             if rests > 0.0 {
-                gesture.add(finger, Kind::Move, *to, held + takes + rests);
+                gesture.add(finger, Kind::Move, end, held + takes + rests);
             }
-            gesture.add(finger, Kind::Up, *to, held + takes + rests);
+            gesture.add(finger, Kind::Up, end, held + takes + rests);
         }
         gesture.sorted()
     }
@@ -93,15 +95,16 @@ impl Gesture {
     }
 }
 
-/// Moves over a part of an area. `direction` is where the finger goes.
+/// Moves over a part of an area, from its edge. `direction` is where the finger goes.
 pub fn across(area: &Area, direction: &str, part: f64) -> Result<Way> {
     let (x, y) = area.middle();
-    let (width, height) = ((area.right - area.left) * part / 2.0, (area.bottom - area.top) * part / 2.0);
+    let (width, height) = ((area.right - area.left - 1.0) * part, (area.bottom - area.top - 1.0) * part);
+    let (right, bottom) = (area.right - 1.0, area.bottom - 1.0);
     Ok(match direction.to_lowercase().as_str() {
-        "up" => ((x, y + height), (x, y - height)),
-        "down" => ((x, y - height), (x, y + height)),
-        "left" => ((x + width, y), (x - width, y)),
-        "right" => ((x - width, y), (x + width, y)),
+        "up" => ((x, bottom), (x, bottom - height)),
+        "down" => ((x, area.top), (x, area.top + height)),
+        "left" => ((right, y), (right - width, y)),
+        "right" => ((area.left, y), (area.left + width, y)),
         other => return Err(Failure::argument(format!("the direction has to be up, down, left or right, and not `{other}`"))),
     })
 }

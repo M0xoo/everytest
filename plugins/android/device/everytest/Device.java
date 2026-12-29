@@ -279,6 +279,8 @@ public final class Device {
             if (node.isFocusable()) is.append('F');
             if (node.isLongClickable()) is.append('l');
             if (node.isImportantForAccessibility()) is.append('i');
+            if (node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)) is.append('>');
+            if (node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)) is.append('<');
             String key = node.getWindowId() + ":" + Long.toHexString((Long) SOURCE.invoke(node));
             known.put(key, node);
             told.put("key", key);
@@ -400,6 +402,11 @@ public final class Device {
             long wait = start + event.getLong(4) - SystemClock.uptimeMillis();
             if (wait > 0) SystemClock.sleep(wait);
             places.put(finger, new float[] {(float) event.getDouble(2), (float) event.getDouble(3)});
+            // One that comes too late is left out if the next one is due as well, or a gesture would take longer than it should.
+            if (kind == 1 && index + 1 < events.length()) {
+                JSONArray next = events.getJSONArray(index + 1);
+                if (next.getInt(1) == 1 && start + next.getLong(4) <= SystemClock.uptimeMillis()) continue;
+            }
             if (kind == 0) fingers.add(finger);
             if (fingers.size() == 1 && kind == 0) down = SystemClock.uptimeMillis();
             int position = fingers.indexOf(finger) << MotionEvent.ACTION_POINTER_INDEX_SHIFT;

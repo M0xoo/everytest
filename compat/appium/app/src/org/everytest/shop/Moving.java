@@ -20,8 +20,15 @@ public final class Moving extends Page {
         page = column();
         setContentView(page);
         String what = getIntent().getStringExtra("what");
-        if (what.equals("found before")) button(page, R.id.row, "Pear");
-        button(page, R.id.next, "Go").setOnClickListener(view -> begin(what));
+        Button pear = what.equals("found before") || what.equals("anew") ? button(page, R.id.row, "Pear") : null;
+        button(page, R.id.next, "Go").setOnClickListener(view -> {
+            if (what.equals("anew")) {
+                page.removeView(pear);
+                button(page, R.id.row, "Pear", 0);
+            } else {
+                begin(what);
+            }
+        });
     }
 
     private void begin(String what) {

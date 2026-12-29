@@ -56,6 +56,7 @@ CASES = {
     "the first row of a list that still loads": ("Moving --es what list", lambda driver: go(driver, by_id("row"))),
     "a row that others push down": ("Moving --es what list", lambda driver: go(driver, by_text("Pear"))),
     "an element found before it is pushed down": ("Moving --es what 'found before'", found_before),
+    "a button that is made anew": ("Moving --es what anew", found_before),
     "a screen that another one with the same id replaces": ("Moving --es what screens", lambda driver: go(driver, by_id("add"))),
     "two buttons that change places": ("Moving --es what places", lambda driver: go(driver, by_id("add"))),
     "a button that is off at first": ("Moving --es what off", lambda driver: go(driver, by_id("add"))),

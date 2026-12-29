@@ -204,6 +204,11 @@ impl Session {
             None => None,
         };
         let node = *seen.find(&how.using, &how.value, around, self)?.first().ok_or_else(gone)?;
+        // What is like it on another screen is something else.
+        let window = |key: &str| key.split_once(':').map(|(window, _)| window.to_owned());
+        if window(&seen.whole.nodes[node].key) != window(&known.key) {
+            return Err(gone());
+        }
         if let Some(known) = self.elements.get_mut(id) {
             known.key.clone_from(&seen.whole.nodes[node].key);
         }

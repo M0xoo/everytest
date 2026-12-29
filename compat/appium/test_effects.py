@@ -7,6 +7,8 @@ import pytest
 from appium.webdriver.common.appiumby import AppiumBy
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.remote.command import Command
+from selenium.webdriver.support import expected_conditions as expected
+from selenium.webdriver.support.ui import WebDriverWait
 
 from conftest import APP, FILE, SHOP, adb, doing
 
@@ -68,7 +70,7 @@ def focused(driver):
 
 def asked(driver):
     by_id(driver, "ask").click()
-    driver.find_element(AppiumBy.ID, "android:id/button1")
+    WebDriverWait(driver, 20).until(expected.alert_is_present())
 
 
 def turn(driver):
@@ -102,7 +104,7 @@ COMMANDS = {
     "actions: tap": (nothing, pointers([(0, 0)])),
     "actions: hold": (nothing, pointers([(0, 0), (0, 0, 900)])),
     "actions: move": (nothing, pointers([(0, 40), (0, -40, 400)])),
-    "actions: two fingers": (nothing, pointers([(-60, 0)], [(60, 0)])),
+    "actions: two fingers": (nothing, pointers([(-60, 0), (-60, 0, 200)], [(60, 0), (60, 0, 200)])),
     "tap with the client's helper": (nothing, lambda driver: driver.tap([center(by_id(driver, "pad"))], 900)),
     "swipe with the client's helper": (nothing, lambda driver: driver.swipe(270, 1000, 270, 700, 1500)),
     "clickGesture": (nothing, mobile("clickGesture", "add")),
@@ -125,7 +127,7 @@ COMMANDS = {
     "accept an alert": (asked, lambda driver: driver.switch_to.alert.accept()),
     "dismiss an alert": (asked, lambda driver: driver.switch_to.alert.dismiss()),
     "activate_app": (stopped, lambda driver: driver.activate_app(SHOP)),
-    "leaves alone: activate_app in front": (typed, lambda driver: driver.activate_app(SHOP)),
+    "activate_app in front": (typed, lambda driver: driver.activate_app(SHOP)),
     "terminate_app": (nothing, lambda driver: driver.terminate_app(SHOP)),
     "clearApp": (nothing, mobile("clearApp", appId=SHOP)),
     "background_app": (nothing, lambda driver: driver.background_app(1)),

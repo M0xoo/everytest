@@ -289,11 +289,13 @@ def test_an_element_of_a_page_that_is_gone(driver, tell):
         tell(**{name: type(raised.value).__name__})
 
 
-def test_finds_an_element_again(driver, tell):
+def test_an_element_that_is_on_the_next_page_too(driver, tell):
     title = by_id(driver, "title")
     by_id(driver, "next").click()
     comes(driver, "title", "Page 1")
-    tell(title=title.text)
+    with pytest.raises(WebDriverException) as raised:
+        title.text
+    tell(error=type(raised.value).__name__)
 
 
 def test_long_press(driver, tell):
@@ -306,7 +308,7 @@ POINTERS = {
     "tap": [[(0, 0)]],
     "hold": [[(0, 0), (0, 0, 900)]],
     "move": [[(0, 40), (0, -40, 300)]],
-    "two fingers": [[(-60, 0)], [(60, 0)]],
+    "two fingers": [[(-60, 0), (-60, 0, 200)], [(60, 0), (60, 0, 200)]],
 }
 
 
@@ -388,6 +390,7 @@ def test_stops_and_starts_the_app(driver, tell):
 def test_goes_to_the_background(driver, tell):
     by_id(driver, "item").send_keys("Milk")
     driver.background_app(1)
+    comes(driver, "title", "Shopping")
     tell(kept=by_id(driver, "item").text)
 
 

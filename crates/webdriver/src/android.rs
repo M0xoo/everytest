@@ -11,7 +11,7 @@ use tokio::time::sleep;
 
 use crate::{
     failure::{Failure, Kind, Result},
-    pointers::{Gesture, across},
+    pointers::{Gesture, Way, across},
     session::{ELEMENT, LAST, Session, text},
     tree::{Area, Node, Tree, tag},
     ui_selector::{self, Goal},
@@ -112,7 +112,15 @@ fn add(told: &Value, place: (usize, usize), clip: Area, nodes: &mut Vec<Node>) {
     }
     let more = MORE.iter().filter_map(|(name, _)| Some((*name, told["more"][*name].as_str()?.to_owned())));
     attributes.extend(more);
-    nodes.push(Node { parent: Some(parent), name: tag(class), attributes, key: key.to_owned(), area, ..Node::default() });
+    nodes.push(Node {
+        parent: Some(parent),
+        name: tag(class),
+        attributes,
+        key: key.to_owned(),
+        area,
+        goes: (is('<'), is('>')),
+        ..Node::default()
+    });
     let clip = if is('r') { shown } else { clip };
     for (position, child) in told["children"].as_array().into_iter().flatten().enumerate() {
         add(child, (index, position), clip, nodes);
@@ -307,9 +315,7 @@ pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
     };
     // The source leaves these out where they say nothing. Appium says the others as a text, and tests compare with it.
     let nothing = match known {
-        "is-collection" | "is-collection-item" | "multiline" => "false",
-        "input-type" => "0",
-        "max-text-length" => "-1",
+        "is-collection" | "is-collection-item" => "false",
         _ => "null",
     };
     Ok(node.get(known).unwrap_or(nothing).into())
@@ -374,9 +380,9 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
     let more: (&[&str], &[&str]) = match name {
         "clickGesture" | "doubleClickGesture" => (PLACE, &[]),
         "longClickGesture" => (PLACE, &["duration"]),
-        "dragGesture" => (PLACE, &["startX", "startY", "endX", "endY"]),
+        "dragGesture" => (PLACE, &["startX", "startY", "endX", "endY", "speed"]),
         "pinchOpenGesture" | "pinchCloseGesture" => (AREA, &[]),
-        "swipeGesture" | "scrollGesture" | "flingGesture" => (AREA, &["direction"]),
+        "swipeGesture" | "scrollGesture" | "flingGesture" => (AREA, &["direction", "speed"]),
         "activateApp" | "clearApp" | "isAppInstalled" | "queryAppState" => (APP, &[]),
         // How long to wait for it changes nothing about what is done.
         "terminateApp" | "removeApp" => (APP, &["timeout"]),
@@ -405,6 +411,18 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         return Ok(());
     }
     Err(Failure::argument(format!("`mobile: {name}` does not support {} yet", other.join(", "))))
+}
+
+/// Appium turns the device to the other side than Android itself.
+fn turned(orientation: &str) -> String {
+    let orientation = orientation.to_lowercase();
+    if orientation == "landscape" { "landscape-right".to_owned() } else { orientation }
+}
+
+/// Gestures keep away from the edges of an element, where the system has its own.
+fn inner(area: &Area) -> Area {
+    let (width, height) = ((area.right - area.left) * 0.1, (area.bottom - area.top) * 0.1);
+    Area { left: area.left + width, top: area.top + height, right: area.right - width, bottom: area.bottom - height }
 }
 
 fn only_text(arguments: &Value) -> Result<()> {
@@ -539,6 +557,10 @@ impl Session {
         let node = &seen.whole.nodes[node];
         // A line break only becomes part of the text; spelled out like this it stands for the key.
         let plain = text.strip_suffix("\\n");
+        // The app hears of both, as with Appium.
+        if !text.is_empty() {
+            self.ask(json!({ "do": "set", "key": node.key, "text": "" })).await?;
+        }
         if self.ask(json!({ "do": "set", "key": node.key, "text": plain.unwrap_or(text) })).await? == false {
             return Err(Failure::new(
                 Kind::InvalidElementState,
@@ -561,7 +583,8 @@ impl Session {
                 Goal::Moved { is_forward, to_the_end } => {
                     (if *to_the_end { at_most } else { 1 }, if *is_forward { &[true] } else { &[false] })
                 }
-                _ => (at_most, &[true, false]),
+                // From the start, as UiScrollable does.
+                _ => (at_most, &[false, true]),
             };
             let wants_more = !matches!(scroll.goal, Goal::Moved { .. });
             if wants_more && !self.settled().await?.find("-android uiautomator", value, None, self)?.is_empty() {
@@ -579,9 +602,11 @@ impl Session {
                         (true, true) => "left",
                         (true, false) => "right",
                     };
-                    let has_moved = self.scroll(&seen, seen.visible(list), way, 0.7).await?;
+                    let has_moved = self.scroll(&seen, seen.visible(list), way).await?;
                     if !has_moved
-                        || (wants_more && !self.settled().await?.find("-android uiautomator", value, None, self)?.is_empty())
+                        || (wants_more
+                            && *is_forward
+                            && !self.settled().await?.find("-android uiautomator", value, None, self)?.is_empty())
                     {
                         break;
                     }
@@ -595,8 +620,8 @@ impl Session {
     }
 
     /// Moves what is in an area without flinging it. Answers whether anything moved.
-    async fn scroll(&mut self, before: &Seen, area: Area, finger: &str, part: f64) -> Result<bool> {
-        self.play(&Gesture::slide(&[across(&area, finger, part)?], 0.0, 200.0, 100.0), None).await?;
+    async fn scroll(&mut self, before: &Seen, area: Area, finger: &str) -> Result<bool> {
+        self.play(&Gesture::slide(&[across(&inner(&area), finger, 1.0)?], 0.0, 500.0, 100.0), None).await?;
         let after = self.settled().await?;
         let places = |seen: &Seen| -> Vec<_> {
             let is_in = |node: &&Node| !node.area.within(&area).is_empty();
@@ -612,23 +637,42 @@ impl Session {
         Ok(places(before) != places(&after))
     }
 
+    /// Whether what was scrolled can go on that way: the element, or what scrolls in the middle of the area.
+    async fn goes_on(&mut self, node: Option<&Node>, area: &Area, direction: &str) -> Result<bool> {
+        let seen = self.settled().await?;
+        let (x, y) = area.middle();
+        let is_there = |node: &&Node| {
+            node.goes != (false, false)
+                && (node.area.left..node.area.right).contains(&x)
+                && (node.area.top..node.area.bottom).contains(&y)
+        };
+        let nodes = &seen.whole.nodes;
+        let node = match node {
+            Some(node) => seen.whole.by_key(&node.key).map(|node| &nodes[node]),
+            None => nodes.iter().rfind(is_there),
+        };
+        let goes = node.map_or((false, false), |node| node.goes);
+        Ok(if matches!(direction, "down" | "right") { goes.1 } else { goes.0 })
+    }
+
     /// The area a `mobile:` gesture is about.
-    async fn area_of(&mut self, arguments: &Value) -> Result<(Seen, Area, Option<Node>)> {
+    async fn area_of(&mut self, arguments: &Value) -> Result<(Area, Option<Node>)> {
         if let Some(id) = arguments["elementId"].as_str().or(arguments[ELEMENT].as_str()) {
             let (seen, node) = self.reach(id).await?;
             let area = seen.visible(node);
             let node = seen.whole.nodes[node].clone();
-            return Ok((seen, area, Some(node)));
+            return Ok((area, Some(node)));
         }
         let (left, top) = (needed(arguments, "left")?, needed(arguments, "top")?);
         let (width, height) = (needed(arguments, "width")?, needed(arguments, "height")?);
-        Ok((self.settled().await?, Area { left, top, right: left + width, bottom: top + height }, None))
+        self.settled().await?;
+        Ok((Area { left, top, right: left + width, bottom: top + height }, None))
     }
 
     async fn point_of(&mut self, arguments: &Value) -> Result<((f64, f64), Option<Node>)> {
         let (x, y) = (number(arguments, "x"), number(arguments, "y"));
         if arguments["elementId"].is_string() || arguments[ELEMENT].is_string() {
-            let (_, area, node) = self.area_of(arguments).await?;
+            let (area, node) = self.area_of(arguments).await?;
             let middle = area.middle();
             let point = (x.map_or(middle.0, |x| area.left + x), y.map_or(middle.1, |y| area.top + y));
             return Ok((point, node));
@@ -647,6 +691,12 @@ impl Session {
     async fn gesture(&mut self, name: &str, arguments: &Value, is_last: bool) -> Result<Option<Value>> {
         let direction = || text(arguments, "direction");
         let percent = |fallback: f64| number(arguments, "percent").unwrap_or(fallback).clamp(0.0, 1.0);
+        // In pixels a second; without a speed it depends on how dense they are.
+        let density = self.capabilities["appium:pixelRatio"].as_f64().unwrap_or(1.0);
+        let takes = |(from, to): &Way, usual: f64| {
+            let speed = number(arguments, "speed").filter(|speed| *speed > 0.0).unwrap_or(usual * density);
+            (to.0 - from.0).hypot(to.1 - from.1) / speed * 1000.0
+        };
         match name {
             "clickGesture" | "doubleClickGesture" | "longClickGesture" => {
                 let (point, node) = self.point_of(arguments).await?;
@@ -663,36 +713,48 @@ impl Session {
                     ((needed(arguments, "startX")?, needed(arguments, "startY")?), None)
                 };
                 let to = (needed(arguments, "endX")?, needed(arguments, "endY")?);
-                let gesture = Gesture::slide(&[(from, to)], 600.0, 400.0, 100.0);
+                let gesture = Gesture::slide(&[(from, to)], 600.0, takes(&(from, to), 2500.0), 100.0);
                 let is_done = self.play(&gesture, node.as_ref().filter(|_| !is_last)).await?;
                 return Ok(is_done.then_some(Value::Null));
             }
             "swipeGesture" => {
                 let (direction, percent) = (direction()?, percent(1.0));
-                let (_, area, _) = self.area_of(arguments).await?;
-                self.play(&Gesture::slide(&[across(&area, direction, percent)?], 0.0, 150.0, 0.0), None).await?;
+                let (area, node) = self.area_of(arguments).await?;
+                let way = across(&if node.is_some() { inner(&area) } else { area }, direction, percent)?;
+                self.play(&Gesture::slide(&[way], 0.0, takes(&way, 5000.0), 0.0), None).await?;
             }
             "scrollGesture" | "flingGesture" => {
                 // It says where to look, and the finger goes the other way.
-                let finger = match direction()?.to_lowercase().as_str() {
+                let direction = direction()?.to_lowercase();
+                let finger = match direction.as_str() {
                     "up" => "down",
                     "down" => "up",
                     "left" => "right",
                     "right" => "left",
                     other => return Err(Failure::argument(format!("`{other}` is no direction"))),
                 };
-                let part = percent(1.0).min(1.0) * 0.8;
-                let (seen, area, _) = self.area_of(arguments).await?;
+                let (area, node) = self.area_of(arguments).await?;
+                let room = if node.is_some() { inner(&area) } else { area };
                 if name == "flingGesture" {
-                    self.play(&Gesture::slide(&[across(&area, finger, 0.8)?], 0.0, 80.0, 0.0), None).await?;
-                    let after = self.settled().await?;
-                    return self.scroll(&after, area, finger, 0.1).await.map(|moved| Some(moved.into()));
+                    let way = across(&room, finger, 1.0)?;
+                    self.play(&Gesture::slide(&[way], 0.0, takes(&way, 7500.0), 0.0), None).await?;
+                    return self.goes_on(node.as_ref(), &area, &direction).await.map(|goes| Some(goes.into()));
                 }
-                return self.scroll(&seen, area, finger, part).await.map(|moved| Some(moved.into()));
+                // More than 1 are so many pages.
+                let mut left = number(arguments, "percent").unwrap_or(1.0);
+                loop {
+                    let way = across(&room, finger, left.clamp(0.0, 1.0))?;
+                    self.play(&Gesture::slide(&[way], 0.0, takes(&way, 1500.0), 100.0), None).await?;
+                    left -= 1.0;
+                    let goes = self.goes_on(node.as_ref(), &area, &direction).await?;
+                    if left <= 0.0 || !goes {
+                        return Ok(Some(goes.into()));
+                    }
+                }
             }
             "pinchOpenGesture" | "pinchCloseGesture" => {
                 let percent = percent(1.0);
-                let (_, area, _) = self.area_of(arguments).await?;
+                let (area, _) = self.area_of(arguments).await?;
                 let (middle, half) = (area.middle(), (area.bottom - area.top) * percent * 0.45);
                 let (near, far) = (20.0_f64.min(half), half);
                 let (from, to) = if name == "pinchOpenGesture" { (near, far) } else { (far, near) };
@@ -715,10 +777,7 @@ impl Session {
                 }
             }
             "activateApp" => {
-                let package = package_of(arguments)?;
-                if self.state_of(package).await? != 4 {
-                    self.start(package, None, "").await?;
-                }
+                self.start(package_of(arguments)?, None, "").await?;
             }
             "terminateApp" => return self.stop_app(package_of(arguments)?).await.map(Value::Bool),
             "clearApp" => self.clear_app(package_of(arguments)?).await?,
@@ -839,7 +898,10 @@ impl Session {
                 self.did();
             }
             "isLocked" => {
-                let said = self.run("dumpsys window | grep -c -E 'mDreamingLockscreen=true|isStatusBarKeyguard=true'").await?.0;
+                // With the screen off it is as good as locked.
+                let command = "(dumpsys window; dumpsys power) | \
+                               grep -c -E 'mDreamingLockscreen=true|isStatusBarKeyguard=true|mWakefulness=(Asleep|Dozing)'";
+                let said = self.run(command).await?.0;
                 return Ok((said.trim() != "0").into());
             }
             "setGeolocation" => {
@@ -848,17 +910,21 @@ impl Session {
             }
             "scroll" => {
                 let (using, value) = (text(arguments, "strategy")?, text(arguments, "selector")?);
-                let mut directions = vec!["up"; number(arguments, "maxSwipes").unwrap_or(30.0) as usize];
-                directions.extend(vec!["down"; directions.len()]);
+                // Back to the start first, as UiScrollable does.
+                let mut directions = vec!["down"; number(arguments, "maxSwipes").unwrap_or(30.0) as usize];
+                directions.extend(vec!["up"; directions.len()]);
                 let mut stuck = "";
-                for finger in directions {
+                for (index, finger) in directions.into_iter().enumerate() {
+                    if stuck == finger {
+                        continue;
+                    }
                     let seen = self.settled().await?;
-                    if !seen.find(using, value, None, self)?.is_empty() {
+                    if (index == 0 || finger == "up") && !seen.find(using, value, None, self)?.is_empty() {
                         return Ok(Value::Null);
                     }
                     let list = (1..seen.whole.nodes.len()).find(|node| ui_selector::is_scrollable(&seen.whole.nodes[*node]));
                     let list = list.ok_or_else(|| Failure::new(Kind::NoSuchElement, "nothing on the screen scrolls"))?;
-                    if stuck != finger && !self.scroll(&seen, seen.visible(list), finger, 0.7).await? {
+                    if !self.scroll(&seen, seen.visible(list), finger).await? {
                         stuck = finger;
                     }
                 }
@@ -964,7 +1030,7 @@ impl Session {
                 return Ok(if self.look().await?.is_landscape() { "LANDSCAPE" } else { "PORTRAIT" }.into());
             }
             ("POST", ["orientation"]) => {
-                let wanted = text(body, "orientation")?.to_lowercase();
+                let wanted = turned(text(body, "orientation")?);
                 self.act("setOrientation", wanted.into()).await?;
                 self.did();
                 return Ok(Value::Null);
@@ -973,9 +1039,19 @@ impl Session {
             ("POST", ["alert", "dismiss"]) => "dismissAlert",
             ("GET", ["alert", "text"]) => {
                 let seen = self.settled().await?;
-                let message = [":id/permission_message", "android:id/message", ":id/alertTitle"];
-                let message = Self::in_dialog(&seen, &message).ok_or_else(no_alert)?;
-                return Ok(seen.whole.nodes[message].get("text").into());
+                let text = |end: &str| {
+                    Self::in_dialog(&seen, &[end])
+                        .and_then(|node| seen.whole.nodes[node].get("text"))
+                        .filter(|text| !text.is_empty())
+                };
+                let parts: Vec<_> = match text(":id/permission_message") {
+                    Some(message) => vec![message],
+                    None => [":id/alertTitle", "android:id/message"].into_iter().filter_map(text).collect(),
+                };
+                if parts.is_empty() {
+                    return Err(no_alert());
+                }
+                return Ok(parts.join("\n").into());
             }
             ("GET", ["contexts"]) => {
                 // Not to say that there are none when there may be some.
@@ -1149,7 +1225,7 @@ impl Session {
             self.set(settings)?;
         }
         if let Some(orientation) = named("orientation") {
-            self.act("setOrientation", orientation.to_lowercase().into()).await?;
+            self.act("setOrientation", turned(orientation).into()).await?;
         }
         if let Some(package) = self.package.clone() {
             if !self.is_installed(&package).await? {
@@ -1158,10 +1234,16 @@ impl Session {
             if !is("noReset") {
                 self.clear_app(&package).await?;
                 if is("autoGrantPermissions") {
-                    self.run(&format!("pm grant --all-permissions {}", quoted(&package))).await?;
+                    let name = quoted(&package);
+                    let wanted =
+                        format!("dumpsys package {name} | grep -oE '[a-z][A-Za-z0-9_.]*\\.permission\\.[A-Z0-9_]+' | sort -u");
+                    self.run(&format!("for permission in $({wanted}); do pm grant {name} $permission; done > /dev/null 2>&1"))
+                        .await?;
                 }
             }
-            if wanted.get("autoLaunch") != Some(&Value::Bool(false)) {
+            // What is in front already stays as it is.
+            let is_there = is("noReset") && !is("forceAppLaunch") && self.front().await?.0 == package;
+            if wanted.get("autoLaunch") != Some(&Value::Bool(false)) && !is_there {
                 let stops = is("forceAppLaunch") || !(is("noReset") || is("dontStopAppOnReset"));
                 let more = format!("{} {}", if stops { "-S" } else { "" }, named("optionalIntentArguments").unwrap_or_default());
                 let activity = self.activity.clone();
@@ -1279,7 +1361,7 @@ mod tests {
     fn refuses_parameters_that_it_would_pass_over() {
         assert!(check("startActivity", &json!({ "intent": "a/.B", "stop": false, "user": null })).is_ok());
         assert!(check("startActivity", &json!({ "intent": "a/.B", "extras": [["s", "a", "b"]] })).is_err());
-        assert!(check("swipeGesture", &json!({ "elementId": "a", "direction": "up", "speed": 500 })).is_err());
+        assert!(check("swipeGesture", &json!({ "elementId": "a", "direction": "up", "force": 500 })).is_err());
     }
 
     #[test]

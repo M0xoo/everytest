@@ -44,6 +44,8 @@ pub struct Node {
     /// What the system knows it by; empty for what is only there to hold the others.
     pub key: String,
     pub area: Area,
+    /// Whether it can be scrolled back and forward from where it is.
+    pub goes: (bool, bool),
 }
 
 impl Node {

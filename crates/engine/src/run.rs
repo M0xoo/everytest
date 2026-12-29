@@ -11,6 +11,7 @@ use std::{
 
 use everytest_protocol::Json;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
@@ -52,6 +53,9 @@ impl From<&str> for Filter {
         }
     }
 }
+
+/// The milliseconds a test has to take to its failure to be kept, if nothing else is said.
+pub const KEEP_AFTER: u32 = 1000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Options {
@@ -106,9 +110,40 @@ pub struct Options {
     /// Keeps a picture after every step as well, which steps wait for.
     #[serde(default)]
     pub pictures: bool,
+    /// Whether to tell which folder that is.
+    #[serde(default)]
+    pub tells_where: bool,
 }
 
 impl Options {
+    /// The same, for all tests.
+    fn anywhere(&self) -> Self {
+        Self {
+            filters: Vec::new(),
+            grep: None,
+            grep_invert: None,
+            only_listed: None,
+            not_listed: Vec::new(),
+            last_failed: false,
+            only_changed: None,
+            ..self.clone()
+        }
+    }
+
+    /// Whether they only choose tests, so that a command with the place of a test asks for the same.
+    fn is_plain(&self) -> bool {
+        let plain = Self {
+            overrides: json!({}),
+            keep_after: Some(KEEP_AFTER),
+            env: self.env.clone(),
+            color: self.color,
+            interactive: self.interactive,
+            record: true,
+            ..Self::default()
+        };
+        self.anywhere() == plain
+    }
+
     /// The file for the last failures that somebody named, seen from the folder the command runs in.
     fn last_run(&self, directory: &Path) -> Option<PathBuf> {
         let from_env = || self.env.get("PLAYWRIGHT_LAST_RUN_OUTPUT_FILE").filter(|file| !file.is_empty()).map(PathBuf::from);
@@ -132,18 +167,45 @@ struct Kept {
     global: Option<WorkerId>,
 }
 
-/// Variables that differ from one command to the next without meaning anything to a test.
-const PASSING_VARIABLES: &[&str] = &["_", "COLUMNS", "LINES", "OLDPWD", "SHLVL"];
+/// Variables that differ from one command or terminal window to the next without meaning anything to a test.
+const PASSING_VARIABLES: &[&str] = &[
+    "_",
+    "COLUMNS",
+    "GPG_TTY",
+    "ITERM_SESSION_ID",
+    "KITTY_WINDOW_ID",
+    "LINES",
+    "OLDPWD",
+    "SHLVL",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "STY",
+    "TERM_SESSION_ID",
+    "TMUX",
+    "TMUX_PANE",
+    "WEZTERM_PANE",
+    "WINDOW",
+    "WINDOWID",
+];
 
 impl Kept {
-    /// Whether `options` ask for the same run again.
+    /// Whether `options` ask for the same run again, or for the test by the place that the report names.
     fn is_for(&self, options: &Options) -> bool {
+        let place = Filter { file: self.file().display().to_string(), line: Some(self.test.line) };
+        let is_by_place = Options { filters: vec![place], ..options.anywhere() } == *options;
         let essence = |options: &Options| {
-            let mut options = Options { color: false, ..options.clone() };
+            let mut options = if is_by_place { options.anywhere() } else { options.clone() };
+            options.color = false;
+            options.interactive = false;
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
         essence(&self.options) == essence(options)
+    }
+
+    fn file(&self) -> &Path {
+        self.test.file.strip_prefix(&self.config.root).unwrap_or(&self.test.file)
     }
 }
 
@@ -205,6 +267,14 @@ impl Engine {
         let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
         if !goes_on && let Some(kept) = self.kept.take() {
             console.leave(&options);
+            if kept.options.live.is_none() && options.keep_after.is_some() {
+                console.error_line(format_args!(
+                    "  This run is from the start, and {}:{} no longer waits: only what was run then, in the same way and with the \
+                     same options, carries on from there.",
+                    kept.file().display(),
+                    kept.test.line
+                ));
+            }
             self.crew.let_go(kept).await;
             console.mask().begin(false, &options.env);
         }
@@ -220,11 +290,16 @@ impl Engine {
 
     async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
+        let mut has_passed_from_there = false;
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         if let Some(kept) = self.kept.take() {
-            if carry_on(&mut self.crew, &kept, &options).await? {
-                self.kept = Some(kept);
-                return Ok(false);
+            match carry_on(&mut self.crew, &kept, &options).await? {
+                Went::Further => {
+                    self.kept = Some(kept);
+                    return Ok(false);
+                }
+                Went::ToTheEnd => has_passed_from_there = true,
+                Went::Nowhere => {}
             }
             self.crew.let_go(kept).await;
         }
@@ -243,7 +318,7 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        match run(&mut self.crew, options).await {
+        let passed = match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
                 self.kept = Some(*kept);
                 Ok(false)
@@ -256,7 +331,14 @@ impl Engine {
                 self.crew.stop().await;
                 Err(error)
             }
+        };
+        if has_passed_from_there && matches!(passed, Ok(false)) {
+            self.crew.launcher.console.line(
+                "  The run from the start counts, so this is a failure. It passed when it was carried on: look for what an \
+                 earlier run left behind, such as data.",
+            );
         }
+        passed
     }
 
     /// The files and folders the last run left for whoever asked for it.
@@ -278,8 +360,17 @@ impl Engine {
     }
 }
 
-/// Runs a kept test on from where it stopped, and answers whether it stopped again, further on.
-async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
+/// How far a kept test got when it was carried on.
+enum Went {
+    /// It has to start over.
+    Nowhere,
+    /// It stopped again, and waits there.
+    Further,
+    ToTheEnd,
+}
+
+/// Runs a kept test on from where it stopped.
+async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Went> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
@@ -289,7 +380,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), .. }) if options.live.is_some() => {
             console.line(live(&result, &kept.config.root));
-            return Ok(true);
+            return Ok(Went::Further);
         }
         Ok(CarriedOn { result: Some(result), saved, .. }) => {
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
@@ -304,16 +395,21 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             );
             let mut report =
                 Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
+            report.is_plain = options.is_plain();
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
             if passed {
-                console.line("  It passes from there on. To be sure, once more from the start:");
-                return Ok(false);
+                console.line("  It passes from there on. Now the whole test from the start, which is the run that counts:");
+                return Ok(Went::ToTheEnd);
             }
             report.finish(started.elapsed(), false)?;
             if goes_on {
-                return Ok(true);
+                console.line(
+                    "  This was not a run from the start: its page and data are those of the runs before. If the failure looks \
+                     wrong, add `--continue never`, or `from_start` to a call, to run all of it from the start.",
+                );
+                return Ok(Went::Further);
             }
             "it cannot be carried on again".to_owned()
         }
@@ -321,7 +417,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
         Err(error) => error.to_string(),
     };
     console.line(format_args!("  Starting over: {problem}."));
-    Ok(false)
+    Ok(Went::Nowhere)
 }
 
 /// A run that knows its config and its tests.
@@ -477,7 +573,7 @@ impl Finder<'_> {
             && wanted.only_listed.is_none()
             && wanted.not_listed.is_empty();
         let asked_for = wanted.projects.clone();
-        let collected = self.find(wanted).await?;
+        let collected = self.find(wanted.clone()).await?;
         if collected.has_only && config.forbid_only {
             return Err(Error::Setup("test.only is forbidden, and a test uses it".into()));
         }
@@ -544,9 +640,27 @@ impl Finder<'_> {
             || !options.not_listed.is_empty()
             || config.shard.is_some();
         if tests.is_empty() && !is_fine {
-            return Err(Error::Setup("no tests found".into()));
+            return Err(Error::Setup(self.nothing_found(wanted, config).await?));
         }
         Ok(tests)
+    }
+
+    /// Lines move when a file is edited, so whoever asked for one is told where the tests are.
+    async fn nothing_found(&mut self, wanted: Wanted, config: &Config) -> Result<String> {
+        const SHOWN: usize = 5;
+        let [Filter { file, line: Some(line) }] = &wanted.filters[..] else { return Ok("no tests found".to_owned()) };
+        let mut problem = format!("no tests found at {file}:{line}");
+        let filters = vec![Filter { file: file.clone(), line: None }];
+        let there = self.find(Wanted { filters, ..wanted }).await?.tests;
+        let places: BTreeSet<_> = there.iter().map(|test| (&test.file, test.line)).collect();
+        if !places.is_empty() {
+            let place =
+                |(file, line): &(&PathBuf, u32)| format!("{}:{line}", file.strip_prefix(&config.root).unwrap_or(file).display());
+            let more = if places.len() > SHOWN { ", ..." } else { "" };
+            let shown: Vec<_> = places.iter().take(SHOWN).map(place).collect();
+            problem += &format!(". There are tests at {}{more}", shown.join(", "));
+        }
+        Ok(problem)
     }
 
     /// The tests in the files, of which Node reads those that our own runtime cannot.
@@ -757,6 +871,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
+    report.is_plain = options.is_plain();
     report.last_run = options.last_run(&crew.launcher.directory);
     let mut schedule = match &options.shuffle {
         None => Schedule::new(tests, &config.projects)?,
@@ -1070,6 +1185,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         duration: 0.0,
         errors: Vec::new(),
         steps: Vec::new(),
+        phases: Vec::new(),
         page_errors: Vec::new(),
         page: None,
         views: Vec::new(),
@@ -1342,6 +1458,20 @@ mod tests {
         assert_eq!(worker_count(Some("3")).unwrap(), 3);
         assert!(worker_count(Some("1%")).unwrap() >= 1);
         assert!(worker_count(Some("many")).is_err());
+    }
+
+    #[test]
+    fn a_terminal_is_no_option() {
+        let options = Options {
+            overrides: json!({}),
+            keep_after: Some(KEEP_AFTER),
+            interactive: true,
+            color: true,
+            record: true,
+            ..Options::default()
+        };
+        assert!(options.is_plain());
+        assert!(!Options { no_deps: true, ..options }.is_plain());
     }
 
     fn turn(index: TestIndex, attempt: u32) -> Turn {

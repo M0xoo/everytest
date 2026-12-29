@@ -124,14 +124,14 @@ impl Session {
             let say = |text: String| emit(&self.events, TOLD, &Said { text });
             let (minutes, may_leave, events) = (options.minutes, options.may_leave, self.events.clone());
             let on_limit = Box::new(move || {
-                let text = format!("The sandbox may send no more: it reached its limit of {may_leave} MB (`may-leave`)");
+                let text = format!("The sandbox may send no more: it reached its limit, `may-leave: {may_leave}` MB");
                 emit(&events, TOLD, &Said { text });
             });
             *machine = Some(Machine::open(options, on_limit, &say).await.map_err(PluginError::internal)?);
             let (runs, ended_by) = (self.machine.clone(), self.ended_by.clone());
             *self.clock.lock().unwrap() = Some(tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
-                let why = format!("the sandbox was stopped: it reached its limit of {minutes} minutes (`minutes`)");
+                let why = format!("the sandbox was stopped: it reached its limit, `minutes: {minutes}`");
                 *ended_by.lock().unwrap() = Some(why);
                 runs.lock().await.take();
             }));

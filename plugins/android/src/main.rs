@@ -80,6 +80,8 @@ struct Phone {
     directory: PathBuf,
     package: Option<String>,
     activity: Option<String>,
+    /// Whether the app has all permissions.
+    grants: bool,
     /// The time on the device when the test began.
     since: String,
     is_closed: Mutex<bool>,
@@ -167,11 +169,28 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// Gives an app all that it may ask for. Older versions of Android only do so one by one.
+fn granting_all(package: &str) -> String {
+    format!("{{ pm grant --all-permissions {package} || {{ {}; }}; }} > /dev/null 2>&1", changing("grant", package, "."))
+}
+
+/// Grants or revokes the permissions of an app that are like `known`, except those that it has for good, which are named
+/// twice. Android forgets for a moment whether an emptied app has the others, but not that it asks for them.
+fn changing(command: &str, package: &str, known: &str) -> String {
+    let known = quoted(known);
+    format!(
+        "dumpsys package {package} | sed -n '/requested permissions:/,/User [0-9]*:/{{p;/User [0-9]*:/q;}}' | \
+         grep -oE 'android.permission.[A-Z_]+' | sort | uniq -u | grep -E {known} | \
+         while read p; do pm {command} {package} $p < /dev/null; done"
+    )
+}
+
 impl Phone {
     async fn begin(device: &Arc<Device>, pool: &Arc<Pool>, directory: PathBuf, options: Options) -> Result<Self> {
         device.prepare().await?;
+        let grants = options.app.is_some() && !options.ask_permissions;
         let package = match &options.app {
-            Some(app) => Some(device.install(&directory.join(app), !options.ask_permissions).await?),
+            Some(app) => Some(device.install(&directory.join(app)).await?),
             None => options.package,
         };
         for port in options.ports {
@@ -184,9 +203,13 @@ impl Phone {
             directory,
             package,
             activity: options.activity,
+            grants,
             since,
             is_closed: Mutex::default(),
         };
+        if grants && (options.keep_data || options.waits) {
+            phone.allow(phone.package()?, &json!({ "all": "allow" })).await?;
+        }
         if phone.package.is_some() && !options.waits {
             phone.launch(!options.keep_data, None).await?;
         }
@@ -200,7 +223,9 @@ impl Phone {
     async fn launch(&self, clear: bool, url: Option<&str>) -> Result<()> {
         let package = quoted(self.package()?);
         let before = if clear {
-            format!("pm clear {package} > /dev/null && ")
+            // Which takes the permissions too.
+            let grant = if self.grants { granting_all(&package) } else { "true".to_owned() };
+            format!("pm clear {package} > /dev/null && {{ {grant}; true; }} && ")
         } else {
             // Like someone who leaves the app before closing it: apps save what they have when that happens.
             "am start -W -a android.intent.action.MAIN -c android.intent.category.HOME > /dev/null; ".to_owned()
@@ -235,16 +260,12 @@ impl Phone {
         for (permission, state) in wanted.as_object().into_iter().flatten() {
             let command = if state == "allow" { "grant" } else { "revoke" };
             if permission == "all" && command == "grant" {
-                lines.push(format!("pm grant --all-permissions {name}"));
+                lines.push(granting_all(&name));
                 continue;
             }
             let known = if permission == "all" { "." } else { permission };
             let known = PERMISSIONS.iter().find(|(short, _)| *short == known).map_or(known, |(_, pattern)| pattern);
-            lines.push(format!(
-                "dumpsys package {name} | grep -oE 'android.permission.[A-Z_]+: granted' | cut -d: -f1 | sort -u | grep -E {} | \
-                 while read p; do pm {command} {name} $p < /dev/null; done",
-                quoted(known)
-            ));
+            lines.push(changing(command, &name, known));
         }
         self.device.adb.run(&format!("({}) > /dev/null 2>&1; true", lines.join("; "))).await.map(drop)
     }
@@ -357,4 +378,44 @@ impl Phone {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     serve(Android::default()).await
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// What Android says of an app that was just emptied: it may know nothing about its permissions for a moment.
+    const EMPTIED: &str = "
+  Package [org.example.shop] (5ef0af1):
+    declared permissions:
+      android.permission.OWN: prot=signature
+    requested permissions:
+      android.permission.CAMERA
+      android.permission.READ_SMS: restricted=true
+      android.permission.INTERNET
+    install permissions:
+      android.permission.INTERNET: granted=true
+    User 0: ceDataInode=1 installed=true
+      gids=[3003]
+      runtime permissions:
+Hidden system packages:
+  Package [org.example.shop] (1db3477):
+    requested permissions:
+      android.permission.CAMERA
+    User 0: ceDataInode=0 installed=true
+";
+
+    #[test]
+    fn an_emptied_app_gets_what_it_asks_for() {
+        let script = format!("dumpsys() {{ cat; }}; pm() {{ echo \"$@\"; }}; {}", changing("grant", "org.example.shop", "."));
+        let mut shell = std::process::Command::new("sh");
+        let mut shell =
+            shell.args(["-c", &script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut shell.stdin.take().unwrap(), EMPTIED.as_bytes()).unwrap();
+        let said = String::from_utf8(shell.wait_with_output().unwrap().stdout).unwrap();
+        assert_eq!(
+            said,
+            "grant org.example.shop android.permission.CAMERA\ngrant org.example.shop android.permission.READ_SMS\n"
+        );
+    }
 }

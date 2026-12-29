@@ -50,6 +50,7 @@ function page(path, { title, description, body, here: tab, script = '', kind = '
   const fill = { title: escape(title), description: escape(description), body, script, kind, docs: tab === 'docs' ? 'aria-current="page"' : '', plugins: tab === 'plugins' ? 'aria-current="page"' : '', compare: tab === 'compare' ? 'aria-current="page"' : '', footer: read('src/footer.html') };
   let html = read('src/frame.html');
   for (const name of ['body', ...Object.keys(fill)]) html = html.replaceAll(`{{${name}}}`, () => fill[name]);
+  if (!shows('compare')) html = html.replace(/<a href="\{\{root\}\}compare\/"[^>]*>Compare<\/a>/g, '');
   write(path, html.replaceAll('{{root}}', root).replaceAll('{{github}}', GITHUB).replaceAll('{{address}}', ADDRESS).replaceAll('{{path}}', path.replace(/index\.html$/, '')));
 }
 
@@ -109,17 +110,19 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
     index.push({ title: p.name, where: 'Plugins', url: `plugins/${p.id}/`, text: `${p.summary} ${p.about}` });
   }
 
-  const comparison = 'EveryTest against other test tools, on the same tests and the same machine: the times, and where we lose.';
-  page('compare/index.html', { title: 'Compare · EveryTest', description: comparison, here: 'compare', kind: 'compare', script: '<link rel="stylesheet" href="{{root}}compare.css"><script type="module" src="{{root}}compare.js"></script>', body: fold(compare(JSON.parse(read('src/compare.json')), read('src/compare.html'), GITHUB)) });
-  index.push({ title: 'Compare', where: 'EveryTest', url: 'compare/', text: `${comparison} Speed, Playwright, Maestro, benchmark.` });
+  if (shows('compare')) {
+    const comparison = 'EveryTest against other test tools, on the same tests and the same machine: the times, and where we lose.';
+    page('compare/index.html', { title: 'Compare · EveryTest', description: comparison, here: 'compare', kind: 'compare', script: '<link rel="stylesheet" href="{{root}}compare.css"><script type="module" src="{{root}}compare.js"></script>', body: fold(compare(JSON.parse(read('src/compare.json')), read('src/compare.html'), GITHUB)) });
+    index.push({ title: 'Compare', where: 'EveryTest', url: 'compare/', text: `${comparison} Speed, Playwright, Maestro, benchmark.` });
+  }
 
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look))) });
   write('search.json', JSON.stringify(index));
-  for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
+  for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name) && (name !== 'compare.css' || shows('compare')))) cpSync(join(here, 'src', file), join(out, file));
   for (const file of ['install.ps1', 'install.sh']) cpSync(join(here, '..', file), join(out, file));
   for (const file of readdirSync(join(here, 'shots')).filter(name => name.endsWith('.webp'))) cpSync(join(here, 'shots', file), join(out, 'shots', file));
   cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
-  await build({ entryPoints: ['home', 'site', 'catalog', 'picture', 'compare'].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
+  await build({ entryPoints: ['home', 'site', 'catalog', 'picture', ...(shows('compare') ? ['compare'] : [])].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
   console.log(`${pages.length} docs pages, ${catalog.plugins.length} plugins`);
 }
 rmSync(out, { recursive: true, force: true });

@@ -1,0 +1,30 @@
+name: Electron ends
+on: { push: { branches: [electron-end-trial] } }
+permissions: { contents: read }
+concurrency: { group: electron-end-trial, cancel-in-progress: true }
+jobs:
+  ends:
+    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15] } }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with: { node-version: 24 }
+      - name: Build main, each fix alone, and both
+        run: |
+          main=$(git merge-base origin/main HEAD)
+          for one in main window script both; do
+            git checkout -q $main -- plugins crates
+            case $one in
+              window) git checkout -q HEAD -- plugins/chromium/src/electron.js ;;
+              script) git checkout -q HEAD -- plugins/chromium/src/electron.rs plugins/chromium/src/scripts.rs ;;
+              both) git checkout -q HEAD -- plugins crates ;;
+            esac
+            cargo build --release --locked -p everytest -p everytest-chromium
+            mkdir "$RUNNER_TEMP/$one"; cp target/release/everytest target/release/everytest-chromium "$RUNNER_TEMP/$one"
+          done
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
+        working-directory: compat/playwright/electron
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}bash trial/ends.sh

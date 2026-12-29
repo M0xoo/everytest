@@ -1,6 +1,6 @@
 # Evidence, tested with EveryTest itself
 
-Runs a small test in a browser and one in a terminal, and has a browser decode the pictures and videos they leave.
+Runs a small test in a browser and one in a terminal, and has a browser decode the pictures and videos they leave. `report.spec.ts` opens the page of `--reporter=html` and uses it.
 
 ```sh
 cd selftest/evidence

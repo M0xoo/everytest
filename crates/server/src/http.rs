@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use everytest_engine::{Error, Result};
-use everytest_protocol::{PluginError, ci, sign_in};
-use futures_util::StreamExt;
+use everytest_protocol::{PluginError, ci, connection::Start, sign_in};
+use futures_util::{Stream, StreamExt};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -23,18 +23,20 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
-    config,
+    api::{
+        self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS,
+        Way,
+    },
+    config::{self, Clock},
     jobs::JOB,
     machines::Machines,
     projects::KEY,
+    runs::TELLER,
     store::{Opened, Store},
 };
 
-/// How large a request may be.
+/// How large a request may be that has no events and no picture.
 const LARGEST: usize = 64 * 1024;
-/// The same for events of a run and for a picture.
-const LARGEST_PART: usize = 10 << 20;
 /// How long somebody may take to say what they want.
 const PATIENCE: Duration = Duration::from_secs(20);
 const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
@@ -64,6 +66,11 @@ impl Refused {
 
     pub fn not_found(message: impl Into<String>) -> Self {
         Self { status: StatusCode::NOT_FOUND, message: message.into() }
+    }
+
+    /// It may be there again when it is asked for later.
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::SERVICE_UNAVAILABLE, message: message.into() }
     }
 
     /// Only who runs the server gets to know more.
@@ -100,7 +107,7 @@ pub async fn serve(config: &Path) -> Result<()> {
             return Err(Error::Setup("`address` has to say how others reach this server, such as https://tests.acme.com".into()));
         }
     };
-    let store = Store::open(config.store, &config.directory).await?;
+    let store = Store::open(config.storage, config.files, &config.directory).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
@@ -111,12 +118,14 @@ pub async fn serve(config: &Path) -> Result<()> {
         ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
     }
     let machines = match config.machines {
-        Some(chosen) => Some(Machines::open(chosen, &config.directory).await?),
+        Some(chosen) => Some(Machines::open(chosen, &config.directory, &store).await?),
         None => None,
     };
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
-    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines });
-    tokio::spawn(Arc::clone(&accounts).tend());
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on, keep_runs, limits, machines, clock: config.clock });
+    if config.clock == Clock::Own {
+        tokio::spawn(Arc::clone(&accounts).tend());
+    }
     println!("  listening on {here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
@@ -195,6 +204,10 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
+        ("POST", CLOCK) if accounts.clock == Clock::Outside => {
+            accounts.tick(true).await?;
+            Ok(json(StatusCode::OK, &()))
+        }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;
@@ -208,6 +221,18 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
     }
 }
 
+async fn events(
+    accounts: &Arc<Accounts>,
+    key: &KeyFor,
+    id: &str,
+    request: Request<Incoming>,
+) -> std::result::Result<Answer, Refused> {
+    let from = number(&query(&request), "from")?.unwrap_or_default();
+    let text = part(request).await?;
+    let text = str::from_utf8(&text).map_err(|_| Refused::invalid("events are lines of JSON"))?;
+    Ok(ok(&accounts.hear(key, id, from, text).await?))
+}
+
 /// What only somebody gets who is signed in.
 async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
     let method = request.method().clone();
@@ -216,19 +241,33 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
     let token = token(accounts, &request)?;
+    if token.starts_with(TELLER) {
+        let (key, its) = accounts.teller(token).await?;
+        return match (method.as_str(), parts.as_slice()) {
+            ("POST", ["runs", id, "events"]) if *id == its => events(accounts, &key, id, request).await,
+            ("PUT", ["runs", id, "pictures", name]) if *id == its => {
+                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
+            }
+            _ => Err(Refused::forbidden("this key can only tell what happens in one run")),
+        };
+    }
     if token.starts_with(KEY) || token.starts_with(JOB) {
         let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
         return match (method.as_str(), parts.as_slice()) {
             ("GET", ["key"]) => Ok(ok(&key)),
             ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
-            ("POST", ["runs", id, "events"]) => {
-                let from = number(&query(&request), "from")?.unwrap_or_default();
-                let text = part(request).await?;
-                let text = str::from_utf8(&text).map_err(|_| Refused::invalid("events are lines of JSON"))?;
-                Ok(ok(&accounts.hear(&key, id, from, text).await?))
-            }
+            ("POST", ["runs", id, "events"]) => events(accounts, &key, id, request).await,
+            ("POST", ["runs", id, "token"]) => Ok(ok(&accounts.let_tell(&key, id).await?)),
             ("PUT", ["runs", id, "pictures", name]) => {
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
+            }
+            ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+            ("POST", ["runs", id, "shells"]) => {
+                let Start { command } = body(request).await?;
+                Ok(lines(accounts.shell(&key, id, command).await?))
+            }
+            ("POST", ["runs", id, "shells", name]) => {
+                Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
@@ -252,12 +291,11 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             Ok(ok(&accounts.runs(&me, account, number(&query, "before")?, limit, project).await?))
         }
         ("GET", ["runs", id]) => Ok(ok(&accounts.run(&me, id).await?)),
+        ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),
         ("DELETE", ["runs", id]) => Ok(ok(&accounts.end_run(&me, id).await?)),
         ("GET", ["runs", id, "events"]) => {
             let from = number(&query(&request), "from")?.unwrap_or_default();
-            let lines = Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?;
-            let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
-            Ok(typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync()))
+            Ok(lines(Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?))
         }
         ("GET", ["runs", id, "pictures", name]) => {
             let bytes = accounts.picture(&me, id, name).await?;
@@ -303,6 +341,12 @@ fn typed(kind: &'static str, body: UnsyncBoxBody<Bytes, Infallible>) -> Answer {
     // What it is was said by whoever sent it, and no browser is to guess.
     answer.headers_mut().insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     answer
+}
+
+/// Lines that go out as they come.
+fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
+    let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
+    typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync())
 }
 
 /// A body that is there already.
@@ -372,7 +416,7 @@ async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> std::result::R
 
 /// Events or a picture of a run.
 async fn part(request: Request<Incoming>) -> std::result::Result<Bytes, Refused> {
-    read(request, LARGEST_PART, PATIENCE_FOR_PART).await
+    read(request, api::LARGEST, PATIENCE_FOR_PART).await
 }
 
 async fn read(request: Request<Incoming>, largest: usize, patience: Duration) -> std::result::Result<Bytes, Refused> {

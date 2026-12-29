@@ -6,7 +6,7 @@
 use everytest_protocol::{
     ErrorCode, PluginError,
     ci::{CHECK, Check, Job},
-    store::Change,
+    storage::Change,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ struct Running {
 
 fn repository_key(account: &str, way: &str, name: &str) -> String {
     // The services do not tell large letters from small ones.
-    format!("repository/{account}/{way}/{}", name.to_ascii_lowercase())
+    format!("repository/{account}/{way}:{}", name.to_ascii_lowercase().replace('/', ":"))
 }
 
 fn job_key(id: &str) -> String {
@@ -67,7 +67,7 @@ impl Accounts {
         self.enter(me, account, Role::Member).await?;
         let mut all = Vec::new();
         for (key, allowed) in self.store.list::<Allowed>(&format!("repository/{account}/")).await? {
-            let way = key.split('/').next().unwrap_or_default().to_owned();
+            let way = key.split(':').next().unwrap_or_default().to_owned();
             let Allowed { name, by, since, .. } = allowed.value;
             let somebody = self.store.read::<Somebody>(format!("person/{by}")).await?;
             let by = somebody.map(|somebody| somebody.value.name).unwrap_or_default();

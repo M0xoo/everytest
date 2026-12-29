@@ -1,6 +1,6 @@
 // Each command that changes something, once and twice. What counts is not said here: the application writes down what reached it
 // (witness.mjs), and compare.mjs asks for the same from both tools, and for less from a build in which the command does nothing.
-const { major } = require('../../version');
+const major = Number.parseInt(Cypress.version, 10);
 
 const FORM = `
   <form id="form" action="/effect/sent"><input type="hidden" name="for" value="FOR"><input name="text" value="sent"></form>

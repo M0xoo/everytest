@@ -1,6 +1,6 @@
 // Tests that go through a page of another origin, as for signing in. The application writes down what reached it at both.
 const OTHER = 'http://127.0.0.1:4601';
-const { major } = require('../../version');
+const major = Number.parseInt(Cypress.version, 10);
 
 const FORM = (test) => `<form method="post" action="/effect/sign-in?for=${test}&name=ada&to=${encodeURIComponent(`/effect/page?for=${test}&welcome`)}"><input id="name" name="name"><button id="enter">Enter</button></form>`;
 const rule = (title, steps) =>

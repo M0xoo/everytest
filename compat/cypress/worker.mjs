@@ -135,8 +135,8 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
       const parts = [...(support ? [support] : []), path].map((file) => bundled.get(file));
       for (const { name, text } of parts) tab.add(name, text);
       const list = JSON.parse(await tab.evaluate(`(async () => { __everytest_forget(${JSON.stringify(specOf(path))}); for (const src of ${JSON.stringify(parts.map(({ name }) => `/__everytest/${name}`))}) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next }))); return __everytest_list(); })()`));
-      for (const error of list.errors) errors.push({ file: path, ...describeError(error, path) });
-      if (list.errors.length) continue;
+      // The other files run all the same, and this one fails as a whole.
+      if (list.errors.length) Object.assign(list, { only: false, tests: [{ titles: ['An uncaught error was detected outside of a test'], written: null }] });
       const local = relative(project.root, path);
       for (const [index, { titles, written }] of list.tests.entries()) {
         const { line, column } = placeOf(written, scripts) ?? { line: 1, column: 1 };

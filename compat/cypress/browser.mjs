@@ -36,8 +36,11 @@ const lowered = (headers) => Object.fromEntries(Object.entries(headers).map(([na
 const listed = (headers) => Object.entries(headers).flatMap(([name, value]) => [value].flat().map((one) => ({ name, value: String(one) })));
 const isText = (type = '') => !type || /text|json|xml|javascript|urlencoded|svg|graphql/.test(type);
 
-/** Frames of other origins stay in the process of the page around them, where the protocol sees what they do. */
-const ONE_PROCESS = ['--disable-site-isolation-trials', '--disable-features=IsolateOrigins,site-per-process'];
+/**
+ * Frames of other origins stay in the process of the page around them, where the protocol sees what they do. That page comes from
+ * no server, so the browser would not let it open one of this machine.
+ */
+const ONE_PROCESS = ['--disable-site-isolation-trials', '--disable-features=IsolateOrigins,site-per-process,LocalNetworkAccessChecks'];
 
 export class Tab {
   #connection;

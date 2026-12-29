@@ -5,7 +5,9 @@ use std::{
     net::TcpListener,
     os::unix::fs::PermissionsExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex},
     thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -485,4 +487,70 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     let chord = if cfg!(target_os = "macos") { "Meta+v" } else { "Control+v" };
     plugin.call(a, "press", json!({ "key": chord })).unwrap();
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
+}
+
+/// Serves `html` at `/`, a stream that never ends at `/events` and, for every other path, an answer that takes a while.
+/// Tells when it gave the last one.
+fn serve_slowly(html: &'static str) -> (String, Arc<Mutex<Option<Instant>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let last = Arc::new(Mutex::new(None));
+    let answered = Arc::clone(&last);
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let answered = Arc::clone(&answered);
+            thread::spawn(move || {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type";
+                match line.split(' ').nth(1).unwrap_or_default() {
+                    "/" => write!(stream, "{head}: text/html\r\nContent-Length: {}\r\n\r\n{html}", html.len()).unwrap(),
+                    "/events" => {
+                        write!(stream, "{head}: text/event-stream\r\n\r\ndata: x\n\n").unwrap();
+                        thread::sleep(Duration::from_mins(1));
+                    }
+                    _ => {
+                        thread::sleep(Duration::from_millis(700));
+                        *answered.lock().unwrap() = Some(Instant::now());
+                        let _ = write!(stream, "{head}: text/html\r\nContent-Length: 1\r\n\r\nx");
+                    }
+                }
+            });
+        }
+    });
+    (address, last)
+}
+
+/// How long after its last answer a page counts as one with a quiet network.
+fn quiet_after(html: &'static str) -> Duration {
+    let (address, last) = serve_slowly(html);
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    plugin.call(session, "goto", json!({ "url": address, "until": "commit" })).unwrap();
+    plugin.call(session, "wait_for_load", json!({ "until": "networkidle" })).unwrap();
+    last.lock().unwrap().expect("the network was not quiet yet").elapsed()
+}
+
+const QUIET: Duration = Duration::from_millis(500);
+
+#[test]
+fn the_network_is_quiet_half_a_second_after_the_last_request() {
+    // The page is busy when that time is over, which does not make it longer.
+    let after = quiet_after(
+        "<script>fetch('/last').then((answer) => answer.text()).then(() => setTimeout(() => { \
+           const end = performance.now() + 2000; while (performance.now() < end); }, 300))</script>",
+    );
+    assert!(after >= QUIET && after < QUIET * 3, "{after:?}");
+}
+
+#[test]
+fn a_stream_of_events_does_not_keep_the_network_from_being_quiet() {
+    let after = quiet_after("<script>new EventSource('/events'); fetch('/last')</script>");
+    assert!(after >= QUIET, "{after:?}");
+}
+
+#[test]
+fn the_network_is_quiet_once_that_of_every_frame_is() {
+    let after = quiet_after("<iframe srcdoc=\"<script>setTimeout(() => fetch('/last'), 300)</script>\"></iframe>");
+    assert!(after >= QUIET, "{after:?}");
 }

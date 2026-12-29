@@ -12,7 +12,9 @@
    are signed by us, notarized and otherwise what was built. Then it publishes to npm, the release on GitHub, and the site.
 
 With the secrets that `release.yml` names, it does steps 3 and 4 itself. Started by hand it is a rehearsal: it builds, packs and
-tries everything but makes no draft, on Linux and, unless you switch them off, on Macs.
+tries everything but makes no draft, on Linux and, unless you switch them off, on Macs. With Macs it then starts `publish.yml`
+on the same branch, which goes through all of its steps but sends nothing: programs signed without a certificate, which its
+check must refuse, `npm publish --dry-run`, and the site, built only.
 
 A new certificate needs its SHA-1 in [check-signature.sh](check-signature.sh).
 

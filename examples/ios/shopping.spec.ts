@@ -38,6 +38,9 @@ test('scrolls to what is further down', async ({ ios }) => {
 test('opens links', async ({ ios }) => {
   await ios.openUrl('shopping://list');
   await expect(ios.getByText('Opened list')).toBeVisible();
+  await ios.stop();
+  await ios.openUrl('shopping://basket');
+  await expect(ios.getByText('Opened basket')).toBeVisible();
 });
 
 test('turns and gets dark', async ({ ios }) => {
@@ -50,6 +53,11 @@ test('turns and gets dark', async ({ ios }) => {
   await ios.setColorScheme('light');
 });
 
+test('has all permissions', async ({ ios }) => {
+  await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+  await expect(ios.getByText('Camera yes, photos yes')).toBeVisible();
+});
+
 test.describe('asked for permissions', () => {
   test.use({ iosOptions: { app: 'app/build/Shopping.app', askPermissions: true } });
 
@@ -58,6 +66,11 @@ test.describe('asked for permissions', () => {
     await expect(ios.getByRole('dialog')).toContainText('To find shops.');
     await ios.getByRole('button', { name: 'Allow Once' }).tap();
     await expect(ios.getByRole('heading', { name: 'Shopping' })).toBeVisible();
+  });
+
+  test('has none of what an earlier test was given', async ({ ios }) => {
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByRole('dialog')).toContainText('To take a picture of a receipt.');
   });
 });
 

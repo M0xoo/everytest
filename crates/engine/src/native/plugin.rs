@@ -12,7 +12,7 @@ use std::{
 use everytest_language::Name;
 use everytest_protocol::{
     Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
-    SessionId, Setup, Shot, Usage, VIEW, is_internal,
+    SessionId, Setup, Shot, TYPING, Typed, Usage, VIEW, is_internal, mask::HIDDEN,
 };
 use indexmap::IndexMap;
 use serde_json::json;
@@ -22,10 +22,10 @@ use super::{
     World, artifacts,
     browser::{diverged, failed, parsed},
     journal::perform,
-    steps::record,
+    steps::{Typing, record_typing},
     value::{Flow, Host, Local, Stop, Value},
 };
-use crate::{plugins, worker::SubjectView};
+use crate::{event::Shown, plugins, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -39,13 +39,9 @@ impl Manifests {
         let hello = json!(Hello { protocol: PROTOCOL_VERSION });
         let answer = world.line.request(name, Method::Hello, None, None, &hello).await;
         let manifest = answer.and_then(|answer| parsed(answer.as_ref()));
-        let manifest: Rc<Manifest> = Rc::new(manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?);
-        if manifest.protocol != PROTOCOL_VERSION {
-            let theirs = manifest.protocol;
-            return Err(Stop::error(format!(
-                "starting the {name} plugin: it speaks version {theirs} of the protocol, and this EveryTest speaks {PROTOCOL_VERSION}"
-            )));
-        }
+        let manifest: Manifest = manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?;
+        let manifest = manifest.understood().map_err(|problem| Stop::error(format!("starting the {name} plugin: {problem}")))?;
+        let manifest = Rc::new(manifest);
         self.0.borrow_mut().insert(Arc::clone(name), Rc::clone(&manifest));
         Ok(manifest)
     }
@@ -69,6 +65,7 @@ pub struct Connection {
     /// Sessions the test opened besides the first.
     others: RefCell<Vec<Rc<Connection>>>,
     is_filmed: Cell<bool>,
+    pub film_began: Cell<Instant>,
     /// Whether it needs no other picture.
     pub is_pictured: Cell<bool>,
 }
@@ -111,6 +108,7 @@ impl Connection {
                 manifest,
                 others: RefCell::default(),
                 is_filmed: Cell::default(),
+                film_began: Cell::new(Instant::now()),
                 is_pictured: Cell::default(),
             })
         });
@@ -157,6 +155,18 @@ impl Connection {
         Some(SubjectView { name: self.name.to_string(), view })
     }
 
+    /// How its screen looks, for those who watch.
+    pub async fn glance(&self, world: &World, wants_picture: bool) -> Option<Shown> {
+        let text = self.action("text").filter(|action| action.kind == ActionKind::Read);
+        let (action, shown): (_, fn(String) -> Shown) = match text {
+            Some(action) => (action, Shown::Text),
+            None => (self.action(SCREENSHOT).filter(|_| wants_picture)?, Shown::Picture),
+        };
+        let usage = json!(Usage { timeout: 1000, ..Usage::default() });
+        let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
+        parsed(answer.ok()?.as_ref()).ok().map(shown)
+    }
+
     async fn request(&self, world: &World, action: &str, args: Vec<serde_json::Value>) -> Result<Option<Json>, PluginError> {
         let usage = Usage { args, ..Usage::default() };
         world.line.request(&self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
@@ -176,6 +186,7 @@ impl Connection {
         let begun = self.request(world, FILM, vec![json!(shot)]).await;
         begun.map_err(|error| failed(&format!("filming the \"{}\" fixture", self.name), &error))?;
         self.is_filmed.set(true);
+        self.film_began.set(Instant::now());
         Ok(())
     }
 
@@ -253,6 +264,11 @@ impl Subject {
         let key = json!([connection.name.as_ref(), connection.session, action.name, usage]).to_string();
         usage.timeout = world.time_left(own_limit(arguments).or(limit));
         let usage = json!(usage);
+        let is_typing = action.kind == ActionKind::Act && TYPING.contains(&&*action.name);
+        let typing = arguments.first().and_then(Value::as_text).filter(|_| is_typing).map(|text| {
+            let hidden = [&[Value::from(HIDDEN)], &arguments[1..]].concat();
+            Typing::new(world, text, self.show_call(&action.name, &hidden))
+        });
         let separator = if action.kind == ActionKind::Expect { " failed\n\n" } else { ": " };
         let work = async {
             if let Some(journal) = &*world.journal.borrow() {
@@ -266,9 +282,15 @@ impl Subject {
             })?;
             let answer = answer.as_ref().map(|answer| parsed::<serde_json::Value>(Some(answer))).transpose();
             let answer = answer.map_err(|error| failed(&title(), &error))?;
+            if let Some(typing) = &typing {
+                // A plugin that says nothing has no such places.
+                let typed: Typed = answer.and_then(|answer| serde_json::from_value(answer).ok()).unwrap_or_default();
+                typing.went(&arguments[0].to_text(), &typed);
+                return Ok(Value::Undefined);
+            }
             Ok(answer.filter(|answer| !answer.is_null()).map_or(Value::Undefined, |answer| Value::from_json(&answer)))
         };
-        record(world, &title, "call", work).await
+        record_typing(world, &title, "call", typing.as_ref(), work).await
     }
 
     /// Checks what `expect()` was asked to.

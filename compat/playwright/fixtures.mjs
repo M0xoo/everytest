@@ -12,9 +12,9 @@ const BUILT_IN = {
     [
       'acceptDownloads', 'baseURL', 'bypassCSP', 'clientCertificates', 'colorScheme', 'deviceScaleFactor', 'extraHTTPHeaders', 'geolocation',
       'hasTouch', 'httpCredentials', 'ignoreHTTPSErrors', 'isMobile', 'javaScriptEnabled', 'locale', 'offline', 'permissions', 'proxy',
-      'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
+      'serviceWorkers', 'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
       // Recording is always on in our own timeline, so these change nothing a test can see.
-      'trace', 'video', 'screenshot', 'launchOptions', 'headless', 'channel', 'serviceWorkers',
+      'trace', 'video', 'screenshot', 'launchOptions', 'headless', 'channel',
     ].map((name) => [name, option(undefined)]),
   ),
   // Ours: `false` lets tests share a browser context that is reset in between.
@@ -84,6 +84,12 @@ export function resolveFixtures(layers, projectUse, suiteUses) {
   table = extend(table, projectUse, configure);
   return suiteUses.reduce((below, uses) => extend(below, uses, declare), table);
 }
+
+/** Options that are the same for all tests of a worker, in Playwright. */
+const WORKER_OPTIONS = ['browserName', 'channel', 'connectOptions', 'defaultBrowserType', 'headless', 'launchOptions', 'screenshot', 'trace', 'video'];
+
+/** Whether all of these are the same for all tests of a worker. */
+export const areShared = (table, names) => names.every((name) => table.get(name)?.scope === 'worker' || (table.has(name) && WORKER_OPTIONS.includes(name)));
 
 /** The options of a test that `playwright.request.newContext()` starts from. */
 export function requestDefaults(table) {

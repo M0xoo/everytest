@@ -134,7 +134,7 @@ test('runs that come at once share the last minutes, and none gets one twice', a
 
   // One minute of the two comes back, and one of those that wait gets it.
   const longer = log(server).find(line => line.endsWith(' 2'))!.split(' ')[1];
-  await runs.find(({ id }) => id === longer)!.finish();
+  await runs.find(({ id }) => `${id}-1` === longer)!.finish();
   await expect.poll(async () => (await states()).sort()).toEqual(['passed', 'running', 'running', 'waiting']);
   for (const run of runs) if ((await run.state()).state === 'running') await run.finish();
   await expect.poll(async () => (await states()).sort()).toEqual(['passed', 'passed', 'passed', 'refused']);
@@ -384,7 +384,7 @@ test('a key and a project have limits of their own, and a team that is made agai
   const going = await Run.begin(server, await keyFor(rosa, 'mill', 'blog'), 'e');
   await going.is('running');
   expect((await rosa.ask('DELETE', '/accounts/mill')).status).toBe(200);
-  await expect.poll(() => log(server)).toContain(`stop ${going.id}`);
+  await expect.poll(() => log(server)).toContain(`stop ${going.id}-1`);
   expect((await rosa.ask('POST', '/accounts', { id: 'mill-2' })).status).toBe(200);
   await expect.poll(() => usage(rosa, 'mill-2')).toMatchObject({ used: 3, of: 3, by: [] });
   await (await Run.begin(server, await keyFor(rosa, 'mill-2'), 'f')).is('refused', 'mill-2 has used 3 of 3');
@@ -447,7 +447,7 @@ test('several machines share the last minutes and the rest of the budget', async
 });
 
 test('a wish that cannot be met is refused, and never something else given', async ({ limited, person, request }) => {
-  const server = await limited('minutes: 5');
+  const server = await limited('longest: 5');
   const rosa = await enter(server, person, request, 'rosa');
   const key = await keyFor(rosa, 'rosa');
   await (await Run.begin(server, key, 'a', 1, { region: 'north' })).is('running');

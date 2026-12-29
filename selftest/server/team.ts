@@ -1,6 +1,6 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
 import { freePort } from '../project';
@@ -24,6 +24,18 @@ export interface Server {
   start(): Promise<void>;
   /** Starts another one with the same store. */
   twin(): Promise<{ address: string; process: ChildProcess }>;
+}
+
+/** All that the store has on disk. A server that ends takes some of the files away, and what was in them is in the others then. */
+export function onDisk({ folder }: Server): string {
+  for (let tries = 0; ; tries++) {
+    const files = readdirSync(folder).filter(name => name.startsWith('everytest.db'));
+    try {
+      return files.map(name => readFileSync(join(folder, name), 'latin1')).join('\n');
+    } catch (error) {
+      if (tries === 100) throw error;
+    }
+  }
 }
 
 export interface Person {

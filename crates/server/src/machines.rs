@@ -135,8 +135,9 @@ impl Accounts {
         }
         // Said once, and not every second.
         let mut problem = String::new();
-        for round in 0_u32.. {
-            match self.tick(round % ROUNDS == 0).await {
+        let mut round = 0;
+        loop {
+            match self.tick(round == 0).await {
                 Ok(()) => problem.clear(),
                 Err(error) if error.to_string() == problem => {}
                 Err(error) => {
@@ -144,6 +145,7 @@ impl Accounts {
                     eprintln!("  ! machines: {problem}");
                 }
             }
+            round = (round + 1) % ROUNDS;
             sleep(PAUSE).await;
         }
     }

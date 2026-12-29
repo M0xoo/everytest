@@ -247,7 +247,7 @@ impl Seen {
             "class name" => is("class", value.to_owned()),
             "xpath" => {
                 let told = self.told(around.unwrap_or(0));
-                let found = xpath::find(&told, value, None)?;
+                let found = xpath::find(&told, value, None, session.settings.get("enforceXPath1") == Some(&Value::Bool(true)))?;
                 self.known_again(&told, found)
             }
             "-android uiautomator" => {
@@ -328,6 +328,7 @@ pub fn setting(name: &str) -> Result<()> {
         "allowInvisibleElements",
         "disableIdLocatorAutocompletion",
         "enableMultiWindows",
+        "enforceXPath1",
         "ignoreUnimportantViews",
         "keyInjectionDelay",
         "scrollAcknowledgmentTimeout",
@@ -602,7 +603,7 @@ impl Session {
                         (true, true) => "left",
                         (true, false) => "right",
                     };
-                    let has_moved = self.scroll(&seen, seen.visible(list), way).await?;
+                    let has_moved = self.scroll(&seen, list, way).await?;
                     if !has_moved
                         || (wants_more
                             && *is_forward
@@ -619,19 +620,25 @@ impl Session {
         Ok(())
     }
 
-    /// Moves what is in an area without flinging it. Answers whether anything moved.
-    async fn scroll(&mut self, before: &Seen, area: Area, finger: &str) -> Result<bool> {
+    /// Moves what is in a list without flinging it. Answers whether it moved and can go on.
+    async fn scroll(&mut self, before: &Seen, list: usize, finger: &str) -> Result<bool> {
+        let area = before.visible(list);
         self.play(&Gesture::slide(&[across(&inner(&area), finger, 1.0)?], 0.0, 500.0, 100.0), None).await?;
         let after = self.settled().await?;
+        if let Some(list) = after.whole.by_key(&before.whole.nodes[list].key) {
+            let goes = after.whole.nodes[list].goes;
+            if goes != (false, false) && !(if matches!(finger, "up" | "left") { goes.1 } else { goes.0 }) {
+                return Ok(false);
+            }
+        }
+        // A list gives its rows other views while it stays where it is, so their keys say nothing.
         let places = |seen: &Seen| -> Vec<_> {
             let is_in = |node: &&Node| !node.area.within(&area).is_empty();
             seen.whole
                 .nodes
                 .iter()
                 .filter(is_in)
-                .map(|node| {
-                    (node.key.clone(), node.get("bounds").map(ToOwned::to_owned), node.get("text").map(ToOwned::to_owned))
-                })
+                .map(|node| (node.get("bounds").map(ToOwned::to_owned), node.get("text").map(ToOwned::to_owned)))
                 .collect()
         };
         Ok(places(before) != places(&after))
@@ -744,7 +751,7 @@ impl Session {
                 let mut left = number(arguments, "percent").unwrap_or(1.0);
                 loop {
                     let way = across(&room, finger, left.clamp(0.0, 1.0))?;
-                    self.play(&Gesture::slide(&[way], 0.0, takes(&way, 1500.0), 100.0), None).await?;
+                    self.play(&Gesture::slide(&[way], 0.0, takes(&way, 1500.0), 0.0), None).await?;
                     left -= 1.0;
                     let goes = self.goes_on(node.as_ref(), &area, &direction).await?;
                     if left <= 0.0 || !goes {
@@ -924,7 +931,7 @@ impl Session {
                     }
                     let list = (1..seen.whole.nodes.len()).find(|node| ui_selector::is_scrollable(&seen.whole.nodes[*node]));
                     let list = list.ok_or_else(|| Failure::new(Kind::NoSuchElement, "nothing on the screen scrolls"))?;
-                    if !self.scroll(&seen, seen.visible(list), finger).await? {
+                    if !self.scroll(&seen, list, finger).await? {
                         stuck = finger;
                     }
                 }

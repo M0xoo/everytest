@@ -15,9 +15,8 @@ abstract class Page extends Activity {
         Log.i("shop", what);
     }
 
-    /** To ten pixels: tools round the middle of an element in their own way. */
     private static String place(MotionEvent event) {
-        return Math.round(event.getRawX() / 10) * 10 + "," + Math.round(event.getRawY() / 10) * 10;
+        return Math.round(event.getRawX()) + "," + Math.round(event.getRawY());
     }
 
     @Override

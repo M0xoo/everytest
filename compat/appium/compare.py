@@ -32,7 +32,7 @@ SWALLOWING = 4743
 TESTS = ["test_sessions.py", "test_effects.py", "test_moving.py", "test_android.py"]
 WITHOUT_EFFECTS = "test_android.py"
 MOVING = "test_moving["
-PROVEN_BY_EFFECT = ("test_session[", "test_effect[", MOVING)
+PROVEN_BY_EFFECT = ("test_session[", "test_session_that_ends[", "test_effect[", MOVING)
 # These are right when nothing happens, so a server that does nothing cannot be caught with them.
 LEAVES_ALONE = "[leaves alone: "
 READS = ("queryAppState", "isAppInstalled", "isKeyboardShown", "isLocked", "getCurrent", "pullFile")
@@ -50,6 +50,8 @@ class Swallowing(http.server.BaseHTTPRequestHandler):
             Swallowing.is_on = json.loads(body)
             return self.say(200, b"{}")
         asked = json.loads(body) if body else {}
+        if self.is_on and self.command == "DELETE":
+            return self.say(200, b'{"value": null}')
         if self.is_on and self.command == "POST":
             if self.path == "/session":
                 # A session that leaves the app alone.
@@ -129,9 +131,40 @@ def parts(key, appium, everytest):
     return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + 1200]}" for name, text in zip(PORTS, told))
 
 
+# How far two effects may be apart: tools round to a pixel in their own way, and a list that was flung comes to
+# rest a little further on or back each time, also with Appium alone (the same gesture ended at row 7 and at row 10).
+APART = {"touched from ": 2, "the list begins with Item ": 3}
+
+
+def is_same_line(one, other):
+    apart = next((most for start, most in APART.items() if one.startswith(start) and other.startswith(start)), 0)
+    number = r"-?\d+"
+    return re.sub(number, "", one) == re.sub(number, "", other) and all(
+        abs(int(mine) - int(yours)) <= apart for mine, yours in zip(re.findall(number, one), re.findall(number, other))
+    )
+
+
+def is_same(one, other):
+    """Whether two states are the same, with what was logged on the way."""
+    if not (one and other):
+        return one == other
+    logs = one["log"], other["log"]
+    same_rest = {**one, "log": []} == {**other, "log": []}
+    return same_rest and len(logs[0]) == len(logs[1]) and all(map(is_same_line, *logs))
+
+
 def is_nothing(said, time):
     """Whether what is there after a command is what was there before, and nothing was logged."""
     return said.get(time) == said.get(f"before the {time}")
+
+
+def varies(test, rounds):
+    """Whether Appium alone does not do the same in each round, and EveryTest does one of the things that it does."""
+    keys = set().union(*(tests[name][test]["said"] for tests in rounds for name in tests))
+    done = {name: {key: [tests[name][test]["said"].get(key) for tests in rounds] for key in keys} for name in PORTS}
+    is_one_of = lambda state, states: any(is_same(state, other) for other in states)
+    parts = [key for key in keys if not all(is_same(done["Appium"][key][0], state) for state in done["Appium"][key])]
+    return bool(parts) and all(is_one_of(state, done["Appium"][key]) for key in keys for state in done["EveryTest"][key])
 
 
 def unproven(test, rounds, swallowed):
@@ -140,7 +173,7 @@ def unproven(test, rounds, swallowed):
     first = said[0][1]
     for name, other in said:
         for key in {**first, **other}:
-            if first.get(key) != other.get(key):
+            if not is_same(first.get(key), other.get(key)):
                 return f"{key}\n    {said[0][0]:9} {json.dumps(first.get(key), ensure_ascii=False)}\n    {name:9} {json.dumps(other.get(key), ensure_ascii=False)}"
     if not first:
         return "nothing was read"
@@ -152,7 +185,7 @@ def unproven(test, rounds, swallowed):
     nothing = swallowed.get(test, {}).get("said", {})
     if not nothing:
         return "it did not run with an EveryTest that does nothing"
-    if nothing.get("first") == first.get("first") or nothing.get("second") == first.get("second"):
+    if is_same(nothing.get("first"), first.get("first")) or is_same(nothing.get("second"), first.get("second")):
         return "an EveryTest that does nothing is not caught"
     return None
 
@@ -192,13 +225,16 @@ def main():
         orders = [names if index % 2 == 0 else names[::-1] for index in range(options.rounds)]
         rounds = [{name: run(name, options, folder, options.tests) for name in order} for order in orders]
         swallowed = run("EveryTest", options, folder, [tests for tests in options.tests if tests != WITHOUT_EFFECTS], swallows=True)
-    different = {}
+    different, stumbles = {}, {}
     for tests in rounds:
         for test in sorted(set().union(*tests.values())):
             both = {name: tests[name].get(test) for name in names}
             should = "fails" if test.startswith("test_fails_") else "passes"
             for name, found in both.items():
-                if found is None or found["ends"] != should:
+                if test.startswith(MOVING) and name == "Appium" and found and found["ends"] != should:
+                    if both["EveryTest"] and both["EveryTest"]["ends"] == should:
+                        stumbles.setdefault(test, found["why"])
+                elif found is None or found["ends"] != should:
                     different.setdefault(test, f"with {name} it {found['ends'] + ': ' + found['why'] if found else 'did not run'}")
             if test in different or test.startswith(PROVEN_BY_EFFECT):
                 continue
@@ -210,15 +246,25 @@ def main():
     changing = [test for test in all if test.startswith(PROVEN_BY_EFFECT)]
     others = [test for test in all if test not in changing]
     alone = [test for test in changing if LEAVES_ALONE in test]
-    same_verdict = {test: why for test in changing if test not in different and (why := unproven(test, rounds, swallowed))}
-    for title, tests in [("Different", different), ("The same verdict only", same_verdict)]:
+    stumbles = {test: why for test, why in stumbles.items() if test not in different}
+    compared = [test for test in changing if test not in different and test not in stumbles]
+    same_verdict = {test: why for test in compared if (why := unproven(test, rounds, swallowed))}
+    unsteady = {test: why for test, why in same_verdict.items() if test.startswith(MOVING) and varies(test, rounds)}
+    same_verdict = {test: why for test, why in same_verdict.items() if test not in unsteady}
+    for title, tests in [
+        ("Different", different),
+        ("The same verdict only", same_verdict),
+        ("Appium itself fails while the screen moves, and EveryTest does not", stumbles),
+        ("Appium itself does not do the same each time, and EveryTest does one of the things it does", unsteady),
+    ]:
         if tests:
             print(f"\n{title}:\n" + "\n".join(f"  {test}: {why}" for test, why in tests.items()))
     changing = [test for test in changing if test not in alone]
-    good = lambda tests: len([test for test in tests if test not in different and test not in same_verdict])
+    good = lambda tests: len([test for test in tests if not any(test in bad for bad in (different, same_verdict, stumbles, unsteady))])
     moving = [test for test in changing if test.startswith(MOVING)]
     changing = [test for test in changing if test not in moving]
     print(f"\nTouches while something is still moving, the same effect: {good(moving)} of {len(moving)}")
+    print(f"Of the others, Appium itself fails {len(stumbles)}, and does {len(unsteady)} in more than one way")
     print(f"Commands that change something, proven by effect: {good(changing)} of {len(changing)}")
     print(f"Commands that change something, the same verdict only: {len([test for test in same_verdict if test in changing])}")
     print(f"Commands that have to leave the app alone, and do with both: {good(alone)} of {len(alone)}")

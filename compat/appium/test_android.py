@@ -135,7 +135,7 @@ def test_finds_in_an_element(driver, tell):
     tell(found=[[element.text for element in list.find_elements(*way)] for way in ways])
 
 
-@pytest.mark.parametrize("way", [(AppiumBy.XPATH, "//*[@text='a'"), (AppiumBy.XPATH, "//*[contains(text(), 'Add')]"), (AppiumBy.XPATH, "//*[normalize-space(text())='Add']"), (AppiumBy.XPATH, "//*[string-length(text())=3]"), (AppiumBy.XPATH, "//*[lower-case(text())='add']"), (AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().nothing()"), ("no strategy", "a")])
+@pytest.mark.parametrize("way", [(AppiumBy.XPATH, "//*[@text='a'"), (AppiumBy.XPATH, "//*[contains(text(), 'Add')]"), (AppiumBy.XPATH, "//*[normalize-space(text())='Add']"), (AppiumBy.XPATH, "//*[string-length(text())=3]"), (AppiumBy.XPATH, "//*[lower-case(text())='add']"), (AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector().nothing()"), ("no strategy", "a"), (AppiumBy.NAME, "Add")])
 def test_says_that_a_locator_is_wrong(driver, tell, way):
     with pytest.raises(WebDriverException) as raised:
         driver.find_element(*way)
@@ -429,6 +429,40 @@ def test_settings(driver, tell):
     driver.update_settings({"waitForIdleTimeout": 100})
     tell(now=driver.get_settings()["waitForIdleTimeout"])
     driver.update_settings({"waitForIdleTimeout": 10000})
+
+
+def test_the_setting_of_xpath(driver, tell):
+    path = (AppiumBy.XPATH, "//*[matches(@text, 'Item [12]$')]")
+    tell(before=len(driver.find_elements(*path)))
+    driver.update_settings({"enforceXPath1": True})
+    try:
+        tell(found=len(driver.find_elements(*path)))
+    except WebDriverException as error:
+        tell(error=type(error).__name__)
+    finally:
+        driver.update_settings({"enforceXPath1": False})
+    tell(after=len(driver.find_elements(*path)))
+
+
+def test_the_setting_of_hidden_elements(driver, tell):
+    names = lambda: [element.get_attribute("class") for element in driver.find_elements(AppiumBy.XPATH, "//*")]
+    driver.update_settings({"allowInvisibleElements": True})
+    try:
+        tell(all=names())
+    finally:
+        driver.update_settings({"allowInvisibleElements": False})
+    tell(shown=names())
+
+
+def test_the_setting_of_waiting(driver, tell):
+    driver.update_settings({"waitForIdleTimeout": 0})
+    try:
+        by_id(driver, "slow").click()
+        tell(at_once=status(driver))
+    finally:
+        driver.update_settings({"waitForIdleTimeout": 10000})
+    by_id(driver, "slow").click()
+    tell(waits=status(driver))
 
 
 def test_a_command_that_is_not_there(driver, tell):

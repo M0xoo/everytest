@@ -1,6 +1,7 @@
 """Every command that changes something, twice, with its effect read from outside of the server that did it."""
 
 import base64
+import itertools
 import time
 
 import pytest
@@ -50,6 +51,14 @@ def pointers(*fingers):
 def scroll_to(text):
     selector = f'new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text("{text}"))'
     return lambda driver: driver.find_element(AppiumBy.ANDROID_UIAUTOMATOR, selector)
+
+
+PLACES = itertools.cycle([(48.858, 2.294), (40.689, -74.044)])
+
+
+def travel(driver):
+    latitude, longitude = next(PLACES)
+    driver.execute_script("mobile: setGeolocation", {"latitude": latitude, "longitude": longitude})
 
 
 def nothing(driver):
@@ -137,7 +146,7 @@ COMMANDS = {
     "deepLink": (nothing, mobile("deepLink", url="shop://milk", package=SHOP)),
     "orientation": (nothing, turn),
     "push_file": (nothing, lambda driver: driver.push_file(FILE, CONTENT)),
-    "setGeolocation": (nothing, mobile("setGeolocation", latitude=48.858, longitude=2.294)),
+    "setGeolocation": (nothing, travel),
     "set_clipboard": (nothing, lambda driver: driver.set_clipboard_text("Milk")),
     "open_notifications": (nothing, lambda driver: driver.open_notifications()),
     "lock": (nothing, lambda driver: driver.lock()),

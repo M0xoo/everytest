@@ -98,13 +98,13 @@ impl Gesture {
 /// Moves over a part of an area, from its edge. `direction` is where the finger goes.
 pub fn across(area: &Area, direction: &str, part: f64) -> Result<Way> {
     let (x, y) = area.middle();
-    let (width, height) = ((area.right - area.left - 1.0) * part, (area.bottom - area.top - 1.0) * part);
+    let (width, height) = ((area.right - area.left) * part, (area.bottom - area.top) * part);
     let (right, bottom) = (area.right - 1.0, area.bottom - 1.0);
     Ok(match direction.to_lowercase().as_str() {
-        "up" => ((x, bottom), (x, bottom - height)),
-        "down" => ((x, area.top), (x, area.top + height)),
-        "left" => ((right, y), (right - width, y)),
-        "right" => ((area.left, y), (area.left + width, y)),
+        "up" => ((x, bottom), (x, area.bottom - height)),
+        "down" => ((x, area.top), (x, (area.top + height).min(bottom))),
+        "left" => ((right, y), (area.right - width, y)),
+        "right" => ((area.left, y), ((area.left + width).min(right), y)),
         other => return Err(Failure::argument(format!("the direction has to be up, down, left or right, and not `{other}`"))),
     })
 }
@@ -209,6 +209,14 @@ mod tests {
         let expected =
             json!([[0, 0, 55.0, 200.0, 0.0], [0, 1, 55.0, 150.0, 510.0], [0, 1, 55.0, 100.0, 520.0], [0, 2, 55.0, 100.0, 520.0]]);
         assert_eq!((gesture.told(), keys.len()), (expected, 0));
+    }
+
+    #[test]
+    fn slides_over_a_part_of_an_area() {
+        let area = Area { left: 0.0, top: 550.0, right: 540.0, bottom: 1070.0 };
+        assert_eq!(across(&area, "up", 0.5).unwrap(), ((270.0, 1069.0), (270.0, 810.0)));
+        assert_eq!(across(&area, "down", 1.0).unwrap(), ((270.0, 550.0), (270.0, 1069.0)));
+        assert_eq!(across(&area, "left", 0.5).unwrap(), ((539.0, 810.0), (270.0, 810.0)));
     }
 
     #[test]

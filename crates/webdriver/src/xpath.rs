@@ -324,6 +324,7 @@ struct Here {
 struct Search<'t> {
     tree: &'t Tree,
     path: &'t str,
+    only_first: bool,
 }
 
 fn number(text: &str) -> f64 {
@@ -545,6 +546,9 @@ impl Search<'_> {
     }
 
     fn call(&self, name: &str, arguments: &[Expression], here: &Here) -> Result<Found> {
+        if self.only_first && matches!(name, "ends-with" | "matches" | "replace" | "lower-case" | "upper-case" | "abs") {
+            return Err(wrong(self.path, &format!("`{name}()` is not in XPath 1, and the setting `enforceXPath1` is on")));
+        }
         // Appium refuses it as well: the text of an element is its attribute.
         let is_text = |argument: &Expression| match argument {
             Expression::Path { steps, .. } => steps.last().is_some_and(|step| step.test == Test::Nothing),
@@ -566,7 +570,7 @@ impl Search<'_> {
                 | "substring-after"
                 | "translate"
         );
-        if takes_texts && arguments.iter().any(is_text) {
+        if takes_texts && !self.only_first && arguments.iter().any(is_text) {
             return Err(wrong(self.path, &format!("`{name}()` cannot use `text()`; the text is in `@text`")));
         }
         let given = arguments.iter().map(|argument| self.evaluate(argument, here)).collect::<Result<Vec<_>>>()?;
@@ -663,14 +667,15 @@ impl Search<'_> {
 }
 
 /// The elements a path leads to, in the order of the document. A relative one begins at `from`, or at the document.
-pub fn find(tree: &Tree, path: &str, from: Option<usize>) -> Result<Vec<usize>> {
+/// `only_first` leaves out what came with the second version of XPath.
+pub fn find(tree: &Tree, path: &str, from: Option<usize>, only_first: bool) -> Result<Vec<usize>> {
     let mut reader = Reader { path, tokens: tokens(path)?, at: 0 };
     let expression = reader.expression(0)?;
     if reader.at < reader.tokens.len() {
         return Err(wrong(path, "it goes on after its end"));
     }
     let here = Here { item: from.map_or(Item::Document, Item::Element), position: 1, count: 1 };
-    let items = Search { tree, path }.items(&expression, &here)?;
+    let items = Search { tree, path, only_first }.items(&expression, &here)?;
     let element = |item: Item| match item {
         Item::Element(node) => Some(Ok(node)),
         Item::Document => None,
@@ -699,7 +704,7 @@ mod tests {
     }
 
     fn found(path: &str) -> Vec<usize> {
-        find(&app(), path, None).unwrap()
+        find(&app(), path, None, false).unwrap()
     }
 
     #[test]
@@ -718,8 +723,8 @@ mod tests {
         assert_eq!(found("//*[@text='Milk']/preceding::*"), [2]);
         assert_eq!(found("//android.widget.TextView[@text='Title'] | //*[@checked]"), [2, 4]);
         assert_eq!(found("//*[.//*[@text='Milk']][last()]"), [0, 1, 3]);
-        assert_eq!(find(&app(), ".//android.widget.Button", Some(6)).unwrap(), [8]);
-        assert_eq!(find(&app(), "//android.widget.Button", Some(6)).unwrap(), [5, 8]);
+        assert_eq!(find(&app(), ".//android.widget.Button", Some(6), false).unwrap(), [8]);
+        assert_eq!(find(&app(), "//android.widget.Button", Some(6), false).unwrap(), [5, 8]);
     }
 
     #[test]
@@ -754,7 +759,15 @@ mod tests {
             "//*/@text",
             "",
         ] {
-            assert_eq!(find(&app(), path, None).unwrap_err().kind, crate::failure::Kind::InvalidSelector, "{path}");
+            assert_eq!(find(&app(), path, None, false).unwrap_err().kind, crate::failure::Kind::InvalidSelector, "{path}");
         }
+    }
+
+    #[test]
+    fn keeps_to_the_first_version() {
+        let path = "//*[matches(@text, 'M.lk')]";
+        assert_eq!(find(&app(), path, None, false).unwrap(), [4]);
+        assert_eq!(find(&app(), path, None, true).unwrap_err().kind, crate::failure::Kind::InvalidSelector);
+        assert!(find(&app(), "//*[contains(text(), 'Milk')]", None, true).is_ok());
     }
 }

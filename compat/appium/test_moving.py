@@ -1,4 +1,7 @@
-"""Touching what is still on its way, twice, on a device as it is and on a slow one. The log of the app says what was hit."""
+"""Touching what is still on its way, twice, on a device as it is and on a slow one. The log of the app says what was hit.
+
+Where it was hit is left out, as that is a matter of when.
+"""
 
 import contextlib
 import os
@@ -76,4 +79,5 @@ def test_moving(outside, session, tell, case, speed):
             with doing():
                 do(session)
             after = outside.settled()
+        after["log"] = [line.split(" ")[0] if line.startswith("touched") else line for line in after["log"]]
         tell(**{time_: after, f"before the {time_}": {**before, "log": []}})

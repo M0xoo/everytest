@@ -276,12 +276,14 @@ impl Accounts {
             if run.state != State::Waiting {
                 changes.push(removed(format!("{WAITING}{place}"), waiting.version));
             }
-            // If something was faster, the next round sees it.
-            if self.store.write(changes).await? {
-                self.tell(month, news);
-                if let Some(minutes) = minutes {
-                    tokio::spawn(Arc::clone(self).start(run.id, minutes));
-                }
+            if !self.store.write(changes).await? {
+                // Something was faster. All is looked at again at once, so that nobody who came later goes first.
+                machines.news.notify_one();
+                return Ok(());
+            }
+            self.tell(month, news);
+            if let Some(minutes) = minutes {
+                tokio::spawn(Arc::clone(self).start(run.id, minutes));
             }
         }
         Ok(())

@@ -28,6 +28,8 @@ use crate::{
 const MOST: u64 = 256 << 20;
 /// How long nothing may be heard of a run that goes on, in milliseconds.
 pub const SILENCE: u64 = 60_000;
+/// How long it is not written down again that a waiting run was heard of, in milliseconds. Each time holds up who gives out machines.
+const HEARD: u64 = 5_000;
 /// How often somebody who follows a run gets what is new.
 const PAUSE: Duration = Duration::from_millis(500);
 /// How long a branch or a name may be.
@@ -328,6 +330,9 @@ impl Accounts {
                 }
                 let problem = if run.state == State::Waiting { "has not begun" } else { "is over" };
                 return Err(Refused::conflict(format!("this run {problem}")));
+            }
+            if run.state() == State::Waiting && clock() < run.heard + HEARD {
+                return Ok(Heard { lines: run.lines, state: run.state, why: run.why });
             }
             run.bytes += text.len() as u64;
             if run.bytes > MOST {

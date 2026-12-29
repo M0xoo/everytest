@@ -11,9 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
+          - { name: main, commit: 09aca8480d8ecf7d6dba8f5f656a0609fe1b2ae1 }
           - { name: idle, commit: caaad6f39b1150d132a903937dbb17f18a84ebf0 }
-          - { name: main, commit: 60d28aed28f0039f64f6fcbabbeeb4f13308cb5c }
-          - { name: shards, commit: be8fd445ea004065632f384ebe8f9b2d72af643d }
+          - { name: pauses, commit: 9630c57cfbf9b3fcb36b5959a44bc01788c06e15 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,10 +33,10 @@ jobs:
           name: built-${{ matrix.name }}
           path: built-${{ matrix.name }}.tar
           retention-days: 3
-  kuma:
+  dev:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,62 +51,5 @@ jobs:
       - run: for file in built-*.tar; do tar -xf "$file"; done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 26
-      - run: node trial/look.mjs trial/projects/uptime-kuma.json idle,main probe.spec
-  shards:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { project: actual, node: 24 }
-          - { project: quill, node: 22 }
-          - { project: epic-stack, node: 22 }
-          - { project: uptime-kuma, node: 26 }
-    name: shards ${{ matrix.project }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: trial
-          path: ours
-      - run: mv ours/trial . && rm -rf ours
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: ${{ matrix.node }}
-      - run: node trial/shards.mjs trial/projects/${{ matrix.project }}.json main=built/main/everytest shards=built/shards/everytest
-  cases:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: be8fd445ea004065632f384ebe8f9b2d72af643d
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: |
-          for build in main shards; do for runtime in native node; do
-            echo "##### $build $runtime"
-            EVERYTEST_RUNTIME=$runtime node cases.mjs ../../../built/$build/everytest || true
-          done; done
-          echo "##### reporters"; node reporters.mjs ../../../built/shards/everytest || true
-          echo "##### whole, as it chooses"; node compare.mjs ../../../built/shards/everytest || true
-          echo "##### whole, node"; EVERYTEST_RUNTIME=node node compare.mjs ../../../built/shards/everytest || true
-        working-directory: compat/playwright/conformance
+          node-version: 22
+      - run: node trial/dev.mjs trial/projects/epic-stack.json 5 playwright=playwright main=built/main/everytest idle=built/idle/everytest pauses=built/pauses/everytest

@@ -24,7 +24,8 @@ const test = base.extend<{ cloud: Server & { stop(): Promise<void>; start(): Pro
     const folder = realpathSync(mkdtempSync('/tmp/et-'));
     const [project, home] = ['shop', 'home'].map(name => join(folder, name));
     for (const path of [project, home]) mkdirSync(path);
-    const env = { HOME: home, XDG_CACHE_HOME: join(home, '.cache'), XDG_CONFIG_HOME: join(home, '.config'), NO_COLOR: '1', CI: '1', EVERYTEST_SERVER: cloud.address };
+    const agents = { CLAUDECODE: null, CURSOR_AGENT: null, GEMINI_CLI: null };
+    const env = { ...agents, HOME: home, XDG_CACHE_HOME: join(home, '.cache'), XDG_CONFIG_HOME: join(home, '.config'), NO_COLOR: '1', CI: '1', EVERYTEST_SERVER: cloud.address };
     await use({
       home,
       write: files => Object.entries(files).forEach(([name, text]) => writeFileSync(join(project, name), text)),

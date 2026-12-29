@@ -32,6 +32,25 @@ Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 
 EveryTest copies itself over the first time, and again when you have another version. Versions do not get in each other's way.
 
+### A machine with another system
+
+From a Mac to a Linux machine, say, EveryTest needs its programs for that system. It downloads them once from the release of its own version, says so, and keeps them in `~/.cache/everytest/programs`.
+
+| Variable | |
+|---|---|
+| `EVERYTEST_DOWNLOADS` | Where the releases are instead: the address of your own copy, or a folder. In it, the files are in `download/v0.1.0/` |
+| `EVERYTEST_NO_DOWNLOADS=1` | Download nothing. The message then names the file you need and the folder for its programs |
+
+On Windows, the download goes through the shell that comes with Git for Windows. Without Git, EveryTest stops and names the file and the folder.
+
+The download has to match `SHA256SUMS` of the release, or nothing runs. That proves that it arrived whole. It does not prove who built it, as both come from the same place. Releases also carry a signed statement of that, which EveryTest does not check. You can, with GitHub's own tool, and then put the programs into place by hand:
+
+```sh
+gh attestation verify everytest-linux-arm64.tar.gz --repo M0xoo/everytest
+```
+
+A build of your own has no release. Build the same source for the other system too, and put the programs into a folder next to `everytest` that is called, for example, `linux-arm64`.
+
 ## What travels
 
 | | |

@@ -75,10 +75,6 @@ impl Console {
     }
 
     pub fn send(&self, output: Output) {
-            Output::Out(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: false })),
-            Output::Err(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: true })),
-            output => output,
-        };
         let output = {
             let secrets = self.shared.secrets.lock().unwrap();
             match output {
@@ -86,6 +82,11 @@ impl Console {
                 Output::Err(text) => Output::Err(secrets.hide(&text).into_owned()),
                 Output::Event(event) => Output::Event(secrets.hide_event(event)),
             }
+        };
+        let output = match output {
+            Output::Out(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: false })),
+            Output::Err(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: true })),
+            output => output,
         };
         if let Some(reader) = &*self.shared.reader.lock().unwrap() {
             let _ = reader.send(output);

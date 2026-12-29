@@ -8,6 +8,7 @@ mod launch;
 mod machines;
 mod paths;
 mod plugin;
+mod programs;
 mod stream;
 mod trust;
 mod wire;

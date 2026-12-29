@@ -31,7 +31,7 @@ use crate::{
     launch::{self, Agent},
     machines::{self, Connection, Machine},
     paths::Folders,
-    plugin::{Plugin, is_ours, locate},
+    plugin::{Plugin, content, is_ours, locate},
     stream::{Ends, Way, target},
     trust::{self, Named},
     wire::{Answer, Entry, Frame, Hello, Left, Order, Project, receive},
@@ -698,7 +698,7 @@ async fn way(machine: &Machine, file: Option<&Path>) -> Result<Way> {
                 locate(name, &folder).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\" to connect with")))?;
             // An address on the command line was typed by the user.
             let by = file.filter(|_| !is_ours(&program));
-            let content = if by.is_some() { fs::read(&program) } else { Ok(Vec::new()) };
+            let content = if by.is_some() { content(name, &folder, &program) } else { Ok(Vec::new()) };
             let content =
                 content.map_err(|source| Error::Io { context: format!("cannot read {}", program.display()), source })?;
             let named = by.map(|by| Named { name, content: &content, by });

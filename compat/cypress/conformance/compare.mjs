@@ -136,8 +136,6 @@ const isIdle = (name) => {
 
 const theirs = cypress();
 const mine = await everytest();
-plant();
-const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
 
 /** The browser does not open one page: that has to be told of what needed it, and the rest has to run. */
 const PAGES = ['cypress/e2e/queries.cy.js', 'cypress/e2e/queue.cy.js'];
@@ -153,9 +151,14 @@ for (const [what, turn] of [['read', 1], ['run', 2]]) {
   const said = await check(`unopened-${what}`, PAGES, 90);
   const failed = [...(said?.tests ?? [])].filter(([, { error }]) => error?.includes(`EveryTest could not open a page to ${what} `)).map(([name]) => name);
   const others = [...(said?.tests ?? [])].filter(([name]) => !failed.includes(name));
-  const isRight = what === 'read' ? failed.length === PAGES.length && !others.length : failed.length === 1 && others.length > 1 && others.every(([name, { state }]) => state === mine.tests.get(name)?.state);
-  if (!isRight) unopened.push(`a page that does not open, to ${what} a file: ${failed.length} tests say so, ${others.length} others ended`);
+  const changed = others.filter(([name, { state }]) => state !== mine.tests.get(name)?.state).map(([name]) => name);
+  const isRight = what === 'read' ? failed.length === PAGES.length && !others.length : failed.length === 1 && others.length > 1 && !changed.length;
+  if (!isRight) unopened.push(`a page that does not open, to ${what} a file: ${failed.length} tests say so, ${others.length} others ended${changed.length && what === 'run' ? `, not as before: ${changed.join(', ')}` : ''}`);
 }
+writeFileSync(opens, opening);
+
+plant();
+const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
 
 /** What differs from run to run in Cypress itself, and its links to its own pages, which EveryTest leaves out. */
 const settled = (value) =>
@@ -273,4 +276,12 @@ console.log(`same verdict only: ${verdictOnly} tests`);
 console.log(`not proven: ${[...proven].filter(([, isProven]) => !isProven).map(([command]) => command).join(', ') || 'none'}`);
 writeFileSync(join(output, 'differences.json'), JSON.stringify(Object.fromEntries(differs), null, 1));
 if (unfinished.length) console.log(`did not finish: ${unfinished.join(', ')}`);
-process.exitCode = unexpected || untold.length || gone.length || unfinished.length || !total ? 1 : 0;
+const reasons = [
+  !total && 'Cypress ran no test',
+  unexpected && `${unexpected} differences that known.json does not list`,
+  gone.length && `${gone.length} listed differences that are gone`,
+  untold.length && `${untold.length} things not told as they should be: ${untold.join('; ')}`,
+  unfinished.length && 'EveryTest did not finish',
+].filter(Boolean);
+if (reasons.length) console.log(`FAILED: ${reasons.join('\n        ')}`);
+process.exitCode = reasons.length ? 1 : 0;

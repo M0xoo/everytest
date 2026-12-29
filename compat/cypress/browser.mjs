@@ -113,8 +113,11 @@ export class Tab {
     try {
       await tab.#begin();
     } catch (error) {
+      // Only a page knows all calls, so it matters what the browser had opened.
+      const about = await Promise.race([tab.send('Target.getTargetInfo').catch(() => null), new Promise((done) => setTimeout(done, 1000))]);
+      const { type, url } = about?.targetInfo ?? {};
       await tab.close().catch(() => {});
-      throw error;
+      throw new Error(`${error.message.trim()} (${type ? `the browser had opened a ${type} at ${url || 'no address'}` : 'the browser did not tell what it had opened'})`);
     }
     return tab;
   }

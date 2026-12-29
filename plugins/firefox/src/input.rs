@@ -262,7 +262,13 @@ impl Page {
         let ((is_typed, is_secret), _): ((bool, bool), _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
         if is_typed {
-            self.insert_text(text, deadline).await?;
+            if text.is_empty() {
+                // It is selected already, and the page must not change that now.
+                self.held().has_typed = false;
+                self.press("Delete", deadline).await?;
+            } else {
+                self.insert_text(text, deadline).await?;
+            }
         }
         Ok(Typed { is_secret })
     }

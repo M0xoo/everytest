@@ -44,6 +44,7 @@ test('phones', async ({ android, ios }) => {
 
 test('an app of the desktop', async ({ desktop }) => {
   await desktop.menu('File', 'New');
+  await desktop.setClipboard(await desktop.clipboard());
   await desktop.getByRole('row').first().openMenu();
   await expect(desktop.getByText('Delete')).toBeVisible();
   // @ts-expect-error only the app has a menu bar

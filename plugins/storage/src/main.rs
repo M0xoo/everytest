@@ -10,8 +10,9 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result,
     connection::Target,
+    files::{self, DROP, Drop, FETCH, Fetch, KEEP, Keep},
     from_json, serve,
-    store::{Change, DROP, Drop, Entry, FETCH, Fetch, KEEP, KIND, Keep, LIST, List, READ, Read, WRITE, Write},
+    storage::{self, Change, Entry, LIST, List, READ, Read, WRITE, Write},
     to_json,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -28,7 +29,10 @@ const TABLES: &str = "
     INSERT INTO versions SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM versions);
 ";
 
-struct Store;
+/// How many changes one write can have. This plugin could do more, but not every other one.
+const MOST: usize = 100;
+
+struct Storage;
 
 struct Entries(Mutex<Connection>);
 
@@ -56,11 +60,13 @@ impl Entries {
 
     fn list(&self, list: &List) -> rusqlite::Result<Vec<Entry>> {
         let connection = self.0.lock().unwrap();
-        let sql = "SELECT key, value, version FROM entries WHERE key >= ?1 AND key > ?2 AND substr(key, 1, length(?1)) = ?1
-                   AND (expires IS NULL OR expires > ?3) ORDER BY key LIMIT ?4";
+        let sql = "SELECT key, value, version FROM entries WHERE key > ?1 || ?2 AND key < ?5 AND instr(substr(key, length(?1) + 1), '/') = 0 AND (expires IS NULL OR expires > ?3) ORDER BY key LIMIT ?4";
         let mut statement = connection.prepare_cached(sql)?;
+        // The sign after `/` is 0.
         let after = list.after.as_deref().unwrap_or_default();
-        statement.query_map(params![list.prefix, after, now(), list.limit], entry)?.collect()
+        statement
+            .query_map(params![format!("{}/", list.group), after, now(), list.limit, format!("{}0", list.group)], entry)?
+            .collect()
     }
 
     fn write(&self, changes: &[Change]) -> rusqlite::Result<bool> {
@@ -118,11 +124,11 @@ fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
     Ok(Entry { key: row.get(0)?, value, version: row.get(2)? })
 }
 
-impl Plugin for Store {
+impl Plugin for Storage {
     type Session = Entries;
 
     fn name(&self) -> &str {
-        "store"
+        "storage"
     }
 
     fn version(&self) -> &str {
@@ -134,7 +140,7 @@ impl Plugin for Store {
     }
 
     fn kinds(&self) -> Vec<String> {
-        vec![KIND.to_owned()]
+        vec![storage::KIND.into(), files::KIND.into()]
     }
 
     async fn open(&self, config: Option<&RawValue>, _events: Events) -> Result<Entries> {
@@ -148,6 +154,9 @@ impl Plugin for Store {
         match action {
             READ => to_json(&entries.read(&from_json::<Read>(params)?.key).map_err(told)?),
             LIST => to_json(&entries.list(&from_json(params)?).map_err(told)?),
+            WRITE if from_json::<Write>(params)?.changes.len() > MOST => {
+                Err(PluginError::invalid(format!("one write can have {MOST} changes")))
+            }
             WRITE => to_json(&entries.write(&from_json::<Write>(params)?.changes).map_err(told)?),
             KEEP => {
                 let Keep { name, bytes, expires } = from_json(params)?;
@@ -170,7 +179,7 @@ impl Plugin for Store {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    serve(Store).await
+    serve(Storage).await
 }
 
 #[cfg(test)]
@@ -210,16 +219,16 @@ mod tests {
     }
 
     #[test]
-    fn lists_what_begins_with_a_prefix_in_order() {
+    fn lists_a_whole_group_in_order() {
         let entries = entries();
-        let keys = ["run/b", "run/a", "run_", "run/a%", "runs", "run/ä"];
+        let keys = ["run/b", "run/a", "run_", "run/a%", "runs", "run/ä", "run/a/b"];
         entries.write(&keys.map(|key| change(key, None, Some(1)))).unwrap();
         let list = |after: Option<&str>, limit| {
-            let list = List { prefix: "run/".into(), after: after.map(Into::into), limit };
+            let list = List { group: "run".into(), after: after.map(Into::into), limit };
             entries.list(&list).unwrap().into_iter().map(|entry| entry.key).collect::<Vec<_>>()
         };
         assert_eq!(list(None, 10), ["run/a", "run/a%", "run/b", "run/ä"]);
-        assert_eq!(list(Some("run/a"), 2), ["run/a%", "run/b"]);
+        assert_eq!(list(Some("a"), 2), ["run/a%", "run/b"]);
     }
 
     #[test]

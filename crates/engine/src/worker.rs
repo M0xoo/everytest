@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    env, fs,
+    env,
     path::PathBuf,
     process::Stdio,
     sync::Arc,
@@ -13,7 +13,6 @@ use everytest_protocol::{Json, Method, PluginError, SessionId, View, read_frame,
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
-    net::{UnixListener, UnixStream, unix::OwnedReadHalf},
     process::{Child, Command},
     sync::{mpsc, oneshot},
     task::JoinSet,
@@ -21,7 +20,10 @@ use tokio::{
 };
 
 use crate::{
-    Error, Filter, Result, native,
+    Error, Filter, Result,
+    door::{self, Door},
+    event::Area,
+    native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
@@ -117,6 +119,8 @@ pub enum ToWorker {
         stage: Stage,
     },
     Stop {},
+    /// Ends the worker in the middle of a test. One in Node is killed instead.
+    Abort {},
 }
 
 /// What turns a waiting process into a worker of this run.
@@ -223,6 +227,9 @@ pub struct Collected {
     /// Files this worker cannot run.
     #[serde(skip)]
     pub left: Vec<LeftOver>,
+    /// How many tests Node found in each file it read, wanted or not.
+    #[serde(default)]
+    pub declared: HashMap<PathBuf, usize>,
 }
 
 impl Collected {
@@ -326,6 +333,8 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    /// The run was over before it was.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -416,6 +425,14 @@ pub struct PageView {
     pub outline: Vec<String>,
     /// The line of `outline` that matters most.
     pub focus: Option<usize>,
+    /// Where the elements of `outline` are, for those who watch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<Area>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub similar_areas: Vec<Option<Area>>,
+    /// The size of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// One entry of a test's timeline.
@@ -469,6 +486,8 @@ pub struct Launcher {
     pub plugins: Arc<Plugins>,
     pub inbox: Inbox,
     pub console: Console,
+    /// The Node to start.
+    pub node: String,
 }
 
 /// What runs the tests of a worker.
@@ -490,7 +509,7 @@ enum Body {
     /// Tells when the thread is done.
     Thread(oneshot::Receiver<()>),
     Process {
-        process: Child,
+        process: Box<Child>,
         printing: JoinSet<()>,
     },
 }
@@ -507,14 +526,14 @@ impl Launcher {
     }
 
     fn launch_node(&self, id: WorkerId) -> Result<Worker> {
-        let socket = env::temp_dir().join(format!("everytest-{}-{id}.sock", std::process::id()));
-        let _ = fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
+        let name = format!("everytest-{}-{id}.sock", std::process::id());
+        let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script("worker.mjs")?;
-        let mut process = Command::new("node")
+        let mut process = Command::new(&self.node)
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
+            .arg(runtime::script("start.cjs")?)
             .arg(script)
-            .arg(&socket)
+            .arg(door.place())
             .env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default())
             .current_dir(&self.directory)
             .stdin(Stdio::null())
@@ -522,7 +541,7 @@ impl Launcher {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(Error::io("cannot start node; EveryTest needs Node.js 22.15 or newer to run Playwright tests"))?;
+            .map_err(|_| Error::Setup(node::complaint(&self.node)))?;
 
         let mut printing = JoinSet::new();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
@@ -533,15 +552,13 @@ impl Launcher {
         let (plugins, inbox, replies) = (Arc::clone(&self.plugins), self.inbox.clone(), outbox.clone());
         let console = self.console.of(id);
         tokio::spawn(async move {
-            let accepted = listener.accept().await;
-            let _ = fs::remove_file(&socket);
-            if let Ok((stream, _)) = accepted {
+            if let Ok(stream) = door.accept().await {
                 serve(id, stream, outgoing, &replies, &plugins, &inbox, &console).await;
             }
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
         });
-        Ok(Worker { outbox, body: Body::Process { process, printing } })
+        Ok(Worker { outbox, body: Body::Process { process: Box::new(process), printing } })
     }
 }
 
@@ -576,14 +593,13 @@ pub async fn forward(from: impl AsyncRead + Unpin, kind: impl Fn(String) -> Outp
 
 async fn serve(
     id: WorkerId,
-    stream: UnixStream,
+    (reader, writer): (door::Reader, door::Writer),
     mut outgoing: mpsc::UnboundedReceiver<ToWorker>,
     outbox: &Outbox,
     plugins: &Plugins,
     inbox: &Inbox,
     console: &Console,
 ) {
-    let (reader, writer) = stream.into_split();
     let writing = tokio::spawn(async move {
         let mut writer = BufWriter::new(writer);
         while let Some(message) = outgoing.recv().await {
@@ -602,7 +618,7 @@ async fn serve(
 
 async fn receive(
     id: WorkerId,
-    reader: OwnedReadHalf,
+    reader: door::Reader,
     outbox: &Outbox,
     plugins: &Plugins,
     inbox: &Inbox,

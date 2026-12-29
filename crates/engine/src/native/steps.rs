@@ -2,11 +2,14 @@
 
 use std::{
     cell::{Cell, RefCell},
+    future::poll_fn,
+    pin::pin,
     rc::Rc,
     time::Duration,
 };
 
 use everytest_language::Name;
+use everytest_protocol::Typed;
 use tokio::{
     sync::Notify,
     task::JoinHandle,
@@ -22,7 +25,7 @@ use super::{
     tracing,
     value::{Flow, Stop, Value},
 };
-use crate::{Event, worker::Step};
+use crate::{Event, output::Console, worker::Step};
 
 tokio::task_local! {
     /// The steps that whatever runs right now adds to.
@@ -77,6 +80,45 @@ pub fn spawn<F: Future<Output: 'static> + 'static>(work: F) -> JoinHandle<F::Out
     }
 }
 
+/// What a step types, which nobody gets to see before it is known to be no password.
+pub struct Typing {
+    text: String,
+    /// The title of the step without it.
+    title: String,
+    console: Console,
+    /// Unknown until the plugin says where it went.
+    is_secret: Cell<Option<bool>>,
+}
+
+impl Typing {
+    pub fn new(world: &World, text: &str, title: String) -> Self {
+        Self { text: text.to_owned(), title, console: world.console.clone(), is_secret: Cell::default() }
+    }
+
+    /// Hides `title`, which has the text in it. The step may never end, and a report still says it.
+    fn hide(&self, title: &str) {
+        self.console.mask().hide(title, &self.title);
+    }
+
+    /// Settles that once the step has ended. Where the text was to go stays unknown when that failed.
+    fn settle(&self, title: &str, is_done: bool) {
+        if self.is_secret.get().is_none() && is_done {
+            self.went(&self.text, &Typed { is_secret: true });
+        }
+        if let Some(is_secret) = self.is_secret.get() {
+            self.console.mask().know(title, is_secret);
+        }
+    }
+
+    /// Takes in what the plugin said about where `text`, all of it or a part, went.
+    pub fn went(&self, text: &str, typed: &Typed) {
+        if typed.is_secret {
+            self.console.mask().add(text);
+        }
+        self.is_secret.set(Some(typed.is_secret || self.is_secret.get() == Some(true)));
+    }
+}
+
 /// Records `work` in the timeline of the running test, below the step it happens in.
 pub async fn record<T>(
     world: &World,
@@ -84,7 +126,25 @@ pub async fn record<T>(
     kind: &'static str,
     work: impl Future<Output = Flow<T>>,
 ) -> Flow<T> {
-    let Some(test) = world.test() else { return work.await };
+    record_typing(world, title, kind, None, work).await
+}
+
+/// The same for a step that types.
+pub async fn record_typing<T>(
+    world: &World,
+    title: impl FnOnce() -> String,
+    kind: &'static str,
+    typing: Option<&Typing>,
+    work: impl Future<Output = Flow<T>>,
+) -> Flow<T> {
+    let Some(test) = world.test() else {
+        let Some(typing) = typing else { return work.await };
+        let title = title();
+        typing.hide(&title);
+        let outcome = work.await;
+        typing.settle(&title, outcome.is_ok());
+        return outcome;
+    };
     let call = world.tracers.next_call();
     let entry = Rc::new(Entry {
         title: title(),
@@ -98,11 +158,14 @@ pub async fn record<T>(
     let above = STEPS.try_with(Rc::clone).unwrap_or_else(|_| Rc::clone(&test.timeline));
     above.entries.borrow_mut().push(Rc::clone(&entry));
     let place = world.calling.borrow().clone();
+    if let Some(typing) = typing {
+        typing.hide(&entry.title);
+    }
     world.console.happened(|| Event::StepBegan {
         test: test.id.clone(),
         step: call,
         parent: above.call,
-        title: entry.title.clone(),
+        title: typing.map_or(&entry.title, |typing| &typing.title).clone(),
         kind: kind.to_owned(),
         start: entry.start,
         file: place.as_ref().map(|place| place.file.to_path_buf()),
@@ -121,10 +184,15 @@ pub async fn record<T>(
     if let Err(stop @ Stop::Thrown(_)) = &outcome {
         *entry.error.borrow_mut() = stop.message().lines().next().map(ToOwned::to_owned);
     }
+    let is_plain = typing.is_some_and(|typing| typing.is_secret.get() == Some(false));
+    if let Some(typing) = typing {
+        typing.settle(&entry.title, outcome.is_ok());
+    }
     world.console.happened(|| Event::StepEnded {
         test: test.id.clone(),
         step: call,
         duration: entry.duration.get().unwrap_or_default(),
+        title: is_plain.then(|| entry.title.clone()),
         error: entry.error.borrow().clone(),
         kept: entry.is_kept.get(),
     });
@@ -156,6 +224,8 @@ pub struct RunningTest {
     limit: Cell<Duration>,
     changed: Notify,
     given_up: RefCell<Option<Stop>>,
+    /// Says that the test's time ended while it was waiting for something.
+    out_of_time: RefCell<Option<Stop>>,
     /// The fixture that is being set up for it.
     pub setting_up: RefCell<Option<Name>>,
     pub soft_errors: RefCell<Vec<Stop>>,
@@ -183,6 +253,7 @@ impl RunningTest {
             limit: Cell::new(limit),
             changed: Notify::new(),
             given_up: RefCell::default(),
+            out_of_time: RefCell::default(),
             setting_up: RefCell::default(),
             soft_errors: RefCell::default(),
             should_fail: Cell::default(),
@@ -256,13 +327,41 @@ impl RunningTest {
                 Some(deadline) => tokio::select! {
                     () = changed => {}
                     () = sleep_until(deadline + GRACE) => {
-                        let limit = self.limit.get().as_millis();
-                        let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
-                        return Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()));
+                        return self.time_is_up();
                     }
                 },
             }
         }
+    }
+
+    fn time_is_up(&self) -> Stop {
+        let mut out_of_time = self.out_of_time.borrow_mut();
+        let stop = out_of_time.get_or_insert_with(|| {
+            let limit = self.limit.get().as_millis();
+            let during = self.setting_up.borrow().as_ref().map(|name| format!(" while setting up \"{name}\""));
+            Stop::error(format!("Test timeout of {limit}ms exceeded{}.", during.unwrap_or_default()))
+        });
+        stop.clone()
+    }
+
+    /// Does `work`, and notices when the test's time ends while it waits. One that is late without having waited is not
+    /// out of time, as in Playwright, and neither is one that `is_looping`.
+    pub async fn watch<T>(&self, work: impl Future<Output = T>, is_looping: &Cell<bool>) -> T {
+        // One that was given up in a loop left it set.
+        is_looping.set(false);
+        let mut work = pin!(work);
+        poll_fn(|context| {
+            if !is_looping.get() && self.deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+                self.time_is_up();
+            }
+            work.as_mut().poll(context)
+        })
+        .await
+    }
+
+    /// Why the test is out of time, if it is.
+    pub fn take_out_of_time(&self) -> Option<Stop> {
+        self.out_of_time.take()
     }
 
     /// What is left of the test's time.

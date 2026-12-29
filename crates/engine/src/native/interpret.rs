@@ -6,6 +6,7 @@ use everytest_language::{
     Binary, Class, Entry, Expr, ExprKind, Function, Item, Logical, Method, MethodKind, Name, Parameter, Pattern, Stmt, StmtKind,
     Unary,
 };
+use everytest_playwright::GLOBAL;
 
 use super::{
     World,
@@ -252,7 +253,9 @@ async fn block(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<()> 
 /// Runs the body of a loop once, and answers whether the loop goes on.
 async fn turn(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<bool> {
     // A loop that never waits for anything would keep the test's own deadline from being noticed.
+    world.is_looping.set(true);
     tokio::task::consume_budget().await;
+    world.is_looping.set(false);
     match block(world, body, scope).await {
         Ok(()) | Err(Stop::Continue) => Ok(true),
         Err(Stop::Break(None)) => Ok(false),
@@ -873,9 +876,10 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             Value::Undefined
         }
         ExprKind::Function(function) => closure(function, scope),
+        ExprKind::Class(class) => define_class(world, class, scope).await?,
         ExprKind::InPage(source) => Value::InPage(Arc::clone(source)),
         ExprKind::Gap(what) => return Err(Stop::gap(what)),
-        ExprKind::Name(name) => match scope.get(name) {
+        ExprKind::Name(name) => match variable(world, scope, name) {
             Some(value) => value,
             None => return Err(Stop::named("ReferenceError", format!("{name} is not defined"))),
         },
@@ -931,7 +935,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         ExprKind::Unary(operator, value) => {
             // `typeof` is the one thing that may ask for a name nobody declared.
             if let (Unary::TypeOf, ExprKind::Name(name)) = (operator, &value.kind)
-                && scope.get(name).is_none()
+                && variable(world, scope, name).is_none()
             {
                 return Ok("undefined".into());
             }
@@ -1040,6 +1044,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
 
 fn is_super(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::Name(name) if &**name == SUPER)
+}
+
+/// What a name stands for where it is used.
+fn variable(world: &World, scope: &Scope, name: &str) -> Option<Value> {
+    scope.get(name).or_else(|| world.globals.get(name.strip_prefix(GLOBAL)?))
 }
 
 async fn evaluate_call(

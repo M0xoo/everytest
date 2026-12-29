@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env, fmt, fs,
     fs::{File, TryLockError},
-    io,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
     process,
@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     agent::Act,
-    files::{self, entry, ignored, list, pack, place, stays, unpack},
+    files::{self, entry, ignored, list, pack, place, scripts_that_stay, stays, unpack},
     hash,
     launch::{self, Agent},
     machines::{self, Connection, Machine},
@@ -47,6 +47,8 @@ const PIECE: usize = 64 * 1024;
 const PERSISTENCE: Duration = Duration::from_secs(600);
 /// How many files are worth a word.
 const MANY: usize = 200;
+/// How many files left out are named.
+const NAMED: usize = 10;
 /// How much of what a run prints is searched for hints.
 const HEARD: usize = 1 << 20;
 
@@ -149,9 +151,14 @@ pub async fn check(
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
     let mut problems = Vec::new();
+    let has_choice = place.machines.len() > 1;
     for machine in place.machines {
         match Link::open(&machine, run.file.as_deref(), &run.project, &run.root).await {
             Ok(link) => {
+                if has_choice {
+                    problems.iter().for_each(|problem| eprintln!("  ! {problem}"));
+                    eprintln!("  Running on {}", machine.name);
+                }
                 run.machine = Some(machine);
                 run.link = Some(link);
                 break;
@@ -360,14 +367,21 @@ fn begun_file(directory: &Path) -> Option<PathBuf> {
 
 /// Tells this computer from others, for machines that several use.
 fn computer() -> Result<String> {
-    let file = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
-    if let Ok(name) = fs::read_to_string(&file) {
-        return Ok(name);
-    }
-    let name = new_name();
-    let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, &name));
-    written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
-    Ok(name)
+    let path = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
+    let named = || -> io::Result<String> {
+        path.parent().map_or(Ok(()), fs::create_dir_all)?;
+        let mut file = File::options().read(true).append(true).create(true).open(&path)?;
+        // Two first runs at once have to agree on one name.
+        file.lock()?;
+        let mut name = String::new();
+        file.read_to_string(&mut name)?;
+        if name.is_empty() {
+            name = new_name();
+            file.write_all(name.as_bytes())?;
+        }
+        Ok(name)
+    };
+    named().map_err(|source| Error::Io { context: format!("cannot use {}", path.display()), source })
 }
 
 struct Run<'s> {
@@ -393,7 +407,6 @@ struct Run<'s> {
     /// How many replies were shown.
     seen: usize,
     finished: Option<std::result::Result<bool, String>>,
-    secrets: Vec<String>,
     heard: String,
     show: &'s (dyn Fn(Output) + Sync),
     /// After how many replies its connection breaks, to see what happens then.
@@ -428,7 +441,6 @@ impl<'s> Run<'s> {
             is_ordered: false,
             seen: 0,
             finished: None,
-            secrets: Vec::new(),
             heard: String::new(),
             show,
             breaks: &[],
@@ -515,7 +527,7 @@ impl<'s> Run<'s> {
             let was_connected = self.link.take().is_some();
             let name = self.machine_name().to_owned();
             if was_connected {
-                let goes_on = if self.is_ordered { "The run goes on there" } else { "Nothing runs there yet" };
+                let goes_on = if self.is_ordered { "The run should go on there" } else { "Nothing runs there yet" };
                 eprintln!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…");
                 (lost_at, told) = (None, 0);
             }
@@ -569,7 +581,11 @@ impl<'s> Run<'s> {
             Some(Ok(true)) => return Ok(Ending::Passed),
             Some(Ok(false)) => Ok(Ending::Failed),
             Some(Err(problem)) => {
-                let problem = self.link()?.folders.home(&problem);
+                let mut problem = self.link()?.folders.home(&problem);
+                // It has the paths from here, but it is the disk of the machine that is full.
+                if problem.contains("(os error") {
+                    problem = format!("{}: {problem}", self.machine_name());
+                }
                 self.heard += &problem;
                 Err(Trouble::Final(Error::Setup(problem)))
             }
@@ -585,9 +601,15 @@ impl<'s> Run<'s> {
 
     async fn send_files(&mut self) -> Attempt<()> {
         let root = self.root.clone();
-        let listing = tokio::task::spawn_blocking(move || list(&root));
-        let mut listing = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
-        self.secrets = listing.secrets;
+        let listing = tokio::task::spawn_blocking(move || Ok::<_, Error>((list(&root)?, scripts_that_stay(&root))));
+        let (mut listing, scripts) = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
+        if let Some(options) = &mut self.options {
+            options.kept_back = scripts;
+        }
+        let secrets = listing.secrets;
+        for path in &listing.unnamed {
+            eprintln!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it");
+        }
         if self.options.as_ref().is_some_and(|options| options.last_failed) {
             listing.entries.extend(self.last_runs());
         }
@@ -600,11 +622,22 @@ impl<'s> Run<'s> {
             match link.next().await? {
                 (Answer::Wants(wants), _) => break wants,
                 (Answer::Waits {}, _) => {
-                    eprintln!("  Waiting for another run of this project on {name}; `everytest attach` shows it");
+                    eprintln!(
+                        "  Waiting for another run of this project on {name}; `everytest attach` shows it, and Ctrl-C only ends the waiting"
+                    );
                 }
                 _ => {}
             }
         };
+        let there = link.folders.away(&root);
+        if !secrets.is_empty() {
+            let more = secrets.len().saturating_sub(NAMED);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            eprintln!(
+                "  ! Not sent, as they look like secrets and are not in Git: {}{more}. If tests need one, copy it to {there} on {name}",
+                secrets[..secrets.len().min(NAMED)].join(", ")
+            );
+        }
         if wants.len() >= MANY {
             eprintln!("  Sending {} files to {name}", wants.len());
         }
@@ -770,13 +803,10 @@ impl<'s> Run<'s> {
         let root = self.root.clone();
         let there = self.link()?.folders.away(&root);
         let known: HashSet<String> = self.link()?.hello.variables.iter().cloned().collect();
-        let is_named = |path: &str| self.heard.contains(path);
+        let is_named = |path: &str| names(&self.heard, path);
         let stays = stays(&self.root);
         for path in stays.iter().filter(|path| !path.ends_with('/') && is_named(path)) {
-            eprintln!("  ! {path} stays on this computer, as Git ignores it");
-        }
-        for path in self.secrets.iter().filter(|path| is_named(path)) {
-            eprintln!("  ! {path} stays on this computer, as it looks like a secret and is not in Git");
+            eprintln!("  ! {path} stays on this computer, as Git ignores it. If tests need it, copy it to {there} on {name}");
         }
         if let Some(packages) = stays.iter().find(|path| path.ends_with("node_modules/"))
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
@@ -792,6 +822,9 @@ impl<'s> Run<'s> {
                 "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
             );
         }
+        if self.heard.contains("cannot start Node") {
+            eprintln!("  ! Node is not on {name}, or the login shell there does not find it");
+        }
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");
@@ -800,7 +833,9 @@ impl<'s> Run<'s> {
                     "  ! The project reads {missing}, which the sandbox does not have. `secrets` in everytest.yml lets it in"
                 );
             } else {
-                eprintln!("  ! Set here and not on {name}, though the project reads it: {missing}");
+                eprintln!(
+                    "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
+                );
             }
         }
         Ok(())
@@ -814,16 +849,26 @@ impl<'s> Run<'s> {
         let mut used = HashSet::new();
         for entry in entries.iter().filter(|entry| is_code(&entry.path)) {
             let Ok(text) = fs::read_to_string(self.root.join(&entry.path)) else { continue };
-            for rest in text.split("process.env.").skip(1) {
-                let end = rest.find(|next: char| !next.is_ascii_alphanumeric() && next != '_').unwrap_or(rest.len());
-                let name = &rest[..end];
-                if !is_told(name) && !self.given.contains_key(name) && given.is_some_and(|given| given.contains_key(name)) {
-                    used.insert(name.to_owned());
-                }
+            // It may be read as `process.env.NAME`, `process.env['NAME']` or `const { NAME } = process.env`.
+            if text.contains("process.env") {
+                let names = given.into_iter().flat_map(|given| given.keys());
+                let is_new = |name: &&String| !is_told(name) && !self.given.contains_key(*name) && names_word(&text, name);
+                used.extend(names.filter(is_new).cloned());
             }
         }
         used
     }
+}
+
+/// Whether a text names a file, and not something that ends like it, as `process.env` does with `.env`.
+fn names(text: &str, path: &str) -> bool {
+    text.match_indices(path).any(|(at, _)| !text[..at].ends_with(|before: char| before.is_alphanumeric()))
+}
+
+/// Whether a text has this word.
+fn names_word(text: &str, word: &str) -> bool {
+    let is_part = |next: char| next.is_alphanumeric() || next == '_' || next == '$';
+    text.match_indices(word).any(|(at, _)| !text[..at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part))
 }
 
 /// Finds out how to start programs on a machine, once the user agreed to what that runs here.
@@ -869,6 +914,8 @@ struct Link {
     heard: Arc<Mutex<Instant>>,
     reading: JoinHandle<()>,
     told: crate::stream::Told,
+    /// What the user calls the machine.
+    name: String,
     /// The folder of the project here.
     root: PathBuf,
     folders: Folders,
@@ -908,6 +955,7 @@ impl Link {
             heard,
             reading,
             told: stream.told,
+            name: name.to_owned(),
             root: root.to_owned(),
             folders: Folders::new(root, root),
             hello,
@@ -935,7 +983,7 @@ impl Link {
         loop {
             let deadline = *self.heard.lock().unwrap() + SILENCE;
             match timeout_at(deadline, self.arrives.recv()).await {
-                Ok(Some((Answer::Problem(problem), _))) => return Err(Error::Setup(problem).into()),
+                Ok(Some((Answer::Problem(problem), _))) => return Err(Error::Setup(format!("{}: {problem}", self.name)).into()),
                 Ok(Some((Answer::Here(there), _))) => self.folders = Folders::new(&self.root, &there),
                 Ok(Some(answer)) => return Ok(answer),
                 Ok(None) => {
@@ -952,7 +1000,8 @@ impl Link {
     /// The reason, in the words of whatever connects if it has some.
     fn lost(&self, why: &str) -> Trouble {
         let told = self.told.text();
-        Trouble::Lost(if told.is_empty() { why.to_owned() } else { told })
+        // It goes into the middle of a sentence.
+        Trouble::Lost(if told.is_empty() { why } else { &told }.trim_end_matches('.').to_owned())
     }
 }
 
@@ -969,5 +1018,19 @@ impl<R: AsyncRead + Unpin> AsyncRead for Heard<R> {
             *self.at.lock().unwrap() = Instant::now();
         }
         read
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_file_or_a_variable_from_a_part_of_another() {
+        assert!(names("open '.env'", ".env") && names("in /home/ci/shop/.env", ".env") && !names("process.env.URL", ".env"));
+        for text in ["process.env.URL;", "process.env['URL']", "const { URL } = process.env"] {
+            assert!(names_word(text, "URL"), "{text}");
+        }
+        assert!(!names_word("process.env.API_URL", "URL") && !names_word("process.env.URLS", "URL"));
     }
 }

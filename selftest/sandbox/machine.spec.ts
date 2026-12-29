@@ -49,10 +49,14 @@ test('does the setup again in a fresh one when its files have changed', async ({
 });
 
 test('a second project of the same repository has a setup of its own', async ({ shop, project }) => {
-  project.write({ '.gitignore': 'cache\nconfig\nhome\nseen\n' });
-  await project.run(['sh', '-c', 'git init -q && cp -R shop other']);
-  const other = async () => (await project.run(['sh', '-c', 'cd other && exec "$0" check', everytest], shop.env)).said;
-  expect((await shop.check()).said).toContain('1 passed');
+  // The plugin goes on in the machine it kept, where the order of the run before is still there.
+  shop.edit('a.spec.ts', ".toBe('x')", '.toMatch(/^x+$/)');
+  // In a folder without what the tests write from inside to look at from outside.
+  await project.run(['sh', '-c', 'mkdir repository && cp -R shop repository/shop && cp -R shop repository/other && git init -q repository']);
+  const check = async (name: string) =>
+    (await project.run(['sh', '-c', `cd repository/${name} && exec "$0" check`, everytest], shop.env)).said;
+  const other = () => check('other');
+  expect(await check('shop')).toContain('1 passed');
   expect(await other()).toContain('Setting up: ');
   const again = await other();
   expect(again).toContain('1 passed');

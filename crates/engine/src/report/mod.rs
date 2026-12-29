@@ -65,6 +65,11 @@ struct Entry<'a> {
     left_out: Vec<usize>,
 }
 
+/// Whether a test's first error says that its time was up.
+pub fn is_out_of_time(message: &str) -> bool {
+    message.starts_with("Test timeout of ")
+}
+
 /// A test that ran once.
 pub struct Run {
     pub result: TestResult,
@@ -80,10 +85,10 @@ impl Run {
         match self.result.status {
             Status::Skipped => "skipped",
             Status::Interrupted => "interrupted",
+            Status::Failed if self.result.errors.first().is_some_and(|error| is_out_of_time(&error.message)) => "timedOut",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
-            Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
         }
     }
@@ -343,7 +348,8 @@ impl<'a> Report<'a> {
         for document in &self.reporters.documents {
             let text = match document.format {
                 Format::Json => {
-                    let report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
+                    let mut report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
+                    self.console.mask().clean_json(&mut report);
                     serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?.into_bytes()
                 }
                 Format::Junit => {
@@ -352,7 +358,7 @@ impl<'a> Report<'a> {
                 Format::Blob => blob::write(self, elapsed, passed),
             };
             let Some(file) = &document.file else {
-                self.console.line(String::from_utf8_lossy(&text));
+                self.console.send_document(Output::Out(String::from_utf8_lossy(&text).into_owned() + "\n"));
                 continue;
             };
             let folder = file.parent().unwrap_or(&self.config.root);
@@ -428,6 +434,17 @@ impl<'a> Report<'a> {
         if has_tags { self.title(test) + &added_tags(test) } else { self.title(test) }
     }
 
+    fn cleaned(&self, mut said: String) -> String {
+        self.console.mask().clean(&mut said);
+        said
+    }
+
+    /// Its identity, or its number if that says what nobody should read.
+    fn identity(&self, test: &Test) -> String {
+        let identity = identity(test, &self.config.projects, &self.config.root);
+        if self.cleaned(identity.clone()) == identity { identity } else { test.id.clone() }
+    }
+
     pub fn title(&self, test: &Test) -> String {
         let file = test.file.strip_prefix(&self.config.root).unwrap_or(&test.file);
         self.title_at(test, &format!("{}:{}", file.display(), test.line))
@@ -472,8 +489,8 @@ impl<'a> Report<'a> {
             .entries
             .iter()
             .map(|entry| Line {
-                title: self.title(entry.test),
-                id: identity(entry.test, &self.config.projects, &self.config.root),
+                title: self.cleaned(self.title(entry.test)),
+                id: self.identity(entry.test),
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),

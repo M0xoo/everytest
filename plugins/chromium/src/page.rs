@@ -22,6 +22,8 @@ use crate::{
 
 /// How long a page may stay busy once it is loaded.
 const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long a window that was opened may take to get the document it was opened for, before it gets another one.
+const FIRST_DOCUMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Page {
     pub target: String,
@@ -35,6 +37,8 @@ pub struct Page {
     viewport: Mutex<Option<(f64, f64)>>,
     is_touched: AtomicBool,
     has_binding: AtomicBool,
+    /// It was opened by somebody else, who may have it load something.
+    is_opened: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +75,7 @@ impl Page {
     /// A tab that a page opened, which waits for [`Self::begin`].
     pub fn waiting(cdp: &Arc<Cdp>, target: String, session: String) -> Self {
         let tab = Tab::hold(cdp, &target, session);
-        Self::of(target, tab)
+        Self { is_opened: true.into(), ..Self::of(target, tab) }
     }
 
     /// A tab that was there before us.
@@ -101,6 +105,7 @@ impl Page {
             viewport: Mutex::default(),
             is_touched: AtomicBool::default(),
             has_binding: AtomicBool::default(),
+            is_opened: AtomicBool::default(),
         }
     }
 
@@ -240,7 +245,7 @@ impl Page {
         }
         // Leaving first, so that nothing the page does on its way out survives.
         self.inject::<()>("leave", &(), deadline).await?;
-        self.goto(&self.root(), "about:blank", LoadState::Load, deadline).await?;
+        self.goto(&self.root(), "about:blank", None, LoadState::Load, deadline).await?;
         let origins = {
             let state = self.tab.state.borrow();
             if state.closed || state.had_foreign_frames {
@@ -271,15 +276,23 @@ impl Page {
 
     // --- navigation ---
 
-    pub async fn goto(&self, frame: &str, url: &str, until: LoadState, deadline: Instant) -> Result<()> {
+    pub async fn goto(&self, frame: &str, url: &str, referrer: Option<&str>, until: LoadState, deadline: Instant) -> Result<()> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Navigated {
             loader_id: Option<String>,
             error_text: Option<String>,
         }
+        if self.is_opened.swap(false, Ordering::Relaxed) {
+            self.let_open(deadline.min(Instant::now() + FIRST_DOCUMENT_TIMEOUT)).await;
+        }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
-        let asked = self.tab.send_to(frame, "Page.navigate", json!({ "url": url, "frameId": frame }));
+        let mut wanted = json!({ "url": url, "frameId": frame });
+        if let Some(referrer) = referrer {
+            wanted["referrer"] = referrer.into();
+            wanted["referrerPolicy"] = "unsafeUrl".into();
+        }
+        let asked = self.tab.send_to(frame, "Page.navigate", wanted);
         let reply = match timeout_at(deadline, asked).await {
             Err(_) => return Err(PluginError::timeout(format!("{url} did not answer"))),
             // The frame moved to another process, which its old one cannot tell about.
@@ -307,6 +320,13 @@ impl Page {
         Ok(())
     }
 
+    /// Lets a window get its first document. Chromium crashes when another one takes its place before that.
+    async fn let_open(&self, deadline: Instant) {
+        // Once the page answers, it is known whether something is on its way.
+        let _ = timeout_at(deadline, self.send("Page.getFrameTree", json!({}))).await;
+        let _ = self.wait(deadline, String::new, |state| !state.main().navigating).await;
+    }
+
     /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
     async fn start_up(&self, frame: &str, until: LoadState) {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
@@ -330,7 +350,7 @@ impl Page {
     }
 
     /// Moves through history; `false` when there is nowhere to go.
-    pub async fn traverse(&self, delta: i64, deadline: Instant) -> Result<bool> {
+    pub async fn traverse(&self, delta: i64, until: LoadState, deadline: Instant) -> Result<bool> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct History {
@@ -350,7 +370,7 @@ impl Page {
         self.wait(
             deadline,
             || format!("history did not reach {}", entry.url),
-            |s| s.main().url == entry.url && s.main().reached(LoadState::Load),
+            |s| s.main().url == entry.url && s.main().reached(until),
         )
         .await?;
         Ok(true)

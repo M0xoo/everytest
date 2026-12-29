@@ -25,12 +25,24 @@ test('starts the app, runs there, and brings back what tests left', async ({ sho
 });
 
 test('two runs at once do not see each other', async ({ shop }) => {
-  // Each finds one order of its own, though both write to a file of the same name for a while.
+  // Each waits until both apps are there, so none can wait for the other to end. Each finds one order of its own, though
+  // both write to a file of the same name.
+  const isAlone = "readdirSync(process.env.SEEN!).filter((name) => name.startsWith('server-')).length < 2";
+  shop.edit('a.spec.ts', '{ writeFileSync }', '{ readdirSync, writeFileSync }');
+  const wait = `while (${isAlone}) await new Promise((resolve) => setTimeout(resolve, 50));`;
+  const tell = "writeFileSync(process.env.SEEN + '/folder-' + process.pid, process.cwd());";
+  shop.edit('a.spec.ts', '  await request.post(url);', `  ${tell}\n  ${wait}\n  await request.post(url);`);
   const both = await Promise.all([shop.check(), shop.check()]);
   for (const { said, exitCode } of both) {
     expect(said).toContain('1 passed');
     expect(exitCode).toBe(0);
   }
+  // Two folders of the same project, told apart by their numbers.
+  const files = readdirSync(shop.seen).filter((name) => name.startsWith('folder-'));
+  const folders = files.map((name) => readFileSync(join(shop.seen, name), 'utf8')).sort();
+  expect(folders).toHaveLength(2);
+  expect(folders[1]).toBe(folders[0].replace(/-1(\/[^/]+)$/, '-2$1'));
+  expect(folders[1]).not.toBe(folders[0]);
   expect(new Set(shop.servers().map(({ port }) => port)).size).toBe(2);
   expect(shop.setups()).toBe(2);
   await expect.poll(() => shop.left()).toEqual([]);
@@ -92,7 +104,7 @@ test('with ' + key, async ({ request, terminal }, info) => {
   });
   const { said, exitCode } = await shop.run(['check'], { SHOP_KEY: secret });
   expect(exitCode).toBe(1);
-  expect(said).toContain('***');
+  expect(said).toContain('•••');
   const files = filesIn(shop.directory).filter((path) => !path.endsWith('.ts'));
   expect(files.filter((path) => path.endsWith('.zip'))).toHaveLength(1);
   expect(files.filter((path) => /report\.(json|xml)$/.test(path))).toHaveLength(2);
@@ -147,12 +159,14 @@ for (const signal of ['SIGINT', 'SIGKILL'] as const) {
 }
 
 test('a failed test waits in its folder and carries on there', async ({ shop }) => {
+  // Once it passes, it is tried from the start in the same folder, where the first order still is.
+  shop.edit('a.spec.ts', "toBe('x')", 'toMatch(/^x+$/)');
   shop.edit('a.spec.ts', "  writeFileSync('left.txt'", "  expect(await (await request.get(url)).text()).toBe('xx');\n  writeFileSync('left.txt'");
   const first = await shop.check('a.spec.ts');
   expect(first.exitCode).toBe(1);
   // The app and its folder are still there.
   expect(await shop.left()).toHaveLength(2);
-  shop.edit('a.spec.ts', "toBe('xx')", "toBe('x')");
+  shop.edit('a.spec.ts', "toBe('xx')", 'toMatch(/^x+$/)');
   const second = await shop.check('a.spec.ts');
   expect(second.said).toContain('Carried on');
   expect(second.exitCode).toBe(0);

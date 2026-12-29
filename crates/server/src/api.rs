@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use everytest_protocol::machines::Wants;
 use serde::{Deserialize, Serialize};
 
 use crate::story::Reason;
@@ -17,6 +18,8 @@ pub const SIGNED_IN: &str = "/v1/signed-in/";
 pub const TOKENS: &str = "/v1/tokens";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
+/// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
+pub const CLOCK: &str = "/v1/clock";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -285,9 +288,12 @@ pub struct NewRun {
     pub person: Option<String>,
     pub agent: Option<String>,
     pub ci: Option<String>,
-    /// Whether it wants a machine of the server.
+    /// How many machines of the server it wants, if any.
     #[serde(default)]
-    pub machine: bool,
+    pub machines: u32,
+    /// What they have to be like.
+    #[serde(default)]
+    pub wants: Wants,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -391,7 +397,7 @@ pub struct Share {
 /// What one run gets.
 #[derive(Serialize)]
 pub struct Bounds {
-    /// How many go on at once.
+    /// How many machines they have at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runs: Option<usize>,
     pub minutes: u32,

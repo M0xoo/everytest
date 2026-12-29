@@ -56,10 +56,11 @@ node scripts/release/formula.mjs
 
 - `everytest-<system>.tar.gz`: `everytest` and the plugins that work there. A plugin that works only on some systems says so in
   its `Cargo.toml`: `[package.metadata.everytest]`, `systems = ["macos"]`.
-- `install.sh`, which the site also serves at https://everytest.dev/install.sh: `site/build.mjs` copies the one in this repository.
+- `install.sh` and, for Windows, `install.ps1`, which the site also serves, at https://everytest.dev/install.sh and
+  https://everytest.dev/install.ps1: `site/build.mjs` copies those in this repository.
 - `SHA256SUMS`, which `install.sh` checks, and `everytest.rb`, a formula for a Homebrew tap.
 - On npm, `everytest`, and one version of it per system (`0.1.0-darwin-arm64`) with the program for that system.
 
 Another system is a line in `systems` of [workspace.mjs](workspace.mjs), in `build.sh` and in `publish.yml`.
-On Windows, the launcher `npm/everytest/bin/everytest` must become a script for Node: npm runs a file that begins with
-`#!/bin/sh` through `sh` there.
+A plugin that does not work on Windows yet says so in the same way; the archive for Windows leaves it out. `install.ps1` is
+`install.sh` for PowerShell.

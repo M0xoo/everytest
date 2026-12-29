@@ -117,6 +117,19 @@ test('sees a variable that was set there after the last run', async ({ office })
   await office.there(`for file in ${profiles.join(' ')}; do sed "/OFFICE_COLOUR/d" $file > ~/kept; mv ~/kept $file; done`);
 });
 
+test('has one folder there for all jobs of a repository in CI', async ({ office }) => {
+  const job = async (name: string) => {
+    await office.here(`git remote remove origin; git remote add origin https://${name}@git.example/team/shop.git`);
+    // An empty computer, as in every job.
+    const { exitCode } = await office.run(AFAR, { CI: '1', XDG_CACHE_HOME: `${office.folder}/${name}` });
+    expect(exitCode).toBe(0);
+  };
+  await job('one');
+  await office.there('mkdir -p node_modules && echo kept > node_modules/kept');
+  await job('two');
+  expect((await office.there('cat node_modules/kept; ls -d ~/everytest/*/shop | wc -l')).split(/\s+/)).toEqual(['kept', '1', '']);
+});
+
 test('says what is wrong in a test file', async ({ office }) => {
   office.write({ 'tests/broken.spec.ts': `import { test } from 'everytest';\ntest('broken', () => {\n  const = 1;\n});\n` });
   const here = await office.run(['check', '--no-session']);

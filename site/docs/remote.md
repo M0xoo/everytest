@@ -62,7 +62,7 @@ A build of your own has no release. Build the same source for the other system t
 
 If a test fails and asked for something that stayed, the end of the output says so.
 
-Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. A project that has not run there for 30 days is removed. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
+Files live in `~/everytest` on the machine. Install packages there once: they are kept between runs. In CI, all jobs of a repository share one folder there, and wait for each other. A project that has not run there for 30 days is removed. EveryTest stays ready there for the next run and ends by itself after 15 minutes. `everytest stop` ends only what runs on your own computer.
 
 Reports, traces, pictures and new snapshots come back. Reports have the paths of your computer, traces those of the machine. A file that you changed in the meantime is not overwritten.
 

@@ -33,6 +33,14 @@ pub fn root(directory: &Path) -> PathBuf {
     top.and_then(|top| top.canonicalize().ok()).unwrap_or_else(|| directory.to_owned())
 }
 
+/// Where the repository comes from, without the name and the password in it.
+pub fn address(root: &Path) -> Option<String> {
+    let address = git(root, &["remote", "get-url", "origin"]).ok()?.trim().to_owned();
+    let Some((scheme, rest)) = address.split_once("://") else { return Some(address) };
+    let host = rest.find('/').unwrap_or(rest.len());
+    Some(format!("{scheme}://{}", &rest[rest[..host].rfind('@').map_or(0, |at| at + 1)..]))
+}
+
 fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
     let output = Command::new("git").arg("-C").arg(directory).args(arguments).stderr(Stdio::null()).output()?;
     if !output.status.success() {

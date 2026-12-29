@@ -164,6 +164,12 @@ fn begun_file(directory: &Path) -> Option<PathBuf> {
     Some(cache()?.join("remote").join(&hash(directory.to_string_lossy().as_bytes())[..16]).with_extension("json"))
 }
 
+/// Tells a project from others. In CI every job may have a new computer, so there it is the address of the repository.
+fn origin(root: &Path) -> Result<String> {
+    let address = env::var_os("CI").and_then(|_| files::address(root));
+    address.map_or_else(|| Ok(format!("{} {}", computer()?, root.display())), Ok)
+}
+
 /// Tells this computer from others, for machines that several use.
 fn computer() -> Result<String> {
     let file = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
@@ -209,7 +215,7 @@ impl<'s> Run<'s> {
         let root = files::root(&directory);
         let inside = directory.strip_prefix(&root).unwrap_or(Path::new(""));
         let project = Project {
-            key: hash(format!("{} {}", computer()?, root.display()).as_bytes())[..12].to_owned(),
+            key: hash(origin(&root)?.as_bytes())[..12].to_owned(),
             name: root.file_name().map_or_else(|| "project".to_owned(), |name| name.to_string_lossy().into_owned()),
             directory: inside.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
         };

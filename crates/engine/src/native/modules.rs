@@ -156,6 +156,8 @@ pub struct Modules {
     in_node: RefCell<HashSet<PathBuf>>,
     /// Whether the file that was read last, or what it imports, has to do with the clipboard.
     pub uses_clipboard: Cell<bool>,
+    /// The same for a network that is quiet, which takes all requests of a page to tell.
+    pub awaits_quiet: Cell<bool>,
     /// The events that its pages have to tell from the start.
     pub needed_events: RefCell<Vec<Name>>,
 }
@@ -321,6 +323,7 @@ impl Modules {
             self.files.borrow_mut().insert(path.clone(), Rc::clone(&file));
             read.push((path, file));
         }
+        self.awaits_quiet.set(read.iter().any(|(_, file)| file.source.contains("networkidle")));
         self.leave_to_node(&read);
         // Only what the test still reaches without Node counts.
         let mut reached: Vec<(PathBuf, Rc<File>)> = Vec::new();

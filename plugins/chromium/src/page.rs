@@ -278,6 +278,9 @@ impl Page {
             loader_id: Option<String>,
             error_text: Option<String>,
         }
+        if until == LoadState::NetworkIdle {
+            self.tab.follow_requests().await?;
+        }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
         let asked = self.tab.send_to(frame, "Page.navigate", json!({ "url": url, "frameId": frame }));
         let reply = match timeout_at(deadline, asked).await {
@@ -357,6 +360,9 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
+        if until == LoadState::NetworkIdle {
+            self.tab.follow_requests().await?;
+        }
         let is_there = |state: &State| state.frames.get(frame).is_none_or(|frame| !frame.navigating && frame.reached(until));
         self.wait(deadline, || format!("the page did not reach {until:?}"), is_there).await
     }
@@ -370,11 +376,28 @@ impl Page {
 
     pub async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {
         let mut state = self.tab.state.subscribe();
-        match timeout_at(deadline, state.wait_for(|s| s.closed || done(s))).await {
-            Err(_) => Err(PluginError::timeout(what())),
-            Ok(Ok(state)) if state.crashed => Err(PluginError::closed("the page crashed")),
-            Ok(Ok(state)) if !state.closed => Ok(()),
-            Ok(_) => Err(PluginError::closed("the page is closed")),
+        loop {
+            // Nothing tells that a time without requests is over.
+            let quiet_at = {
+                let state = state.borrow_and_update();
+                if state.crashed {
+                    return Err(PluginError::closed("the page crashed"));
+                }
+                if state.closed {
+                    return Err(PluginError::closed("the page is closed"));
+                }
+                if done(&state) {
+                    return Ok(());
+                }
+                state.quiet_at()
+            };
+            let until = quiet_at.map_or(deadline, |at| at.min(deadline));
+            match timeout_at(until, state.changed()).await {
+                Err(_) if until == deadline => return Err(PluginError::timeout(what())),
+                Err(_) => self.tab.state.send_modify(State::pass_time),
+                Ok(Err(_)) => return Err(PluginError::closed("the page is closed")),
+                Ok(Ok(())) => {}
+            }
         }
     }
 

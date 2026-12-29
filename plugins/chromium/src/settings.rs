@@ -57,6 +57,8 @@ pub struct Settings {
     permissions: Option<Vec<String>>,
     origin: Option<String>,
     http_credentials: Option<Credentials>,
+    /// The test asks when the network is quiet, which takes all requests of a document to tell.
+    follows_requests: bool,
     #[serde(rename = "bypassCSP")]
     bypass_csp: bool,
     #[serde(rename = "ignoreHTTPSErrors")]
@@ -107,6 +109,9 @@ impl Settings {
         }
         if self.java_script_disabled {
             sent.push(page.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
+        }
+        if self.follows_requests {
+            page.tab.follow_requests().await?;
         }
         if let Some(offline) = self.offline {
             page.watch(Topic::Network).await?;

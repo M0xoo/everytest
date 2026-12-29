@@ -57,8 +57,6 @@ use windows::{Watch, keep_downloads};
 /// A page that takes longer to leave is replaced instead.
 const RESET_TIMEOUT: Duration = Duration::from_secs(2);
 
-const WARM_UP: &str = include_str!("warm_up.js");
-
 type PageId = u64;
 
 /// A blank context with one tab, set up before anyone asks for it.
@@ -81,8 +79,6 @@ async fn prepare(cdp: Arc<Cdp>, proxy: Option<Proxy>) -> Result<Prepared> {
     let created: Created = cdp.request(None, "Target.createBrowserContext", asked).await?;
     let context = ContextId(Some(created.browser_context_id));
     let page = Page::open(&cdp, &context).await?;
-    let warm_up = Call { function: WARM_UP.to_owned(), argument: RawValue::NULL, handles: Vec::new(), keep: false };
-    page.evaluate(&page.root(), &warm_up, Instant::now() + Duration::from_secs(5)).await?;
     Ok(Prepared { context, page })
 }
 

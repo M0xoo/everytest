@@ -91,9 +91,12 @@ const WORKER_OPTIONS = ['browserName', 'channel', 'connectOptions', 'defaultBrow
 /** Whether all of these are the same for all tests of a worker. */
 export const areShared = (table, names) => names.every((name) => table.get(name)?.scope === 'worker' || (table.has(name) && WORKER_OPTIONS.includes(name)));
 
-/** The options of a test that `playwright.request.newContext()` starts from. */
-export function requestDefaults(table) {
-  return Object.fromEntries(REQUEST_OPTIONS.map((name) => [name, table.get(name).value]).filter(([, value]) => typeof value !== 'function'));
+const given = (table, names) => Object.fromEntries(names.map((name) => [name, table.get(name).value]).filter(([, value]) => typeof value !== 'function'));
+
+/** The options of a test that `playwright.request.newContext()` and `browser.newContext()` start from. */
+export function defaultsOf(table) {
+  const { contextOptions, ...options } = given(table, ['contextOptions', ...CONTEXT_OPTIONS]);
+  return { requestDefaults: given(table, REQUEST_OPTIONS), contextDefaults: { ...options, ...contextOptions } };
 }
 
 /** The names a function destructures from its first parameter. */

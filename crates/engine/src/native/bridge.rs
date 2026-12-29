@@ -152,7 +152,7 @@ impl Helper {
             let what = what.to_owned();
             move |error: std::io::Error| Stop::error(format!("cannot {what}: {error}"))
         };
-        let socket = env::temp_dir().join(format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker));
+        let socket = runtime::socket(&format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker));
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(failed("listen for the helper"))?;
         let script = runtime::script("helper.mjs").map_err(|error| Stop::error(error.to_string()))?;

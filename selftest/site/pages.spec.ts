@@ -2,7 +2,7 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
-import { CATALOG, PAGES, ROOT } from './docs';
+import { CATALOG, PAGES, ROOT, read } from './docs';
 
 const FOLDERS = ['.', 'docs', 'plugins'];
 const PATHS = ['', 'docs/', ...PAGES.slice(1).map((page) => `docs/${page}/`), 'plugins/', ...CATALOG.map(({ id }) => `plugins/${id}/`)];
@@ -30,6 +30,19 @@ test('every page names its address on everytest.dev', async ({ site }) => {
     expect(page).toContain(`<meta property="og:url" content="https://everytest.dev/${path}">`);
     const [, picture] = page.match(/<meta property="og:image" content="https:\/\/everytest\.dev\/([^"]+)">/)!;
     expect(existsSync(join(site, picture)), picture).toBe(true);
+  }
+});
+
+/** The guides for people who come from another tool answer the same questions, in this order. */
+const GUIDE = ['Change one command', 'What runs unchanged', 'What we compared', 'What does not run yet', 'Go further'];
+
+test('the guides from other tools all have the same parts', () => {
+  const { pages } = JSON.parse(read('site/docs/order.json')).find(({ title }) => title === 'Coming from');
+  for (const page of pages) {
+    const text = read(`site/docs/${page}.md`);
+    expect([...text.matchAll(/^## (.*)$/gm)].map(([, title]) => title), page).toEqual(GUIDE);
+    // "Both passed" proves little, so a table says what was looked at besides the result.
+    expect(text, page).toContain('| What | Same result | Same effect |');
   }
 });
 

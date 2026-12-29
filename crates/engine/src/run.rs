@@ -646,7 +646,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             let keep =
                 has_goal && busy.is_empty() && schedule.is_last() && tests.iter().all(|turn| turn.attempt >= allowed(turn.index));
             crew.send(worker, ToWorker::Run { project, file, tests, keep });
-            busy.insert(worker, Assignment { group, running: None, began: SystemTime::now(), failed: None });
+            busy.insert(worker, Assignment { group, running: None, has_ended: false, began: SystemTime::now(), failed: None });
         }
         if schedule.is_done() {
             break;
@@ -674,10 +674,16 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             None => Ok(crew.next().await),
         };
         let Ok(next) = next else {
-            console.error_line(format_args!(
-                "  ! The run took longer than its {} s, and was stopped",
-                config.global_timeout as f64 / 1000.0
-            ));
+            let seconds = config.global_timeout as f64 / 1000.0;
+            console.error_line(format_args!("  ! The run took longer than its {seconds} s, and was stopped"));
+            for (worker, assignment) in &busy {
+                if let Some(result) = assignment.interrupted(console.of(*worker).take()) {
+                    let tried = Tried { result, place: crew.place(*worker), began: assignment.began };
+                    report.record(assignment.group.project, &assignment.group.file, tried, true);
+                }
+                crew.abort(*worker);
+            }
+            report.stopped = Some(format!("Timed out waiting {seconds}s for the test suite to run"));
             report.finish(started.elapsed(), false)?;
             return Ok((false, None));
         };
@@ -712,6 +718,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
             FromWorker::Begin { index } => {
                 if let Some(assignment) = busy.get_mut(&worker) {
                     assignment.running = Some(index);
+                    assignment.has_ended = false;
                     assignment.began = SystemTime::now();
                 }
             }
@@ -722,6 +729,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     console.line(live(&result, &config.root));
                     continue;
                 }
+                assignment.has_ended = true;
                 if result.status == Status::Failed && !result.is_final {
                     assignment.failed = assignment.turn(result.index);
                 }
@@ -781,6 +789,8 @@ type Known<'a> = HashMap<(usize, &'a Path, TestIndex), &'a Test>;
 struct Assignment {
     group: Group,
     running: Option<TestIndex>,
+    /// Whether the result of that test is known.
+    has_ended: bool,
     began: SystemTime,
     failed: Option<Turn>,
 }
@@ -823,25 +833,16 @@ impl Assignment {
         let index = turn.index;
         let message = "the worker process stopped while this test was running".to_owned();
         let failure = crate::worker::Failure { message, location: None, snippet: None };
-        let result = TestResult {
-            index,
-            status: Status::Failed,
-            duration: 0.0,
-            errors: vec![failure],
-            steps: Vec::new(),
-            page_errors: Vec::new(),
-            page: None,
-            views: Vec::new(),
-            annotations: Vec::new(),
-            attachments: Vec::new(),
-            said,
-            timeout: None,
-            expected: "passed".to_owned(),
-            is_final: false,
-            kept: false,
-        };
+        let result = TestResult { errors: vec![failure], ..untold(index, Status::Failed, said) };
         let remaining = self.group.tests.iter().copied().skip_while(|other| *other != turn).skip(1).collect();
         (result, remaining)
+    }
+
+    /// The result of the test that was running when the run had to end.
+    fn interrupted(&self, said: Vec<Output>) -> Option<TestResult> {
+        let index = self.running.filter(|_| !self.has_ended)?;
+        let duration = self.began.elapsed().unwrap_or_default().as_secs_f64() * 1000.0;
+        Some(TestResult { duration, ..untold(index, Status::Interrupted, said) })
     }
 
     /// The tests still to run when the worker turns out to be the wrong one.
@@ -858,6 +859,27 @@ impl Assignment {
 
     fn turn(&self, index: TestIndex) -> Option<Turn> {
         self.group.tests.iter().copied().find(|turn| turn.index == index)
+    }
+}
+
+/// A result that the worker could not tell.
+fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
+    TestResult {
+        index,
+        status,
+        duration: 0.0,
+        errors: Vec::new(),
+        steps: Vec::new(),
+        page_errors: Vec::new(),
+        page: None,
+        views: Vec::new(),
+        annotations: Vec::new(),
+        attachments: Vec::new(),
+        said,
+        timeout: None,
+        expected: "passed".to_owned(),
+        is_final: false,
+        kept: false,
     }
 }
 
@@ -951,6 +973,12 @@ impl Crew {
     /// How many workers run tests, or are about to, or have just stopped.
     fn testing(&self) -> usize {
         self.workers.values().filter(|hired| hired.parallel_index.is_some()).count()
+    }
+
+    /// Ends a worker without waiting for its test.
+    fn abort(&mut self, worker: WorkerId) {
+        self.send(worker, ToWorker::Abort {});
+        self.workers.remove(&worker);
     }
 
     async fn dismiss(&mut self, worker: WorkerId) {
@@ -1139,6 +1167,7 @@ mod tests {
         Assignment {
             group: Group { project: 0, file: "a".into(), tests },
             running: None,
+            has_ended: false,
             began: SystemTime::now(),
             failed: Some(turn(failed, 0)),
         }

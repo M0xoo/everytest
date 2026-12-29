@@ -117,6 +117,8 @@ pub enum ToWorker {
         stage: Stage,
     },
     Stop {},
+    /// Ends the worker in the middle of a test. One in Node is killed instead.
+    Abort {},
 }
 
 /// What turns a waiting process into a worker of this run.
@@ -326,6 +328,8 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    /// The run was over before it was.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -504,7 +508,7 @@ impl Launcher {
     }
 
     fn launch_node(&self, id: WorkerId) -> Result<Worker> {
-        let socket = env::temp_dir().join(format!("everytest-{}-{id}.sock", std::process::id()));
+        let socket = runtime::socket(&format!("everytest-{}-{id}.sock", std::process::id()));
         let _ = fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(Error::io(format!("cannot listen on {}", socket.display())))?;
         let script = runtime::script("worker.mjs")?;

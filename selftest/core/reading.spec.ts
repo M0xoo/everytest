@@ -124,7 +124,7 @@ test('the whole story is in a file', async ({ project }) => {
   project.write({ 'shop.spec.ts': SHOP });
   await project.check('-j1', 'shop.spec.ts:7', 'shop.spec.ts:19');
   const { totals, tests } = project.lastRun();
-  expect(totals).toEqual({ passed: 0, flaky: 0, failed: 2, skipped: 0, did_not_run: 0 });
+  expect(totals).toEqual({ passed: 0, flaky: 0, failed: 2, skipped: 0, did_not_run: 0, interrupted: 0 });
   const [saves] = tests;
   expect(saves).toMatchObject({ title: 'shop.spec.ts:7 › saves', verdict: 'failed', attempts: 1 });
   expect(saves.errors[0].location).toMatchObject({ file: project.at('shop.spec.ts'), line: 12, column: 62 });

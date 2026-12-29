@@ -14,9 +14,10 @@ for (const [given, exitCode, message] of [
   ['-x --max-failures=2', 2, "the argument '-x' cannot be used with '--max-failures <MAX_FAILURES>'"],
   ['--workers=zero', 1, 'Error: "zero" is not a number of workers'],
   ['--config none.ts', 1, 'none.ts does not exist'],
-  ['--project=web', 1, 'Error: there is no project "web"'],
+  ['--project=web', 1, 'Error: there is no project "web", as none has a name\n'],
   ['nowhere', 1, 'Error: no tests found'],
-  ['-g (', 1, 'Unbalanced parenthesis'],
+  ['-g (', 1, '--grep "(" is not a regular expression: Unbalanced parenthesis'],
+  ['--grep-invert [', 1, '--grep-invert "[" is not a regular expression: '],
 ] as const) {
   test(`everytest check ${given}`, async ({ project }) => {
     const ran = await project.check(...given.split(' '));
@@ -25,6 +26,19 @@ for (const [given, exitCode, message] of [
     expect(ran.exitCode).toBe(exitCode);
   });
 }
+
+test('Node names the option that is wrong too', async ({ project }) => {
+  project.env.EVERYTEST_RUNTIME = 'node';
+  const { stderr, exitCode } = await project.check('-g', '(');
+  expect(stderr).toContain('--grep "(" is not a regular expression: Unterminated group');
+  expect(exitCode).toBe(1);
+});
+
+test('a project that is not there, and those that are', async ({ project }) => {
+  project.write({ 'everytest.config.ts': `export default { projects: [{}, { name: 'phone' }, { name: 'tablet' }] };` });
+  const { stderr } = await project.check('--project=web');
+  expect(stderr).toBe('Error: there is no project "web"; there is "phone", "tablet"\n');
+});
 
 test('an option from everywhere is explained', async ({ project }) => {
   const { stdout, exitCode } = await project.run([everytest, 'check', '--help']);

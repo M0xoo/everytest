@@ -93,7 +93,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Before, with a program for each picture
         run: |
-          git fetch --depth 1 origin b970dd5 && git worktree add ../before FETCH_HEAD
+          git fetch --depth 1 origin b970dd5ede86f69fc9a3c8e783de85154437dba7
+          git worktree add ../before FETCH_HEAD
           cargo build --release --locked --manifest-path ../before/Cargo.toml
       - run: JAVA_HOME="$JAVA_HOME_17_X64" plugins/android/device/build.sh
       - run: cargo build --release --locked

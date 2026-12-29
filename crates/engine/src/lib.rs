@@ -6,6 +6,7 @@ pub mod for_node;
 mod native;
 mod node;
 mod output;
+pub mod paths;
 mod plugins;
 mod report;
 mod run;

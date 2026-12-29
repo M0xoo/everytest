@@ -251,6 +251,11 @@ impl Engine {
             self.crew.let_go(kept).await;
         }
     }
+
+    pub async fn end(&mut self) {
+        self.let_go().await;
+        self.crew.launcher.plugins.end().await;
+    }
 }
 
 /// Runs a kept test on from where it stopped, and answers whether it stopped again, further on.

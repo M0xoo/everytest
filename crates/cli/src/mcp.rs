@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use everytest_engine::{Error, Filter, Options, Output, session};
+use everytest_engine::{Error, Filter, Options, Output, paths, session};
 use everytest_protocol::{Action, VIEW};
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -353,10 +353,7 @@ impl Drop for Draft {
 
 fn folder(asked: Option<PathBuf>) -> Outcome<PathBuf> {
     let directory = env::current_dir().unwrap_or_default().join(asked.unwrap_or_default());
-    let real = directory.canonicalize().map_err(|error| Error::Setup(format!("cannot open {}: {error}", directory.display())))?;
-    // Windows answers `\\?\C:\shop`: a session of its own, in which no `cmd.exe` starts.
-    let plain = real.to_str().and_then(|path| path.strip_prefix(r"\\?\")).filter(|path| !path.starts_with(r"UNC\"));
-    Ok(plain.map(PathBuf::from).unwrap_or(real))
+    paths::canonical(&directory).map_err(|error| Error::Setup(format!("cannot open {}: {error}", directory.display())))
 }
 
 fn filters(tests: &[String]) -> Vec<Filter> {

@@ -85,7 +85,7 @@ use line::Line;
 use modules::Modules;
 use steps::RunningTest;
 use tracing::Tracers;
-use value::{Fields, Place, Scope, Stop, Value};
+use value::{Place, Scope, Stop, Value};
 
 /// How deep the functions of a test can call each other depends on this.
 const STACK: usize = 64 * 1024 * 1024;
@@ -143,7 +143,7 @@ impl World {
         for (name, value) in builtins::globals() {
             globals.declare(&name.into(), value);
         }
-        let environment = Value::object(Fields::new());
+        let environment = Value::Object(Rc::new(value::Object { ignores_case: cfg!(windows), ..value::Object::default() }));
         globals.declare(&"process".into(), process::process(&directory, environment.clone()));
         Rc::new(Self {
             directory,

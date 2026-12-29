@@ -180,7 +180,7 @@ fn settings(file: &Path, files: &mut HashMap<PathBuf, Rc<Settings>>, depth: usiz
         let Some(path) = reference.get("path").and_then(Json::as_str) else { continue };
         let path = folder.join(path);
         let path = if path.is_dir() { path.join("tsconfig.json") } else { path };
-        settings.references.extend(fs::canonicalize(path));
+        settings.references.extend(crate::paths::canonical(&path));
     }
     let settings = Rc::new(settings);
     files.insert(file.to_owned(), Rc::clone(&settings));

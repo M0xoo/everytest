@@ -69,7 +69,7 @@ test.describe('for other programs', () => {
     test(name, async ({ project }) => {
       const { stdout, exitCode } = await run(project, [`--reporter=${reporter}`], { CI: '1', GITHUB_WORKSPACE: project.directory, ...env });
       expect(exitCode).toBe(1);
-      const said = read(stdout).replaceAll(JSON.stringify(project.directory).slice(1, -1), '<project>').replaceAll(/(<project>|file="tests)\\+/g, '$1/');
+      const said = read(stdout).replaceAll(JSON.stringify(project.directory).slice(1, -1), '<project>').replaceAll(/(<project>|file="tests)[^"]*/g, (path) => path.replaceAll(/\\+/g, '/'));
       expect(`${said}\n`).toMatchSnapshot(['reporters', `${name.replaceAll(' ', '-')}.txt`]);
     });
   }

@@ -37,7 +37,7 @@ pub struct Agent {
 }
 
 /// Starts the agent of this very version over there. `say` tells what takes long.
-pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn Fn(String)) -> Attempt<Agent> {
+pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dyn Fn(String) + Sync)) -> Attempt<Agent> {
     let build = build()?;
     let mut scripts = [for_unix(&build, act.name()), for_windows(&build, act.name())];
     if is_windows {
@@ -63,7 +63,12 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &dyn
 }
 
 /// The agent, or what the machine said instead.
-async fn attempt(way: &Way, script: &str, name: &str, say: &dyn Fn(String)) -> Attempt<std::result::Result<Agent, String>> {
+async fn attempt(
+    way: &Way,
+    script: &str,
+    name: &str,
+    say: &(dyn Fn(String) + Sync),
+) -> Attempt<std::result::Result<Agent, String>> {
     let silent = |_| Error::Setup(format!("{name} did not answer within {} s", PATIENCE.as_secs()));
     let mut stream = timeout(PATIENCE, way.start(script)).await.map_err(silent)??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
@@ -213,7 +218,7 @@ fn programs_in(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// The programs for a machine that calls itself, for example, `Linux x86_64`.
-async fn programs_for(system: &str, name: &str, say: &dyn Fn(String)) -> Result<Vec<PathBuf>> {
+async fn programs_for(system: &str, name: &str, say: &(dyn Fn(String) + Sync)) -> Result<Vec<PathBuf>> {
     let (system, folder) = (named(system), beside().unwrap_or_default());
     if system == named(&format!("{} {}", env::consts::OS, env::consts::ARCH)) {
         return Ok(programs_in(&folder));

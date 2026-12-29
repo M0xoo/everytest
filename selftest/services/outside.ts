@@ -22,7 +22,7 @@ plugin.on('exit', (code) => process.exit(code ?? 1));
 /** Runs the tests of a project with a plugin that leaves out one kind of step. */
 export function checkWithout(project, plugin: string, step: string) {
   project.write({ 'lazy/.keep': '' });
-  copyFileSync(everytest, project.at('lazy/everytest'));
+  for (const program of ['everytest', 'everytest-terminal']) copyFileSync(join(dirname(everytest), program), project.at(`lazy/${program}`));
   writeFileSync(project.at(`lazy/${plugin}`), LAZY(join(dirname(everytest), plugin), step), { mode: 0o755 });
   return project.run([project.at('lazy/everytest'), 'check', '--no-session']);
 }

@@ -99,6 +99,9 @@ jobs:
           find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-arm64 {} +
           docker run -d --init --name far --platform linux/arm64 ubuntu:24.04 sleep infinity
           docker exec far sh -c 'uname -m; apt-get update -q; apt-get install -qy git sqlite3 vim-tiny > /dev/null'
+          docker create --name node --platform linux/arm64 node:24-slim
+          docker cp node:/usr/local/bin/node - | docker cp - far:/usr/local/bin
+          docker exec far node --version
           way='docker exec -i far sh -c'
           echo "far: { machines: { linux: far }, connection: { command: \"$way\" } }" > /tmp/machines.yml
           jq -n --arg way "$way" --arg sum "$(printf %s "$way" | sha256sum | cut -d' ' -f1)" '{ programs: { ($way): { sha256: $sum } } }' > /tmp/everytest.lock
@@ -110,7 +113,7 @@ jobs:
           cp -r examples/pages /tmp/pages
           cd /tmp/pages && git init -q
           "$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/release/everytest" check --on far 2>&1 | tee /tmp/said || true
-          grep 'no Chromium found' /tmp/said
+          grep 'there is no browser yet' /tmp/said
   windows:
     runs-on: windows-2025
     timeout-minutes: 45

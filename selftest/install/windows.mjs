@@ -83,11 +83,15 @@ test('updates while it runs, and keeps other plugins', async () => {
   install();
   writeFileSync(join(bin, 'everytest-mine.exe'), 'a plugin of my own');
   const running = spawn(join(bin, 'everytest-desktop.exe'), { stdio: ['pipe', 'ignore', 'inherit'] });
-  const { all, status } = install();
-  assert.equal(status, 0, all);
-  assert.equal(running.exitCode, null);
-  running.stdin.end();
-  await new Promise((resolve) => running.on('exit', resolve));
+  try {
+    const { all, status } = install();
+    assert.equal(status, 0, all);
+    assert.equal(running.exitCode, null);
+    running.stdin.end();
+    await new Promise((resolve) => running.on('exit', resolve));
+  } finally {
+    running.kill();
+  }
   assert.equal(readFileSync(join(bin, 'everytest-mine.exe'), 'utf8'), 'a plugin of my own');
   install();
   assert.deepEqual(readdirSync(bin).filter((name) => name.startsWith('.')), []);
@@ -134,11 +138,16 @@ test('says what is wrong', () => {
 test('puts it on the PATH once, and keeps what is there', { skip: !process.env.CI && 'only where the computer is thrown away' }, () => {
   const { bin, install, run } = user();
   const read = `(Get-Item HKCU:\\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')`;
-  run(`Set-ItemProperty HKCU:\\Environment Path '%USERPROFILE%\\mine;C:\\other' -Type ExpandString`);
+  const mine = `Set-ItemProperty HKCU:\\Environment Path '%USERPROFILE%\\mine;C:\\other' -Type ExpandString`;
+  const all = `${bin.replaceAll('/', '\\')};%USERPROFILE%\\mine;C:\\other`;
+  run(mine);
   const both = run(`irm ${server}/install.ps1 | iex; irm ${server}/install.ps1 | iex; everytest --version`, { EVERYTEST_NO_MODIFY_PATH: '' });
   assert.match(both.stdout, /^everytest \d/m, both.all);
   install({ EVERYTEST_NO_MODIFY_PATH: '' });
-  assert.equal(run(read).stdout.trim(), `${bin.replaceAll('/', '\\')};%USERPROFILE%\\mine;C:\\other`);
+  assert.equal(run(read).stdout.trim(), all);
+  // On the PATH of one terminal, others do not find it yet.
+  run(`${mine}; $env:Path = '${bin.replaceAll('/', '\\')};' + $env:Path; irm ${server}/install.ps1 | iex`, { EVERYTEST_NO_MODIFY_PATH: '' });
+  assert.equal(run(read).stdout.trim(), all);
 });
 
 test('npx everytest check, with nothing installed', () => {

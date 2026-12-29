@@ -31,7 +31,8 @@ function Install-EveryTest {
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     try {
       $before = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-      if (($before -split ';') -contains $folder) { return }
+      $all = "$([Environment]::ExpandEnvironmentVariables($before));$([Environment]::GetEnvironmentVariable('Path', 'Machine'))"
+      if (($all -split ';') -contains $folder) { return }
       $key.SetValue('Path', (@($folder) + @($before -split ';' | Where-Object { $_ }) -join ';'), 'ExpandString')
     } finally { $key.Close() }
     # Setting any variable tells the programs that run to read them again.
@@ -85,12 +86,13 @@ function Install-EveryTest {
 
   $plugins = Get-ChildItem $bin -Filter 'everytest-*.exe' | ForEach-Object { $_.BaseName -replace '^everytest-' }
   Write-Host "Installed $version in $bin, with the plugins $($plugins -join ', ')"
-  if (($env:Path -split ';') -contains $bin) { return }
+  $here = ($env:Path -split ';') -contains $bin
   if ($env:EVERYTEST_NO_MODIFY_PATH -eq '1') {
-    Write-Host "Put this folder on your PATH: $bin"
+    if (-not $here) { Write-Host "Put this folder on your PATH: $bin" }
   } else {
+    # Also when it is on the PATH here: that can be this terminal alone.
     put_on_path $bin
-    $env:Path = "$bin;$env:Path"
+    if (-not $here) { $env:Path = "$bin;$env:Path" }
     Write-Host 'It is on your PATH, here and in new terminals.'
   }
 }

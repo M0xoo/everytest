@@ -1,0 +1,7 @@
+exit code 0
+cleanup › sign-out.teardown.ts › signs out: passed, 1 tries
+setup › sign-in.setup.ts › signs in: passed, 1 tries
+signed in › first.spec.ts › says where it is: passed, 1 tries
+signed in › first.spec.ts › says where it is: passed, 1 tries
+0-false: {"output":"elsewhere/first-says-where-it-is-signed-in","round":0,"timeout":30000}
+1-false: {"output":"elsewhere/first-says-where-it-is-signed-in-repeat1","round":1,"timeout":30000}

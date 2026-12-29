@@ -215,6 +215,16 @@
     "kind": "expect"
   },
   {
+    "name": "film",
+    "description": "Film the screen",
+    "kind": "act"
+  },
+  {
+    "name": "endFilm",
+    "description": "Stop filming, and write the video if there is a path for it",
+    "kind": "act"
+  },
+  {
     "name": "launch",
     "description": "Start the app again; { clear } also deletes what it stored, { url } opens it with a link. { package, permissions, arguments, stop } starts any app there is",
     "kind": "act"

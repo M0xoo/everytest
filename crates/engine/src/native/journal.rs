@@ -15,8 +15,19 @@ use tokio::{sync::OnceCell, time::Instant};
 use super::{World, browser::PagePlace, value::Local};
 
 /// Calls that change nothing, so they are asked again rather than believed.
-const READS: &[&str] =
-    &["content", "cookies", "expect", "read", "screenshot", "title", "url", "wait_for", "wait_for_function", "wait_for_load"];
+const READS: &[&str] = &[
+    "content",
+    "cookies",
+    "expect",
+    "read",
+    "screenshot",
+    "title",
+    "types_secret",
+    "url",
+    "wait_for",
+    "wait_for_function",
+    "wait_for_load",
+];
 
 pub fn is_read(action: &str) -> bool {
     READS.contains(&action)
@@ -113,6 +124,11 @@ impl Journal {
 
     pub fn is_replaying(&self) -> bool {
         self.next.get() < self.kept.len()
+    }
+
+    /// Whether a call was made that is not kept.
+    pub fn is_live(&self) -> bool {
+        self.is_live.initialized()
     }
 
     /// When a run from the start would have been here.

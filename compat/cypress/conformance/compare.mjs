@@ -173,6 +173,14 @@ const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.jso
 const differs = new Map();
 const differ = (name, text) => differs.set(name, [...(differs.get(name) ?? []), text]);
 const short = (text) => (text === undefined || text === null ? 'nothing' : text.length > 400 ? `${text.slice(0, 400)}…` : text);
+/** Both, from shortly before the place where they part. */
+const apart = (cypress, everytest) => {
+  let at = 0;
+  while (cypress && everytest && at < cypress.length && cypress[at] === everytest[at]) at++;
+  const from = at > 120 ? at - 60 : 0;
+  const cut = (text) => (text && from ? `…${short(text.slice(from))}` : short(text));
+  return `cypress:   ${cut(cypress)}\n      everytest: ${cut(everytest)}`;
+};
 
 let wordings = 0;
 for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
@@ -181,7 +189,7 @@ for (const name of new Set([...theirs.tests.keys(), ...mine.tests.keys()])) {
     differ(name, `cypress: ${cypress?.state ?? 'no such test'}   everytest: ${everytest?.state ?? 'no such test'}\n      ${short(everytest?.error ?? cypress?.error)}`);
   } else if (cypress.error !== everytest.error) {
     wordings++;
-    differ(name, `fails with other words\n      cypress:   ${short(cypress.error)}\n      everytest: ${short(everytest.error)}`);
+    differ(name, `fails with other words\n      ${apart(cypress.error, everytest.error)}`);
   }
 }
 const [theirSight, mySight] = [bySight(theirs.seen), bySight(mine.seen)];
@@ -194,7 +202,7 @@ for (const [key, facts] of theirSight) {
     continue;
   }
   for (let index = 0; index < Math.max(facts.length, others.length); index++) {
-    if (facts[index] !== others[index]) differ(name, `sees something else\n      cypress:   ${short(facts[index])}\n      everytest: ${short(others[index])}`);
+    if (facts[index] !== others[index]) differ(name, `sees something else\n      ${apart(facts[index], others[index])}`);
   }
 }
 for (const key of mySight.keys()) if (!theirSight.has(key)) differ(key, 'only EveryTest got here');
@@ -208,7 +216,7 @@ for (const name of theirs.tests.keys()) {
   const [command, title] = name.slice(EFFECTS.length).split(' › ');
   const [cypress, everytest, without] = [theirs, mine, idle].map(({ effects }) => JSON.stringify(effects[`${command}-${title}`]));
   if (cypress === undefined) differ(name, 'the application saw nothing of it in Cypress');
-  else if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
+  else if (cypress !== everytest) differ(name, `has another effect\n      ${apart(cypress, everytest)}`);
   else if (!idle.tests.has(name)) differ(name, 'the build with idle commands did not get here');
   else if (cypress === without && idle.tests.get(name).state === 'passed') differ(name, 'a command that does nothing is not noticed');
   const isProven = theirs.tests.get(name).state === 'passed' && !differs.has(name);
@@ -221,7 +229,7 @@ const watched = Object.fromEntries(Object.keys(WATCHED).map((file) => [file, [..
 for (const name of Object.values(watched).flat()) {
   const key = name.split(' › ').at(-1).replaceAll(' ', '-').replaceAll(':', '');
   const [cypress, everytest] = [theirs, mine].map(({ effects }) => JSON.stringify(effects[key]));
-  if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
+  if (cypress !== everytest) differ(name, `has another effect\n      ${apart(cypress, everytest)}`);
 }
 
 // What EveryTest tells about a test beside how it ended: the steps with their time, the page at the failure, and nothing secret.

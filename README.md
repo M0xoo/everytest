@@ -91,7 +91,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
-| `desktop` | [A Mac app](site/docs/desktop.md), in the background | A Mac |
+| `desktop` | [A Mac app](site/docs/desktop.md) | A Mac |
 | `database` | [A SQLite database](site/docs/database.md): fill it, ask it, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 

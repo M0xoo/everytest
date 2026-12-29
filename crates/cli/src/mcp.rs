@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use everytest_engine::{Error, Filter, Options, Output, session};
+use everytest_engine::{Error, Filter, KEEP_AFTER, Options, Output, session};
 use everytest_protocol::{Action, VIEW};
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -196,7 +196,7 @@ impl Server {
             last_failed: asked.last_failed,
             only_changed: asked.only_changed,
             overrides,
-            keep_after: (!asked.from_start).then_some(1000),
+            keep_after: (!asked.from_start).then_some(KEEP_AFTER),
             env: text_environment(),
             ..Options::default()
         };

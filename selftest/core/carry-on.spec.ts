@@ -157,6 +157,7 @@ for (const runtime of ['', 'node']) {
 
     test('the command of the report carries on, however the test was chosen before', async ({ shop }) => {
       const first = await shop.run('--grep=buys');
+      expect(first.said).toContain('this command carries on from there');
       const [, place] = first.said.match(/Run it again: everytest check (\S+)/)!;
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
       const second = await shop.run(place);
@@ -176,7 +177,8 @@ for (const runtime of ['', 'node']) {
     test('with other options it does not carry on, and says so', async ({ shop }) => {
       await shop.run();
       const second = await shop.run('--timeout=30000');
-      expect(second.said).toContain('a.spec.ts:7 no longer waits where it stopped');
+      expect(second.said).toContain('what you ran, with all its options, carries on from there');
+      expect(second.said).toContain('a.spec.ts:7 no longer waits: ');
       expect(second.said).not.toContain('Carried on');
       expect(second.afterwards).toEqual(FAILED_RUN);
     });
@@ -245,7 +247,7 @@ test('the line it was at has another test now', async ({ shop }) => {
   await shop.run('a.spec.ts:7');
   shop.edit('a.spec.ts', 'const started', '\nconst started');
   const { said, exitCode } = await shop.run('a.spec.ts:7');
-  expect(said).toContain('no tests found at a.spec.ts:7. If the test moved, `everytest check --list a.spec.ts` says');
+  expect(said).toContain('no tests found at a.spec.ts:7. There are tests at a.spec.ts:8\n');
   expect(exitCode).toBe(1);
 });
 

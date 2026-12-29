@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
@@ -187,7 +187,7 @@ enum CarryOn {
 impl CarryOn {
     fn keep_after(self) -> Option<u32> {
         match self {
-            Self::Auto => Some(1000),
+            Self::Auto => Some(KEEP_AFTER),
             Self::Always => Some(0),
             Self::Never => None,
         }
@@ -227,7 +227,8 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
 }
 
 /// Why a run is on its own, and may find the ports of its servers taken.
-const BUSY: &str = "  ! Another run is going on in this folder. This one runs beside it, with servers of its own.";
+const BUSY: &str =
+    "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
 
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();

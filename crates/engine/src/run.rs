@@ -11,6 +11,7 @@ use std::{
 
 use everytest_protocol::Json;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
@@ -50,6 +51,9 @@ impl From<&str> for Filter {
     }
 }
 
+/// The milliseconds a test has to take to its failure to be kept, if nothing else is said.
+pub const KEEP_AFTER: u32 = 1000;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Options {
     pub config: Option<PathBuf>,
@@ -77,6 +81,25 @@ pub struct Options {
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
+}
+
+impl Options {
+    /// The same, for all tests.
+    fn anywhere(&self) -> Self {
+        Self { filters: Vec::new(), grep: None, grep_invert: None, last_failed: false, only_changed: None, ..self.clone() }
+    }
+
+    /// Whether they only choose tests, so that a command with the place of a test asks for the same.
+    fn is_plain(&self) -> bool {
+        let plain = Self {
+            overrides: json!({}),
+            keep_after: Some(KEEP_AFTER),
+            env: self.env.clone(),
+            color: self.color,
+            ..Self::default()
+        };
+        self.anywhere() == plain
+    }
 }
 
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.
@@ -121,17 +144,9 @@ impl Kept {
     /// Whether `options` ask for the same run again, or for the test by the place that the report names.
     fn is_for(&self, options: &Options) -> bool {
         let place = Filter { file: self.file().display().to_string(), line: Some(self.test.line) };
-        let anywhere = |options: &Options| Options {
-            filters: Vec::new(),
-            grep: None,
-            grep_invert: None,
-            last_failed: false,
-            only_changed: None,
-            ..options.clone()
-        };
-        let is_by_place = Options { filters: vec![place], ..anywhere(options) } == *options;
+        let is_by_place = Options { filters: vec![place], ..options.anywhere() } == *options;
         let essence = |options: &Options| {
-            let mut options = if is_by_place { anywhere(options) } else { options.clone() };
+            let mut options = if is_by_place { options.anywhere() } else { options.clone() };
             options.color = false;
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
@@ -206,7 +221,7 @@ impl Engine {
                 }
             } else if kept.options.live.is_none() && options.keep_after.is_some() {
                 console.error_line(format_args!(
-                    "  {}:{} no longer waits where it stopped: only the same command with the same options carries on.",
+                    "  {}:{} no longer waits: this is not what it waited for, or its options differ. This run is from the start.",
                     kept.file().display(),
                     kept.test.line
                 ));
@@ -296,6 +311,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             let tests = std::slice::from_ref(&kept.test);
             let reporters = Reporters::read(&kept.config.reporter, &options.env, &kept.config.root, &crew.launcher.directory);
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
+            report.is_plain = options.is_plain();
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             report.record(kept.test.project, &kept.test.file, tried, true);
             if passed {
@@ -306,7 +322,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             if goes_on {
                 console.line(
                     "  This was not a run from the start: its page and data are those of the runs before. If the failure looks \
-                     wrong, add `--continue never` to run all of it from the start.",
+                     wrong, add `--continue never`, or `from_start` to a call, to run all of it from the start.",
                 );
                 return Ok(Went::Further);
             }
@@ -463,7 +479,7 @@ impl Finder<'_> {
         let projects = &config.projects;
         let is_all = wanted.filters.is_empty() && wanted.grep.is_none() && wanted.grep_invert.is_none();
         let asked_for = wanted.projects.clone();
-        let collected = self.find(wanted).await?;
+        let collected = self.find(wanted.clone()).await?;
         if collected.has_only && config.forbid_only {
             return Err(Error::Setup("test.only is forbidden, and a test uses it".into()));
         }
@@ -514,9 +530,27 @@ impl Finder<'_> {
         tests.retain(is_wanted);
         let is_fine = options.pass_with_no_tests || options.only_changed.is_some() || config.shard.is_some();
         if tests.is_empty() && !is_fine {
-            return Err(Error::Setup(nothing_found(&options.filters)));
+            return Err(Error::Setup(self.nothing_found(wanted, config).await?));
         }
         Ok(tests)
+    }
+
+    /// Lines move when a file is edited, so whoever asked for one is told where the tests are.
+    async fn nothing_found(&mut self, wanted: Wanted, config: &Config) -> Result<String> {
+        const SHOWN: usize = 5;
+        let [Filter { file, line: Some(line) }] = &wanted.filters[..] else { return Ok("no tests found".to_owned()) };
+        let mut problem = format!("no tests found at {file}:{line}");
+        let filters = vec![Filter { file: file.clone(), line: None }];
+        let there = self.find(Wanted { filters, ..wanted }).await?.tests;
+        let places: BTreeSet<_> = there.iter().map(|test| (&test.file, test.line)).collect();
+        if !places.is_empty() {
+            let place =
+                |(file, line): &(&PathBuf, u32)| format!("{}:{line}", file.strip_prefix(&config.root).unwrap_or(file).display());
+            let more = if places.len() > SHOWN { ", ..." } else { "" };
+            let shown: Vec<_> = places.iter().take(SHOWN).map(place).collect();
+            problem += &format!(". There are tests at {}{more}", shown.join(", "));
+        }
+        Ok(problem)
     }
 
     /// The tests in the files, of which Node reads those that our own runtime cannot.
@@ -566,16 +600,6 @@ impl Finder<'_> {
         self.crew.ready(node).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
         self.idle.push(node);
         Ok(node)
-    }
-}
-
-/// Lines move when a file is edited, so whoever asked for one is told how to find the test again.
-fn nothing_found(filters: &[Filter]) -> String {
-    match filters {
-        [Filter { file, line: Some(line) }] => {
-            format!("no tests found at {file}:{line}. If the test moved, `everytest check --list {file}` says where it is now")
-        }
-        _ => "no tests found".to_owned(),
     }
 }
 
@@ -714,6 +738,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
     let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
+    report.is_plain = options.is_plain();
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));

@@ -14,11 +14,11 @@ everytest check checkout.spec.ts:3
 If it took a second or more to get to the step that fails, the test waits there, with its page, fixtures and servers. The report says so:
 
 ```out
-  It waits where it stopped, for ten minutes: the same command with the same options carries on from there.
+  It waits where it stopped, for ten minutes: this command carries on from there.
 ```
 
 1. Fix the test or the app.
-2. Run the same command again, or the one after `Run it again:`. The steps already done are not done again.
+2. Run the command after `Run it again:`, with the options you had before. The steps already done are not done again.
 3. Once the rest passes, the whole test runs once from the start. That run is the one that counts.
 
 Pictures, videos and traces that the test asks for are written when it stops, and again when it was carried on.
@@ -57,7 +57,7 @@ The other way round, a test can pass when carried on and fail from the start. Th
 It starts from the beginning, and says why, when carrying on could mislead:
 
 - An earlier step, a hook, the config or another file of the tests was changed.
-- The command or its options are not the same. Another terminal window is fine.
+- The command has other options, or another command came in between. Another terminal window is fine.
 - The test stops at the same step again.
 - You changed the app, and the test uses more than one page, a terminal, a phone or another plugin.
 

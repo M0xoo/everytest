@@ -50,6 +50,8 @@ pub struct Report<'a> {
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// Whether the command that a failure names is all that was asked for.
+    pub is_plain: bool,
 }
 
 struct Entry<'a> {
@@ -147,7 +149,7 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0 }
+        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, is_plain: false }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -343,8 +345,8 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
-            text +=
-                "\n    It waits where it stopped, for ten minutes: the same command with the same options carries on from there.";
+            let what = if self.is_plain { "this command" } else { "what you ran, with all its options," };
+            let _ = write!(text, "\n    It waits where it stopped, for ten minutes: {what} carries on from there.");
         }
         text
     }

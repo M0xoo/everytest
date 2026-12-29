@@ -114,6 +114,7 @@ for (const runtime of ['', 'node']) {
       const second = await shop.run();
       expect(second.exitCode).toBe(1);
       expect(second.said).toMatch(/Carried on[^]*✗ expect[^]*#end[^]*carries on from there/);
+      expect(second.said).toContain('This was not a run from the start');
       expect(second.log).toEqual([]);
       shop.edit('second.html', 'wrong', 'right');
       const third = await shop.run();
@@ -141,7 +142,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('helper.ts', 'right', 'wrong');
       const second = await shop.run();
-      expect(second.said).toContain('Starting over: helper.ts changed too');
+      expect(second.said).toContain('Starting over: helper.ts changed.');
       expect(second.afterwards).toEqual(WHOLE_RUN);
       expect(second.exitCode).toBe(0);
     });
@@ -150,8 +151,56 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('a.spec.ts', "'beforeEach", "'before each");
       const second = await shop.run();
-      expect(second.said).toContain('Starting over: more than the test itself changed');
+      expect(second.said).toContain('Starting over: a.spec.ts changed outside of this test.');
       expect(second.afterwards).toEqual(['before each', ...FAILED_RUN.slice(1)]);
+    });
+
+    test('the command of the report carries on, however the test was chosen before', async ({ shop }) => {
+      const first = await shop.run('--grep=buys');
+      const [, place] = first.said.match(/Run it again: everytest check (\S+)/)!;
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      const second = await shop.run(place);
+      expect(second.said).toContain('Carried on');
+      expect(second.carriedOn).toEqual([]);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('it carries on in another terminal window', async ({ project, shop }) => {
+      project.env.TERM_SESSION_ID = 'one';
+      await shop.run();
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      project.env.TERM_SESSION_ID = 'two';
+      expect((await shop.run()).said).toContain('Carried on');
+    });
+
+    test('with other options it does not carry on, and says so', async ({ shop }) => {
+      await shop.run();
+      const second = await shop.run('--timeout=30000');
+      expect(second.said).toContain('a.spec.ts:7 no longer waits where it stopped');
+      expect(second.said).not.toContain('Carried on');
+      expect(second.afterwards).toEqual(FAILED_RUN);
+    });
+
+    test('it can be run from the start instead', async ({ shop }) => {
+      await shop.run();
+      shop.edit('second.html', 'wrong', 'right');
+      const second = await shop.run('--continue=never');
+      expect(second.said).not.toContain('Carried on');
+      expect(second.afterwards).toEqual(WHOLE_RUN);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('it passes from there on, but not from the start', async ({ shop }) => {
+      const answer = "response.end(existsSync('orders') ? 'made again' : (writeFileSync('orders', ''), 'made'))";
+      shop.edit('server.mjs', "response.end('made')", answer);
+      shop.edit('server.mjs', '{ appendFileSync,', '{ appendFileSync, existsSync, writeFileSync,');
+      shop.edit('a.spec.ts', "await request.post('/api'", "const order = await request.post('/api'");
+      shop.edit('a.spec.ts', "  await page.goto('/');", "  expect(await order.text()).toBe('made');\n  await page.goto('/');");
+      await shop.run();
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      const second = await shop.run();
+      expect(second.said).toMatch(/Carried on[^]*which is the run that counts:[^]*1 failed[^]*The run from the start counts/);
+      expect(second.exitCode).toBe(1);
     });
 
     test('responses it waited for are remembered', async ({ shop }) => {
@@ -191,6 +240,27 @@ for (const runtime of ['', 'node']) {
     });
   });
 }
+
+test('the line it was at has another test now', async ({ shop }) => {
+  await shop.run('a.spec.ts:7');
+  shop.edit('a.spec.ts', 'const started', '\nconst started');
+  const { said, exitCode } = await shop.run('a.spec.ts:7');
+  expect(said).toContain('no tests found at a.spec.ts:7. If the test moved, `everytest check --list a.spec.ts` says');
+  expect(exitCode).toBe(1);
+});
+
+test('a run that finds its port taken names the test that may wait there', async ({ project, shop }) => {
+  await shop.run();
+  expect((await project.check()).stderr).toContain('`everytest stop --all` ends it');
+});
+
+test('two runs at once: the second says that it is one', async ({ project, shop }) => {
+  project.write({ log: '' });
+  const first = project.checkAgain();
+  await expect.poll(() => shop.log()).toContain('GET /');
+  expect((await project.checkAgain()).stderr).toContain('Another run is going on in this folder');
+  expect((await first).stderr).not.toContain('Another run');
+});
 
 test('in CI nothing waits', async ({ project, shop }) => {
   project.env.CI = '1';

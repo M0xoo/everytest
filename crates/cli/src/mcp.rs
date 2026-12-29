@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{run_here, text_environment};
+use crate::{BUSY, run_here, text_environment};
 
 type Outcome<T> = everytest_engine::Result<T>;
 
@@ -33,7 +33,8 @@ EveryTest runs Playwright suites unchanged, and tests terminal programs, Android
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
 - Import from 'everytest' in new tests, or from '@playwright/test' where the project does.
 - Read the whole failure before running anything again: it has the step, the closest matches and the page as text. A test \
-run alone that took a second or more to get to the failing step waits there, and the same call carries on from it.
+run alone that took a second or more to get to the failing step waits there, and the same call carries on from it. \
+Only a run from the start proves a fix; `from_start` asks for one.
 - Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
 - What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
 
@@ -92,6 +93,9 @@ struct RunTests {
     /// Write the snapshots that differ or are missing.
     #[serde(default)]
     update_snapshots: bool,
+    /// Run everything from the start, also a test that waits where it stopped: `--continue never` on the command line.
+    #[serde(default)]
+    from_start: bool,
     /// The folder of the config, if it is not the one the server runs in.
     directory: Option<PathBuf>,
 }
@@ -192,7 +196,7 @@ impl Server {
             last_failed: asked.last_failed,
             only_changed: asked.only_changed,
             overrides,
-            keep_after: Some(1000),
+            keep_after: (!asked.from_start).then_some(1000),
             env: text_environment(),
             ..Options::default()
         };
@@ -201,7 +205,7 @@ impl Server {
             if env::var_os("CI").is_none() {
                 match session::run(&directory, &options, &show).await {
                     Ok(Some(outcome)) => return outcome,
-                    Ok(None) => {}
+                    Ok(None) => show(Output::Err(format!("{BUSY}\n"))),
                     Err(error) => show(Output::Err(format!("  ! {error}\n"))),
                 }
             }

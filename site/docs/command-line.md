@@ -32,7 +32,7 @@ everytest check --grep "places an order"
 | `--timeout <ms>` | How long a test may take |
 | `--headed` | Show the browser |
 | `--update-snapshots` | Write the snapshots that differ |
-| `--continue never` | Do not [keep a failed test](/docs/carry-on/) |
+| `--continue never` | Run from the start, and do not [keep a failed test](/docs/carry-on/) |
 | `--no-session` | Start from scratch and leave nothing running |
 | `-x` | Stop after the first failure |
 | `--isolate false` | Let tests [share a browser context](/docs/speed/) |

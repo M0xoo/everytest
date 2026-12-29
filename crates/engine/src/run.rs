@@ -95,18 +95,52 @@ struct Kept {
     global: Option<WorkerId>,
 }
 
-/// Variables that differ from one command to the next without meaning anything to a test.
-const PASSING_VARIABLES: &[&str] = &["_", "COLUMNS", "LINES", "OLDPWD", "SHLVL"];
+/// Variables that differ from one command or terminal window to the next without meaning anything to a test.
+const PASSING_VARIABLES: &[&str] = &[
+    "_",
+    "COLUMNS",
+    "GPG_TTY",
+    "ITERM_SESSION_ID",
+    "KITTY_WINDOW_ID",
+    "LINES",
+    "OLDPWD",
+    "SHLVL",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "STY",
+    "TERM_SESSION_ID",
+    "TMUX",
+    "TMUX_PANE",
+    "WEZTERM_PANE",
+    "WINDOW",
+    "WINDOWID",
+];
 
 impl Kept {
-    /// Whether `options` ask for the same run again.
+    /// Whether `options` ask for the same run again, or for the test by the place that the report names.
     fn is_for(&self, options: &Options) -> bool {
+        let place = Filter { file: self.file().display().to_string(), line: Some(self.test.line) };
+        let anywhere = |options: &Options| Options {
+            filters: Vec::new(),
+            grep: None,
+            grep_invert: None,
+            last_failed: false,
+            only_changed: None,
+            ..options.clone()
+        };
+        let is_by_place = Options { filters: vec![place], ..anywhere(options) } == *options;
         let essence = |options: &Options| {
-            let mut options = Options { color: false, ..options.clone() };
+            let mut options = if is_by_place { anywhere(options) } else { options.clone() };
+            options.color = false;
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
         essence(&self.options) == essence(options)
+    }
+
+    fn file(&self) -> &Path {
+        self.test.file.strip_prefix(&self.config.root).unwrap_or(&self.test.file)
     }
 }
 
@@ -158,11 +192,24 @@ impl Engine {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
         self.crew.launcher.plugins.drop_outdated();
+        let mut has_passed_from_there = false;
         if let Some(kept) = self.kept.take() {
-            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
-                self.kept = Some(kept);
-                console.connect(None);
-                return Ok(false);
+            if kept.is_for(&options) {
+                match carry_on(&mut self.crew, &kept, &options).await? {
+                    Went::Further => {
+                        self.kept = Some(kept);
+                        console.connect(None);
+                        return Ok(false);
+                    }
+                    Went::ToTheEnd => has_passed_from_there = true,
+                    Went::Nowhere => {}
+                }
+            } else if kept.options.live.is_none() {
+                console.error_line(format_args!(
+                    "  {}:{} no longer waits where it stopped: only the same command with the same options carries on.",
+                    kept.file().display(),
+                    kept.test.line
+                ));
             }
             self.crew.let_go(kept).await;
         }
@@ -193,6 +240,12 @@ impl Engine {
                 Err(error)
             }
         };
+        if has_passed_from_there && matches!(passed, Ok(false)) {
+            console.line(
+                "  The run from the start counts, so this is a failure. It passed when it was carried on: look for what an \
+                 earlier run left behind, such as data, and for what changed since.",
+            );
+        }
         console.connect(None);
         passed
     }
@@ -216,8 +269,17 @@ impl Engine {
     }
 }
 
-/// Runs a kept test on from where it stopped, and answers whether it stopped again, further on.
-async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
+/// How far a kept test got when it was carried on.
+enum Went {
+    /// It has to start over.
+    Nowhere,
+    /// It stopped again, and waits there.
+    Further,
+    ToTheEnd,
+}
+
+/// Runs a kept test on from where it stopped.
+async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Went> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     crew.send(kept.worker, ToWorker::CarryOn {});
@@ -226,7 +288,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     let problem = match attempt {
         Ok(CarriedOn { result: Some(result), .. }) if options.live.is_some() => {
             console.line(live(&result, &kept.config.root));
-            return Ok(true);
+            return Ok(Went::Further);
         }
         Ok(CarriedOn { result: Some(result), saved, .. }) => {
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
@@ -237,12 +299,16 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             report.record(kept.test.project, &kept.test.file, tried, true);
             if passed {
-                console.line("  It passes from there on. To be sure, once more from the start:");
-                return Ok(false);
+                console.line("  It passes from there on. Now the whole test from the start, which is the run that counts:");
+                return Ok(Went::ToTheEnd);
             }
             report.finish(started.elapsed(), false)?;
             if goes_on {
-                return Ok(true);
+                console.line(
+                    "  This was not a run from the start: its page and data are those of the runs before. If the failure looks \
+                     wrong, add `--continue never` to run all of it from the start.",
+                );
+                return Ok(Went::Further);
             }
             "it cannot be carried on again".to_owned()
         }
@@ -250,7 +316,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
         Err(error) => error.to_string(),
     };
     console.line(format_args!("  Starting over: {problem}."));
-    Ok(false)
+    Ok(Went::Nowhere)
 }
 
 /// A run that knows its config and its tests.
@@ -448,7 +514,7 @@ impl Finder<'_> {
         tests.retain(is_wanted);
         let is_fine = options.pass_with_no_tests || options.only_changed.is_some() || config.shard.is_some();
         if tests.is_empty() && !is_fine {
-            return Err(Error::Setup("no tests found".into()));
+            return Err(Error::Setup(nothing_found(&options.filters)));
         }
         Ok(tests)
     }
@@ -500,6 +566,16 @@ impl Finder<'_> {
         self.crew.ready(node).await?.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
         self.idle.push(node);
         Ok(node)
+    }
+}
+
+/// Lines move when a file is edited, so whoever asked for one is told how to find the test again.
+fn nothing_found(filters: &[Filter]) -> String {
+    match filters {
+        [Filter { file, line: Some(line) }] => {
+            format!("no tests found at {file}:{line}. If the test moved, `everytest check --list {file}` says where it is now")
+        }
+        _ => "no tests found".to_owned(),
     }
 }
 

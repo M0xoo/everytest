@@ -343,7 +343,8 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
-            text += "\n    It is kept where it stopped: the same command again carries on from there.";
+            text +=
+                "\n    It waits where it stopped, for ten minutes: the same command with the same options carries on from there.";
         }
         text
     }

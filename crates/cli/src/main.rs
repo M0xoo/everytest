@@ -226,6 +226,9 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     }
 }
 
+/// Why a run is on its own, and may find the ports of its servers taken.
+const BUSY: &str = "  ! Another run is going on in this folder. This one runs beside it, with servers of its own.";
+
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
     let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
@@ -254,6 +257,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
         // A run there can also leave a failed test there to carry on with.
         match session::run(&directory, &options, |output| output.print()).await {
             Ok(Some(outcome)) => return outcome,
+            Ok(None) if !options.list => eprintln!("{BUSY}"),
             Ok(None) => {}
             Err(error) => eprintln!("  ! {error}"),
         }

@@ -136,6 +136,23 @@ test('running tests', async ({ client }) => {
   });
 });
 
+test('a test that waits can be run from the start', async ({ client, project }) => {
+  project.write({
+    'b.spec.ts': `import { test, expect } from '@playwright/test';
+test('waits @main', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForTimeout(1100);
+  await expect(page.locator('h1')).toHaveText('Second', { timeout: 100 });
+});`,
+  });
+  const tests = ['b.spec.ts:2'];
+  expect((await client.call('run_tests', { tests })).text).toContain('carries on from there');
+  expect((await client.call('run_tests', { tests })).text).toContain('Starting over');
+  const { text } = await client.call('run_tests', { tests, from_start: true });
+  expect(text).toMatch(/1 failed/);
+  expect(text).not.toMatch(/Starting over|Carried on|carries on from there/);
+});
+
 test('steps go on from the ones before', async ({ client, project }) => {
   const first = await client.try("await page.goto('/'); console.log('title', await page.title());");
   expect(first.text).toMatch(/prepared[^]*title One[^]*Started from the beginning[^]*✓ done[^]*The page now: http\S+ "One"/);

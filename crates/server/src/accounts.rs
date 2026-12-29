@@ -22,6 +22,7 @@ use url::Url;
 
 use crate::{
     api::{Claim, Leaving, SIGNED_IN, Token, Way},
+    config::Clock,
     http::Refused,
     limits::Limits,
     machines::Machines,
@@ -56,6 +57,7 @@ pub struct Accounts {
     pub keep_runs: u32,
     pub limits: Limits,
     pub machines: Option<Machines>,
+    pub clock: Clock,
 }
 
 /// A browser that is at the service now.

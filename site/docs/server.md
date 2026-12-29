@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. So far people can sign in, form teams, and make projects and keys; runs come next.
+> This is not in a release yet. So far people can sign in, form teams, and see the runs that a key sent; the server does not run tests itself yet.
 
 A server is one program and one file. Write `server.yml`:
 
@@ -31,6 +31,7 @@ everytest server
 | `listen` | The address and port on this computer. The server speaks HTTP, so put a proxy with a certificate in front of it |
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
 | `on` | What `--on` calls this server; `everytest` if you say nothing |
+| `keep-runs` | For how many days runs are kept; 30 if you say nothing |
 | `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
 
@@ -50,9 +51,9 @@ Everybody who signs in gets an account of their own. One person can make one tea
 
 | | Owner | Member | Viewer |
 |---|---|---|---|
-| See the team and its projects | yes | yes | yes |
+| See the team, its projects and their runs | yes | yes | yes |
 | Make projects, and keys for them | yes | yes | |
-| Limit or delete a project, end the keys of others | yes | | |
+| Limit or delete a project, delete a run, end the keys of others | yes | | |
 | Invite, change roles, take people out, delete the team | yes | | |
 
 A team always has an owner. Who is taken out is out at once, and the keys they made stop.
@@ -60,6 +61,20 @@ A team always has an owner. Who is taken out is out at once, and the keys they m
 ## Projects and keys
 
 A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
+
+## Runs
+
+With a key, `everytest check` runs your tests where it is, and sends the run to the server while it goes on:
+
+```sh
+EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytest check
+```
+
+At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It does not get your code or the name of your computer, and where your project is only if a message says it.
+
+If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are not sent yet.
+
+A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
 
 ## Services to sign in with
 

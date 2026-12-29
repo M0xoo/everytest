@@ -93,8 +93,9 @@ function withMaker(object) {
   return make(type?.__pw_jsx_fragment ? elements.Fragment : type, props, key);
 }
 
-/** Whether what it holds is only known once it is asked for. */
-const isMadeUp = (value) => types.isProxy(value) && Reflect.ownKeys(value).length === 0;
+/** Whether what it holds is only known once it is asked for, or it has methods, which know more than a copy would. */
+const isMadeUp = (value) =>
+  types.isProxy(value) && (Reflect.ownKeys(value).length === 0 || Object.keys(value).some((name) => typeof value[name] === 'function'));
 
 /** Whether its functions work on something that a copy would not have: `{ get data() {…}, set(name, value) {…} }`. */
 function hidesState(value) {

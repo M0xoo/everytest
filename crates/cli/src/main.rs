@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Error, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
 use everytest_server as server;
 use flows::FlowArgs;
@@ -206,6 +206,11 @@ struct CheckArgs {
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
     #[arg(long)]
     watch: bool,
+    /// Whether to keep the run in `.everytest/runs`, for EveryTest Studio to open later. `pictures` keeps the screen after
+    /// every step too, and not only of a failure, which takes longer. The default is `false` when `CI` is set, and
+    /// `EVERYTEST_KEY` is not
+    #[arg(long, value_name = "WHICH", value_parser = ["true", "false", "pictures"])]
+    record: Option<String>,
     #[command(flatten)]
     flows: FlowArgs,
 }
@@ -220,7 +225,7 @@ enum CarryOn {
 impl CarryOn {
     fn keep_after(self) -> Option<u32> {
         match self {
-            Self::Auto => Some(1000),
+            Self::Auto => Some(KEEP_AFTER),
             Self::Always => Some(0),
             Self::Never => None,
         }
@@ -266,6 +271,10 @@ fn shown_afar(ending: Result<remote::Ending>) -> Result<bool> {
     }
 }
 
+/// Why a run is on its own, and may find the ports of its servers taken.
+const BUSY: &str =
+    "  ! Another run is going on in this folder, so this one starts servers of its own. If a port is taken, wait for the other.";
+
 async fn stop(all: bool) -> Result<()> {
     let directory = env::current_dir().unwrap_or_default();
     let session::Stopped { ended, left } = session::stop((!all).then_some(&*directory)).await?;
@@ -284,22 +293,50 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
+    let key = env::var("EVERYTEST_KEY").ok().filter(|key| !key.is_empty());
     let mut options = options(args, &directory);
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
+        if key.is_some() {
+            eprintln!("  ! a run on another machine is not sent to the server yet");
+        }
         return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
     }
+    let sender = key.filter(|_| options.record && !options.list).map(|key| {
+        let server = env::var("EVERYTEST_SERVER").ok().filter(|server| !server.is_empty());
+        server::Sender::new(server, key)
+    });
+    options.tells_where = sender.is_some();
+    let take = sender.as_ref().map(server::Sender::folder);
+    let show = move |output| match (output, &take) {
+        (Output::Kept(folder), Some(take)) => take(folder),
+        (output, _) => output.print(),
+    };
+    let passed = check_here(directory, options, use_session, show).await;
+    if let Some(sender) = sender {
+        sender.finish().await;
+    }
+    passed
+}
+
+async fn check_here(
+    directory: PathBuf,
+    mut options: Options,
+    use_session: bool,
+    show: impl Fn(Output) + Send + 'static,
+) -> Result<bool> {
     if use_session {
         // A run there can also leave a failed test there to carry on with.
-        match session::run(&directory, &options, |output| output.print()).await {
+        match session::run(&directory, &options, &show).await {
             Ok(Some(outcome)) => return outcome,
+            Ok(None) if !options.list => eprintln!("{BUSY}"),
             Ok(None) => {}
             Err(error) => eprintln!("  ! {error}"),
         }
     }
     options.keep_after = None;
-    run_here(directory, options, |output| output.print()).await
+    run_here(directory, options, show).await
 }
 
 async fn run_here(directory: PathBuf, options: Options, show: impl Fn(Output) + Send + 'static) -> Result<bool> {
@@ -370,7 +407,14 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         live: None,
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
+        interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
+        record: args.record.as_ref().map_or_else(
+            || env::var_os("CI").is_none() || env::var_os("EVERYTEST_KEY").is_some_and(|key| !key.is_empty()),
+            |record| record != "false",
+        ),
+        pictures: args.record.as_deref() == Some("pictures"),
+        tells_where: false,
     };
     args.flows.apply(&mut options, directory);
     options

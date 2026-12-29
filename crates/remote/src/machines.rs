@@ -139,7 +139,7 @@ fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
 /// The only document in `text`, as JSON has it. An error begins with its line.
 pub fn read_yaml(text: &str) -> std::result::Result<Value, String> {
     let documents = yaml::read(text).map_err(|error| format!(":{}: {}", error.at.line, error.message))?;
-    Ok(documents.first().map_or(Value::Null, |document| json(document, "{name}")))
+    Ok(documents.first().map_or(Value::Null, |document| document.value(&str::to_owned)))
 }
 
 /// Reads a `connection` for the machine called `name`.

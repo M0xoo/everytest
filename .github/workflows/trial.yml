@@ -5,29 +5,9 @@ concurrency: { group: desktop-who, cancel-in-progress: true }
 jobs:
   who:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false, fetch-depth: 0 }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with: { save-if: false }
-      - run: mkdir "$RUNNER_TEMP/who" "$RUNNER_TEMP/main"
-      - run: |
-          git worktree add --detach ../main origin/main
-          (cd ../main && cargo build --release --locked -p everytest -p everytest-desktop -p everytest-terminal --target-dir "$GITHUB_WORKSPACE/target")
-          cp target/release/everytest target/release/everytest-desktop target/release/everytest-terminal "$RUNNER_TEMP/main"
-      - run: git ls-files -z '*.rs' | xargs -0 touch && cargo build --release --locked -p everytest -p everytest-desktop -p everytest-terminal
       - run: examples/desktop/app/build.sh
-      - run: bash trial/who.sh "$GITHUB_WORKSPACE/target/release/everytest" "$RUNNER_TEMP/main/everytest" "$RUNNER_TEMP/who"
-      - name: The self-test with both, main has to fail
-        if: ${{ !cancelled() }}
-        working-directory: selftest/desktop
-        run: |
-          set +e
-          open -a TextEdit "$RUNNER_TEMP/mine.txt"; sleep 2
-          EVERYTEST_UNDER_TEST=$GITHUB_WORKSPACE/target/release/everytest "$RUNNER_TEMP/main/everytest" check --no-session --grep 'macOS says' > new.txt; new=$?; tail -30 new.txt | cut -c1-400
-          EVERYTEST_UNDER_TEST=$RUNNER_TEMP/main/everytest "$GITHUB_WORKSPACE/target/release/everytest" check --no-session --grep 'macOS says' > old.txt; old=$?; tail -30 old.txt | cut -c1-400
-          echo "SELFTEST with the fix: $new, with main: $old"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: who, path: "${{ runner.temp }}/who" }
+      - run: perl -e 'alarm 900; exec @ARGV' bash trial/start.sh

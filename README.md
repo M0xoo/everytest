@@ -98,7 +98,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `rabbitmq` | [RabbitMQ](site/docs/rabbitmq.md): send messages, and see what an app sends and gets | |
 | `kafka` | [Kafka](site/docs/kafka.md): send messages, and wait for what an app sends | |
 | `mail` | [E-mail](site/docs/mail.md): catch what an app sends, read it, follow its links | |
-| `storage` | [S3 and what speaks like it](site/docs/storage.md): put files in, read them, wait for what an app writes | |
+| `s3` | [S3 and what speaks like it](site/docs/s3.md): put files in, read them, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
 One test can ask for several.

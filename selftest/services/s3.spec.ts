@@ -3,40 +3,40 @@ import { expect, test } from '../project';
 import { checkWithout } from './outside';
 import { containers, has, killed, leaks } from './shared';
 
-const address = process.env.SELFTEST_STORAGE;
-const image = process.env.SELFTEST_STORAGE_IMAGE ?? 'versity/versitygw:v1.12.0';
+const address = process.env.SELFTEST_S3;
+const image = process.env.SELFTEST_S3_IMAGE ?? 'versity/versitygw:v1.12.0';
 
 const config = (options: string) => `import { defineConfig } from 'everytest';
-export default defineConfig({ workers: 4, timeout: 60_000, use: { storageOptions: { ${options} } } });
+export default defineConfig({ workers: 4, timeout: 60_000, use: { s3Options: { ${options} } } });
 `;
 
 const ALONE = `import { test, expect } from 'everytest';
 test.describe.configure({ mode: 'parallel' });
-for (let i = 0; i < 24; i++) test('test ' + i, async ({ storage }) => {
-  await expect(storage.objects()).toHaveCount(0);
-  await storage.put('a & b/ü 1+1.json', { of: i });
-  await expect(storage.object('a & b/ü 1+1.json')).toHaveValue({ of: i });
-  expect(await storage.objects('a & b/').keys()).toEqual(['a & b/ü 1+1.json']);
+for (let i = 0; i < 24; i++) test('test ' + i, async ({ s3 }) => {
+  await expect(s3.objects()).toHaveCount(0);
+  await s3.put('a & b/ü 1+1.json', { of: i });
+  await expect(s3.object('a & b/ü 1+1.json')).toHaveValue({ of: i });
+  expect(await s3.objects('a & b/').keys()).toEqual(['a & b/ü 1+1.json']);
 });
 `;
 
 const HOLDS = `import { test, expect } from 'everytest';
 import { writeFileSync } from 'node:fs';
-test('holds', async ({ storage }) => {
-  await storage.put('mine', 'x');
+test('holds', async ({ s3 }) => {
+  await s3.put('mine', 'x');
   writeFileSync('open', '');
-  await expect(storage.objects()).toHaveCount(2, { timeout: 50_000 });
+  await expect(s3.objects()).toHaveCount(2, { timeout: 50_000 });
 });
 `;
 
 const WAITS = `import { test, expect } from 'everytest';
-test('waits', async ({ storage, terminal }) => {
-  const { origin, username, password, pathname } = new URL(await storage.address());
+test('waits', async ({ s3, terminal }) => {
+  const { origin, username, password, pathname } = new URL(await s3.address());
   const env = { AWS_ENDPOINT_URL: origin, AWS_ACCESS_KEY_ID: username, AWS_SECRET_ACCESS_KEY: password, AWS_REGION: 'us-east-1' };
   let waited = 0;
   for (let i = 0; i < 6; i++) {
     const write = terminal.exec(['sh', '-c', \`echo \${i} | aws s3 cp - s3:/\${pathname}/file; perl -MTime::HiRes=time -e 'print int(time * 1000)'\`], { env });
-    await expect(storage.object('file')).toHaveValue(i + '\\n', { timeout: 20_000 });
+    await expect(s3.object('file')).toHaveValue(i + '\\n', { timeout: 20_000 });
     const seen = Date.now();
     waited += seen - Number((await write).stdout.trim().split('\\n').at(-1));
   }
@@ -59,7 +59,7 @@ const buckets = async (project) => JSON.parse(await aws(project, 's3api', 'list-
 for (const [name, server] of [['a container', image], ['a server that runs', address]] as const) {
   test.describe(name, () => {
     test.beforeEach(async ({ project }) => {
-      test.skip(!server, 'SELFTEST_STORAGE is not set');
+      test.skip(!server, 'SELFTEST_S3 is not set');
       test.skip(server === image && !(await has(project, 'docker')), 'docker is not installed');
       project.write({ 'everytest.config.ts': config(`server: '${server}'`) });
     });
@@ -84,16 +84,16 @@ test('a container goes away with a plugin that is killed', async ({ project }) =
   // That of the test before may still be going away.
   await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
   project.write({ 'everytest.config.ts': config(`server: '${image}'`), 'a.spec.ts': HOLDS });
-  const run = killed(project, 'everytest-storage');
+  const run = killed(project, 'everytest-s3');
   await expect.poll(() => containers(project), { timeout: 60_000 }).not.toBe('');
-  expect((await run).said).toContain('the storage plugin failed');
+  expect((await run).said).toContain('the s3 plugin failed');
   await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
 });
 
 test.describe('on a server that runs', () => {
   test.describe.configure({ mode: 'serial' });
   test.beforeEach(async ({ project }) => {
-    test.skip(!address || !(await has(project, 'aws')), 'SELFTEST_STORAGE is not set, or the AWS CLI is not installed');
+    test.skip(!address || !(await has(project, 'aws')), 'SELFTEST_S3 is not set, or the AWS CLI is not installed');
     project.write({ 'everytest.config.ts': config('server: process.env.SERVER') });
     project.env.SERVER = address!;
   });
@@ -115,11 +115,11 @@ test.describe('on a server that runs', () => {
       'a.spec.ts': `import { test } from 'everytest';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 const time = existsSync('time') ? Number(readFileSync('time', 'utf8')) + 1 : 1;
-test('writes', async ({ storage }) => {
+test('writes', async ({ s3 }) => {
   writeFileSync('time', String(time));
-  await storage.put('n' + time, { n: 1 });
-  await storage.put('page', '<h1>Shop</h1>', { type: 'text/html' });
-  await storage.putFile('letter' + time, 'letter.txt');
+  await s3.put('n' + time, { n: 1 });
+  await s3.put('page', '<h1>Shop</h1>', { type: 'text/html' });
+  await s3.putFile('letter' + time, 'letter.txt');
 });
 `,
     });
@@ -146,13 +146,13 @@ test('writes', async ({ storage }) => {
     await passes(project.check());
     expect(await state()).toEqual([letter(1), letter(2), n(1), n(2), page]);
     project.env.FRESH = '1';
-    await passes(checkWithout(project, 'everytest-storage', 'fresh'));
+    await passes(checkWithout(project, 'everytest-s3', 'fresh'));
     expect(await state()).toHaveLength(7);
     await passes(project.check());
     expect(await state()).toEqual([letter(4), n(4), page]);
     for (const [step, left] of [['put', [letter(1)]], ['putFile', [n(1), page]]] as const) {
       await begin();
-      await passes(checkWithout(project, 'everytest-storage', step));
+      await passes(checkWithout(project, 'everytest-s3', step));
       expect(await state(), step).toEqual(left);
     }
     await aws(project, 's3', 'rb', '--force', `s3://${bucket}`);
@@ -162,14 +162,14 @@ test('writes', async ({ storage }) => {
     const { password } = new URL(address!);
     project.write({
       'a.spec.ts': `import { test, expect } from 'everytest';
-test('fails', async ({ storage, terminal }) => {
-  await storage.put('mine', 'x');
-  await terminal.run('echo "$URL" | wc -c', { env: { URL: await storage.address() } });
+test('fails', async ({ s3, terminal }) => {
+  await s3.put('mine', 'x');
+  await terminal.run('echo "$URL" | wc -c', { env: { URL: await s3.address() } });
   await expect(terminal).toHaveExitCode(0);
-  await expect(storage.object('yours')).toExist({ timeout: 100 });
+  await expect(s3.object('yours')).toExist({ timeout: 100 });
 });
-test('cannot start', async ({ storage, terminal }) => {
-  await terminal.run(['no-such-program', await storage.address()]);
+test('cannot start', async ({ s3, terminal }) => {
+  await terminal.run(['no-such-program', await s3.address()]);
 });
 `,
     });

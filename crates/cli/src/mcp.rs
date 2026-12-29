@@ -57,7 +57,7 @@ const PAGES: &[(&str, &str)] = pages![
     "rabbitmq",
     "kafka",
     "mail",
-    "storage",
+    "s3",
     "terminal",
     "android",
     "ios",
@@ -158,7 +158,7 @@ struct ReadDocs {
     /// - rabbitmq
     /// - kafka
     /// - mail
-    /// - storage
+    /// - s3
     /// - terminal
     /// - android
     /// - ios

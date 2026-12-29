@@ -1265,6 +1265,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-s3"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "everytest-plugin-sdk",
+ "everytest-service-sdk",
+ "jiff",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-server"
 version = "0.0.1"
 dependencies = [
@@ -1303,22 +1319,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "everytest-storage"
-version = "0.0.1"
-dependencies = [
- "aws-lc-rs",
- "everytest-plugin-sdk",
- "everytest-service-sdk",
- "jiff",
- "percent-encoding",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "url",
 ]
 
 [[package]]

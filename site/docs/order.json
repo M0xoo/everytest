@@ -13,7 +13,7 @@
     "rabbitmq",
     "kafka",
     "mail",
-    "storage",
+    "s3",
     "terminal",
     "android",
     "ios",

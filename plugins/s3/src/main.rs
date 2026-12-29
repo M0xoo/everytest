@@ -36,7 +36,7 @@ const KEYS: usize = 20;
 const TEXT: usize = 1000;
 const PLAIN: &str = "text/plain; charset=utf-8";
 
-/// The option `storageOptions`.
+/// The option `s3Options`.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
@@ -56,7 +56,7 @@ struct How {
 }
 
 #[derive(Default)]
-struct Storage {
+struct S3 {
     servers: Servers,
 }
 
@@ -65,11 +65,11 @@ struct Session {
     directory: PathBuf,
 }
 
-impl Plugin for Storage {
+impl Plugin for S3 {
     type Session = Session;
 
     fn name(&self) -> &str {
-        "storage"
+        "s3"
     }
 
     fn version(&self) -> &str {
@@ -98,7 +98,7 @@ impl Plugin for Storage {
                 space
             }
             _ => {
-                return Err(PluginError::invalid("storageOptions need a server, such as 'versity/versitygw:v1.12.0', or a url"));
+                return Err(PluginError::invalid("s3Options need a server, such as 'versity/versitygw:v1.12.0', or a url"));
             }
         };
         Ok(Session { space, directory: setup.directory })
@@ -134,7 +134,7 @@ impl Plugin for Storage {
             }
             "keys" => to_json(&client.keys(bucket, prefix(&usage)?).await?),
             "address" => to_json(address.as_str()),
-            VIEW => to_json(&View { title: "Storage".into(), lines: listed(&client.keys(bucket, "").await?), ..View::default() }),
+            VIEW => to_json(&View { title: "S3".into(), lines: listed(&client.keys(bucket, "").await?), ..View::default() }),
             matcher => {
                 expect(&session.space, matcher, &usage).await?;
                 to_json(&())
@@ -235,5 +235,5 @@ async fn expect(space: &Space, matcher: &str, usage: &Usage) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    serve(Storage::default()).await
+    serve(S3::default()).await
 }

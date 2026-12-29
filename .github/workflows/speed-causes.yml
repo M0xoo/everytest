@@ -1,0 +1,79 @@
+name: Causes
+# Where 1000 tests with 2 and 4 workers lose time: one change at a time, on three machines.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-causes.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: faster-than-hurl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          build() {
+            find crates -name '*.rs' -exec touch {} +
+            cargo build --release -p everytest
+            mkdir -p "builds/$1" && cp target/release/everytest "builds/$1"
+          }
+          build branch
+          sed -i 's/^#\[tokio::main\]$/#[tokio::main(flavor = "current_thread")]/' crates/cli/src/main.rs
+          git diff --exit-code --quiet && exit 1
+          build single
+          git checkout -q crates
+          cargo add -q -p everytest mimalloc@=0.1.52
+          sed -i 's/^#\[tokio::main\]$/#[global_allocator]\nstatic ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;\n\n&/' crates/cli/src/main.rs
+          git diff --stat
+          build mimalloc
+          sha256sum builds/*/everytest
+          test "$(sha256sum builds/*/everytest | cut -d' ' -f1 | sort -u | wc -l)" = 3
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: builds
+          path: builds
+          retention-days: 1
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: builds
+          path: builds
+      - run: |
+          chmod +x builds/*/everytest
+          lscpu | grep 'Model name' | tee -a "$GITHUB_STEP_SUMMARY"
+          version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
+          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
+          echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
+          mkdir hurl-8 && tar -xzf hurl.tar.gz -C hurl-8 --strip-components=1
+          sudo apt-get update -qq; sudo apt-get install -qy "linux-tools-$(uname -r)" > /dev/null || echo 'no perf here'
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          node bench/trial/causes.mjs builds hurl-8/bin/hurl | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - if: ${{ !cancelled() }}
+        run: |
+          for j in 1 2; do
+            echo "==== $j at once, threads"; perf report -i /tmp/perf-$j --no-children --sort comm -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 12'
+            echo "==== $j at once, own"; perf report -i /tmp/perf-$j --no-children --sort comm,symbol -g none --stdio 2>/dev/null | awk '!/^#/ && NF && ++n <= 60 { print substr($0, 1, 150) }'
+          done

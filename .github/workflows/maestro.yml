@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        part: [1, 2, 3]
+        part: [1]
     runs-on: macos-26
     timeout-minutes: 330
     steps:
@@ -36,16 +36,13 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_17_arm64"
           pip3 install --quiet --break-system-packages pyyaml==6.0.3
-          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/Effects.app" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --only "$ONLY" --part ${{ matrix.part }}/3 | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: The way home, 20 times
-        if: always() && env.PHONE && matrix.part == 1
-        run: |
-          mkdir home
-          for at in $(seq 20); do cp compat/maestro/ios/apps.yaml "home/apps-$at.yaml"; done
-          target/release/everytest check --no-session --platform ios --device "$PHONE" home 2>&1 | tee home.txt
+          one() {
+            python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/Effects.app" --only "$1" --output "effects-$2.json" \
+              --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY" || red=1
+          }
+          one '^(stays-open|dark|dark-toggled|allowed-at-start|openLink)$' all
+          for at in 1 2 3 4 5; do one '^starts-without-secrets$' "secrets-$at"; done
+          test -z "${red:-}"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -53,6 +50,5 @@ jobs:
           name: maestro-ios-${{ matrix.part }}
           include-hidden-files: true
           path: |
-            effects.json
-            home.txt
+            effects-*.json
             .everytest

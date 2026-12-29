@@ -63,6 +63,8 @@ function start(session, room, command) {
   child.stdin.on('error', () => {});
   child.on('close', code => tell('ended', room.over ? { lost: 'it reached its limit' } : { code }));
   watchFile(join(room.folder, 'over'), { interval: 100 }, () => {
+    // It is called once for a file that is not there, too.
+    if (!existsSync(join(room.folder, 'over'))) return;
     room.over = true;
     empty(room);
   });

@@ -12,9 +12,9 @@ jobs:
       matrix:
         include:
           - { name: fixed, commit: 0421c72939a34a60a4e90b945a6c28718a8657d0 }
-          - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
           - { name: before, commit: 8a8e03ae60f1634a880e041a3348aa0719afa4c5 }
-          - { name: newctx, commit: 467d7b723931ab72e60ec8310299516815d2973e }
+          - { name: newctx, commit: 932316818f989ad17d3c1917113712c82e90f18f }
+          - { name: order, commit: 03693759b342ce883ed30404baab48c816d867c1 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,8 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { what: "--config probe/playwright.config.ts --repeat-each=8", build: fixed, alone: 0 }
-          - { what: "--config probe/playwright.config.ts --repeat-each=8", build: moved, alone: 1 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=7", build: fixed, alone: 0 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 467d7b723931ab72e60ec8310299516815d2973e
+          ref: 03693759b342ce883ed30404baab48c816d867c1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -87,12 +86,18 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: |
-          SPECS="tests/settings.spec.ts tests/launch.spec.ts tests/request.spec.ts tests/session.spec.ts"
+          curl -fsSL -o tests/settings.spec.ts https://raw.githubusercontent.com/M0xoo/everytest/932316818f989ad17d3c1917113712c82e90f18f/compat/playwright/conformance/tests/settings.spec.ts
           ARGS="--retries=0 --workers=2 --reporter=list"
+          SPECS="tests/settings.spec.ts tests/launch.spec.ts tests/order.spec.ts"
           echo "##### Playwright"; npx playwright test $SPECS $ARGS || true
-          for build in before newctx; do for runtime in native node; do
+          for build in before newctx order; do for runtime in native node; do
             echo "##### $build $runtime"
             EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check $SPECS $ARGS || true
           done; done
-          for runtime in native node; do echo "##### whole comparison $runtime"; EVERYTEST_RUNTIME=$runtime node compare.mjs ../../../built/newctx/everytest || true; done
+          cd features
+          echo "##### pages Playwright"; ../node_modules/.bin/playwright test pages-in-order $ARGS || true
+          for build in before order; do echo "##### pages $build"; EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session pages-in-order $ARGS || true; done
+          echo "##### all features order"; EVERYTEST_RUNTIME=native ../../../../built/order/everytest check --no-session --retries=0 --reporter=list 2>&1 | grep -E '✗|passed' || true
+          cd ..
+          for build in newctx order; do for runtime in "" node; do echo "##### whole comparison $build $runtime"; EVERYTEST_RUNTIME=$runtime node compare.mjs ../../../built/$build/everytest || true; done; done
         working-directory: compat/playwright/conformance

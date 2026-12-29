@@ -240,15 +240,22 @@ pub async fn check_in(
         run.set_up().await.map_err(gone)?;
         let is_kept = run.link().map_err(gone)?.ends.keep(&kept).await;
         if is_kept.map_err(|error| Error::Setup(format!("the sandbox cannot be kept for the next runs: {error}")))? {
-            run.link = None;
+            run.let_go().await;
             run.connect(machine(Some(&kept))).await.map_err(failed)?;
         }
         Ok(())
     };
-    tokio::select! {
-        ready = ready => ready?,
-        _ = signal::ctrl_c() => return Ok(Ending::Stopped),
+    let ready = tokio::select! {
+        ready = ready => ready,
+        _ = signal::ctrl_c() => {
+            run.let_go().await;
+            return Ok(Ending::Stopped);
+        }
+    };
+    if ready.is_err() {
+        run.let_go().await;
     }
+    ready?;
     run.finish().await
 }
 
@@ -442,6 +449,21 @@ impl<'s> Run<'s> {
     }
 
     async fn finish(mut self) -> Result<Ending> {
+        let ending = self.end().await;
+        self.let_go().await;
+        ending
+    }
+
+    /// Hangs up. A sandbox ends with that.
+    async fn let_go(&mut self) {
+        if let Some(link) = self.link.take()
+            && link.ends.is_sandbox()
+        {
+            link.ends.close().await;
+        }
+    }
+
+    async fn end(&mut self) -> Result<Ending> {
         let interrupted = tokio::select! {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,
@@ -472,11 +494,10 @@ impl<'s> Run<'s> {
                 Err(Trouble::Final(error) | Trouble::Refused(error)) => return Err(error),
                 Err(Trouble::Lost(why)) => why,
             };
-            let link = self.link.take();
-            if link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
+            if self.link.as_ref().is_some_and(|link| link.ends.is_sandbox()) {
                 return Err(Error::Setup(format!("the run did not end, as its sandbox is gone: {why}")));
             }
-            let was_connected = link.is_some();
+            let was_connected = self.link.take().is_some();
             let name = self.machine_name().to_owned();
             if was_connected {
                 let goes_on = if self.is_ordered { "The run goes on there" } else { "Nothing runs there yet" };

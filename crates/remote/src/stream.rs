@@ -6,6 +6,7 @@ use std::{
     path::Path,
     process::Stdio,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use everytest_engine::{Error, Result};
@@ -19,6 +20,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream},
     process::{Child, Command},
     sync::mpsc,
+    time::timeout,
 };
 
 use crate::{
@@ -31,6 +33,8 @@ use crate::{
 pub const SANDBOX: &str = "sandbox";
 /// Later sandboxes with the name it gets as their option `from` begin as this one is now.
 const KEEP: &str = "keep";
+/// How long a sandbox may take to end.
+const LAST_WORDS: Duration = Duration::from_secs(5);
 /// How much is on its way inside of this process.
 const ROOM: usize = 64 * 1024;
 /// How much of what a connection says is worth keeping.
@@ -85,6 +89,13 @@ impl Ends {
             Ok(_) => Ok(true),
             Err(error) if error.code == ErrorCode::Unsupported => Ok(false),
             Err(error) => Err(Error::Setup(error.message)),
+        }
+    }
+
+    /// Ends the sandbox and waits until nothing of it is left, which a plugin that is killed could not see to.
+    pub async fn close(&self) {
+        if let Self::Session { plugin, session } = self {
+            let _ = timeout(LAST_WORDS, plugin.ask(Method::Close, Some(*session), None, &())).await;
         }
     }
 

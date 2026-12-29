@@ -79,7 +79,7 @@ for (const runtime of ['', 'node']) {
       const first = await shop.run();
       expect(first.exitCode).toBe(1);
       expect(first.log).toEqual(FAILED_RUN);
-      expect(first.said).toContain('carries on from there');
+      expect(first.said).toContain('It waits where it stopped');
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
       const second = await shop.run();
       expect(second.said).toMatch(/Carried on.*saved [1-9]\d*\.\ds/);
@@ -220,14 +220,14 @@ for (const runtime of ['', 'node']) {
     test('a test that looks at what its page came with is not kept', async ({ shop }) => {
       shop.edit('a.spec.ts', "await page.goto('/');", "expect((await page.goto('/'))!.status()).toBe(200);");
       const { said, log } = await shop.run();
-      expect(said).not.toContain('carries on');
+      expect(said).not.toContain('It waits where it stopped');
       expect(log).toEqual(WHOLE_RUN);
     });
 
     test('a test that listens to its page is not kept', async ({ shop }) => {
       shop.edit('a.spec.ts', "  await page.goto('/');", "  page.on('console', () => {});\n  await page.goto('/');");
       const { said, log } = await shop.run();
-      expect(said).not.toContain('carries on');
+      expect(said).not.toContain('It waits where it stopped');
       expect(log).toEqual(WHOLE_RUN);
     });
 
@@ -244,7 +244,7 @@ for (const runtime of ['', 'node']) {
 
     test('it can be turned off', async ({ shop }) => {
       const first = await shop.run('--continue', 'never');
-      expect(first.said).not.toContain('carries on');
+      expect(first.said).not.toContain('It waits where it stopped');
       expect(first.log).toEqual(WHOLE_RUN);
     });
   });
@@ -274,7 +274,7 @@ test('two runs at once: the second says that it is one', async ({ project, shop 
 test('in CI nothing waits', async ({ project, shop }) => {
   project.env.CI = '1';
   const { said, log } = await shop.run('--continue', 'always');
-  expect(said).not.toContain('carries on');
+  expect(said).not.toContain('It waits where it stopped');
   expect(log).toEqual(WHOLE_RUN);
   expect((await project.stop()).stdout).toBe('  no session\n');
 });
@@ -283,7 +283,7 @@ test('with tests side by side, none waits, and the next run does them all', asyn
   shop.edit('a.spec.ts', "test('buys'", "test('looks', async ({ page }) => { await page.goto('/second'); await page.waitForTimeout(1200); });\ntest('buys'");
   const first = await shop.run('--fully-parallel', '--workers=2');
   expect(first.said).toMatch(/1 failed, 1 passed/);
-  expect(first.said).not.toContain('carries on');
+  expect(first.said).not.toContain('It waits where it stopped');
   expect(first.log.filter((line) => line === 'afterEach')).toHaveLength(2);
   shop.edit('second.html', 'wrong', 'right');
   const second = await shop.run('--fully-parallel', '--workers=2');
@@ -315,7 +315,7 @@ for (const [what, variable] of [['home directory', 'HOME'], ['cache', 'XDG_CACHE
     project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
     if (variable === 'HOME') project.env.XDG_CACHE_HOME = null;
     project.env[variable] = project.at('long/'.repeat(30));
-    expect((await project.checkAgain('--continue=always')).stdout).toContain('carries on from there');
+    expect((await project.checkAgain('--continue=always')).stdout).toContain('It waits where it stopped');
     expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
   });
 }

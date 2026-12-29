@@ -146,11 +146,11 @@ test('waits @main', async ({ page }) => {
 });`,
   });
   const tests = ['b.spec.ts:2'];
-  expect((await client.call('run_tests', { tests })).text).toContain('carries on from there');
+  expect((await client.call('run_tests', { tests })).text).toContain('It waits where it stopped');
   expect((await client.call('run_tests', { tests })).text).toContain('Starting over');
   const { text } = await client.call('run_tests', { tests, from_start: true });
   expect(text).toMatch(/1 failed/);
-  expect(text).not.toMatch(/Starting over|Carried on|carries on from there/);
+  expect(text).not.toMatch(/Starting over|Carried on|It waits where it stopped/);
 });
 
 test('steps go on from the ones before', async ({ client, project }) => {

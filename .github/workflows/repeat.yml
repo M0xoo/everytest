@@ -11,7 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: sw, commit: 2f13f19101d9808fe19d2db1f45202a6b9392795 }
+          - { name: before, commit: eb6593515ca7efe76c77a9723699e8af5aad6e08 }
+          - { name: after, commit: c6e51788506acd429d950a2c7baf65afda12c92c }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 2f13f19101d9808fe19d2db1f45202a6b9392795
+          ref: c6e51788506acd429d950a2c7baf65afda12c92c
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -56,13 +57,13 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: |
-          cp ../../../ours/trial/upload.spec.ts tests/upload.spec.ts
-          ARGS="--retries=0 --workers=1 --reporter=list"
-          echo "##### Playwright"; npx playwright test upload tests/settings.spec.ts $ARGS || true
-          for runtime in native node; do
-            echo "##### $runtime"
-            EVERYTEST_RUNTIME=$runtime ../../../built/sw/everytest check upload tests/settings.spec.ts $ARGS || true
-          done
+          SPECS="service-worker names covered no-box tests/pages.spec.ts tests/settings.spec.ts tests/text.spec.ts"
+          ARGS="--retries=0 --workers=2 --reporter=list"
+          echo "##### Playwright"; npx playwright test $SPECS $ARGS || true
+          for build in before after; do for runtime in native node; do
+            echo "##### $build $runtime"
+            EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check $SPECS $ARGS || true
+          done; done
         working-directory: compat/playwright/conformance
   actual:
     needs: build
@@ -71,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [new-budget.test.ts, "storage.test.ts -g 'out of reach'", "accounts.test.ts -g 'filled splits'", "onboarding.test.ts multitab.test.ts -g 'setup page|hands it to'", "transactions.mobile.test.ts -g 'deleting one of its splits'"]
+        what: ["new-budget.test.ts", "storage.test.ts -g 'out of reach'", "accounts.test.ts multitab.test.ts -g 'filled splits|hands it to' --repeat-each=10", "onboarding.test.ts budget.mobile.test.ts -g 'setup page|arrow'", "transactions.mobile.test.ts payees.mobile.test.ts schedules.mobile.test.ts"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +87,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-      - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json built/sw/everytest "$WHAT"
+      - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json built/after/everytest "$WHAT"
         env:
           WHAT: ${{ matrix.what }}

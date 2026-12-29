@@ -877,7 +877,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         ExprKind::Class(class) => define_class(world, class, scope).await?,
         ExprKind::InPage(source) => Value::InPage(Arc::clone(source)),
         ExprKind::Gap(what) => return Err(Stop::gap(what)),
-        ExprKind::Name(name) => match scope.get(name).or_else(|| world.globals.get(name.strip_prefix(GLOBAL)?)) {
+        ExprKind::Name(name) => match variable(world, scope, name) {
             Some(value) => value,
             None => return Err(Stop::named("ReferenceError", format!("{name} is not defined"))),
         },
@@ -933,7 +933,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
         ExprKind::Unary(operator, value) => {
             // `typeof` is the one thing that may ask for a name nobody declared.
             if let (Unary::TypeOf, ExprKind::Name(name)) = (operator, &value.kind)
-                && scope.get(name).is_none()
+                && variable(world, scope, name).is_none()
             {
                 return Ok("undefined".into());
             }
@@ -1042,6 +1042,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
 
 fn is_super(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::Name(name) if &**name == SUPER)
+}
+
+/// What a name stands for where it is used.
+fn variable(world: &World, scope: &Scope, name: &str) -> Option<Value> {
+    scope.get(name).or_else(|| world.globals.get(name.strip_prefix(GLOBAL)?))
 }
 
 async fn evaluate_call(

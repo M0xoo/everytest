@@ -1,5 +1,6 @@
 # A program of our own around WebKitGTK: what the library gives a host, and its inspector switched on.
-import gi, sys, time
+import gi, sys, time, faulthandler
+faulthandler.dump_traceback_later(12)
 gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')
 from gi.repository import Gtk, WebKit2, GLib, Gio
 base = sys.argv[1]
@@ -7,8 +8,11 @@ show = lambda name, value: print(f'## host {name}: {value}', flush=True)
 started = time.time()
 views = []
 def view(**more):
+    show('view', len(views))
     context = WebKit2.WebContext.new_ephemeral()
+    show('context', 'made')
     made = WebKit2.WebView(web_context=context, **more)
+    show('view', 'made')
     settings = made.get_settings(); settings.set_enable_developer_extras(True)
     window = Gtk.OffscreenWindow() if len(views) else Gtk.Window()
     window.set_default_size(1280, 720); window.add(made); window.show_all(); views.append(made)
@@ -33,4 +37,5 @@ def loaded(v, event):
     v.get_snapshot(WebKit2.SnapshotRegion.FULL_DOCUMENT, WebKit2.SnapshotOptions.TRANSPARENT_BACKGROUND, None, lambda s, r: show(f'{who} picture', (lambda p: (p.get_width(), p.get_height()))(s.get_snapshot_finish(r))))
 for v in views: v.connect('load-changed', loaded); v.load_uri(base + '/a')
 GLib.timeout_add_seconds(60, Gtk.main_quit)
+faulthandler.cancel_dump_traceback_later()
 Gtk.main()

@@ -5,22 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  safari:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - run: sw_vers; safaridriver --version; sudo safaridriver --enable
-      - run: node probe/webkit.mjs safari
-      - if: always()
-        run: node probe/webkit.mjs safari bidi
   gtk:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -30,6 +14,23 @@ jobs:
         with:
           node-version: 24
       - run: sudo apt-get update -qq && sudo apt-get install -qqy webkit2gtk-driver xvfb gir1.2-webkit2-4.1 python3-gi > /dev/null
-      - run: PATH=/usr/bin:$PATH xvfb-run -a dbus-run-session "$(which node)" probe/inspector.mjs
-      - if: always()
-        run: xvfb-run -a "$(which node)" probe/webkit.mjs gtk
+      - name: As the runner is
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone || true
+          bwrap --unshare-user --ro-bind / / true && echo "## bwrap works" || echo "## bwrap fails"
+          (sleep 10; ps -eo pid,ppid,stat,wchan:20,args | grep -i "webkit\|MiniBrowser\|bwrap\|dbus" | grep -v grep) &
+          timeout 45 xvfb-run -a "$(which node)" probe/webkit.mjs gtk || true
+          sudo dmesg | grep -i "apparmor.*denied" | tail -8 || true
+          pkill -f MiniBrowser || true
+      - name: With a session bus
+        if: always()
+        run: timeout 45 xvfb-run -a dbus-run-session "$(which node)" probe/webkit.mjs gtk || true
+      - name: User namespaces allowed
+        if: always()
+        run: |
+          pkill -f MiniBrowser || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          timeout 45 xvfb-run -a "$(which node)" probe/webkit.mjs gtk || true
+      - name: Our own host
+        if: always()
+        run: PATH=/usr/bin:$PATH xvfb-run -a dbus-run-session "$(which node)" probe/inspector.mjs

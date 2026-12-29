@@ -128,6 +128,54 @@ fn explains_why_a_click_cannot_happen() {
 }
 
 #[test]
+fn a_click_waits_until_the_element_stands_still() {
+    let mut plugin = Plugin::start();
+    let html = "<div style='transition: all 500ms'><button style='transition: all 500ms' \
+                onclick=\"o.textContent=document.getAnimations().length\">Pay</button></div><p id=o>-</p>";
+    for (what, begin) in [
+        ("the element", "button.style.transform = 'translate(300px, 200px)'"),
+        ("what it is in", "button.parentElement.style.transform = 'translate(300px, 200px)'"),
+        ("its size", "button.style.width = '300px'"),
+        ("its place, with its color", "button.style.color = 'red'; button.style.marginLeft = '300px'"),
+        ("a script's animation", "button.animate([{ transform: 'translateX(300px)' }, { transform: 'none' }], 500)"),
+        ("something unknown", "button.animate([{ '--gap': '1px' }, { '--gap': '9px' }], 500)"),
+        (
+            "what begins during the wait",
+            "button.disabled = true; \
+             setTimeout(() => { button.disabled = false; button.style.transform = 'translate(300px, 200px)'; }, 200)",
+        ),
+    ] {
+        let session = plugin.open();
+        plugin.call(session, "goto", page(html)).unwrap();
+        let begin =
+            format!("() => {{ const button = document.querySelector('button'); button.getBoundingClientRect(); {begin}; }}");
+        plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+        plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+        assert_eq!(plugin.evaluate(session, "() => o.textContent"), "0", "{what} was still moving");
+        plugin.close(session);
+    }
+}
+
+#[test]
+fn a_click_does_not_wait_for_a_change_of_color() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button style='transition: all 60s' onclick=\"o.textContent='paid'\">Pay</button><p id=o></p>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    assert_eq!(plugin.evaluate(session, &change("backgroundColor", "red")), json!(["background-color"]));
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "paid");
+}
+
+/// Changes a style of the button, and answers what is on its way to the new one.
+fn change(style: &str, value: &str) -> String {
+    format!(
+        "() => {{ const button = document.querySelector('button'); getComputedStyle(button).{style}; \
+         button.style.{style} = '{value}'; return button.getAnimations().map((a) => a.transitionProperty); }}"
+    )
+}
+
+#[test]
 fn follows_a_click_into_the_next_document() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

@@ -665,11 +665,18 @@
 
   // --- pointer actions ---
 
+  /** Changes of these leave an element where it is. */
+  const STILL = /^(opacity|boxShadow|textShadow|fill|stroke|(background|outline).*|.*Color|color)$/;
+
+  function moves(animation) {
+    if (animation.playState !== 'running' || !Number.isFinite(animation.effect?.getComputedTiming().endTime)) return false;
+    const { offset, computedOffset, easing, composite, ...changed } = Object.assign({}, ...animation.effect.getKeyframes());
+    return Object.keys(changed).some((property) => !STILL.test(property));
+  }
+
   /** An element still being moved by an animation would be missed. */
   function isMoving(element) {
-    for (let node = element; node; node = parentOf(node)) {
-      if (node.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime))) return true;
-    }
+    for (let node = element; node; node = parentOf(node)) if (node.getAnimations().some(moves)) return true;
     return false;
   }
 

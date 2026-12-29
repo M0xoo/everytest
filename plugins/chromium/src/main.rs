@@ -47,7 +47,7 @@ use serde_json::{json, value::RawValue};
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc},
     task::JoinHandle,
-    time::Instant,
+    time::{Instant, sleep},
 };
 use trace::{Tracing, Wanted};
 use windows::{Watch, keep_downloads};
@@ -327,7 +327,7 @@ impl Chromium {
             session.pages.lock().unwrap().open.remove(&scope.page);
             return to_json(&page.close().await?);
         }
-        trace::CALL.scope(trace::call_of(params), act(&page, action, params, deadline)).await
+        trace::CALL.scope(trace::call_of(params), look(&page, action, params, deadline)).await
     }
 
     /// One of the calls that another is made of.
@@ -849,6 +849,38 @@ fn whole(action: &str) -> &'static str {
         "new_page" | "begin_page" => phases::START,
         "close_page" => phases::CLOSE,
         _ => phases::ENGINE,
+    }
+}
+
+/// What `act` does, and an `expect` that names its pauses looks at the page only then.
+async fn look(page: &Page, action: &str, params: Option<&RawValue>, deadline: Instant) -> Result<Json> {
+    #[derive(Deserialize)]
+    struct Looks {
+        pauses: Option<Vec<u64>>,
+    }
+    let Some(pauses) = (if action == "expect" { from_json::<Looks>(params)?.pauses } else { None }) else {
+        return act(page, action, params, deadline).await;
+    };
+    let mut pauses = pauses.into_iter();
+    let mut pause = Duration::ZERO;
+    let mut is_first = true;
+    loop {
+        match act(page, action, params, Instant::now().min(deadline)).await {
+            Err(error) if error.code == ErrorCode::Timeout && Instant::now() < deadline => {
+                pause = pauses.next().map_or(pause, Duration::from_millis);
+                let next = Instant::now() + pause;
+                if next >= deadline {
+                    sleep(deadline.saturating_duration_since(Instant::now())).await;
+                    return Err(error);
+                }
+                sleep(pause).await;
+                is_first = false;
+            }
+            outcome => {
+                page.held().is_fresh |= !is_first;
+                return outcome;
+            }
+        }
     }
 }
 

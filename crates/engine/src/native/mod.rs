@@ -35,6 +35,7 @@ pub use files::is_script;
 pub use modules::{Translated, resolve};
 mod network;
 mod overlays;
+mod pauses;
 mod plugin;
 mod process;
 mod promises;

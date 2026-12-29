@@ -4,6 +4,7 @@ import { apiCall, current, now, timeLeft, trimStack } from './current.mjs';
 import { Locator, pattern } from './locator.mjs';
 import { Page, urlMatcher, urlPattern } from './page.mjs';
 import { APIResponse, describeResponse } from './request.mjs';
+import { POLL, pausesOfPage } from './pauses.mjs';
 
 class ExpectError extends Error {
   name = 'ExpectError';
@@ -152,10 +153,11 @@ async function pageMatcher(subject, name, not, args, defaults) {
     check.expected = pattern(urlPattern(check.expected, page.context().options.baseURL));
   }
   const { timeout = defaults.timeout, ...options } = check.options ?? {};
+  const pauses = defaults.isPlaywrights ? pausesOfPage(current.config.root, timeout) : undefined;
   const title = `expect(${isLocator ? subject : 'page'})${not ? '.not' : ''}.${name}()`;
   return apiCall(title, async () => {
     try {
-      await page._call('expect', { ...check, options, target: isLocator ? subject.parts : undefined, matcher: name, not }, timeout);
+      await page._call('expect', { ...check, options, target: isLocator ? subject.parts : undefined, matcher: name, not, pauses }, timeout);
     } catch (error) {
       if (error.code !== 'timeout') throw error;
       let received = error.message;
@@ -201,7 +203,7 @@ function fail(message, soft) {
 }
 
 function createExpect(custom = {}, settings = {}) {
-  const defaults = () => ({ timeout: settings.timeout ?? current.project?.expect?.timeout ?? 5000 });
+  const defaults = () => ({ timeout: settings.timeout ?? current.project?.expect?.timeout ?? 5000, isPlaywrights: settings.isPlaywrights });
 
   function matchers(received, not, message) {
     const table = {};
@@ -239,7 +241,7 @@ function createExpect(custom = {}, settings = {}) {
       };
     }
 
-    table.toPass = guard(async ({ timeout = 0, intervals = [100, 250, 500, 1000] } = {}) => {
+    table.toPass = guard(async ({ timeout = 0, intervals = POLL } = {}) => {
       const deadline = now() + timeLeft(timeout);
       for (let attempt = 0; ; attempt++) {
         try {
@@ -287,13 +289,13 @@ function createExpect(custom = {}, settings = {}) {
   };
 
   expect.poll = (read, options = {}) => {
-    const { message, timeout = defaults().timeout, intervals } = typeof options === 'string' ? { message: options } : options;
+    const { message, timeout = defaults().timeout, intervals = settings.isPlaywrights ? POLL : undefined } = typeof options === 'string' ? { message: options } : options;
     const polled = (not) =>
       new Proxy({}, {
         get: (_, name) => (...args) =>
           apiCall(`expect.poll().${name}()`, async () => {
             let failure;
-            const hard = createExpect(custom);
+            const hard = createExpect(custom, { isPlaywrights: settings.isPlaywrights });
             const attempt = async () => {
               const value = await read();
               try {
@@ -338,4 +340,6 @@ function createExpect(custom = {}, settings = {}) {
   return expect;
 }
 
-export const expect = createExpect();
+const custom = {};
+export const expect = createExpect(custom, { isPlaywrights: true });
+export const ours = createExpect(custom);

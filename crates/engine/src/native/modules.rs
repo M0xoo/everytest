@@ -233,6 +233,8 @@ pub struct Modules {
     translated: Arc<Translated>,
     /// What `@playwright/test` exports, the same for every file.
     playwright: OnceCell<Rc<Exports>>,
+    /// The same for `everytest`.
+    ours: OnceCell<Rc<Exports>>,
     files: RefCell<HashMap<PathBuf, Arc<File>>>,
     aliases: Aliases,
     evaluated: RefCell<HashMap<PathBuf, State>>,
@@ -602,7 +604,11 @@ impl Modules {
             Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, file, from).await,
             Some(Found::Remote) => remote(world, path, file, from).await,
             Some(Found::File(path) | Found::Script(path)) => self.exports(world, path).await,
-            _ => Ok(Rc::clone(self.playwright.get_or_init(|| Rc::new(playwright(world))))),
+            _ => {
+                let is_playwrights = &**from != OURS;
+                let found = if is_playwrights { &self.playwright } else { &self.ours };
+                Ok(Rc::clone(found.get_or_init(|| Rc::new(playwright(world, is_playwrights)))))
+            }
         }
     }
 
@@ -777,8 +783,8 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
     Ok(File { source, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
-/// What `@playwright/test` exports.
-fn playwright(world: &World) -> Exports {
+/// What `@playwright/test` exports, and `everytest` too, whose `expect` does not pause as Playwright's.
+fn playwright(world: &World, is_playwrights: bool) -> Exports {
     let config = Value::pure("defineConfig", |arguments| match arguments {
         [config] => Ok(config.clone()),
         _ => Err(Stop::gap("defineConfig() with several configs")),
@@ -789,7 +795,7 @@ fn playwright(world: &World) -> Exports {
     let values = [
         ("default", world.test_function.clone()),
         ("test", world.test_function.clone()),
-        ("expect", Expect::base()),
+        ("expect", Expect::base(is_playwrights)),
         ("errors", Value::object([(Name::from("TimeoutError"), timeout)].into_iter().collect())),
         ("selectors", Value::Host(Rc::clone(&world.selectors) as _)),
         ("defineConfig", config),

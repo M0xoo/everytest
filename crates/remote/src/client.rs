@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env, fmt, fs,
     fs::{File, TryLockError},
-    io,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
     process,
@@ -367,14 +367,21 @@ fn begun_file(directory: &Path) -> Option<PathBuf> {
 
 /// Tells this computer from others, for machines that several use.
 fn computer() -> Result<String> {
-    let file = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
-    if let Ok(name) = fs::read_to_string(&file) {
-        return Ok(name);
-    }
-    let name = new_name();
-    let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, &name));
-    written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
-    Ok(name)
+    let path = cache().ok_or_else(|| Error::Setup("there is no home directory".into()))?.join("remote/computer");
+    let named = || -> io::Result<String> {
+        path.parent().map_or(Ok(()), fs::create_dir_all)?;
+        let mut file = File::options().read(true).append(true).create(true).open(&path)?;
+        // Two first runs at once have to agree on one name.
+        file.lock()?;
+        let mut name = String::new();
+        file.read_to_string(&mut name)?;
+        if name.is_empty() {
+            name = new_name();
+            file.write_all(name.as_bytes())?;
+        }
+        Ok(name)
+    };
+    named().map_err(|source| Error::Io { context: format!("cannot use {}", path.display()), source })
 }
 
 struct Run<'s> {

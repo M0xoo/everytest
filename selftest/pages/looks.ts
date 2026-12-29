@@ -52,12 +52,12 @@ function spilled() {
     for (let around: Element | null = text.parentElement; around; around = around.parentElement) {
       const { display, overflowX } = getComputedStyle(around);
       if (display === 'inline' || display === 'contents') continue;
+      if (overflowX !== 'visible') break;
       // The yellow of a marked word reaches a little further than its line.
       if (right > around.getBoundingClientRect().right + 3) {
         found.push(`${text.textContent!.trim().slice(0, 40)} in ${around.tagName.toLowerCase()}.${around.className}`);
         break;
       }
-      if (overflowX !== 'visible') break;
     }
   }
   return found;

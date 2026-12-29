@@ -291,7 +291,7 @@ input:not([type=range]), select { font: inherit; letter-spacing: inherit; backgr
 .next { margin-top: 34px; }
 dialog .row { justify-content: flex-end; }
 @media (max-width: 900px) {
-  .fill { display: grid; padding: 22px; gap: 20px; }
+  .fill { display: grid; grid-template-columns: minmax(0, 1fr); padding: 22px; gap: 20px; }
   .fill .button { justify-content: center; }
   .fill p, .lead .fill p { font-size: 21px; }
   .sentences li { grid-template-columns: minmax(0, 1fr); }

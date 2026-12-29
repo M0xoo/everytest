@@ -78,7 +78,7 @@ jobs:
           # and with frames of other sites in processes of their own, as in a full Chrome
           - name: verdicts
             run: |
-              node compare.mjs "$EVERYTEST"
+              xvfb-run -a node compare.mjs "$EVERYTEST"
               EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
           # the project's own reporters, merged shards and the page, which Playwright writes, and
           # what suites of real projects need, one small project each;
@@ -93,7 +93,7 @@ jobs:
           # what programs that show a run get to know, and one spec per feature, which Rust runs without any help from Node
           - name: verdicts with Node, watch, features, examples
             run: |
-              EVERYTEST_RUNTIME=node node compare.mjs "$EVERYTEST"
+              EVERYTEST_RUNTIME=node xvfb-run -a node compare.mjs "$EVERYTEST"
               node watch.mjs "$EVERYTEST"
               EVERYTEST_RUNTIME=node node watch.mjs "$EVERYTEST"
               node features.mjs "$EVERYTEST"
@@ -118,6 +118,59 @@ jobs:
       - run: tar -xzf programs.tar.gz
       - run: ${{ matrix.run }}
         working-directory: compat/playwright/conformance
+  # Cypress projects: every test ends, says and sees the same in Cypress itself, with the same browser
+  cypress:
+    if: ${{ !github.event.pull_request.draft }}
+    needs: build
+    name: cypress (${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { version: 16.7.0, browser: chrome }
+          - { version: 15.21.2, browser: chrome }
+          # with the Chrome of its time, as it cannot be used with one of today
+          - { version: 13.17.0, browser: 131.0.6778.264 }
+    defaults:
+      run:
+        working-directory: compat/cypress/conformance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+      - run: tar -xzf programs.tar.gz
+        working-directory: .
+      - run: |
+          npm pkg set dependencies.cypress=${{ matrix.version }}
+          npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund --no-package-lock
+          npx cypress install
+      - if: matrix.browser != 'chrome'
+        run: |
+          curl -fsSo chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${{ matrix.browser }}/linux64/chrome-linux64.zip"
+          unzip -q chrome.zip
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        working-directory: ${{ runner.temp }}
+      - run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+        env:
+          BROWSER: ${{ matrix.browser == 'chrome' && 'chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          EVERYTEST_CHROMIUM: ${{ matrix.browser == 'chrome' && '/usr/bin/google-chrome' || format('{0}/chrome-linux64/chrome', runner.temp) }}
+          OUTPUT: ${{ runner.temp }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: cypress-${{ matrix.version }}
+          path: |
+            ${{ runner.temp }}/cypress.json
+            ${{ runner.temp }}/everytest.*
+            ${{ runner.temp }}/planted.*
+            ${{ runner.temp }}/differences.json
+          retention-days: 5
   # EveryTest, tested with EveryTest: a build that is known to work judges this one
   selftest:
     if: ${{ !github.event.pull_request.draft }}
@@ -148,13 +201,13 @@ jobs:
   # skipped for a green one, so this one always runs, and is red for a draft.
   check:
     if: always()
-    needs: [lint, test, build, suites, selftest, android]
+    needs: [lint, test, build, suites, cypress, selftest, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: |
           echo "$RESULTS"
-          test "$RESULTS" = "success success success success success success"
+          test "$RESULTS" = "success success success success success success success"
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
   android:

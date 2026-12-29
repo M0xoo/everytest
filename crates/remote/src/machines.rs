@@ -104,6 +104,9 @@ fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
     let Some((kind, places)) = kind else {
         return Err(at(machines, "`machines` has to be like `linux: { ssh: build-box }`".to_owned()));
     };
+    if let Some((other, _)) = kinds.iter().find(|(kind, _)| !matches!(kind.text(), Some("linux" | "mac" | "windows"))) {
+        return Err(at(other, "what `machines` has must be called `linux`, `mac` or `windows`".to_owned()));
+    }
     let is_windows = kind.text() == Some("windows");
     let places = if places.items().is_empty() { std::slice::from_ref(places) } else { places.items() };
     let read_place = |place: &Node| {
@@ -224,6 +227,7 @@ team:
     fn says_what_is_wrong() {
         assert_eq!(read(TEXT, "ofice").unwrap_err(), " has no \"ofice\"; it has office, tunnel, mini, team");
         assert!(read(TEXT, "team").unwrap_err().starts_with(":12: "));
+        assert!(read("a:\n  machines:\n    ubuntu: { ssh: box }", "a").unwrap_err().starts_with(":3: "));
         assert!(read("a:\n  machines:\n    linux: { type: m8i.xlarge, up-to: 6 }", "a").unwrap_err().contains("rent"));
     }
 }

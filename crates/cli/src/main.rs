@@ -10,7 +10,7 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Filter, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{Engine, Error, Filter, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
 use everytest_server as server;
 use flows::FlowArgs;
@@ -84,6 +84,9 @@ enum Command {
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
+    /// For the JavaScript runtime: writes Cypress's test files as scripts for the browser
+    #[command(hide = true)]
+    ForCypress { output: PathBuf, files: Vec<PathBuf> },
 }
 
 #[derive(Subcommand)]
@@ -240,6 +243,10 @@ async fn main() -> ExitCode {
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
+        Command::ForCypress { output, files } => {
+            let failed = |source| Error::Io { context: "cannot write the test files".into(), source };
+            everytest_cypress::write(&files, &output).map(|()| true).map_err(failed)
+        }
     };
     match passed {
         Ok(true) => ExitCode::SUCCESS,

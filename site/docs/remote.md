@@ -110,7 +110,7 @@ office:
   connection: { plugin: ./tools/our-tunnel.mjs, host: "{name}.our-net" }
 ```
 
-A command or plugin that `machines.yml` names runs on your computer with your rights. EveryTest asks you once before it runs one, and again when the command or the file of the plugin has changed. Everyone in the team is asked on their own computer: what somebody else agreed to does not count for you.
+A command or plugin that `machines.yml` names runs on your computer with your rights. EveryTest asks you once before it runs one, for all commands of a group together, and again when the command or the file of the plugin has changed. Everyone in the team is asked on their own computer: what somebody else agreed to does not count for you.
 
 ## In CI
 

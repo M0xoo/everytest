@@ -23,6 +23,23 @@ test('a command is asked about once, and then runs', async ({ terminal, office }
   expect(JSON.parse(office.read('everytest.lock')).programs['ssh -T -o BatchMode=yes box'].sha256).toHaveLength(64);
 });
 
+test('all commands of a list are asked about at once, and CI can use each', async ({ terminal, office }) => {
+  const list = (...names: string[]) =>
+    `office:\n  machines: { linux: [${names.join(', ')}] }\n  connection: { command: "ssh -T -o BatchMode=yes {name}" }\n`;
+  office.write({ 'machines.yml': list('box', 'nobody') });
+  await ask({ terminal, office }, 'y');
+  await expect(terminal).toHaveExitCode(0);
+  const said = await terminal.output();
+  expect(said.match(/\[y\/N\]/g)).toHaveLength(1);
+  expect(said).toContain('ssh -T -o BatchMode=yes box');
+  expect(said).toContain('ssh -T -o BatchMode=yes nobody');
+  const { programs } = JSON.parse(office.read('everytest.lock'));
+  expect(Object.keys(programs)).toEqual(['ssh -T -o BatchMode=yes box', 'ssh -T -o BatchMode=yes nobody']);
+  // The first is off now.
+  office.write({ 'machines.yml': list('nobody', 'box') });
+  expect((await office.run(AFAR, { CI: '1', XDG_CONFIG_HOME: `${office.folder}/nothing` })).exitCode).toBe(0);
+});
+
 test('a new plugin passes its checks, and is asked about again when it changes', async ({ terminal, office }) => {
   const made = await office.run(['plugin', 'new', 'connection', 'tools/tunnel.mjs']);
   expect(made.stdout).toContain('everytest plugin check ./tools/tunnel.mjs');

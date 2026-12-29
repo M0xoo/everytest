@@ -102,6 +102,9 @@ pub async fn check(on: &str, address: &str, directory: &Path, options: Options, 
     let mut run = Run::new(on, address, directory, new_name(), show)?;
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
+    if let Some(file) = &run.file {
+        agree_to_commands(&place.machines, file)?;
+    }
     let mut problems = Vec::new();
     for machine in place.machines {
         match Link::open(&machine, run.file.as_deref(), &run.project, &run.root).await {
@@ -565,6 +568,20 @@ impl<'s> Run<'s> {
         }
         used
     }
+}
+
+/// Asks for the commands of all machines at once: another one may answer the next time, and in CI nobody can be asked.
+fn agree_to_commands(machines: &[Machine], by: &Path) -> Result<()> {
+    if env::var_os("CI").is_some() {
+        return Ok(());
+    }
+    let commands = machines.iter().filter_map(|machine| match &machine.connection {
+        Connection::Command(command) => Some(Named { name: command, content: command.as_bytes(), by }),
+        Connection::Plugin { .. } => None,
+    });
+    let commands: Vec<_> = commands.collect();
+    trust::agree_to_all(&commands)?;
+    commands.iter().try_for_each(|command| trust::lock(command, None))
 }
 
 /// Finds out how to start programs on a machine, once the user agreed to what that runs here.

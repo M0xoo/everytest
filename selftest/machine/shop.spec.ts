@@ -46,6 +46,7 @@ test('two at once see neither each other nor this computer', async ({ project, c
   project.write({ 'everytest.yml': yml.replace(/ {2}machine:[\s\S]*(?= {2}app:)/, '') });
   project.env.HOME = project.at('home');
   project.write({ 'home/.keep': '' });
+  rmSync(project.at('same.txt'));
   const bare = await check('apart.spec');
   rmSync('/tmp/same.txt', { force: true });
   expect(bare.exitCode).toBe(1);

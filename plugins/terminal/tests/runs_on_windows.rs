@@ -64,7 +64,9 @@ impl Terminal<'_> {
     }
 
     fn sees(&mut self, text: &str) {
-        self.on(json!([{ "name": "getByText", "args": [text] }]), "toBeVisible", json!([])).unwrap();
+        if let Err(error) = self.on(json!([{ "name": "getByText", "args": [text] }]), "toBeVisible", json!([])) {
+            panic!("no {text:?}: {error}\n{:?}", self.output());
+        }
     }
 
     fn code(&mut self) -> i64 {

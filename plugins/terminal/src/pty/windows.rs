@@ -9,12 +9,14 @@ use std::{
         process::ExitStatusExt,
     },
     path::{Path, PathBuf},
+    pin::pin,
     process::{self, ExitStatus},
     ptr,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicU32, Ordering},
     },
+    task::{Context, Poll, Waker},
     thread,
     time::Duration,
 };
@@ -161,7 +163,13 @@ fn pipe(other: &OpenOptions) -> io::Result<(NamedPipeServer, std::fs::File)> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let name = format!(r"\\.\pipe\everytest-terminal-{}-{}", process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
     let ours = ServerOptions::new().first_pipe_instance(true).max_instances(1).create(&name)?;
-    Ok((ours, other.open(name)?))
+    let theirs = other.open(name)?;
+    // It is connected already, but reads nothing before it is told so.
+    let Poll::Ready(connected) = pin!(ours.connect()).poll(&mut Context::from_waker(Waker::noop())) else {
+        return Err(io::ErrorKind::NotConnected.into());
+    };
+    connected?;
+    Ok((ours, theirs))
 }
 
 fn coord(size: Size) -> io::Result<COORD> {

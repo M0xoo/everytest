@@ -134,15 +134,19 @@ const unpacked = (body, encoding) => {
   if (encoding === 'deflate') return inflateSync(body);
   return encoding === 'br' ? brotliDecompressSync(body) : body;
 };
-const problemOf = (error) => (error.message ? `${error.name}: ${error.message}` : error.name);
+/** A server that is at none of the addresses of a host has an error for each of them, and up to 13 the last one was told. */
+const problemOf = (error, major) => {
+  const one = major < 14 ? (error.errors?.at(-1) ?? error) : error;
+  return one.message ? `${one.name}: ${one.message}` : one.name;
+};
 
 /** Why nothing can be had from an address, if so. */
-export const whyNot = async (url) => {
+export const whyNot = async (url, major) => {
   try {
     await once(new URL(url), { method: 'GET', headers: {}, timeout: 5000 });
     return null;
   } catch (error) {
-    return problemOf(error);
+    return problemOf(error, major);
   }
 };
 
@@ -179,7 +183,7 @@ export const request = async (jar, userAgent, given) => {
       }
       if (answer.isLate) return { late: true };
     }
-    if (answer instanceof Error) return { problem: problemOf(answer) };
+    if (answer instanceof Error) return { problem: problemOf(answer, given.major) };
     const { response } = answer;
     await jar.write(url.href, [response.headers['set-cookie'] ?? []].flat());
     const text = unpacked(answer.body, response.headers['content-encoding']);

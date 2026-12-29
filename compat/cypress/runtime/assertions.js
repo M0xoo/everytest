@@ -298,6 +298,15 @@ const apply = (subject, chainer, given) => {
   return at;
 };
 
+/** Chai says it differently since 14. */
+const inOldWords = (ask) => {
+  try {
+    return ask();
+  } catch (error) {
+    const [, kind] = (!isVersion(14) && /the given combination of arguments \((.+) and .+\) is invalid/.exec(error.message)) || [];
+    throw kind ? reworded(error, `object tested must be an array, a map, an object, a set, a string, or a weakset, but ${kind} given`) : error;
+  }
+};
 const NOTHING_CHANGES = /^(not\.)?(have\.)?(length|lengthOf)/;
 const checkAssertion = ({ args: [chainer, ...given], name }, subject) => {
   if (typeof chainer === 'function') {
@@ -311,7 +320,7 @@ const checkAssertion = ({ args: [chainer, ...given], name }, subject) => {
     return subject;
   }
   if (typeof chainer !== 'string') stop(`\`cy.${name}()\` must be passed a chainer or a callback. You passed: \`${describeSubject(chainer)}\``, { isFinal: true });
-  const { _obj: value } = apply(subject, chainer, given);
+  const { _obj: value } = inOldWords(() => apply(subject, chainer, given));
   return NOTHING_CHANGES.test(chainer) ? subject : value;
 };
 define('should', { subject: true, isOwn: true, check: checkAssertion });

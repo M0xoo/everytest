@@ -210,13 +210,11 @@ const enterBridge = () => {
     page.hasVisited = isAppHere();
     // The page that has left since then arrived elsewhere.
     page.coming = null;
-    let value;
+    let chain;
     const suite = new Suite(test.titles.at(-2) ?? '', root);
     const runnable = new Runnable(test.title, () => {
       const fn = (0, eval)(`(${text})`);
-      cy.wrap(undefined, { log: false }).then(() => fn(args)).then((last) => {
-        value = last;
-      });
+      chain = cy.wrap(undefined, { log: false }).then(() => fn(args)).chainerId;
     }, suite, 'test');
     Object.assign(runnable, { attempt: test.attempt, index: 0, titlePath: () => test.titles });
     state.test = runnable;
@@ -227,7 +225,7 @@ const enterBridge = () => {
       return mail(window.parent, { ...said, error: { name: error.name, message, stack: String(error.stack ?? ''), isMissing: error.isMissing } });
     }
     try {
-      mail(window.parent, { ...said, value });
+      mail(window.parent, { ...said, value: subjectOf(chainOf(chain)) });
     } catch {
       mail(window.parent, { ...said, isLeft: true });
     }

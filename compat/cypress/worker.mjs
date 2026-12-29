@@ -90,7 +90,7 @@ const givenFor = (file, resumed = null) => {
 };
 
 const openTab = async (heard) => {
-  tab = await Tab.open(connection, { ...project.config, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
+  tab = await Tab.open(connection, { ...project.config, major: project.major, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
   if (!project.config.baseUrl) await tab.serve({ origin: originOf(), folder: project.config.fileServerFolder });
 };
 
@@ -135,16 +135,20 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
       for (const { name, text } of parts) tab.add(name, text);
       const list = JSON.parse(await tab.evaluate(`(async () => { __everytest_forget(${JSON.stringify(specOf(path))}); for (const src of ${JSON.stringify(parts.map(({ name }) => `/__everytest/${name}`))}) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next }))); return __everytest_list(); })()`));
       // The other files run all the same, and this one fails as a whole.
-      if (list.errors.length) Object.assign(list, { only: false, tests: [{ titles: ['An uncaught error was detected outside of a test'], written: null }] });
+      if (list.errors.length) Object.assign(list, { only: false, tests: [{ titles: ['An uncaught error was detected outside of a test'], written: null, suites: [] }] });
       suites.set(path, new Set(list.tests.flatMap(({ titles }) => titles.slice(0, -1).map((_, index) => JSON.stringify(titles.slice(0, index + 1))))).size);
       const local = relative(project.root, path);
-      for (const [index, { titles, written }] of list.tests.entries()) {
-        const { line, column } = placeOf(written, scripts) ?? { line: 1, column: 1 };
+      for (const [index, { titles, written, suites: around }] of list.tests.entries()) {
+        const at = (place) => {
+          const { line, column } = placeOf(place, scripts) ?? { line: 1, column: 1 };
+          return { line, column };
+        };
+        const { line, column } = at(written);
         const full = [local, ...titles].join(' ');
         if (filters.length && !filters.some((filter) => selects(filter, path) && (!filter.line || filter.line === line))) continue;
         if (grep && !new RegExp(grep).test(full)) continue;
         if (invert && new RegExp(invert).test(full)) continue;
-        tests.push({ project: 0, file: path, index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line, column, only: list.only, timeout: 0, group: `0:${path}`, is_divisible: false, serial: null, retries: 0 });
+        tests.push({ project: 0, file: path, index, titles, suites: around.map((suite) => ({ title: suite.title, ...at(suite.written) })), all_tags: titles.join(' ').match(/@\S+/g) ?? [], line, column, only: list.only, timeout: 0, group: `0:${path}`, is_divisible: false, serial: null, retries: 0 });
       }
     }
   } finally {
@@ -224,7 +228,7 @@ const runFile = async ({ file, tests }) => {
     readFile: (given) => readForTest(project, given),
     writeFile: (given) => writeForTest(project, given),
     fixture: (given) => readFixture(project, given),
-    request: (given) => request(tab.jar, tab.userAgent, given),
+    request: (given) => request(tab.jar, tab.userAgent, { ...given, major: project.major }),
     env: ({ names }) => Object.fromEntries(names.map((name) => [name, config.env[name]])),
     screenshot: picture,
     failed: async ({ titles, attempt }) => {

@@ -46,10 +46,17 @@ const scrollInto = (element, behavior) => {
 
 /** Whether an element is where it was a frame ago. Scripts move elements too, which only shows by looking twice. */
 const standsStill = async (element) => {
-  const before = element.getBoundingClientRect();
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  const after = element.getBoundingClientRect();
-  return Math.hypot(after.left - before.left, after.top - before.top) <= (setting('animationDistanceThreshold') ?? 5);
+  const animations = element.ownerDocument.getAnimations().filter(({ playState, effect }) => playState === 'running' && effect?.target?.contains(element));
+  // What never ends is not waited for.
+  if (animations.some(({ effect }) => effect.getComputedTiming().endTime === Infinity)) return true;
+  // An animation stands at its beginning in its first frame.
+  for (let frames = animations.length ? 2 : 1; frames; frames--) {
+    const before = element.getBoundingClientRect();
+    await page.nextFrame();
+    const after = element.getBoundingClientRect();
+    if (Math.hypot(after.left - before.left, after.top - before.top) > (setting('animationDistanceThreshold') ?? 5)) return false;
+  }
+  return true;
 };
 
 /**
@@ -367,7 +374,7 @@ action('select', async function (subject, wanted, options = {}) {
   if (element.multiple) for (const option of element.options) option.selected = found.includes(option);
   else {
     const [option] = found;
-    press(option, point);
+    press(element, point);
     option.selected = true;
   }
   const isNew = before.length !== element.selectedOptions.length || before.some((option, index) => element.selectedOptions[index] !== option);

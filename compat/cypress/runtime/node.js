@@ -60,7 +60,8 @@ parent('writeFile', async function (path, contents, ...rest) {
 /** Each asks for its own copy, as tests change what they get. */
 const fixtures = new Map();
 const loadFixture = async (path, encoding) => {
-  const key = `${encoding} ${path}`;
+  // Up to 13 a file stays as it was read first.
+  const key = isVersion(14) ? `${encoding} ${path}` : path;
   if (!fixtures.has(key)) fixtures.set(key, call('fixture', { path, encoding, isGiven: encoding !== undefined }));
   const read = await fixtures.get(key);
   if (read.isMissing) {
@@ -89,7 +90,7 @@ action('screenshot', async function (subject, name, options) {
   const all = { ...pictureDefaults, ...options };
   const element = isElements(subject) ? $(subject)[0] : null;
   if (isElements(subject) && $(subject).length > 1) stop(`\`cy.screenshot()\` only works for a single element. You attempted to screenshot ${$(subject).length} elements.`);
-  const $shown = element ? $(element) : $(page.document);
+  const $shown = $(element ?? page.document.documentElement);
   all.onBeforeScreenshot($shown);
   const covers = [];
   for (const one of $(page.document).find([all.blackout].flat().join(', ') || null).toArray()) {

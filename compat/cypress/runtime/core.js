@@ -65,7 +65,7 @@ const enqueue = (name, args, chainer, isFirst) => {
     stop(`Cannot call \`cy.${name}()\` outside a running test.\n\nThis usually happens when you accidentally write commands outside an \`it(...)\` test.\n\nIf that is the case, just move these commands inside an \`it(...)\` test.\n\nCheck your test file for errors.`);
   }
   if (state.isAsserting) {
-    stop('`cy.should()` failed because you invoked a command inside the callback. `cy.should()` retries the inner function, which would result in commands being added to the queue multiple times. Use `cy.then()` instead of `cy.should()`, or move any commands outside the callback function.\n\nThe command invoked was:\n\n  > `cy.' + name + '()`');
+    stop('`cy.should()` failed because you invoked a command inside the callback. `cy.should()` retries the inner function, which would result in commands being added to the queue multiple times. Use `cy.then()` instead of `cy.should()`, or move any commands outside the callback function.\n\nThe command invoked was:\n\n  > `cy.' + name + '()`', { isFinal: true });
   }
   const command = new Command(name, args, chainer.chainerId, isFirst);
   const inside = state.running.at(-1);

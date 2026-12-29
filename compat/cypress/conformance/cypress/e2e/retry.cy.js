@@ -54,6 +54,16 @@ describe('trying again', () => {
     cy.wrap({}).then(() => ++turns).should('equal', 2);
   });
 
+  it('waits for what a then gave', () => {
+    const late = {};
+    setTimeout(() => (late.value = 'came'), 300);
+    cy.wrap(null).then(() => late).should('have.property', 'value', 'came');
+  });
+  it('gives what is promised to an assertion', () => {
+    failsWith('');
+    cy.wrap({ soon: () => Promise.resolve('p') }).invoke('soon').should('equal', 'p');
+  });
+
   it('asks its and invoke again', () => {
     const thing = { count: 0, next() { return ++this.count; } };
     cy.wrap(thing).invoke('next').should('be.greaterThan', 2).then((value) => note('at least', value >= 3));

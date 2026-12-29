@@ -75,6 +75,7 @@ class Suite {
   constructor(title, parent) {
     Object.assign(this, { title, parent, suites: [], tests: [], hooks: { before: [], beforeEach: [], afterEach: [], after: [] }, settings: {}, pending: false });
     this.root = !parent;
+    this.written = new Error();
     this.ctx = parent ? Object.create(parent.ctx) : new Context();
   }
   titlePath() {
@@ -254,7 +255,7 @@ const run = async (runnable, context) => {
       result = callback;
     }
     if (hasCommands && isDefined(result) && !isPromise(result) && !(result instanceof Chainer) && result !== cy) {
-      stop(`Cypress detected that you invoked one or more cy commands but returned a different value.\n\nThe return value was:\n\n  > ${describeSubject(result)}\n\nBecause cy commands are asynchronous and are queued to be run later, it doesn't make sense to return anything else.\n\nFor convenience, you can also simply omit any return value or return \`undefined\` and Cypress will not error.\n\nIn previous versions of Cypress we automatically detected this and forced the cy commands to be returned. To make things less magical and clearer, we are now throwing an error.`);
+      stop(`Cypress detected that you invoked one or more cy commands but returned a different value.\n\nThe return value was:\n\n> ${describeSubject(result)}\n\nBecause cy commands are asynchronous and are queued to be run later, it doesn't make sense to return anything else.\n\nFor convenience, you can also simply omit any return value or return \`undefined\` and Cypress will not error.\n\nIn previous versions of Cypress we automatically detected this and forced the cy commands to be returned. To make things less magical and clearer, we are now throwing an error.`);
     }
     const body = isPromise(result) ? Promise.resolve(result) : null;
     if (body) {

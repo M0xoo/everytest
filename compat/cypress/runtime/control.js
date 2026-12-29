@@ -27,7 +27,8 @@ const runNested = async (command, body) => {
   if (isPromise(result)) result = await result;
   const added = command.nested.slice(from);
   if (added.length) await runList(added, command);
-  return result;
+  // A chain can be waited for like a promise, so this must not answer one.
+  return result !== false;
 };
 
 action('each', async function (subject, ...given) {
@@ -36,7 +37,7 @@ action('each', async function (subject, ...given) {
   if (typeof subject !== 'object' || typeof subject?.length !== 'number') stop(`\`cy.each()\` can only operate on an array like subject. Your subject was: \`${describeSubject(subject)}\``);
   this.limit = Infinity;
   const all = isJQuery(subject) ? subject.toArray().map((one) => $(one)) : Array.from(subject);
-  for (const [index, one] of all.entries()) if ((await runNested(this, () => fn.call(state.context, one, index, subject))) === false) break;
+  for (const [index, one] of all.entries()) if (!(await runNested(this, () => fn.call(state.context, one, index, subject)))) break;
   if (!this.nested.length) this.keeps = subject;
 });
 

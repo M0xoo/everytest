@@ -65,6 +65,8 @@ const page = {
   /** The listeners of the visit that is on its way. */
   visiting: null,
   hasVisited: false,
+  /** Waits until the page has drawn once more, also when a test has stopped its clock. */
+  nextFrame: () => new Promise((resolve) => requestAnimationFrame(resolve)),
 
   get window() {
     const { contentWindow } = this.frame;
@@ -87,6 +89,7 @@ const page = {
     this.visiting = null;
     this.hasVisited = false;
     this.elsewhere = null;
+    this.address = null;
     bridges.remove();
     const frame = document.createElement('iframe');
     frame.name = 'everytest-page';
@@ -131,6 +134,9 @@ const page = {
         return result;
       };
     }
+    const draw = win.requestAnimationFrame.bind(win);
+    // A page that leaves draws no more.
+    this.nextFrame = () => new Promise((resolve) => (draw(resolve), pristine.setTimeout(resolve, 200)));
     time.enter(win);
     tell('window:before:load', win);
     this.visiting?.onBeforeLoad?.call(state.context, win);
@@ -141,6 +147,12 @@ const page = {
     if (this.address === win.location.href) return;
     this.address = win.location.href;
     tell('url:changed', this.address);
+  },
+
+  /** Goes to where the application wanted to lead the whole tab. */
+  sendTo(url) {
+    this.come();
+    this.frame.src = url;
   },
 
   /** Commands wait from here on until the page is there. */
@@ -323,7 +335,7 @@ parent('visit', async function (url, options = {}) {
       return null;
     }
     // The tests go on from this one, in a page of that origin.
-    await call('move', { origin: target.origin, test: state.test.index, attempt: state.test.attempt ?? 0, passed: resumed.list() });
+    await call('move', { origin: target.origin, test: state.test.index, attempt: state.test.attempt ?? 0, ...resumed.list() });
     return new Promise(() => {});
   }
   const win = isAppHere() ? page.window : null;

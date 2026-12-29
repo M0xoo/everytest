@@ -35,13 +35,14 @@ const report = {
   again: (test, errors) => say('again', { index: test.index, errors: errors.map(told) }),
 };
 
+const suitesOf = ({ parent }) => (parent.root ? [] : [...suitesOf(parent), { title: parent.title, written: parent.written.stack }]);
 /** The tests of the file that was loaded, for the worker to choose from. */
 window.__everytest_list = () => {
   const only = hasOnly;
   return JSON.stringify({
     only,
     errors: loadErrors.splice(0).map(told),
-    tests: numbered().map((test) => ({ titles: test.titlePath(), written: test.written.stack, isPending: test.isPending() || !isForHere(test), retries: retriesOf(test) })),
+    tests: numbered().map((test) => ({ titles: test.titlePath(), written: test.written.stack, suites: suitesOf(test), isPending: test.isPending() || !isForHere(test), retries: retriesOf(test) })),
   });
 };
 /** Forgets the tests, so that those of the next file can be read. */

@@ -250,24 +250,12 @@ query('invoke', function (first, second, ...more) {
   this.set('timeout', options.timeout ?? this.extra.timeout);
   this.set('ensureExistenceFor', false);
   if (!['string', 'number'].includes(typeof name)) stop('`cy.invoke()` only accepts a string or a number as the functionName argument.');
-  let last;
   return (subject) => {
-    if (last?.isWaiting) stop('waiting');
-    if (last && 'value' in last) {
-      const { value } = last;
-      return value;
-    }
     const steps = pathOf(name);
     const fn = valueAt('invoke', subject, name, false);
     if (typeof fn !== 'function') stop(`\`cy.invoke()\` errored because the property: \`${name}\` returned a \`${typeof fn}\` value instead of a function. \`cy.invoke()\` can only be used on properties that return callable functions.\n\n\`cy.invoke()\` waited for the specified property \`${name}\` to return a function, but it never did.\n\nIf you want to assert on the property's value, then switch to use \`cy.its()\` and add an assertion such as:\n\n\`cy.wrap({ foo: 'bar' }).its('foo').should('eq', 'bar')\``);
     const holder = steps.slice(0, -1).reduce((one, step) => one[step], subject);
     const result = fn.apply(holder, args);
-    if (isPromise(result) && !isJQuery(result)) {
-      // It is asked once, and what it promises is waited for.
-      last = { isWaiting: true };
-      result.then((value) => (last = { value }), (error) => (last = { get value() { throw Object.assign(toError(error), { isFinal: true }); } }));
-      stop('waiting');
-    }
     return isJQuery(result) && isOnElements(subject) && !result.selector ? marked(result, subject.selector) : result;
   };
 }, { subject: true });

@@ -37,6 +37,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Keys pressed together, as `{shift+alt+q}`, type nothing. With `{ctrl}` held, a letter that follows is still typed.
 - Typing sends `beforeinput`, `textInput`, `input`; the last has no `inputType`.
 - A right click sends `contextmenu` before `pointerup`, and no `auxclick`. `buttons` is 0 on release in 16, and still 2 before.
+- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between, and
+  mostly clicks at once on what CSS moves. Here an element has to stand still for a frame, unless its animation never ends.
+- `select` presses the menu twice, and an `option` never.
+- `invoke` does not wait for a promise that the function returns, though its documentation says so: the promise is what it gives.
 - 16 asks the browser's `checkVisibility` whether an element is visible; before, Cypress has rules of its own.
 
 ## Errors and hooks (`errors.cy.js`)
@@ -44,6 +48,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - An error of the page fails the running test, also from a timer or a rejected promise, unless a listener of `uncaught:exception`
   returns `false`. `console.error` and missing files do not fail it.
 - If a `beforeEach` or `afterEach` fails, the rest of its block is left out. If an `after` fails, the last test of the block fails.
+- If a `before` fails, the first test of its block fails and the rest is left out.
 - Hooks of a test run again when the test does; `before` does not.
 - `Cypress.config()` in a test lasts for the tests after it in the file.
 
@@ -58,6 +63,8 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 
 - The first page of a test may be at any origin. A second origin in the same test needs `cy.origin`; without it the next command that
   touches the page fails, naming both origins.
+- Pages are shown without `x-frame-options` and `content-security-policy`, and take themselves for the outermost window where they
+  compare `top` or `window.parent` with their own, or read its `location`.
 - `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".
   Two routes may have one name: their requests are taken in the order of the routes.
 - An assertion or an error in a function given to `intercept` fails the test.

@@ -16,6 +16,9 @@ const { matchesRequest } = scope;
 
 // The application tells who may look into it that it begins: the page around it, or a frame of its own origin next to it.
 const BEGIN = `if (window !== window.top) {
+  let outermost = window;
+  while (outermost.parent !== window.top) outermost = outermost.parent;
+  Object.defineProperties(window, { __everytest_top: { value: outermost }, __everytest_parent: { value: window === outermost ? window : window.parent } });
   try { window.frameElement?.__everytest_begin?.(window); } catch {}
   if (window.parent === window.top) for (let index = 0; index < window.top.length; index++) { try { window.top[index].__everytest_begin_here?.(window); } catch {} }
 }`;
@@ -35,6 +38,21 @@ const STORAGE = `<!doctype html><script>
 </script>`;
 const lowered = (headers) => Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
 const listed = (headers) => Object.entries(headers).flatMap(([name, value]) => [value].flat().map((one) => ({ name, value: String(one) })));
+/** Headers about where a page may be shown and what may run in it, which would also be against us, and those that are done with once a response was read. */
+const RULES = /^(x-frame-options|content-security-policy(-report-only)?)$/i;
+const READ = /^(set-cookie|content-encoding|content-length|transfer-encoding)$/i;
+
+const WHOLE = '(?:window|globalThis)';
+const member = (names) => `\\s*(?:\\.\\s*${names}\\b|\\[\\s*["']${names}["']\\s*\\])`;
+const OUTER = `(?<![\\w$.])(?:${WHOLE}${member('(?:top|parent)')}|top\\b)`;
+const OWN_WINDOW = `(?<![\\w$.])(?:${WHOLE}${member('(?:self|window)')}|(?:self|window)\\b(?!\\s*[.[(]))`;
+const LEAVES = new RegExp(`${OUTER}(?=${member('location')}|\\s*[!=]==?\\s*${OWN_WINDOW})|(?=[wgt])(?<=${OWN_WINDOW}\\s*[!=]==?\\s*)${OUTER}`, 'g');
+/** A page or script that takes itself for the outermost one also where it looks for frames around it. Its bytes stay as they are otherwise. */
+const settled = (bytes) => {
+  const text = bytes.toString('latin1');
+  const changed = text.replace(LEAVES, (outer) => (outer.includes('parent') ? '__everytest_parent' : '__everytest_top'));
+  return changed === text ? null : Buffer.from(changed, 'latin1');
+};
 const isText = (type = '') => !type || /text|json|xml|javascript|urlencoded|svg|graphql/.test(type);
 
 /**
@@ -50,8 +68,12 @@ export class Tab {
   #heard;
   #assets = new Map();
   #routes = new Map();
-  /** Requests whose response the page wants to see. */
-  #watched = new Set();
+  /** Requests whose response the page wants to see, with the response once it is there. */
+  #watched = new Map();
+  /** Whether scripts are read too, as one of them wants to get out of our frame. */
+  #settles = false;
+  /** The frame that our own page is in. */
+  #main = null;
   #visit = null;
   #pending = Promise.resolve();
   /** The folder that stands in for a server, and the origin it is at. */
@@ -62,8 +84,9 @@ export class Tab {
   /** Method and body of a visit that is on its way. */
   #changes = new Map();
   #isAway = false;
-  /** The address of our own page. */
+  /** The address of our own page, and that of the application. */
   #own = null;
+  #at = null;
   /** Is told why our own page is gone. */
   lost = null;
   /** Where the application was, by origin. */
@@ -136,7 +159,8 @@ export class Tab {
     this.#cookies.begin(origin);
     const loaded = this.#loaded;
     this.#own = `${origin}${OWN}run`;
-    const { errorText } = await this.send('Page.navigate', { url: this.#own });
+    const { errorText, frameId } = await this.send('Page.navigate', { url: this.#own });
+    this.#main = frameId;
     if (errorText) throw new Error(`cannot open a page at ${origin}: ${errorText}`);
     await loaded;
   }
@@ -165,6 +189,7 @@ export class Tab {
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {
       const { origin } = new URL(params.frame.url);
+      this.#at = params.frame.url;
       this.#origins.add(origin);
       this.tell({ news: { kind: 'moved', origin } });
       if (this.#isAway && !this.#cookies.isAway) {
@@ -188,6 +213,7 @@ export class Tab {
     const patterns = [{ urlPattern: `*${OWN}*` }, { urlPattern: '*', resourceType: 'Document' }, { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }];
     if (this.#routes.size || this.#files || this.#isAway) patterns.push({ urlPattern: '*' });
     if (this.#isAway) patterns.push({ urlPattern: '*', requestStage: 'Response' });
+    else if (this.#settles) patterns.push({ urlPattern: '*', resourceType: 'Script', requestStage: 'Response' });
     return this.send('Fetch.enable', { patterns });
   }
 
@@ -198,8 +224,7 @@ export class Tab {
       if (!responseErrorReason) await this.#cookies.keep(params);
       if (this.#watched.has(requestId)) return this.#answered(params);
       if (responseErrorReason) return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
-      if (resourceType !== 'Document') return this.send('Fetch.continueRequest', { requestId });
-      return this.send('Fetch.continueResponse', { requestId, responseCode: responseStatusCode, responseHeaders: responseHeaders.filter(({ name }) => !/^(x-frame-options|content-security-policy(-report-only)?)$/i.test(name)) });
+      return this.#show(params);
     }
     if (url.pathname.startsWith(OWN)) {
       const name = url.pathname.slice(OWN.length);
@@ -207,6 +232,7 @@ export class Tab {
       const type = { run: 'text/html', bridge: 'text/html', storage: 'text/html', cookies: 'text/plain' }[name] ?? 'text/javascript';
       return this.send('Fetch.fulfillRequest', { requestId, responseCode: text === undefined ? 404 : 200, responseHeaders: listed({ 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store' }), body: Buffer.from(text ?? '').toString('base64') });
     }
+    if (resourceType === 'Document' && params.frameId === this.#main && request.method === 'GET') return this.#lead(requestId, url);
     if (!this.#isAway && this.#cookies.isElsewhere(url) && this.#cookies.isJourney(params)) {
       this.#isAway = true;
       await this.#listen();
@@ -241,6 +267,35 @@ export class Tab {
     return this.#pass(requestId, request);
   }
 
+  /** The application wanted to take our place: its frame goes there instead. */
+  async #lead(requestId, url) {
+    await this.send('Fetch.fulfillRequest', { requestId, responseCode: 204 });
+    if (url.href === this.#at) {
+      if (this.#settles) return this.lost?.('the application does not stay in a frame');
+      this.#settles = true;
+      await this.#listen();
+    }
+    return this.tell({ news: { kind: 'outside', url: url.href } });
+  }
+
+  /** Gives the page what the server said, without what would keep it from being shown here. */
+  async #show({ requestId, resourceType, responseStatusCode, responseHeaders }) {
+    const goOn = () => this.send('Fetch.continueRequest', { requestId });
+    const isPage = resourceType === 'Document';
+    if ((!isPage && !(this.#settles && resourceType === 'Script')) || responseStatusCode < 200 || [204, 205, 304].includes(responseStatusCode) || (responseStatusCode >= 300 && responseStatusCode < 400)) return goOn();
+    const type = responseHeaders.find(({ name }) => /^content-type$/i.test(name))?.value ?? '';
+    const hasRules = isPage && responseHeaders.some(({ name }) => RULES.test(name));
+    const isRead = this.config.modifyObstructiveCode !== false && (!isPage || /html/i.test(type));
+    if ((!hasRules && !isRead) || responseHeaders.some(({ name, value }) => /^content-disposition$/i.test(name) && /^\s*attachment/i.test(value))) return goOn();
+    const read = await this.send('Fetch.getResponseBody', { requestId }).catch(() => null);
+    if (!read) return goOn();
+    const bytes = Buffer.from(read.body, read.base64Encoded ? 'base64' : 'utf8');
+    const changed = isRead ? settled(bytes) : null;
+    if (!hasRules && !changed) return goOn();
+    const headers = responseHeaders.filter(({ name }) => !READ.test(name) && !(isPage && RULES.test(name)));
+    return this.send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode, responseHeaders: headers, body: (changed ?? bytes).toString('base64') });
+  }
+
   #pass(requestId, request, changes = {}, more = {}) {
     if (this.#files && request && new URL(request.url).origin === this.#files.origin) {
       const { status, body, type } = fileFor(this.#files.folder, request.url);
@@ -256,7 +311,9 @@ export class Tab {
     return this.send('Fetch.continueRequest', { requestId, ...more, ...(url && { url }), ...(own.method && { method: own.method }), ...(body !== undefined && { postData: body }), ...(all && { headers: listed(all) }) });
   }
 
-  async #answered({ requestId, responseStatusCode, responseErrorReason, responseHeaders = [] }) {
+  async #answered(params) {
+    const { requestId, responseStatusCode, responseErrorReason, responseHeaders = [] } = params;
+    this.#watched.set(requestId, params);
     if (responseErrorReason) {
       this.#watched.delete(requestId);
       this.tell({ news: { kind: 'failed', id: requestId, message: `net::ERR_${responseErrorReason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}` } });
@@ -292,17 +349,19 @@ export class Tab {
       if (!before !== !this.#routes.size) await this.#listen();
     },
     goOn: async ({ id, changes, wantsResponse }) => {
-      if (this.#watched.delete(id)) {
-        return this.send('Fetch.continueRequest', { requestId: id });
-      }
-      if (wantsResponse) this.#watched.add(id);
+      const response = this.#watched.get(id);
+      this.#watched.delete(id);
+      if (response) return this.#show(response);
+      if (wantsResponse) this.#watched.set(id, null);
       return this.#pass(id, null, changes, wantsResponse ? { interceptResponse: true } : {});
     },
     answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
       for (const known of [this.#headers, this.#changes, this.#watched]) known.delete(id);
-      const body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
+      const given = listed(headers).filter(({ name }) => !RULES.test(name));
+      let body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
+      if (this.config.modifyObstructiveCode !== false && given.some(({ name, value }) => /^content-type$/i.test(name) && /html/i.test(value))) body = settled(body) ?? body;
       if (throttleKbps) await new Promise((next) => setTimeout(next, (body.length * 8) / throttleKbps));
-      await this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: listed(headers), body: body.toString('base64') });
+      await this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') });
     },
     fail: ({ id }) => this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' }),
     visitWith: async ({ url, method, headers, body, auth }) => {
@@ -313,7 +372,7 @@ export class Tab {
       if (isForm) more['content-type'] ??= 'application/x-www-form-urlencoded';
       this.#visit = { method, headers: more, ...(body && { text: isForm ? new URLSearchParams(body).toString() : String(body) }) };
     },
-    whyNot: ({ url }) => whyNot(url),
+    whyNot: ({ url }) => whyNot(url, this.config.major),
     resize: ({ width, height }) => this.resize(width, height),
     begin: async ({ keeps }) => {
       this.#visit = null;

@@ -288,8 +288,11 @@ const typeInto = async (command, text, options) => {
   if (typeof delay !== 'number' || delay < 0 || Number.isNaN(delay)) stop(`The \`cy.type()\` \`delay\` option must be 0 (zero) or a positive number. You passed: \`${delay}\``);
   for (const [index, step] of steps.entries()) {
     if (index) await (delay ? wait(delay) : breathe());
-    if (step.jump) jump(typist.target, step.jump);
-    else if (step.hold) typist.hold(step.hold);
+    if (step.jump) {
+      jump(typist.target, step.jump);
+      // The browser tells of a selection when it draws.
+      if (!isVersion(16)) await page.nextFrame();
+    } else if (step.hold) typist.hold(step.hold);
     else {
       const held = step.keys.filter(({ hold }) => hold);
       const keys = step.keys.filter(({ hold }) => !hold);
@@ -325,7 +328,7 @@ const typed = async (command, subject, text, options) => {
     press(options.force ? element : target, point);
     if (options.force || !isInside(activeOf(doc), element)) focusOn(element);
     if (isTextField(element) && !carets.has(element)) setCaret(element, element.value.length);
-    if (isVersion(16)) await new Promise((resolve) => requestAnimationFrame(resolve));
+    await page.nextFrame();
     await breathe();
   } else if (!isWhole) await ready(command, options, undefined, { mayBeReadonly: false });
   const now = isWhole ? null : command.ask()[0];

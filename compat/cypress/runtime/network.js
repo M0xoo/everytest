@@ -209,6 +209,7 @@ const hearOf = ({ kind, ...given }) => {
   if (kind === 'request') return requests.arrived(given);
   if (kind === 'response') return requests.answered(given);
   if (kind === 'failed') return requests.failed(given);
+  if (kind === 'outside') return page.sendTo(given.url);
   if (kind === 'moved') page.elsewhere = given.origin === location.origin ? null : given.origin;
 };
 
@@ -284,7 +285,7 @@ const built = async (answer, otherwise) => {
   let type = null;
   if (answer.fixture !== undefined) {
     const [path, encoding] = String(answer.fixture).split(',').map((one) => one.trim());
-    body = await loadFixture(path, encoding);
+    body = await loadFixture(path, encoding ?? (/\.(png|jpe?g|gif|tiff?|zip)$/i.test(path) ? null : undefined));
     type = typeByName(path) || null;
   } else if (typeof body === 'string') type = isHtml(body) ? 'text/html' : null;
   else if (isDefined(body) && !isBytes(body)) type = 'application/json';

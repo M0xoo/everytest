@@ -3,6 +3,8 @@ import { test, expect } from 'everytest';
 // GTK 4 keeps test ids to itself.
 const isLinux = process.platform === 'linux';
 
+test.skip(!process.env.EFFECTS, 'check.mjs starts these, next to its bystander');
+
 for (let note = 1; note <= 6; note++) {
   test(`writes note ${note}`, async ({ desktop }) => {
     await (isLinux ? desktop.getByRole('textbox', { name: 'Title' }) : desktop.getByTestId('title')).type(`Note ${note}`);

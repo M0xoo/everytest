@@ -66,6 +66,11 @@ pub struct Events {
 }
 
 impl Events {
+    /// Reports to nobody, for tests of a plugin.
+    pub fn unheard() -> Self {
+        Self { session: 0, out: mpsc::unbounded_channel().0 }
+    }
+
     pub fn emit(&self, event: &str, data: Json) {
         // The engine is gone when this fails, and the plugin is about to stop.
         let _ = self.out.send(Message {

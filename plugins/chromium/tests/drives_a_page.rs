@@ -505,3 +505,30 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
     plugin.call(a, "press", json!({ "key": chord })).unwrap();
     assert_eq!(plugin.evaluate(a, "() => document.querySelector('textarea').value"), "of a");
 }
+
+/// Containers give it 64 MB, and a page can be much slower with it.
+/// The flags are what a test can see: a page that is only shown keeps nothing there, and how much slower it gets depends on
+/// the machine.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_browser_does_without_dev_shm() {
+    assert!(flags_of_the_browser(&json!({})).contains("--disable-dev-shm-usage"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_test_can_have_the_browser_use_dev_shm() {
+    let flags = flags_of_the_browser(&json!({ "ignored": ["--disable-dev-shm-usage"] }));
+    assert!(!flags.contains("--disable-dev-shm-usage"), "{flags}");
+}
+
+#[cfg(target_os = "linux")]
+fn flags_of_the_browser(launch: &Value) -> String {
+    let mut plugin = Plugin::start();
+    plugin.request(json!({ "method": "open", "params": { "launch": launch } })).unwrap();
+    let id = plugin.process.id().to_string();
+    let listed = Command::new("ps").args(["-ww", "-o", "args=", "--ppid", &id]).output().unwrap();
+    let flags = String::from_utf8(listed.stdout).unwrap();
+    assert!(flags.contains("--remote-debugging-pipe"), "{flags}");
+    flags
+}

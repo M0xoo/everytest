@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, Shop, test as base } from './shop';
+import { everytest, expect, Shop, test as base } from './shop';
 
 const PLUGIN = readFileSync(join(__dirname, 'rooms.mjs'), 'utf8');
 
@@ -45,6 +45,18 @@ test('does the setup again in a fresh one when its files have changed', async ({
   expect(said).toContain('1 passed');
   expect(exitCode).toBe(0);
   expect(asked().slice(6)).toEqual(['open from', 'open', 'keep', 'closed', 'open from', 'closed']);
+  expect(shop.setups()).toBe(2);
+});
+
+test('a second project of the same repository has a setup of its own', async ({ shop, project }) => {
+  project.write({ '.gitignore': 'cache\nconfig\nhome\nseen\n' });
+  await project.run(['sh', '-c', 'git init -q && cp -R shop other']);
+  const other = async () => (await project.run(['sh', '-c', 'cd other && exec "$0" check', everytest], shop.env)).said;
+  expect((await shop.check()).said).toContain('1 passed');
+  expect(await other()).toContain('Setting up: ');
+  const again = await other();
+  expect(again).toContain('1 passed');
+  expect(again).not.toContain('Setting up');
   expect(shop.setups()).toBe(2);
 });
 

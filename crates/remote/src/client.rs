@@ -272,7 +272,7 @@ fn name_of_setup(plugin: &str, sandbox: &Map<String, Value>, project: &Project, 
         let files = step.when.iter().flatten().map(|file| hash(&fs::read(ground.folder.join(file)).unwrap_or_default()));
         json!([step.run, step.when, files.collect::<Vec<_>>()])
     });
-    let all = json!([launch::build()?, plugin, sandbox, project.key, steps.collect::<Vec<_>>()]);
+    let all = json!([launch::build()?, plugin, sandbox, project.key, ground.folder, steps.collect::<Vec<_>>()]);
     Ok(hash(all.to_string().as_bytes())[..32].to_owned())
 }
 

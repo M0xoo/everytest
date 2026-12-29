@@ -1010,6 +1010,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         duration: 0.0,
         errors: Vec::new(),
         steps: Vec::new(),
+        phases: Vec::new(),
         page_errors: Vec::new(),
         page: None,
         views: Vec::new(),

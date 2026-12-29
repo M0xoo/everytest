@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, to_json};
+use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
 use everytest_web::params::{Call, Elements, Outcome, Point};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
@@ -116,7 +116,7 @@ impl Page {
                 Err(error) if Instant::now() >= deadline => {
                     return Err(PluginError::timeout(error.message.replace("no element matches", &missing)));
                 }
-                _ => sleep(PAUSE).await,
+                _ => phases::spend(phases::FIND, sleep(PAUSE)).await,
             }
         }
     }
@@ -133,7 +133,7 @@ impl Page {
         let arguments = json!([{ "value": function }, { "value": argument }, { "value": left }]);
         let declaration = "(name, argument, timeout) => __everytest.run(name, argument, timeout)";
         let Some(result) = self.run(World::Injected, frame, declaration, arguments, deadline).await? else { return Ok(None) };
-        match from_json(Some(&*result))? {
+        match from_json::<Outcome>(Some(&*result))?.noted() {
             Outcome::Ok(value) => from_json(Some(&*value)).map(Some),
             Outcome::Fresh(value) => {
                 self.held().is_fresh = true;
@@ -141,6 +141,7 @@ impl Page {
             }
             Outcome::Timeout(message) => Err(PluginError::timeout(message)),
             Outcome::Invalid(message) => Err(PluginError::invalid(message)),
+            Outcome::Waited(..) => Err(PluginError::internal("the page answered twice")),
         }
     }
 
@@ -268,7 +269,7 @@ impl Page {
             match self.locate(within).await? {
                 Place::Here { frame, .. } => return Ok(frame),
                 Place::Missing(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Place::Missing(_) => sleep(PAUSE).await,
+                Place::Missing(_) => phases::spend(phases::FIND, sleep(PAUSE)).await,
             }
         }
     }

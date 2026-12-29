@@ -1,10 +1,11 @@
 //! What the actions of a browser are given.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
-use everytest_plugin_sdk::Json;
+use everytest_plugin_sdk::{Json, phases};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
+use tokio::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -146,6 +147,35 @@ pub enum Outcome {
     Fresh(Json),
     Timeout(String),
     Invalid(String),
+    /// It took a while: the kinds of phases, what was in the way, and how many milliseconds ago each began.
+    Waited(Vec<(String, Option<String>, f64)>, Box<Outcome>),
+}
+
+impl Outcome {
+    /// Takes note of what was waited for.
+    pub fn noted(self) -> Self {
+        let Self::Waited(waits, outcome) = self else { return self };
+        note_waits(waits, matches!(*outcome, Self::Timeout(_)));
+        *outcome
+    }
+}
+
+/// Each lasted until the next began, and the last until now.
+fn note_waits(waits: Vec<(String, Option<String>, f64)>, ran_out: bool) {
+    let now = Instant::now();
+    let since = |ago: f64| Duration::try_from_secs_f64(ago / 1000.0).unwrap_or_default();
+    let ends: Vec<_> = waits.iter().skip(1).map(|(_, _, ago)| *ago).chain([0.0]).collect();
+    let last = waits.len() - 1;
+    for (at, ((kind, detail, ago), end)) in waits.into_iter().zip(ends).enumerate() {
+        let began = now.checked_sub(since(ago)).unwrap_or(now);
+        let lasted = since(ago - end);
+        if ran_out && at == last {
+            let detail = detail.map_or(kind.clone(), |detail| format!("{kind} {detail}"));
+            phases::note(phases::LIMIT, Some(detail), began, lasted);
+        } else {
+            phases::note(&kind, detail, began, lasted);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]

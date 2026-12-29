@@ -600,8 +600,11 @@
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
+      let isOver = false;
       const check = () => {
         queued = false;
+        // What the attempt did itself, like the events it sent, queued one more.
+        if (isOver) return;
         let result;
         try {
           result = attempt();
@@ -630,6 +633,7 @@
         resolve({ timeout: reason });
       }, timeout);
       const stop = () => {
+        isOver = true;
         observer.disconnect();
         clearInterval(interval);
         clearTimeout(timer);

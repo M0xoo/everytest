@@ -187,3 +187,23 @@ test('everytest stop ends the sessions of this folder, and --all those of every 
   expect((await within('one', 'stop --all')).stdout).toBe(`  stopped 2 sessions:\n${all.join('')}`);
   expect((await within('one', 'stop --all')).stdout).toBe('  no session\n');
 });
+
+test.describe('with a long path to the folder for temporary files', () => {
+  test.beforeEach(({ project }) => {
+    project.env.TMPDIR = project.at('long/'.repeat(30));
+    project.write({
+      [`${'long/'.repeat(30)}file`]: '',
+      'node_modules/twice/index.js': 'module.exports = (number) => 2 * number;',
+      'a.spec.ts': `import { expect, test } from '@playwright/test';
+import twice from 'twice';
+test('counts', () => expect(twice(2)).toBe(4));`,
+    });
+  });
+
+  for (const runtime of ['native', 'node']) {
+    test(runtime === 'node' ? 'tests run in Node' : 'Node helps tests in Rust', async ({ project }) => {
+      project.env.EVERYTEST_RUNTIME = runtime;
+      expect((await project.check()).said).toContain('1 passed');
+    });
+  }
+});

@@ -8,7 +8,11 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{Events, PluginError, Result, from_json};
+use everytest_plugin_sdk::{Events, PluginError, Result, from_json, phases};
+use everytest_web::{
+    BINDING,
+    params::{LoadState, Viewport},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, timeout_at};
@@ -16,8 +20,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::{
     cdp::{Cdp, ContextId, Pending, SESSION_GONE},
     input::Held,
-    settings::Viewport,
-    tab::{BINDING, LoadState, Reporter, State, Tab},
+    tab::{Reporter, State, Tab},
 };
 
 /// How long a page may stay busy once it is loaded.
@@ -84,14 +87,13 @@ impl Page {
         Ok(Self::of(target, tab))
     }
 
-    /// Stands for a service worker, which runs scripts without a document.
+    /// Stands for a service worker, which runs scripts without a document. It waits until it is let go.
     pub fn service(cdp: &Arc<Cdp>, target: String, session: String, url: String) -> Self {
         let page = Self::waiting(cdp, target, session);
         page.tab.state.send_modify(|state| {
             state.is_service = true;
             state.main_mut().url = url;
         });
-        page.tab.let_go();
         page
     }
 
@@ -330,9 +332,11 @@ impl Page {
     /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
     async fn start_up(&self, frame: &str, until: LoadState) {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
-            let deadline = Instant::now() + START_UP_TIMEOUT;
+            let began = Instant::now();
             // One that stays busy is taken as it is.
-            let _: Result<Option<()>> = self.inject_in(frame, "idle", RawValue::NULL, deadline).await;
+            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, began + START_UP_TIMEOUT);
+            let _ = idle.await;
+            phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
         }
     }
 
@@ -385,7 +389,8 @@ impl Page {
     pub async fn settle(&self, frame: &str, deadline: Instant) -> Result<()> {
         let is_settled =
             |state: &State| !state.main().navigating && state.frames.get(frame).is_none_or(|frame| !frame.navigating);
-        self.wait(deadline, || "the navigation this started did not commit".into(), is_settled).await
+        let settled = self.wait(deadline, || "the navigation this started did not commit".into(), is_settled);
+        phases::spend(phases::LOAD, settled).await
     }
 
     pub async fn wait(&self, deadline: Instant, what: impl FnOnce() -> String, done: impl Fn(&State) -> bool) -> Result<()> {

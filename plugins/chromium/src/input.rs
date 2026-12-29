@@ -2,43 +2,21 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use everytest_plugin_sdk::{Json, PluginError, Result, Typed, to_json};
-use serde::{Deserialize, Serialize};
+use everytest_plugin_sdk::{Json, PluginError, Result, Typed, phases, to_json};
+use everytest_web::{
+    keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
+    params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
+};
+use serde::Serialize;
 use serde_json::{json, value::RawValue};
 use tokio::time::{Instant, sleep};
 
 use crate::{
     cdp::{Pending, SESSION_GONE},
-    keys::{self, Key},
+    keys::{mac_commands, moves_caret},
     page::Page,
     trace,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Button {
-    #[default]
-    Left,
-    Middle,
-    Right,
-}
-
-impl Button {
-    /// Its place in the DOM's `MouseEvent.buttons`.
-    fn bit(self) -> u8 {
-        match self {
-            Self::Left => 1,
-            Self::Right => 2,
-            Self::Middle => 4,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
 
 /// What is pressed right now, and where the pointer is.
 #[derive(Default)]
@@ -63,67 +41,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 /// How long it may also take to load the fonts of what it shows.
 const FONTS_TIMEOUT: Duration = Duration::from_millis(600);
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ClickOptions {
-    button: Button,
-    click_count: u32,
-    /// Milliseconds between pressing and releasing.
-    delay: u64,
-    modifiers: Vec<String>,
-}
-
-impl Default for ClickOptions {
-    fn default() -> Self {
-        Self { button: Button::Left, click_count: 1, delay: 0, modifiers: Vec::new() }
-    }
-}
-
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
-
-/// Where to point at an element, and what to check before.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Aim {
-    /// Relative to the element's corner; its centre when missing.
-    position: Option<Point>,
-    /// Skips every check but that the element is visible.
-    force: bool,
-    /// Does all the checks and moves the pointer there, without clicking.
-    trial: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Drag<'a> {
-    #[serde(borrow)]
-    target: &'a RawValue,
-    #[serde(borrow)]
-    to: &'a RawValue,
-    #[serde(default)]
-    from_position: Option<Point>,
-    #[serde(default)]
-    to_position: Option<Point>,
-    #[serde(default)]
-    force: bool,
-    #[serde(default)]
-    trial: bool,
-    #[serde(default = "one")]
-    steps: u32,
-}
-
-pub fn one() -> u32 {
-    1
-}
-
-#[derive(Serialize)]
-struct Aimed<'a> {
-    target: &'a RawValue,
-    position: Option<Point>,
-    force: bool,
-    enabled: bool,
-    press: bool,
-}
 
 impl Page {
     // --- mouse ---
@@ -172,7 +91,7 @@ impl Page {
             match self.outwards(&frame, point, aimed.force).await? {
                 Ok(point) => return Ok((point, frame)),
                 Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Err(_) => sleep(PAUSE).await,
+                Err(_) => phases::spend(phases::COVERED, sleep(PAUSE)).await,
             }
         }
     }
@@ -189,10 +108,7 @@ impl Page {
             sent.push(self.mouse("mouseReleased", Some(options.button), count));
         }
         sent.extend(self.hold_modifiers(before)?.1);
-        for reply in sent {
-            reply.await?;
-        }
-        Ok(())
+        reacted(sent).await
     }
 
     pub async fn hover(&self, target: &RawValue, aim: &Aim, modifiers: &[String], deadline: Instant) -> Result<()> {
@@ -285,8 +201,7 @@ impl Page {
         };
         let (start, end) = (touch("touchStart", &[point]), touch("touchEnd", &[]));
         let done = async {
-            start.await?;
-            end.await?;
+            reacted([start, end]).await?;
             self.settle(&self.root(), deadline).await
         };
         self.unless_closed(done.await).map(drop)
@@ -298,7 +213,7 @@ impl Page {
             (held.pointer, held.modifiers)
         };
         let turned = json!({ "type": "mouseWheel", "x": left, "y": top, "deltaX": x, "deltaY": y, "modifiers": modifiers });
-        self.send("Input.dispatchMouseEvent", turned).await.map(drop)
+        reacted([self.send("Input.dispatchMouseEvent", turned)]).await
     }
 
     pub async fn drag(&self, drag: &Drag<'_>, deadline: Instant) -> Result<()> {
@@ -383,7 +298,7 @@ impl Page {
                 self.press("Delete", deadline).await?;
             } else {
                 self.held().has_typed = true;
-                self.send("Input.insertText", json!({ "text": text })).await?;
+                reacted([self.send("Input.insertText", json!({ "text": text }))]).await?;
             }
         }
         Ok(Typed { is_secret })
@@ -404,13 +319,12 @@ impl Page {
         self.let_draw().await;
     }
 
-    /// Editors put the caret behind what was typed once they have drawn it, so a key that types nothing itself comes after that.
+    /// Editors put the caret behind what was typed once they have drawn it, so a key that moves the caret comes after that.
     pub async fn catch_up_for(&self, key: &str, modifiers: u8) {
-        let types = keys::lookup(key, false).is_some_and(|key| key.text.is_some());
         {
             let mut held = self.held();
-            let is_command = !types || (held.modifiers | modifiers) & !keys::SHIFT != 0;
-            held.is_fresh |= held.has_typed && is_command && keys::modifier_bit(key).is_none();
+            let moves_caret = keys::lookup(key, false).is_some_and(|key| moves_caret(held.modifiers | modifiers, &key.code));
+            held.is_fresh |= held.has_typed && moves_caret;
         }
         self.catch_up().await;
     }
@@ -419,7 +333,9 @@ impl Page {
     pub async fn let_draw(&self) {
         if std::mem::take(&mut self.held().is_fresh) {
             self.held().has_typed = false;
-            let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
+            let began = Instant::now();
+            let _: Result<()> = self.inject("drawn", &(), began + FRAME_TIMEOUT).await;
+            phases::note(phases::NOTICE, Some("drawing".to_owned()), began, began.elapsed());
         }
     }
 
@@ -427,7 +343,9 @@ impl Page {
     pub async fn load_fonts(&self) {
         let is_fresh = std::mem::take(&mut self.held().is_fresh);
         let argument = json!({ "isFresh": is_fresh });
-        let _: Result<()> = self.inject("fonts_loaded", &argument, Instant::now() + FONTS_TIMEOUT).await;
+        let began = Instant::now();
+        let _: Result<()> = self.inject("fonts_loaded", &argument, began + FONTS_TIMEOUT).await;
+        phases::note(phases::NOTICE, Some("fonts".to_owned()), began, began.elapsed());
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
@@ -447,7 +365,7 @@ impl Page {
     pub async fn insert_text(&self, text: &str) -> Result<()> {
         self.catch_up().await;
         self.held().has_typed = true;
-        self.send("Input.insertText", json!({ "text": text })).await.map(drop)
+        reacted([self.send("Input.insertText", json!({ "text": text }))]).await
     }
 
     pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {
@@ -466,9 +384,7 @@ impl Page {
             sent.push(self.key_up(modifier)?);
         }
         let done = async {
-            for reply in sent {
-                reply.await?;
-            }
+            reacted(sent).await?;
             self.settle(&self.root(), deadline).await
         };
         self.unless_closed(done.await).map(drop)
@@ -486,7 +402,7 @@ impl Page {
             key.text = None;
         }
         self.held().has_typed |= key.text.is_some();
-        let commands = if cfg!(target_os = "macos") { keys::mac_commands(modifiers, &key.code) } else { &[] };
+        let commands = if cfg!(target_os = "macos") { mac_commands(modifiers, &key.code) } else { &[] };
         let kind = if key.text.is_some() { "keyDown" } else { "rawKeyDown" };
         Ok(self.key_event(kind, modifiers, &key, repeats, commands))
     }
@@ -533,19 +449,13 @@ impl Page {
     }
 }
 
-fn unknown_key(name: &str) -> PluginError {
-    PluginError::invalid(format!("unknown key `{name}`"))
-}
-
-/// The modifiers an action asks for. One that names none leaves the held ones alone.
-fn wanted_modifiers(names: &[String]) -> Result<Option<u8>> {
-    let bits = modifier_bits(names)?;
-    Ok((!names.is_empty()).then_some(bits))
-}
-
-fn modifier_bits(names: &[impl AsRef<str>]) -> Result<u8> {
-    names.iter().try_fold(0, |bits, name| {
-        let name = name.as_ref();
-        keys::modifier_bit(name).map(|bit| bits | bit).ok_or_else(|| PluginError::invalid(format!("unknown modifier `{name}`")))
-    })
+/// The browser answers an input once the page has reacted.
+async fn reacted(sent: impl IntoIterator<Item = Pending>) -> Result<()> {
+    let replies = async {
+        for reply in sent {
+            reply.await?;
+        }
+        Ok(())
+    };
+    phases::spend(phases::HANDLE, replies).await
 }

@@ -2,19 +2,23 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
+        mpsc::channel,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use everytest_protocol::mask::Mask;
+use everytest_protocol::{event::RUNS, mask::Mask};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::timeout};
 
-use crate::{Event, event};
+use crate::{Event, Options, Result, event, record::Record};
+
+/// How long a run that is over waits until all of it is kept.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +26,8 @@ pub enum Output {
     Out(String),
     Err(String),
     Event(Box<Event>),
+    /// The folder that this run is kept in, if [`Options::tells_where`].
+    Kept(PathBuf),
 }
 
 impl Output {
@@ -29,6 +35,7 @@ impl Output {
         match self {
             Self::Out(text) | Self::Err(text) => mask.clean(text),
             Self::Event(event) => event::clean(event, mask),
+            Self::Kept(_) => {}
         }
     }
 
@@ -38,6 +45,7 @@ impl Output {
             Self::Out(text) => print!("{text}"),
             Self::Err(text) => eprint!("{text}"),
             Self::Event(event) => println!("{}", serde_json::to_string(event).unwrap_or_default()),
+            Self::Kept(_) => {}
         }
     }
 }
@@ -57,7 +65,17 @@ struct Shared {
     is_quiet: AtomicBool,
     /// Whether the reader wants events.
     is_watched: AtomicBool,
-    /// When the run that is watched began, and the root of its project.
+    /// Whether anyone wants events.
+    is_followed: AtomicBool,
+    /// Whether they are to have a picture of the screen after every step.
+    is_pictured: AtomicBool,
+    /// Keeps the run.
+    record: Mutex<Option<Record>>,
+    /// Where it does.
+    folder: Mutex<Option<PathBuf>>,
+    /// What there is to say about the run, once that is known.
+    known: Mutex<Arc<OnceLock<event::Run>>>,
+    /// When the run began, and the root of its project.
     run: Mutex<Option<(Instant, PathBuf)>>,
     /// What the tests of each worker printed since it was asked last.
     told: Mutex<HashMap<usize, Vec<Output>>>,
@@ -83,11 +101,17 @@ impl Console {
 
     /// The same for what is made of clean parts, and a program is to read.
     pub fn send_document(&self, output: Output) {
-        let output = match output {
-            Output::Out(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: false })),
-            Output::Err(text) if self.is_watched() => Output::Event(Box::new(Event::Printed { text, is_error: true })),
-            output => output,
-        };
+        if self.is_followed()
+            && let Output::Out(text) | Output::Err(text) = &output
+        {
+            self.share(Event::Printed { text: text.clone(), is_error: matches!(output, Output::Err(_)) });
+        }
+        if !self.is_watched() {
+            self.tell(output);
+        }
+    }
+
+    fn tell(&self, output: Output) {
         if let Some(reader) = &*self.shared.reader.lock().unwrap() {
             let _ = reader.send(output);
         }
@@ -106,14 +130,89 @@ impl Console {
         told
     }
 
-    pub fn set_watched(&self, is_watched: bool) {
-        self.shared.is_watched.store(is_watched, Ordering::Relaxed);
+    /// Tells nothing more of the run before. What its kept test still does belongs to no other.
+    pub fn leave(&self, options: &Options) {
+        self.shared.is_watched.store(options.watch, Ordering::Relaxed);
+        self.shared.is_followed.store(false, Ordering::Relaxed);
+        *self.shared.record.lock().unwrap() = None;
     }
 
-    /// Tells what is known of a run. Has to come before anything else that happens in it.
-    pub fn begin(&self, run: event::Run) {
-        *self.shared.run.lock().unwrap() = Some((Instant::now(), run.root.clone()));
-        self.happened(|| Event::Run(run));
+    /// Begins a run of the project in `root`: whether the reader wants events, and whether they are kept. One that goes
+    /// on with a kept test belongs to the run before.
+    pub async fn begin(&self, root: &Path, options: &Options, goes_on: bool) {
+        let is_kept = options.record && !options.list && options.live.is_none();
+        self.shared.is_watched.store(options.watch, Ordering::Relaxed);
+        self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
+        self.shared.is_pictured.store(options.watch || is_kept && options.pictures, Ordering::Relaxed);
+        *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
+        if !goes_on {
+            *self.shared.record.lock().unwrap() = None;
+            *self.shared.folder.lock().unwrap() = None;
+            *self.shared.known.lock().unwrap() = Arc::default();
+        }
+        let known = self.shared.known.lock().unwrap().clone();
+        if options.tells_where && goes_on {
+            self.tell_where();
+        }
+        if let Some(run) = known.get() {
+            if options.watch {
+                self.tell(Output::Event(Box::new(Event::Run(run.clone()))));
+            }
+            return;
+        }
+        let run = (options.watch || is_kept && !goes_on).then(|| event::run(root.to_owned(), options.env.clone()));
+        let Some(run) = run else { return };
+        let (told, asked) = channel();
+        if is_kept && !goes_on {
+            let console = self.clone();
+            let tells_where = options.tells_where;
+            let begun = move |folder: &Path| {
+                *console.shared.folder.lock().unwrap() = Some(folder.to_owned());
+                if tells_where {
+                    console.tell_where();
+                }
+            };
+            *self.shared.record.lock().unwrap() = Some(Record::begin(root.to_owned(), asked, begun));
+        }
+        if options.watch {
+            let run = run.await;
+            let _ = known.set(run.clone());
+            let _ = told.send(run.clone());
+            self.tell(Output::Event(Box::new(Event::Run(run))));
+        } else {
+            // Nobody waits for it, and asking git takes as long as a short test.
+            tokio::spawn(async move {
+                let run = run.await;
+                let _ = known.set(run.clone());
+                told.send(run)
+            });
+        }
+    }
+
+    fn tell_where(&self) {
+        let folder = self.shared.folder.lock().unwrap().clone();
+        if let Some(folder) = folder {
+            self.tell(Output::Kept(folder));
+        }
+    }
+
+    /// Ends a run, and waits until all of it is kept. If a test waits to be carried on with, the record waits too.
+    pub async fn finish(&self, outcome: &Result<bool>, has_kept: bool) {
+        let began = self.shared.run.lock().unwrap().as_ref().map(|(began, _)| *began);
+        self.happened(|| Event::Finished {
+            passed: matches!(outcome, Ok(true)),
+            duration: began.map_or(0.0, |began| (began.elapsed().as_secs_f64() * 1000.0).round()),
+            problem: outcome.as_ref().err().map(ToString::to_string),
+        });
+        let settled = self.shared.record.lock().unwrap().as_ref().map(Record::settle);
+        if let Some(settled) = settled
+            && timeout(PATIENCE, settled).await.is_err()
+        {
+            self.error_line(format_args!("  ! this run is not kept: {RUNS} takes too long to write"));
+        }
+        if !has_kept {
+            *self.shared.record.lock().unwrap() = None;
+        }
     }
 
     pub fn began(&self, test: &str, attempt: u32, carries_on: bool, worker: usize) {
@@ -122,20 +221,40 @@ impl Console {
         self.happened(|| Event::Began { test: test.to_owned(), attempt, carries_on, at, worker });
     }
 
-    pub fn is_watched(&self) -> bool {
+    fn is_watched(&self) -> bool {
         self.shared.is_watched.load(Ordering::Relaxed)
     }
 
-    /// Tells the reader, if it wants to know.
+    /// Whether anyone wants to know what happens.
+    pub fn is_followed(&self) -> bool {
+        self.shared.is_followed.load(Ordering::Relaxed)
+    }
+
+    pub fn is_pictured(&self) -> bool {
+        self.shared.is_pictured.load(Ordering::Relaxed)
+    }
+
+    /// Tells whoever wants to know.
     pub fn happened(&self, event: impl FnOnce() -> Event) {
+        if !self.is_followed() {
+            return;
+        }
+        let mut event = event();
+        if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
+            event::localize(&mut event, root);
+        }
+        for mut event in self.settled(event) {
+            event::clean(&mut event, &self.mask());
+            self.share(event);
+        }
+    }
+
+    fn share(&self, event: Event) {
         if self.is_watched() {
-            let mut event = event();
-            if let Some((_, root)) = &*self.shared.run.lock().unwrap() {
-                event::localize(&mut event, root);
-            }
-            for event in self.settled(event) {
-                self.send(Output::Event(Box::new(event)));
-            }
+            self.tell(Output::Event(Box::new(event.clone())));
+        }
+        if let Some(record) = &*self.shared.record.lock().unwrap() {
+            record.add(event);
         }
     }
 
@@ -191,6 +310,7 @@ mod tests {
         let (reader, mut told) = mpsc::unbounded_channel();
         console.connect(Some(reader));
         console.shared.is_watched.store(true, Ordering::Relaxed);
+        console.shared.is_followed.store(true, Ordering::Relaxed);
         let mut heard = || {
             let mut heard = String::new();
             while let Ok(output) = told.try_recv() {

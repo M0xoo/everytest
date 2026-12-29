@@ -20,12 +20,18 @@ struct File {
     address: Option<Url>,
     #[serde(default = "on")]
     on: String,
+    #[serde(default = "keep_runs")]
+    keep_runs: u32,
     store: Chosen,
     sign_in: BTreeMap<String, Chosen>,
 }
 
 fn on() -> String {
     "everytest".into()
+}
+
+fn keep_runs() -> u32 {
+    30
 }
 
 /// A plugin, and what it gets told.
@@ -46,6 +52,8 @@ pub struct Config {
     pub address: Option<Url>,
     /// What `--on` calls it.
     pub on: String,
+    /// For how many days.
+    pub keep_runs: u32,
     pub store: Chosen,
     pub sign_in: BTreeMap<String, Chosen>,
 }
@@ -61,7 +69,7 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, store, sign_in } =
+    let File { listen, address, on, keep_runs, store, sign_in } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if sign_in.is_empty() {
         return Err(": `sign-in` has to name at least one way to sign in".into());
@@ -75,7 +83,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `address` has to begin with https://, as people send their tokens there".into());
     }
-    Ok(Config { directory, listen, address, on, store, sign_in })
+    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in })
 }
 
 /// Whether nobody on the way can read what is sent there.

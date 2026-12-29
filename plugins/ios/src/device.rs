@@ -18,7 +18,7 @@ use everytest_plugin_sdk::{ErrorCode, PluginError, Result, Shot};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStderr, Command},
+    process::{Child, ChildStderr, ChildStdout, Command},
     sync::Mutex,
     time::{Instant, sleep, timeout, timeout_at},
 };

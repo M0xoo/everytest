@@ -62,7 +62,7 @@ pub fn list(root: &Path) -> Result<Listing> {
         secrets.extend(paths.extract_if(.., |path| is_secret(path)));
     }
     // What EveryTest keeps for itself, each computer has its own.
-    paths.retain(|path| !path.split('/').any(|name| name == ".everytest"));
+    paths.retain(|path| !is_own(path));
     paths.sort_unstable();
     paths.dedup();
     let unnamed = paths.extract_if(.., |path| path.contains(char::REPLACEMENT_CHARACTER)).collect();
@@ -234,6 +234,11 @@ fn set_program(_file: &Path, _is_program: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether EveryTest keeps this for itself.
+fn is_own(path: &str) -> bool {
+    path.split('/').any(|name| name == ".everytest")
+}
+
 /// Deletes what was sent before and is no longer there, and answers which of `entries` are missing or different.
 pub fn compare(root: &Path, before: &[Entry], entries: &[Entry]) -> io::Result<Vec<usize>> {
     fs::create_dir_all(root)?;
@@ -267,7 +272,7 @@ pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf], 
             Left::Report
         } else if leaves.iter().any(|folder| full.starts_with(folder)) {
             Left::Artifact
-        } else if was.is_none() && made.contains(&full) {
+        } else if is_own(&now.path) || was.is_none() && made.contains(&full) {
             return None;
         } else {
             Left::Changed

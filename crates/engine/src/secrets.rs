@@ -7,7 +7,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::zip::{self, Archive};
+use serde_json::Value;
+
+use crate::{
+    Event,
+    zip::{self, Archive},
+};
 
 const HIDDEN: &str = "***";
 /// Shorter values are part of too many other words.
@@ -60,6 +65,31 @@ impl Secrets {
             }
         }
         text
+    }
+
+    /// The same event without them, wherever in it they are.
+    pub fn hide_event(&self, event: Box<Event>) -> Box<Event> {
+        if self.written.is_empty() {
+            return event;
+        }
+        let Ok(mut value) = serde_json::to_value(&event) else { return event };
+        if self.hide_value(&mut value) { serde_json::from_value(value).unwrap_or(event) } else { event }
+    }
+
+    /// Whether there was one.
+    fn hide_value(&self, value: &mut Value) -> bool {
+        match value {
+            Value::String(text) => match self.hide(text) {
+                Cow::Owned(hidden) => {
+                    *text = hidden;
+                    true
+                }
+                Cow::Borrowed(_) => false,
+            },
+            Value::Array(items) => items.iter_mut().fold(false, |had, item| self.hide_value(item) | had),
+            Value::Object(fields) => fields.values_mut().fold(false, |had, field| self.hide_value(field) | had),
+            _ => false,
+        }
     }
 
     /// Hides them in files and folders, also in names. Answers what could not be cleaned.
@@ -162,6 +192,13 @@ mod tests {
             assert!(hidden.contains("***") && !hidden.contains("rd") && !hidden.contains("second"), "{text} became {hidden}");
         }
         assert_eq!(secrets.hide("nothing here, 123"), "nothing here, 123");
+    }
+
+    #[test]
+    fn hides_them_in_events() {
+        let (secrets, _) = Secrets::new([("TOKEN", "token-4711")].into_iter());
+        let event = secrets.hide_event(Box::new(Event::Printed { text: "is token-4711".to_owned(), is_error: true }));
+        assert!(matches!(*event, Event::Printed { text, is_error: true } if text == "is ***"));
     }
 
     #[test]

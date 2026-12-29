@@ -1,11 +1,11 @@
-name: What runs beside a page load
+name: The next page, begun between
 on:
   push:
-    branches: [beside-trial]
+    branches: [between-trial]
 permissions:
   contents: read
 concurrency:
-  group: beside-trial
+  group: between-trial
   cancel-in-progress: true
 jobs:
   build:
@@ -18,13 +18,13 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p out && cp -r trial out/ && mkdir -p out/compat/real && cp -r compat/real/projects out/compat/real/ && cp -r compat/time out/compat/
-          for one in now:94ec810f75ea665b14c99988645b6b60d68f5081 none:6b87fc70a686ecc141b88aaceee8b4ee07feaf1e late:7517dd035e67d73f666e7e50b2631b682150a878 kept:41d12342220ea92761d3e391caf8c72a93a3e0e2 both:06b47836c13bf5bad9dcd17cc4b34df782190870; do
+          for one in now:94ec810f75ea665b14c99988645b6b60d68f5081 commit:1139cb512c11a185fd3a352244fe6987ebf4aaa6 cheap:d8b477a9cfa0e4199e3c6800d89458bfd4ef42b0; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked
             mkdir "out/${one%%:*}"
             find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} "out/${one%%:*}/" \;
           done
-          for one in none late kept both; do if cmp "out/now/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
+          for one in commit cheap; do if cmp "out/now/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
           tar -C out -cf built.tar .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -40,8 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: epic-stack, node: 22, run: "epic-stack 10 time:playwright,light_now,light_none,light_late,light_kept,light_both" }
-          - { name: quill, node: 22, mark: test/e2e, run: "quill 10 time:playwright,light_now,light_none,light_late,light_kept,light_both" }
+          - { name: epic-stack, node: 22, run: "epic-stack 10 time:playwright,light_now,light_commit,light_cheap" }
+          - { name: quill, node: 22, mark: test/e2e, run: "quill 10 time:playwright,light_now,light_commit,light_cheap" }
+          - { name: tiptap, node: 24, grep: React, run: "tiptap 10 playwright,light_now,light_commit,light_cheap src/Examples/Default/index src/Extensions/UndoRedo/index src/Nodes/BulletList/index src/Marks/Code/index" }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

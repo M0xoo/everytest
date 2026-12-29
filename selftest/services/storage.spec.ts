@@ -35,7 +35,7 @@ test('waits', async ({ storage, terminal }) => {
   const env = { AWS_ENDPOINT_URL: origin, AWS_ACCESS_KEY_ID: username, AWS_SECRET_ACCESS_KEY: password, AWS_REGION: 'us-east-1' };
   let waited = 0;
   for (let i = 0; i < 6; i++) {
-    const write = terminal.exec(['sh', '-c', \`echo \${i} | aws s3 cp - s3:/\${pathname}/file; date +%s%3N\`], { env });
+    const write = terminal.exec(['sh', '-c', \`echo \${i} | aws s3 cp - s3:/\${pathname}/file; perl -MTime::HiRes=time -e 'print int(time * 1000)'\`], { env });
     await expect(storage.object('file')).toHaveValue(i + '\\n', { timeout: 20_000 });
     const seen = Date.now();
     waited += seen - Number((await write).stdout.trim().split('\\n').at(-1));

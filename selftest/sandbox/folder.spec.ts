@@ -174,7 +174,6 @@ test('a failed test waits in its folder and carries on there', async ({ shop }) 
 });
 
 test('a failed test goes on with the app as it was changed', async ({ shop }) => {
-  shop.edit('server.mjs', "readFileSync('orders', 'utf8')", "'old'");
   shop.edit('server.mjs', "if (request.url === '/die')", "if (request.url === '/new') response.statusCode = 404;\n  if (request.url === '/die')");
   shop.edit('a.spec.ts', '1500));\n', "1500));\n  await request.post(url);\n  await request.get(url + '/new', { failOnStatusCode: true });\n");
   shop.edit('a.spec.ts', "toBe('x')", 'toMatch(/^x+$/)');

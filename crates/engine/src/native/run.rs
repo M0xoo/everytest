@@ -330,7 +330,7 @@ impl Worker {
                             column: test.place.position.column,
                             id: test_id(&test, project, round),
                             suites: test.suites.iter().filter_map(|suite| suite_place(suite)).collect(),
-                            annotations: annotations(&test).iter().filter_map(Value::to_json).collect(),
+                            annotations: annotations(&test).iter().chain(&marks(&test)).filter_map(Value::to_json).collect(),
                             timeout: test.setting(|suite| suite.timeout.get()).unwrap_or(project.timeout).as_millis() as u64,
                             group: format!("{index}:{}:{}:{round}", path.display(), company.group),
                             is_divisible: company.is_divisible,
@@ -689,6 +689,17 @@ fn annotations(test: &Test) -> Vec<Value> {
         serial.into_iter().chain(suite.details.annotations.iter().cloned())
     });
     of_suites.chain(test.details.annotations.iter().cloned()).collect()
+}
+
+/// The marks that do not depend on what the test gets.
+fn marks(test: &Test) -> Vec<Value> {
+    let said = |mark: Mark, text: &Value, place: Option<&Place>| annotation(&mark.name().into(), text, place);
+    let mut all = Vec::new();
+    for suite in &test.suites {
+        all.extend(suite.marks.borrow().iter().map(|reason| said(reason.mark, &reason.text, reason.place.as_ref())));
+    }
+    all.extend(test.mark.map(|mark| said(mark, &Value::Undefined, Some(&test.place))));
+    all
 }
 
 fn suite_place(suite: &Suite) -> Option<SuitePlace> {

@@ -1,11 +1,11 @@
-name: The settings of a new page, together
+name: Where both tools spend their time
 on:
   push:
-    branches: [together-trial]
+    branches: [parts-trial]
 permissions:
   contents: read
 concurrency:
-  group: together-trial
+  group: parts-trial
   cancel-in-progress: true
 jobs:
   build:
@@ -18,13 +18,12 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p out && cp -r trial out/ && mkdir -p out/compat/real && cp -r compat/real/projects out/compat/real/ && cp -r compat/time out/compat/ && mkdir out/bench && cp -r bench/todomvc out/bench/
-          for one in now:b9fefe341e5fb3ad83594d737b993eaccbf29484 together:f552ce4d39f0aaca755c852fd2cb014843578cba first:22b8c1e219dee30127f8e50de672801be3f295aa; do
+          for one in now:09aca8480d8ecf7d6dba8f5f656a0609fe1b2ae1; do
             git checkout -qf "${one#*:}"
             cargo build --release --locked
             mkdir "out/${one%%:*}"
             find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} "out/${one%%:*}/" \;
           done
-          for one in together first; do if cmp "out/now/everytest-chromium" "out/$one/everytest-chromium"; then exit 1; fi; done
           tar -C out -cf built.tar .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -41,8 +40,8 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { name: epic-stack, node: 22, run: "epic-stack 10 time:playwright,light_now,light_together,light_first" }
-          - { name: quill, node: 22, mark: test/e2e, run: "quill 10 time:playwright,light_now,light_together,light_first" }
+          - { name: epic-stack, node: 22, run: "epic-stack 10 time:playwright,light_now" }
+          - { name: quill, node: 22, mark: test/e2e, run: "quill 10 time:playwright,light_now" }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

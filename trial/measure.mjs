@@ -46,6 +46,7 @@ Object.assign(STAND_IN, { before_with: 'with' });
 Object.assign(VARIANTS, { light_now: '', light_proxies: '', light_calm: '', light_still: '', light_pictures: '', light_loaded: '', light_text: '' });
 Object.assign(VARIANTS, { light_joint: '', light_commit: '', light_cheap: '', light_none: '', light_late: '', light_kept: '', light_both: '', light_cold: '', light_small: '', light_together: '', light_first: '', light_blank: '', light_lean: '', light_caret: '', light_language: '', light_moved: '', 'light_after-text': '', light_quiet: '', light_every: '' });
 const counts = {};
+const asked = {};
 const started = {};
 const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 const state = () => {
@@ -69,8 +70,8 @@ const once = (variant, more = {}, only = files, workers = name === 'tiptap' ? '2
   const program_ = join(results, 'program'), first = state();
   rmSync(program_, { force: true });
   const began = performance.now();
-  const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(/^(light|after)/.test(variant) ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
+  const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', `json,${join(import.meta.dirname, 'steps.mjs')}`, ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, STEPS_FILE: join(results, `${variant}.${(asked[variant] = (asked[variant] ?? 0) + 1)}.both.json`), EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(/^(light|after)/.test(variant) ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
   if (watch) {

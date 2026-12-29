@@ -288,8 +288,6 @@ impl Phone {
         let adb = &self.device.adb;
         let mut taken: HashSet<String> = HashSet::new();
         taken.extend(adb.run("ls -a /sdcard/Movies /sdcard/Pictures").await?.stdout.lines().map(str::to_owned));
-        let mut scans = String::new();
-        let mut waits = Vec::new();
         for file in files {
             let content = tokio::fs::read(file).await;
             let content = content.map_err(|error| PluginError::invalid(format!("cannot read {}: {error}", file.display())))?;
@@ -299,16 +297,9 @@ impl Phone {
             let path = format!("{folder}/{name}");
             taken.insert(name);
             adb.push(&content, &path).await?;
-            // Which answers once the gallery knows it.
-            let scan = format!("content call --uri content://media --method scan_file --arg {}", quoted(&path));
-            let at = waits.len();
-            scans += &format!("{scan} & scan{at}=$!; ");
-            waits.push(format!("wait $scan{at}"));
+            self.device.show_in_gallery(&path).await?;
         }
-        if waits.is_empty() {
-            return Ok(());
-        }
-        adb.shell(&(scans + &waits.join(" && "))).await.map(drop)
+        Ok(())
     }
 
     async fn stop(&self) -> Result<()> {

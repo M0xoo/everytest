@@ -119,15 +119,35 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p everytest -p everytest-ios
       - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro" ios
+      - run: compat/maestro/effects/ios/build.sh "$RUNNER_TEMP/Effects.app"
       - run: |
           export JAVA_HOME="$JAVA_HOME_17_arm64"
           xcodebuild -version
           phone=$(xcrun simctl create measured "iPhone 17 Pro")
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$phone" -b > /dev/null
           python3 compat/maestro/measure.py ios --device "$phone" --app "$RUNNER_TEMP/maestro/Wikipedia.app" \
             --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
             --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
             --rounds "$ROUNDS" --only "$ONLY" --output ios.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: What they do to a phone
+        if: always() && env.PHONE
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_arm64"
+          pip3 install --quiet --break-system-packages pyyaml==6.0.3
+          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/Effects.app" \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
+            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Bugs put in on purpose
+        if: always() && env.PHONE
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_arm64"
+          python3 compat/maestro/effects.py plant
+          cargo build --release --locked -p everytest -p everytest-ios
+          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/Effects.app" --planted \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -135,4 +155,5 @@ jobs:
           name: maestro-ios
           path: |
             ios.json
+            effects.json
             ios

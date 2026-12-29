@@ -25,6 +25,7 @@ import org.json.JSONObject;
 public class Effects extends Activity {
   private final JSONObject state = new JSONObject();
   private long touched;
+  private long lifted;
 
   private void tell(String name, Object value) {
     try {
@@ -52,7 +53,7 @@ public class Effects extends Activity {
     super.onCreate(saved);
     SharedPreferences kept = getSharedPreferences("kept", MODE_PRIVATE);
     kept.edit().putInt("starts", kept.getInt("starts", 0) + 1).commit();
-    for (String name : new String[] {"taps", "touches", "apart", "doubles", "holds", "backs", "scrolled"}) tell(name, 0);
+    for (String name : new String[] {"taps", "touches", "apart", "between", "doubles", "holds", "backs", "scrolled"}) tell(name, 0);
     tell("text", "");
     tell("side", "");
     tell("starts", kept.getInt("starts", 0));
@@ -76,9 +77,11 @@ public class Effects extends Activity {
         (view, event) -> {
           if (event.getAction() == MotionEvent.ACTION_DOWN) {
             tell("apart", touched == 0 ? 0 : event.getEventTime() - touched);
+            tell("between", lifted == 0 ? 0 : event.getEventTime() - lifted);
             touched = event.getEventTime();
             count("touches");
           }
+          if (event.getAction() == MotionEvent.ACTION_UP) lifted = event.getEventTime();
           return gestures.onTouchEvent(event);
         });
     button(list, "Hold me").setOnLongClickListener(

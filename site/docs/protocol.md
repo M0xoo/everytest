@@ -97,6 +97,39 @@ EveryTest knows a session once `open` is answered, so send the note after that.
 
 The number goes up only if something old gets another meaning. A plugin with a higher number than EveryTest speaks does not start, and the message says which of the two to update.
 
+## Say what the time went on
+
+An answer can have `phases`, which say why an action took as long as it did. Leave them out, and the action shows its whole time as unexplained.
+
+```json
+{ "id": 7, "result": null, "phases": [
+  { "kind": "find", "at": 0, "ms": 410 },
+  { "kind": "covered", "at": 410, "ms": 90, "detail": "div#cookies" },
+  { "kind": "input", "at": 500, "ms": 6 }
+] }
+```
+
+`at` is how many milliseconds after your program read the request it began, and `ms` how long it took. Where two overlap, the one that began later counts, the shorter one if they began together, and the first of two that are the same. So you can send one phase for all of the action, and more exact ones inside of it. What no phase covers is unexplained.
+
+| Whose time | `kind` | What went on |
+|---|---|---|
+| The app's | `load` | A page or a screen loads |
+| | `find` | The element is not there yet |
+| | `visible`, `enabled`, `still` | The element is there, and not yet visible, enabled or at rest |
+| | `covered` | Something else is in front of it. `detail` says what |
+| | `condition` | What the test expects is not so yet |
+| | `request` | A server has not answered yet |
+| | `handle` | The app reacts to input, or runs something for the test |
+| The test's | `sleep` | A pause of a fixed length |
+| Yours | `start`, `close` | Starting something and ending it |
+| | `input` | Touching, clicking, typing |
+| | `evidence` | Pictures and videos |
+| | `notice` | The app was ready, and you had not seen it yet, or waited longer to be sure |
+| | `engine` | Anything else that you know is yours |
+| Open | `limit` | A wait that ran out. `detail` says what it waited for. It is the test's if the test passed all the same; otherwise the app may be broken, and nobody owns it |
+
+`detail` is shown and kept in files. Never put into it what a test typed, nor anything else that can be a secret.
+
 ## The view of a failed test
 
 An action named `view` is called when a test fails, with a `timeout` of 0. Tests cannot call it. List it in `hello` with the kind `read`, and answer at once with a `title` and `lines`. [An example](/docs/write-a-plugin/) is in the guide.

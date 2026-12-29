@@ -11,7 +11,7 @@ use std::{path::PathBuf, sync::Arc};
 use device::Device;
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, phases, serve, to_json,
 };
 use pool::{Pool, Wanted};
 use serde::Deserialize;
@@ -128,7 +128,7 @@ impl Plugin for Android {
             return to_json(&seen);
         }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {
-            return to_json(&phone.answer(action, &usage).await?);
+            return to_json(&phases::spend(phases::START, phone.answer(action, &usage)).await?);
         }
         to_json(&answer(&*phone.device, action, &usage, &phone.directory).await?)
     }

@@ -40,6 +40,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between, and
   mostly clicks at once on what CSS moves. Here an element has to stand still for a frame, unless its animation never ends.
 - `select` presses the menu twice, and an `option` never.
+- When the browser window does not have the focus, the browser sends no `focus`, `focusin`, `blur` and `focusout`. Cypress sends them
+  itself then, also when the page moves the focus: not trusted, not `composed`, without a `relatedTarget`, and made in its own window.
+  `document.hasFocus()` always says yes to the page. The window of Cypress seldom loses the focus by itself (seen once,
+  in 13 and in 15, for the rest of a file), and always when another tab is in front. EveryTest keeps the focus, and does the same where a test takes it away.
 - An assertion right behind a `then`, `spread`, `each` or `within` whose callback added no commands is looked at once, and not tried
   again. The same goes for a command of the project. Behind `within` it is so with commands inside too.
 - `invoke` does not wait for a promise that the function returns, though its documentation says so: the promise is what it gives.

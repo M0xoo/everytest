@@ -355,6 +355,32 @@ mod tests {
     }
 
     #[test]
+    fn takes_from_git_what_the_disk_does_not_say() {
+        let root = std::env::temp_dir().join(format!("everytest-kinds-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for (path, content) in [("a.txt", "1"), ("link", "a.txt"), ("new.sh", "2"), ("run.sh", "3")] {
+            write(&root, path, Kind::File, content.as_bytes()).unwrap();
+        }
+        git(&root, &["init", "-q"]).unwrap();
+        git(&root, &["add", "a.txt", "link", "run.sh"]).unwrap();
+        for (mode, path) in [("100755", "run.sh"), ("120000", "link")] {
+            let object = git(&root, &["hash-object", path]).unwrap();
+            git(&root, &["update-index", "--cacheinfo", &format!("{mode},{},{path}", object.trim())]).unwrap();
+        }
+        let kinds = |on_disk: &str| {
+            for setting in ["core.fileMode", "core.symlinks"] {
+                git(&root, &["config", setting, on_disk]).unwrap();
+            }
+            list(&root).unwrap().entries.into_iter().map(|entry| entry.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds("true"), [Kind::File; 4]);
+        // As Git sets it on Windows.
+        assert_eq!(kinds("false"), [Kind::File, Kind::Link, Kind::File, Kind::Program]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn sends_what_changed_and_removes_what_is_gone() {
         let base = std::env::temp_dir().join(format!("everytest-compare-{}", std::process::id()));
         let (here, there) = (base.join("here"), base.join("there"));

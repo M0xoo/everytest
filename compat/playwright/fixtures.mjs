@@ -11,13 +11,8 @@ const BUILT_IN = {
   ...Object.fromEntries(
     [
       'acceptDownloads', 'baseURL', 'bypassCSP', 'clientCertificates', 'colorScheme', 'deviceScaleFactor', 'extraHTTPHeaders', 'geolocation',
-<<<<<<< HEAD
-      'hasTouch', 'httpCredentials', 'ignoreHTTPSErrors', 'isMobile', 'javaScriptEnabled', 'locale', 'offline', 'permissions', 'proxy',
-      'serviceWorkers', 'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
-=======
       'hasTouch', 'httpCredentials', 'ignoreHTTPSErrors', 'isMobile', 'javaScriptEnabled', 'offline', 'permissions', 'proxy',
-      'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
->>>>>>> c2058a5ed9b37aa9df00a7f4d56e88457d36c6dd
+      'serviceWorkers', 'storageState', 'timezoneId', 'userAgent', 'actionTimeout', 'navigationTimeout', 'testIdAttribute', 'contextOptions',
       // Recording is always on in our own timeline, so these change nothing a test can see.
       'trace', 'video', 'screenshot', 'launchOptions', 'headless', 'channel',
     ].map((name) => [name, option(undefined)]),

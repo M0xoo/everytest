@@ -1,10 +1,9 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
 use std::{
-    cell::RefCell,
     env, fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -273,14 +272,14 @@ async fn try_broken_run(machine: Machine, folder: &PathBuf) -> Checked {
     );
     let written = fs::create_dir_all(folder).and_then(|()| fs::write(folder.join("counts.spec.ts"), test));
     written.map_err(|error| error.to_string())?;
-    let said = RefCell::new(String::new());
+    let said = Mutex::new(String::new());
     let show = |output: Output| {
-        if let Output::Out(text) | Output::Err(text) = output {
-            said.borrow_mut().push_str(&text);
+        if let (Output::Out(text) | Output::Err(text), Ok(mut said)) = (output, said.lock()) {
+            said.push_str(&text);
         }
     };
     let ending = client::check_breaking(machine, folder, Options::default(), &show, &BREAKS).await;
-    let said = said.into_inner();
+    let said = said.into_inner().unwrap_or_default();
     let lines: Vec<_> = said.lines().filter_map(|line| line.trim().strip_prefix("line ")?.parse::<usize>().ok()).collect();
     match ending.map_err(|error| error.to_string())? {
         Ending::Passed if lines.iter().copied().eq(1..=LINES) => Ok(String::new()),

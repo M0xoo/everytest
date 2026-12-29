@@ -99,15 +99,20 @@ test('places an order', async ({ page }) => {
 
 for (const file of FILES) {
   const lines = blocks(file).filter((block) => block.lang === 'sh').flatMap((block) => block.code.split('\n'));
-  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test)\b/.test(line));
+  const commands = lines.map((line) => line.replace(/ #.*/, '')).filter((line) => /(^|[ /])everytest (check|stop|mcp|test|profile)\b/.test(line));
   if (commands.length > 0) {
     test(`the commands of ${file}`, async ({ shop }) => {
       shop.write('it.spec.ts', "import { test } from 'everytest'; test('it', () => {});");
       const known = (await shop.run(['everytest', '--help'])).said;
       for (const command of commands) {
-        const given = command.match(/everytest ((?:check|stop|mcp|test)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
+        const given = command.match(/everytest ((?:check|stop|mcp|test|profile)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
         expect(known).toMatch(new RegExp(`^  ${given[0]} `, 'm'));
         if (given[0] === 'stop') expect((await shop.run(['everytest', ...given])).exitCode).toBe(0);
+        if (given[0] === 'profile') {
+          await shop.check();
+          await shop.run(['cp', '.everytest/last-run.json', 'before.json']);
+          expect((await shop.run(['everytest', ...given])).exitCode, command).toBe(0);
+        }
         // `--on` needs a machine: selftest/remote has one.
         if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed') || given.includes('--on')) continue;
         const { exitCode, said } = await shop.run(['everytest', ...given, '--list', '--pass-with-no-tests'].filter((word, i, all) => all.indexOf(word) === i));

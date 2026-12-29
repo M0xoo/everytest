@@ -82,6 +82,9 @@ pub struct Options {
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
+    /// Whether somebody is at the terminal, to open a report for.
+    #[serde(default)]
+    pub interactive: bool,
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
@@ -100,6 +103,7 @@ impl Options {
             keep_after: Some(KEEP_AFTER),
             env: self.env.clone(),
             color: self.color,
+            interactive: self.interactive,
             ..Self::default()
         };
         self.anywhere() == plain
@@ -152,6 +156,7 @@ impl Kept {
         let essence = |options: &Options| {
             let mut options = if is_by_place { options.anywhere() } else { options.clone() };
             options.color = false;
+            options.interactive = false;
             options.env.retain(|name, _| !PASSING_VARIABLES.contains(&name.as_str()));
             options
         };
@@ -348,7 +353,8 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
                 &crew.launcher.directory,
                 kept.config.shard,
             );
-            let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
+            let mut report =
+                Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color, options.interactive);
             report.is_plain = options.is_plain();
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test));
@@ -797,7 +803,7 @@ struct Work<'r> {
 async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<WorkerId>)> {
     let Work { mut idle, config, tests, mut for_node, reporters, options, has_goal, started } = work;
     let console = crew.launcher.console.clone();
-    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color);
+    let mut report = Report::new(config, reporters, &options.env, tests, &console, options.color, options.interactive);
     report.is_plain = options.is_plain();
     let mut schedule = Schedule::new(tests, &config.projects)?;
     let limit = config.max_failures;
@@ -1108,6 +1114,7 @@ fn untold(index: TestIndex, status: Status, said: Vec<Output>) -> TestResult {
         views: Vec::new(),
         annotations: Vec::new(),
         attachments: Vec::new(),
+        video_starts: Vec::new(),
         said,
         timeout: None,
         expected: "passed".to_owned(),
@@ -1374,6 +1381,14 @@ mod tests {
         assert_eq!(worker_count(Some("3")).unwrap(), 3);
         assert!(worker_count(Some("1%")).unwrap() >= 1);
         assert!(worker_count(Some("many")).is_err());
+    }
+
+    #[test]
+    fn a_terminal_is_no_option() {
+        let options =
+            Options { overrides: json!({}), keep_after: Some(KEEP_AFTER), interactive: true, color: true, ..Options::default() };
+        assert!(options.is_plain());
+        assert!(!Options { no_deps: true, ..options }.is_plain());
     }
 
     fn turn(index: TestIndex, attempt: u32) -> Turn {

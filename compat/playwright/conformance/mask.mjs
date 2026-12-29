@@ -29,8 +29,8 @@ const FILES = {
     export default defineConfig({
       testMatch: process.env.SHOP_CASE ? 'broken.spec.ts' : 'a.spec.ts',
       globalSetup: process.env.SHOP_CASE === 'setup' ? './setup.ts' : undefined,
-      use: { baseURL: 'http://127.0.0.1:4481', actionTimeout: 900, trace: 'on' },
-      reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }], ['blob', { outputFile: 'blob.zip' }]],
+      use: { baseURL: 'http://127.0.0.1:4481', actionTimeout: 900, trace: 'on', video: 'on' },
+      reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }], ['blob', { outputFile: 'blob.zip' }], ['html', { open: 'never' }]],
       webServer: { command: 'node server.mjs', port: 4481, reuseExistingServer: false } });`,
   'server.mjs': `import { createServer } from 'node:http';
     createServer((request, response) => {
@@ -144,7 +144,7 @@ try {
   told.agent = await askAsAgent();
   await run('check');
   const { names, found } = search();
-  const files = Object.fromEntries(['.everytest/last-run.json', 'report.json', 'report.xml'].map((name) => {
+  const files = Object.fromEntries(['.everytest/last-run.json', 'report.json', 'report.xml', 'playwright-report/index.html'].map((name) => {
     assert(names.includes(name), `${name} is not in ${names.join(', ')}`);
     return [name, readFileSync(at(name), 'utf8')];
   }));
@@ -159,7 +159,7 @@ try {
   // All of it is there, and says what it does not show.
   for (const [name, text] of Object.entries({ ...told, ...files })) assert.match(text, /•••/, name);
   assert(names.includes('blob.zip/report.jsonl'), names.join(', '));
-  if (!byNode) assert(names.some((name) => name.endsWith('.zip/test.trace')), names.join(', '));
+  if (!byNode) assert(names.some((name) => /playwright-report.data.*\.zip.test\.trace$/.test(name)), names.join(', '));
   JSON.parse(files['report.json']);
   const last = files['.everytest/last-run.json'];
   for (const title of ["fill('Ada')", "press('x')", "fill('•••')", "press('•••')"]) assert(last.includes(title), `${title} is not in ${last}`);

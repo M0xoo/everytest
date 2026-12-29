@@ -1,6 +1,7 @@
 //! What a run says: lines for people as tests finish, and a file agents can read.
 
 mod blob;
+mod html;
 mod json;
 mod junit;
 mod reporters;
@@ -50,6 +51,8 @@ pub struct Report<'a> {
     env: &'a HashMap<String, String>,
     console: &'a Console,
     color: bool,
+    /// Whether somebody is at the terminal.
+    interactive: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
@@ -175,6 +178,7 @@ impl<'a> Report<'a> {
         tests: &'a [Test],
         console: &'a Console,
         color: bool,
+        interactive: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
         Self {
@@ -183,6 +187,7 @@ impl<'a> Report<'a> {
             env,
             console,
             color,
+            interactive,
             began: SystemTime::now(),
             entries,
             done: 0,
@@ -359,6 +364,18 @@ impl<'a> Report<'a> {
                     let mut report = json::write(self, totals, elapsed.as_secs_f64() * 1000.0);
                     self.console.mask().clean_json(&mut report);
                     serde_json::to_string_pretty(&report).map_err(|error| Error::Setup(error.to_string()))?.into_bytes()
+                }
+                Format::Html => {
+                    let Some(file) = &document.file else { continue };
+                    html::write(self, elapsed, file, &document.options)
+                        .map_err(Error::io(format!("cannot write {}", file.display())))?;
+                    if self.reporters.screen != Screen::Nothing {
+                        self.console.line(format_args!("  The report: {}", relative(file, &self.config.root)));
+                    }
+                    if self.interactive && html::opens(&document.options, self.env, totals.failed + totals.flaky == 0) {
+                        html::open(file, self.env);
+                    }
+                    continue;
                 }
                 Format::Junit => {
                     junit::write(self, totals, elapsed.as_secs_f64(), &document.options, document.file.as_deref()).into_bytes()

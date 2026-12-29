@@ -52,7 +52,12 @@ async function answer(request, response) {
   }
   if (pathname.startsWith('/api/status/')) return json({ status: pathname.slice(12) }, Number(pathname.slice(12)));
   if (pathname.startsWith('/page-status/')) return page(`<p>status</p>`, Number(pathname.slice(13)));
-  if (pathname === '/api/slow') return setTimeout(() => json({ slow: true }), Number(query.get('ms')));
+  if (pathname === '/api/slow') {
+    const key = query.get('key');
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+    return setTimeout(() => json({ slow: true }), Number(query.get('ms')));
+  }
+  if (pathname === '/api/counted') return json({ count: counts.get(query.get('key')) ?? 0 });
   if (pathname === '/api/count') {
     const key = query.get('key');
     counts.set(key, (counts.get(key) ?? 0) + 1);

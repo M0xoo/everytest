@@ -636,7 +636,7 @@ const writeStorage = (stored) => {
 /** Options the plugin takes as they are. */
 const SETTINGS = [
   'viewport', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent', 'locale', 'timezoneId', 'geolocation', 'permissions', 'bypassCSP',
-  'ignoreHTTPSErrors', 'offline',
+  'ignoreHTTPSErrors', 'offline', 'serviceWorkers',
 ];
 const MEDIA_FEATURES = {
   colorScheme: 'prefers-color-scheme', reducedMotion: 'prefers-reduced-motion', forcedColors: 'forced-colors', contrast: 'prefers-contrast',

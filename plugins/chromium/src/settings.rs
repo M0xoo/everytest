@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 
 use crate::{cdp::ContextId, network::Topic, page::Page};
 
+/// Pages are told that all went well, as Playwright does.
+const NO_SERVICE_WORKERS: &str = "if (self.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => {
+  console.warn('Service Worker registration blocked by EveryTest');
+};";
+
 #[derive(Clone, Copy, PartialEq, Deserialize)]
 pub struct Viewport {
     pub width: u32,
@@ -65,6 +70,8 @@ pub struct Settings {
     ignore_https_errors: bool,
     java_script_disabled: bool,
     offline: Option<bool>,
+    /// `allow` or `block`.
+    service_workers: Option<String>,
 }
 
 impl Settings {
@@ -112,6 +119,9 @@ impl Settings {
         }
         if self.follows_requests {
             page.tab.follow_requests().await?;
+        }
+        if self.service_workers.as_deref() == Some("block") {
+            sent.push(page.tab.add_to_all("Page.addScriptToEvaluateOnNewDocument", json!({ "source": NO_SERVICE_WORKERS })));
         }
         if let Some(offline) = self.offline {
             page.watch(Topic::Network).await?;

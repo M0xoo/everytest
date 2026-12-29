@@ -141,6 +141,19 @@ test('a test that waited and is carried on with stays in its run', async ({ serv
   expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body).toMatchObject({ failing: 0, fixes: [] });
 });
 
+test('tests that are found again are counted once, also while they run', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-again');
+  const key = await keyFor(rosa, rosa.account, 'shop');
+  const run = await ran(server, key, 'a1', { a: 'broken', b: undefined });
+  const now = async () => (await rosa.ask('GET', `/runs/${run}`)).body;
+  const add = (from: number, ...events: object[]) => send(server, key, 'POST', `/runs/${run}/events?from=${from}`, lines(...events));
+  await add(6, found('a', 'c'), { ...began('a'), carries_on: true });
+  expect(await now()).toMatchObject({ state: 'running', tests: 3, done: 1, failed: 0 });
+  await add(8, ended('a', 'broken'), finished(false));
+  expect(await now()).toMatchObject({ state: 'failed', tests: 3, done: 2, failed: 1 });
+  expect((await rosa.ask('GET', `/accounts/${rosa.account}/fixes`)).body.fixes).toMatchObject([{ test: 'a', tests: 1 }]);
+});
+
 test('no trouble with the server makes a test fail', async ({ server, person, request, project }) => {
   const rosa = await enter(server, person, request, 'rosa-trouble');
   const key = await keyFor(rosa, rosa.account, 'shop');

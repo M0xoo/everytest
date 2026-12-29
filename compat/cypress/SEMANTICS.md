@@ -51,6 +51,16 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `type` on an element that is no field, but has one inside, presses it first, and refuses only if nothing got the focus.
 - `invoke` does not wait for a promise that the function returns, though its documentation says so: the promise is what it gives.
 - 16 asks the browser's `checkVisibility` whether an element is visible; before, Cypress has rules of its own.
+- Of several elements one is enough: `be.visible` holds if any is seen, `be.hidden` if any is hidden, and so both can hold at
+  once. `Cypress.dom.isVisible` asks for all of them in 16, and for the first before.
+- `wrap`, `then`, a command of the project and `cy.now` hand on an element as jQuery, also a list of elements and what a promise
+  gives. `its` and `invoke` hand on the element itself, and `should` gives its callback the element that was wrapped.
+- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once.
+- A press on a `label` reaches its field as a second click with `detail` 0.
+- A field that is typed into says `change` when it is left within the same test. The next test knows nothing of it.
+- A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
+  `blur` and `focusout`, and the focus is on `body` then.
+- `not.have.property` holds for an element that is not there.
 
 ## Errors and hooks (`errors.cy.js`)
 

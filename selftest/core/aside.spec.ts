@@ -90,3 +90,16 @@ test('a line without a reason stops the run', async ({ project }) => {
   expect(stderr).toContain(`everytest.aside.json does not say why "${KEEPS}" is set aside`);
   expect(exitCode).toBe(1);
 });
+
+test('its failure keeps passwords out of the reports', async ({ project }) => {
+  const given = ['kept', 'quiet', '4711'].join('-');
+  shop(project, {}, `reporter: [['list'], ['junit', { outputFile: 'all.xml' }]]`);
+  project.write({ 'tests/shop.spec.ts': SHOP.replace("'no greeting'", '`no greeting for ${process.env.SHOP_PASSWORD}`') });
+  project.env.SHOP_PASSWORD = given;
+  const { said, exitCode } = await project.check('-j1');
+  expect(exitCode).toBe(0);
+  for (const text of [said, project.read('all.xml')]) {
+    expect(text).toContain('no greeting for');
+    expect(text).not.toContain(given);
+  }
+});

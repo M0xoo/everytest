@@ -14,7 +14,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use everytest_plugin_sdk::{Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Usage, VIEW, View};
+use everytest_plugin_sdk::{Action, ActionKind, END_FILM, ErrorCode, FILM, PluginError, Result, Shot, Typed, Usage, VIEW, View};
 pub use gesture::Finger;
 use gesture::{Direction, stroke};
 pub use lock::Lock;
@@ -381,7 +381,10 @@ fn place(told: &Value) -> Result<(f64, f64)> {
 pub async fn view(driver: &impl Driver, title: &str) -> Result<View> {
     let screen = driver.look().await?;
     let app = if screen.title.is_empty() { String::new() } else { format!(": {}", screen.title) };
-    Ok(View { title: format!("{title}{app}"), lines: screen.outline() })
+    let (lines, areas) = screen.lines().into_iter().unzip();
+    let end = |side: fn(&Area) -> f64| screen.windows.iter().map(side).fold(0.0, f64::max);
+    let size = [end(|window| window.right), end(|window| window.bottom)];
+    Ok(View { title: format!("{title}{app}"), lines, areas, size: Some(size).filter(|[width, _]| *width > 0.0) })
 }
 
 /// Answers an action that [`actions`] lists.
@@ -508,12 +511,25 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
         }
         "fill" | "clear" | "type" => {
             let text = if action == "clear" { "" } else { text()? };
-            if has_target {
-                focus(driver, usage, end, action == "type").await?;
-            } else if action == "type" {
-                driver.ready_for_keys().await?;
+            let is_secret = if has_target {
+                focus(driver, usage, end, action == "type").await?
+            } else {
+                if action == "type" {
+                    driver.ready_for_keys().await?;
+                }
+                let screen = driver.look().await?;
+                let mut focused = screen.elements.iter().filter(|element| element.is_focused).peekable();
+                // Nobody knows about a field that cannot be seen.
+                focused.peek().is_none() || focused.any(|element| element.is_secret)
+            };
+            if action == "type" {
+                driver.type_text(text).await?
+            } else {
+                driver.set_text(text).await?
             }
-            if action == "type" { driver.type_text(text).await? } else { driver.set_text(text).await? }
+            if action != "clear" {
+                return Ok(json!(Typed { is_secret }));
+            }
         }
         "press" => {
             if has_target {
@@ -596,18 +612,19 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
     Ok(Value::Null)
 }
 
-/// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any.
-async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<()> {
-    let has_focus = |screen: &Screen, element: usize| {
-        let inner = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused);
-        inner.is_some_and(|(inner, _)| inner == element || screen.around(inner).any(|outer| outer == element))
+/// Gives the focus to the selected field, which still has it once it is ready for keys if there are to be any. Answers
+/// whether that field hides what is typed.
+async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool) -> Result<bool> {
+    let focused_in = |screen: &Screen, element: usize| {
+        let (inner, field) = screen.elements.iter().enumerate().find(|(_, inner)| inner.is_focused)?;
+        (inner == element || screen.around(inner).any(|outer| outer == element)).then_some(field.is_secret)
     };
     let mut is_ready = !for_keys;
     loop {
         let screen = driver.look().await?;
-        if only_one(&screen, usage)?.is_ok_and(|element| has_focus(&screen, element)) {
+        if let Some(is_secret) = only_one(&screen, usage)?.ok().and_then(|element| focused_in(&screen, element)) {
             if is_ready {
-                return Ok(());
+                return Ok(is_secret);
             }
             driver.ready_for_keys().await?;
             is_ready = true;
@@ -623,16 +640,12 @@ async fn focus(driver: &impl Driver, usage: &Usage, end: Instant, for_keys: bool
         let soon = end.min(Instant::now() + Duration::from_secs(1));
         let focused = until(driver, soon, |screen| {
             Ok(only_one(screen, usage)?.and_then(|element| {
-                if has_focus(screen, element) {
-                    Ok(())
-                } else {
-                    Err(format!("{} did not get the focus", screen.describe(element)))
-                }
+                focused_in(screen, element).ok_or_else(|| format!("{} did not get the focus", screen.describe(element)))
             }))
         });
         match focused.await {
             Err(PluginError { code: ErrorCode::Timeout, .. }) if Instant::now() < end => {}
-            Ok(()) if for_keys => {}
+            Ok(_) if for_keys => {}
             outcome => return outcome,
         }
     }
@@ -741,6 +754,16 @@ mod tests {
         let (answer, typed) = types(2, 5000).await;
         answer.unwrap();
         assert_eq!(typed, " x");
+    }
+
+    #[tokio::test]
+    async fn a_field_nobody_can_see_may_be_for_a_password() {
+        for (blank, is_secret) in [(0, false), (usize::MAX, true)] {
+            let app = App { is_focused: Mutex::new(true), blank: Mutex::new(blank), ..App::default() };
+            let usage = Usage { target: Vec::new(), args: vec![json!("x")], not: false, timeout: 5000 };
+            let typed = answer(&app, "type", &usage, std::path::Path::new(".")).await.unwrap();
+            assert_eq!(typed["is_secret"], is_secret);
+        }
     }
 
     #[tokio::test]

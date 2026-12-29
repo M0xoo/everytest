@@ -290,7 +290,7 @@ impl Request {
         Some(body.iter().flat_map(|piece| web::from_base64(piece)).collect())
     }
 
-    fn resource_type(&self) -> &str {
+    pub fn resource_type(&self) -> &str {
         match &*self.sent.kind {
             "cspviolationreport" => "cspreport",
             "signedexchange" | "fedcm" | "prefetch" | "" => "other",

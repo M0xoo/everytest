@@ -132,6 +132,36 @@ test('waits', async ({ page }) => {
   expect(exitCode).toBe(0);
 });
 
+for (const [name, server] of [
+  // As a program does that looks for a free port while it is still busy with its start.
+  ['opens its port for a moment first', `createServer().listen(port, function () {
+  for (const until = Date.now() + 300; Date.now() < until; );
+  this.close(() => pages.listen(port));
+});`],
+  ['never closes a connection', 'createServer({ allowHalfOpen: true }, (socket) => pages.emit("connection", socket)).listen(port);'],
+]) {
+  test(`a server that ${name}`, async ({ project }) => {
+    const port = await freePort();
+    project.write({
+      'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port} } };`,
+      'server.mjs': `import { createServer } from 'node:net';
+import http from 'node:http';
+const port = ${port};
+const pages = http.createServer((_, response) => response.end('<h1>Tea</h1>'));
+pages.httpAllowHalfOpen = true;
+${server}`,
+      'a.spec.ts': `import { test, expect } from '@playwright/test';
+test('opens', async ({ page }) => {
+  await page.goto('http://localhost:${port}/');
+  await expect(page.locator('h1')).toHaveText('Tea');
+});`,
+    });
+    const { said, exitCode } = await project.run([everytest, 'check', '--no-session']);
+    expect(said).toContain('1 passed');
+    expect(exitCode).toBe(0);
+  });
+}
+
 test.describe('what a server prints', () => {
   /** What the run says of it: on stdout, then on stderr. */
   const heard = async (project: Project, options: string, ...given: string[]) => {
@@ -167,6 +197,24 @@ createServer((_, response) => response.end()).listen(${port});`,
     });
   }
 
+  for (const runtime of ['native', 'node']) {
+    test(`with colors, unless somebody wants none: ${runtime}`, async ({ project }) => {
+      const port = await freePort();
+      project.write({
+        'playwright.config.ts': `export default { webServer: { command: 'node server.mjs', port: ${port} } };`,
+        'server.mjs': `import { createServer } from 'node:http';
+const { FORCE_COLOR, DEBUG_COLORS } = process.env;
+console.error('colors', FORCE_COLOR, DEBUG_COLORS);
+createServer((_, response) => response.end()).listen(${port});`,
+        'a.spec.ts': `import { test } from '@playwright/test'; test('passes', () => {});`,
+      });
+      project.env.EVERYTEST_RUNTIME = runtime;
+      expect((await project.check()).stderr).toContain('[WebServer] colors undefined undefined');
+      project.env.NO_COLOR = null;
+      expect((await project.check()).stderr).toContain('[WebServer] colors 1 1');
+    });
+  }
+
   for (const given of ['--quiet', '--reporter=json']) {
     test(`none of it: ${given}`, async ({ project }) => {
       expect(await heard(project, `stdout: 'pipe'`, given)).toEqual([[], []]);
@@ -186,4 +234,60 @@ test('everytest stop ends the sessions of this folder, and --all those of every 
   const all = [project.at('one/inside'), project.at('two')].map((folder) => `    ${folder}\n`);
   expect((await within('one', 'stop --all')).stdout).toBe(`  stopped 2 sessions:\n${all.join('')}`);
   expect((await within('one', 'stop --all')).stdout).toBe('  no session\n');
+});
+
+test.describe('with a long path to the folder for temporary files', () => {
+  test.beforeEach(({ project }) => {
+    project.env.TMPDIR = project.at('long/'.repeat(30));
+    project.write({
+      [`${'long/'.repeat(30)}file`]: '',
+      'node_modules/twice/index.js': 'module.exports = (number) => 2 * number;',
+      'a.spec.ts': `import { expect, test } from '@playwright/test';
+import twice from 'twice';
+test('counts', () => expect(twice(2)).toBe(4));`,
+    });
+  });
+
+  for (const runtime of ['native', 'node']) {
+    test(runtime === 'node' ? 'tests run in Node' : 'Node helps tests in Rust', async ({ project }) => {
+      project.env.EVERYTEST_RUNTIME = runtime;
+      expect((await project.check()).said).toContain('1 passed');
+    });
+  }
+});
+
+test('many files are read ahead by several workers, and each stays itself', async ({ project }) => {
+  const names = Array.from({ length: 40 }, (_, i) => `${i + 10}.spec.ts`);
+  const text = (name: string) => `import { test } from 'everytest';\ntest('is ${name}', () => {});`;
+  project.write(Object.fromEntries(names.map((name) => [name, text(name)])));
+  const passed = (said: string) => [...said.matchAll(/✓ (\S+):2 › is (\S+)/g)].map(([, file, title]) => `${file} ${title}`).sort();
+  const all = names.map((name) => `${name} ${name}`);
+  expect(passed((await project.check('-j', '4', '--reporter', 'list')).stdout)).toEqual(all);
+
+  // One that is broken is named, as when files are read one by one.
+  project.write({ '30.spec.ts': 'test(' });
+  const [several, one] = [await project.check('-j', '4'), await project.check('-j', '1')];
+  expect(several.said).toContain('30.spec.ts');
+  expect(several.said.match(/30\.spec\.ts.*/g)).toEqual(one.said.match(/30\.spec\.ts.*/g));
+  expect([several.exitCode, one.exitCode]).toEqual([1, 1]);
+
+  // A session runs what a file says now.
+  project.write({ '30.spec.ts': text('30.spec.ts') });
+  expect(passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout)).toEqual(all);
+  project.edit('30.spec.ts', 'is 30.spec.ts', 'is changed');
+  const changed = passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout);
+  expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
+});
+
+test('a session sees where a name of the tsconfig leads now', async ({ project }) => {
+  const paths = (to: string) => JSON.stringify({ compilerOptions: { paths: { '@/who': [`./${to}.ts`] } } });
+  project.write({
+    'one.ts': "export const who = 'one';",
+    'two.ts': "export const who = 'two';",
+    'tsconfig.json': paths('one'),
+    'a.spec.ts': "import { test } from 'everytest';\nimport { who } from '@/who';\ntest(`is ${who}`, () => {});",
+  });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is one');
+  project.write({ 'tsconfig.json': paths('two') });
+  expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is two');
 });

@@ -1,6 +1,6 @@
 ---
 title: Mac, Windows and Linux apps
-description: Test a desktop app in the background, while you go on working.
+description: Test a desktop app by the names of its buttons, fields and menus.
 short: Desktop
 ---
 
@@ -38,7 +38,14 @@ macOS keeps double clicks, dragging, context menus and file panels from apps tha
 test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 ```
 
+The app you work in stays in front and keeps the keyboard and the mouse. For double clicks, EveryTest uses a function of macOS
+that Apple does not document. If a later macOS lacks it, the double click fails and says so.
+
+When an app that you test crashes, EveryTest tells the signal and where in the app it was. macOS does not hear of that crash, so it shows no dialog and writes no report. Apps that you start yourself crash as always.
+
 An Electron app is only started with `shown: true`, because it shows its windows by itself and may take the focus.
+
+Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#electron-apps): they reach the page and the main process, and on a Mac the windows stay invisible.
 
 ## On Windows
 

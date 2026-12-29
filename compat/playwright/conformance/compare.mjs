@@ -40,11 +40,16 @@ const verdicts = new Map(
 // Only the engine itself is built further, not the way tests run in Node.
 const onlyNative =
   process.env.EVERYTEST_RUNTIME === 'node'
-    ? ['answers', 'aria', 'cdp', 'frames', 'handles', 'info', 'launch', 'matchers', 'pictures', 'selectors', 'slow', 'text', 'windows'].map((name) => `${name}.spec.ts`)
+    ? [
+        'aria.spec.ts › writes what is on the page', 'frames.spec.ts', 'handles.spec.ts', 'info.spec.ts', 'launch.spec.ts › has them in every context',
+        'matchers.spec.ts › properties of elements', 'matchers.spec.ts › classes', 'matchers.spec.ts › chosen options',
+        'matchers.spec.ts › descriptions and complaints', 'pictures.spec.ts', 'slow.spec.ts › waits after what it does, not after what it reads',
+        'windows.spec.ts',
+      ]
     : [];
 let differences = 0;
 for (const name of new Set([...reference.keys(), ...verdicts.keys()])) {
-  if (onlyNative.some((file) => name.startsWith(file))) continue;
+  if (onlyNative.some((start) => name.startsWith(start))) continue;
   if (reference.get(name) === verdicts.get(name)) continue;
   differences++;
   console.log(`${name}\n    playwright: ${reference.get(name)}   everytest: ${verdicts.get(name)}`);

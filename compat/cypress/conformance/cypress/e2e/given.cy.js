@@ -57,6 +57,30 @@ describe('what is handed on', () => {
   });
 });
 
+describe('an element as it is, handed to', () => {
+  const ways = { 'wrap and should': (selector) => cy.get(selector).then(($found) => cy.wrap($found[0]).should('be.visible')), its: (selector) => cy.get(selector).its(0), invoke: (selector) => cy.get(selector).invoke('get', 0) };
+  for (const [name, get] of Object.entries(ways)) {
+    it(`commands, by ${name}`, () => {
+      show('<div id="d"><button id="b">b</button></div><input id="i"><input id="c" type="checkbox"><select id="s"><option>1</option><option>2</option></select><script>log = []; for (const type of ["click", "focus", "input", "change", "blur", "own", "scroll"]) addEventListener(type, (e) => log.push(type + " " + (e.target.id || e.target.nodeName)), true);</script>');
+      get('#b').click();
+      get('#i').type('x').should('have.value', 'x');
+      get('#i').clear();
+      get('#i').focus();
+      get('#i').blur();
+      get('#c').check();
+      get('#c').uncheck();
+      get('#s').select('2');
+      get('#b').trigger('own');
+      get('#b').scrollIntoView();
+      get('#d').find('button').then((given) => { note('found', kindOf(given)); });
+      get('#d').within(() => { cy.get('button').should('have.length', 1); });
+      get('#b').kind('to a command');
+      get('#b').kindOfElement('to a command for elements');
+      cy.window().then((win) => { note('events', win.log); });
+    });
+  }
+});
+
 describe('more than one element', () => {
   const SEEN = '<p class="a">seen</p>';
   const HIDDEN = '<p class="a" style="display:none">hidden</p>';

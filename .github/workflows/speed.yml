@@ -1,5 +1,8 @@
 name: Speed board
 on:
+  push:
+    branches: [speed-phones-cause]
+    paths: [.github/workflows/speed.yml]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -27,7 +30,7 @@ jobs:
       - id: suites
         run: echo "list=$(jq -cn '$ENV.SUITES | split(" ")')" >> "$GITHUB_OUTPUT"
         env:
-          SUITES: ${{ inputs.suites || 'web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android ios' }}
+          SUITES: ${{ inputs.suites || 'android' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -87,13 +90,8 @@ jobs:
           ANDROID_AVD_HOME: /home/runner/.android/avd
       - run: |
           tools=${SUITE#*@}; [ "$tools" = "$SUITE" ] && tools=
-          node bench/measure.mjs "${SUITE%%@*}" target/release/everytest --rounds "$ROUNDS" ${tools:+--tools "$tools"} --out results
+          node bench/trial/android-parts.mjs target/release/everytest
         env:
           SUITE: ${{ matrix.suite }}
           ROUNDS: ${{ (matrix.suite == 'android-long' || matrix.suite == 'ios-long') && '5' || inputs.rounds || '7' }}
           MACHINE: ${{ startsWith(matrix.suite, 'android') && 'android-34' || startsWith(matrix.suite, 'ios') && 'iphone' || 'linux' }}
-      - run: node bench/board.mjs show results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: speed-${{ matrix.suite }}
-          path: results

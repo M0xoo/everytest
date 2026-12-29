@@ -248,7 +248,16 @@ impl Tables {
         for layer in layers {
             table = self.extend(&table, layer, Kind::Extend(address(config)), |table, name, value| {
                 declare(table, name, value)?;
-                if declared(value).1.field("option").is_true() { set(table, name, &project.field(name)) } else { Ok(()) }
+                let configured = project.field(name);
+                if declared(value).1.field("option").is_true() {
+                    return set(table, name, &configured);
+                }
+                if table[name].is_option || matches!(configured, Value::Undefined) {
+                    return Ok(());
+                }
+                Err(Stop::error(format!(
+                    "the config sets the \"{name}\" fixture, but only options can be set there: declare it with {{ option: true }}"
+                )))
             })?;
         }
         table = self.extend(&table, project, Kind::Rest, |table, name, value| {

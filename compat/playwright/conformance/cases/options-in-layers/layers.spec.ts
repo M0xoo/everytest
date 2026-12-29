@@ -48,10 +48,6 @@ own
     expect(mine).toBe('config');
   });
 
-base.extend<{ late: string }>({ late: async ({}, use) => use('fixture') })('a fixture that is no option is not for the config', ({ late }) => {
-  expect(late).toBe('fixture');
-});
-
 base.extend<{ shown: string }>({ shown: async ({ baseURL }, use) => use(`at ${baseURL}`) })('another fixture sees the config', ({ shown }) => {
   expect(shown).toBe('at http://config');
 });

@@ -102,6 +102,9 @@ export function resolveFixtures(layers, projectUse, suiteUses) {
     table = extend(table, layer, (next, name, declared) => {
       declare(next, name, declared);
       if (Array.isArray(declared) && declared[1]?.option) set(next, name, projectUse[name]);
+      else if (!next.get(name).option && projectUse[name] !== undefined) {
+        throw new Error(`the config sets the "${name}" fixture, but only options can be set there: declare it with { option: true }`);
+      }
     }, true);
   }
   table = extend(table, projectUse, (next, name, value) => next.has(name) || set(next, name, value));

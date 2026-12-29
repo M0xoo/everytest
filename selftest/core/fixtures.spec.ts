@@ -21,6 +21,8 @@ const WRONG = {
   'the "nobody" fixture references itself, but does not have a base implementation': '{ nobody: async ({ nobody }, use) => use(nobody) }',
   'the fixtures "one" -> "two" -> "one" form a dependency cycle':
     '{ one: async ({ two }, use) => use(two), two: async ({ one }, use) => use(one) }',
+  'the config sets the "late" fixture, but only options can be set there: declare it with { option: true }':
+    "{ late: async ({}, use) => use('fixture') }",
 };
 
 for (const runtime of ['native', 'node']) {
@@ -28,6 +30,7 @@ for (const runtime of ['native', 'node']) {
     test(`${said}, in ${runtime}`, async ({ project }) => {
       const name = fixtures.match(/\w+/)![0];
       project.write({
+        'playwright.config.ts': `export default { use: { late: 'config' } };`,
         'a.spec.ts': `import { test as base } from '@playwright/test';
 const test = base.extend(${fixtures});
 test('never runs', ({ ${name} }) => {});`,

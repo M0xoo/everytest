@@ -104,7 +104,7 @@ fn names_a_secret(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     let last = name.rsplit('_').next().unwrap_or_default();
     ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].contains(&last)
-        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY"].iter().any(|end| name.ends_with(end))
+        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "EVERYTEST_KEY"].iter().any(|end| name.ends_with(end))
 }
 
 fn replace(said: &mut String, text: &str, instead: &str) {
@@ -234,15 +234,16 @@ mod tests {
             ("SHOP_PASSWORD", "correct horse"),
             ("STRIPE_API_KEY", "sk_live_1234"),
             ("token", "abcdefgh"),
+            ("EVERYTEST_KEY", "everytest_key_1234"),
             ("TOKEN_LIMIT", "100000000"),
             ("USE_TOKEN", "true"),
         ];
         let env = env.map(|(name, value)| (name.to_owned(), value.to_owned()));
         let mut mask = Mask::default();
         mask.read_env(env.iter().map(|(name, value)| (name, value)));
-        let mut said = "correct horse, sk_live_1234, abcdefgh, 100000000, true".to_owned();
+        let mut said = "correct horse, sk_live_1234, abcdefgh, everytest_key_1234, 100000000, true".to_owned();
         mask.clean(&mut said);
-        assert_eq!(said, "•••, •••, •••, 100000000, true");
+        assert_eq!(said, "•••, •••, •••, •••, 100000000, true");
     }
 
     #[test]

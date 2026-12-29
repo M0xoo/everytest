@@ -132,6 +132,9 @@ impl Context {
         if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
         }
+        if world.modules.awaits_quiet.get() {
+            config["settings"]["followsRequests"] = true.into();
+        }
         let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
@@ -1262,10 +1265,10 @@ impl Page {
             "call" => drop(tokio::task::spawn_local(exposed::answer(Rc::clone(world), Rc::clone(self), data))),
             "domcontentloaded" | "load" => {
                 let this = Value::Host(Rc::clone(self) as _);
+                self.emit(world, event, this.clone());
                 if event == "load" {
                     self.context.tell(world, "pageload", &this);
                 }
-                self.emit(world, event, this);
             }
             "crash" => {
                 self.emit(world, event, Value::Host(Rc::clone(self) as _));
@@ -1346,8 +1349,8 @@ impl Page {
         if !self.is_closed.replace(true) {
             self.video().iter().for_each(|video| video.end());
             let this = Value::Host(Rc::clone(self) as _);
+            self.emit(world, "close", this.clone());
             self.context.tell(world, "pageclose", &this);
-            self.emit(world, "close", this);
             let stop = Stop::error("Target page, context or browser has been closed");
             self.listeners.end_waits("close", &stop);
             self.wires.end_waits(&stop);
@@ -1411,8 +1414,11 @@ impl Page {
         self.context.tracing.hear(world, self, event, &value);
         self.history.note(event, &value);
         const SHARED: &[&str] = &["console", "dialog", "dialogclosed", "request", "requestfailed", "requestfinished", "response"];
-        let is_heard = self.listeners.emit(world, event, &value);
-        (SHARED.contains(&event) && self.context.listeners.emit(world, event, &value)) || is_heard
+        let tell_context = || SHARED.contains(&event) && self.context.listeners.emit(world, event, &value);
+        if event == "console" {
+            return self.listeners.emit(world, event, &value) | tell_context();
+        }
+        tell_context() | self.listeners.emit(world, event, &value)
     }
 
     /// Runs `function` where `origin` stores things, answering all requests with an empty document instead of the site.

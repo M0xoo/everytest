@@ -57,7 +57,7 @@ use: { androidOptions: { app: 'build/app-debug.apk', serial: 'R5CT1234ABC' } }
 
 ## Use another tool beside it
 
-Android lets one tool at a time read the screen and touch it. A session lets go of the emulator or phone two seconds after its last test, so that another tool or `everytest check --no-session` can use it. If a test still has it, the error names the folder of that run. `everytest stop` in that folder ends its session.
+Android lets one tool at a time read the screen and touch it. A session lets go of the emulator or phone two seconds after its last test, so that another tool or `everytest check --no-session` can use it. `everytest check --no-session` waits for that, but a tool that starts sooner and does not wait itself fails. If a test still has it, the error names the folder of that run. `everytest stop` in that folder ends its session.
 
 Animations and the dialogs for apps that crash or hang stay off until the session ends. Then they are set back to what they were.
 

@@ -108,7 +108,8 @@ for (const file of FILES) {
         const given = command.match(/everytest ((?:check|stop|mcp|test)\b.*)$/)![1].match(/"[^"]*"|\S+/g)!.map((word) => word.replaceAll('"', ''));
         expect(known).toMatch(new RegExp(`^  ${given[0]} `, 'm'));
         if (given[0] === 'stop') expect((await shop.run(['everytest', ...given])).exitCode).toBe(0);
-        if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed')) continue;
+        // `--on` needs a machine: selftest/remote has one.
+        if (given[0] !== 'check' || given.includes('--only-changed') || given.includes('--last-failed') || given.includes('--on')) continue;
         const { exitCode, said } = await shop.run(['everytest', ...given, '--list', '--pass-with-no-tests'].filter((word, i, all) => all.indexOf(word) === i));
         expect(said).toMatch(/\d+ tests/);
         expect(exitCode).toBe(0);
@@ -118,10 +119,11 @@ for (const file of FILES) {
 }
 
 test('the options are there, and those said to be missing are not', async ({ shop }) => {
-  const help = (await Promise.all(['check', 'stop', 'login'].map((command) => shop.run(['everytest', command, '--help'])))).map(({ said }) => said).join('');
+  let help = '';
+  for (const command of [[], ['check'], ['stop'], ['login']]) help += (await shop.run(['everytest', ...command, '--help'])).said;
   const known = new Set(help.match(/(?<![\w-])--?[a-z][a-z-]*/g));
   const MISSING = ['--ui', '--debug'];
-  const OTHERS = ['--release'];
+  const OTHERS = ['--release', '--with-deps', '--no-install'];
   for (const file of FILES) {
     const said = read(file).replace(/<section data-tab[^]*?<\/section>/g, '').match(/(?<![\w-])--[a-z][a-z-]*/g) ?? [];
     const wrong = said.filter((option) => !known.has(option) && ![...MISSING, ...OTHERS, '--color'].includes(option));

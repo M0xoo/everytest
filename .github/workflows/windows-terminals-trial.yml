@@ -1,0 +1,31 @@
+name: Windows terminals trial
+on:
+  push:
+    branches: [windows-terminals-trial]
+permissions:
+  contents: read
+concurrency:
+  group: windows-terminals-trial
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  plugin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-terminals
+          cache-on-failure: true
+      - run: cargo test --locked -p everytest-terminal --no-run
+      - timeout-minutes: 4
+        run: cargo test --locked -p everytest-terminal --no-fail-fast -- --nocapture --test-threads=2

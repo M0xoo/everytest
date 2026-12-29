@@ -38,3 +38,25 @@ jobs:
           export PATH="$PATH:/c/Program Files/Git/usr/bin"
           mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
           EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs core
+
+  ended:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-pages-debug
+          save-if: false
+      - run: cargo clippy --locked --all-targets -p everytest-chromium -- -D warnings
+      - name: With the change
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p everytest-chromium --bin everytest-chromium -- process::
+      - name: Without it the test has to fail
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/while is_busy(&self.job) {/while false \&\& is_busy(\&self.job) {/' plugins/chromium/src/process.rs
+          git diff --stat
+          ! cargo test --locked -p everytest-chromium --bin everytest-chromium -- process::tests::nobody_is_left

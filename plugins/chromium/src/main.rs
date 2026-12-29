@@ -198,12 +198,31 @@ impl Chromium {
             .position(|known| known.owner == owner && known.desk.launch == *launch)
             .or_else(|| owned.iter().position(is_free));
         let at = known.unwrap_or_else(|| {
-            owned.push(Owned { owner: String::new(), desk: Desk::new(launch) });
+            owned.push(Owned { owner: String::new(), desk: self.desk_for_one(launch) });
             owned.len() - 1
         });
         owner.clone_into(&mut owned[at].owner);
         owned[at].desk.sessions.fetch_add(1, Ordering::Relaxed);
         Arc::clone(&owned[at].desk)
+    }
+
+    /// A browser that no other session uses: the shared one with all that is ready there, while nobody has it.
+    fn desk_for_one(&self, launch: &Launch) -> Arc<Desk> {
+        let mut shared = self.shared.lock().unwrap();
+        let known = shared.remove(launch);
+        let forecast = known.as_ref().map(|desk| desk.spares.lock().unwrap().forecast.clone());
+        let fresh = Desk::new(launch);
+        if let Some(forecast) = forecast {
+            fresh.spares.lock().unwrap().forecast = forecast;
+        }
+        let (own, others) = match known {
+            Some(desk) if desk.sessions.load(Ordering::Relaxed) == 0 => (desk, fresh),
+            Some(desk) => (fresh, desk),
+            None => return fresh,
+        };
+        shared.insert(launch.clone(), others);
+        own.spares.lock().unwrap().forecast.at_once = 1;
+        own
     }
 
     fn shared(&self, launch: &Launch) -> Arc<Desk> {
@@ -537,6 +556,9 @@ impl Plugin for Chromium {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
         let desk = self.shared(&config.launch);
         let cdp = desk.connection().await?;
+        for Owned { desk, .. } in self.owned.lock().unwrap().iter().filter(|owned| owned.desk.launch == config.launch) {
+            desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
+        }
         {
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
@@ -1019,7 +1041,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Answer { accept, text } = from_json(params)?;
             to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
-        "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await?),
+        "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await.map(drop)?),
         "pdf" => {
             #[derive(Deserialize)]
             struct Print<'a> {

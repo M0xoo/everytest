@@ -139,6 +139,24 @@ const mine = await everytest();
 plant();
 const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
 
+/** The browser does not open one page: that has to be told of what needed it, and the rest has to run. */
+const PAGES = ['cypress/e2e/queries.cy.js', 'cypress/e2e/queue.cy.js'];
+const [opens] = globSync('everytest/runtime-*/cypress/browser.mjs', { cwd: cache }).map((path) => join(cache, path));
+const opening = readFileSync(opens, 'utf8');
+const unopened = [];
+for (const [what, turn] of [['read', 1], ['run', 2]]) {
+  const count = join(output, `opened-${what}`);
+  writeFileSync(count, '');
+  const asks = "await this.send('Browser.getVersion')";
+  if (opening.split(asks).length !== 2) throw new Error('the place where a page is opened is not known any more');
+  writeFileSync(opens, `import { appendFileSync as note, statSync as sizeOf } from 'node:fs';\n${opening.replace(asks, `(note(${JSON.stringify(count)}, '.'), await this.send(sizeOf(${JSON.stringify(count)}).size === ${turn} ? 'Browser.madeUp' : 'Browser.getVersion'))`)}`);
+  const said = await check(`unopened-${what}`, PAGES, 90);
+  const failed = [...(said?.tests ?? [])].filter(([, { error }]) => error?.includes(`EveryTest could not open a page to ${what} `)).map(([name]) => name);
+  const others = [...(said?.tests ?? [])].filter(([name]) => !failed.includes(name));
+  const isRight = what === 'read' ? failed.length === PAGES.length && !others.length : failed.length === 1 && others.length > 1 && others.every(([name, { state }]) => state === mine.tests.get(name)?.state);
+  if (!isRight) unopened.push(`a page that does not open, to ${what} a file: ${failed.length} tests say so, ${others.length} others ended`);
+}
+
 /** What differs from run to run in Cypress itself, and its links to its own pages, which EveryTest leaves out. */
 const settled = (value) =>
   JSON.stringify(value)
@@ -224,6 +242,7 @@ for (const { title, steps = [], errors = [], page, duration } of mine.told) {
 }
 console.log(`${timelines} tests of a command show it among their steps, ${mine.told.filter(({ page }) => page).length} failed tests show their page`);
 if (!timelines) untold.push('no test has steps');
+untold.push(...unopened);
 for (const text of untold) console.log(text);
 
 let unexpected = 0;

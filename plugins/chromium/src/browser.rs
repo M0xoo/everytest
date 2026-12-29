@@ -24,7 +24,11 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{cdp::Cdp, socket::Remote};
+use crate::{
+    cdp::Cdp,
+    electron::{Electron, Main},
+    socket::Remote,
+};
 
 #[cfg(target_os = "linux")]
 use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
@@ -91,14 +95,16 @@ impl Proxy {
 pub struct Launch {
     /// A browser as its maker calls it, such as `chrome` or `msedge-beta`; `chromium` for the one with all its features.
     channel: Option<String>,
-    executable: Option<PathBuf>,
-    headed: bool,
-    args: Vec<String>,
+    pub executable: Option<PathBuf>,
+    pub headed: bool,
+    pub args: Vec<String>,
     pub proxy: Option<Proxy>,
     /// The folder where it keeps what sites store, instead of one that goes with it.
     profile: Option<PathBuf>,
     /// It runs already, and this is where.
     remote: Option<Remote>,
+    /// It is an app made with Electron.
+    electron: Option<Electron>,
     /// One session gets the browser as a whole. Launches with different numbers have nothing to do with each other.
     pub number: Option<u64>,
     /// Others use it too, and what they do in it is none of our business.
@@ -108,7 +114,7 @@ pub struct Launch {
     /// Which of our own flags to leave out.
     ignored: Ignored,
     /// Replaces our own environment.
-    env: Option<BTreeMap<String, String>>,
+    pub env: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -125,8 +131,9 @@ impl Default for Ignored {
 }
 
 impl Launch {
-    pub fn is_running(&self) -> bool {
-        self.remote.is_some()
+    /// Whether it opens the pages it has to have on its own.
+    pub fn has_own_pages(&self) -> bool {
+        self.remote.is_some() || self.electron.is_some()
     }
 
     /// The port on which others can join it, if a flag says which.
@@ -174,9 +181,9 @@ impl Launch {
 
 /// Many Linux systems, containers above all, do not let Chromium build its sandbox. Other test tools leave it out too.
 #[cfg(target_os = "linux")]
-const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
+pub const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
 #[cfg(not(target_os = "linux"))]
-const PLATFORM_FLAGS: &[&str] = &[];
+pub const PLATFORM_FLAGS: &[&str] = &[];
 
 /// Has the browser keep what its processes share with its temporary files. Some pages are much slower in /dev/shm.
 const NO_DEV_SHM: &str = "--disable-dev-shm-usage";
@@ -215,6 +222,8 @@ pub struct Browser {
     pub cdp: Arc<Cdp>,
     /// Nothing for a browser that somebody else started.
     process: Option<Process>,
+    /// What an app made with Electron runs its own scripts in.
+    pub main: Option<Main>,
     /// Where its processes keep what they share, and why, for a trace.
     pub shared_memory: Option<Value>,
     /// The folder that has to have room for what they share.
@@ -245,7 +254,12 @@ const ANNOUNCEMENT: Duration = Duration::from_secs(30);
 impl Browser {
     pub async fn launch(launch: &Launch) -> Result<Self> {
         if let Some(remote) = &launch.remote {
-            return Ok(Self { cdp: remote.connect().await?, process: None, shared_memory: None, fills: None });
+            return Ok(Self { cdp: remote.connect().await?, process: None, main: None, shared_memory: None, fills: None });
+        }
+        if let Some(electron) = &launch.electron {
+            let (cdp, main, child) = electron.start(launch).await?;
+            let process = Process { child: Mutex::new(child), profile: PathBuf::new(), is_kept: true };
+            return Ok(Self { cdp, process: Some(process), main: Some(main), shared_memory: None, fills: None });
         }
         static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
         let executable = launch.executable()?;
@@ -278,7 +292,7 @@ impl Browser {
             }
         }
         let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
-        Ok(Self { cdp, process: Some(process), shared_memory, fills })
+        Ok(Self { cdp, process: Some(process), main: None, shared_memory, fills })
     }
 
     /// Where others can join it, and the number of its process.
@@ -303,11 +317,19 @@ impl Browser {
         Ok((address, child.lock().await.id()))
     }
 
+    /// The number of its process.
+    pub async fn number(&self) -> Option<u32> {
+        self.process.as_ref()?.child.lock().await.id()
+    }
+
     pub async fn stop(&self) {
         let Some(Process { child, profile, is_kept }) = &self.process else { return self.cdp.hang_up() };
         let mut child = child.lock().await;
         if *is_kept {
-            drop(self.cdp.send(None, "Browser.close", json!({})));
+            match &self.main {
+                Some(main) => main.quit().await,
+                None => drop(self.cdp.send(None, "Browser.close", json!({}))),
+            }
             let _ = timeout(FAREWELL, child.wait()).await;
         }
         // Killing it fails only when it is already gone.
@@ -363,7 +385,7 @@ fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
 impl Launch {
     /// What the browser says when it does not start at all, such as the library it misses.
     pub async fn trouble(&self) -> Option<PluginError> {
-        if self.is_running() {
+        if self.has_own_pages() {
             return None;
         }
         let executable = self.executable().ok()?;

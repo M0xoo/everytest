@@ -213,6 +213,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("scroll_into_view", "Scroll until `target` is in view"),
     ("fill", "Replace the value of `target` with `text`"),
     ("insert_text", "Type `text` into the focused element"),
+    ("types_secret", "Whether the focused element hides what is typed"),
     ("press", "Press the chord `key`, on `target` when given"),
     ("key_down", "Hold `key` down"),
     ("key_up", "Release `key`"),
@@ -503,12 +504,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Text { text } = from_json(params)?;
             if action == "fill" {
-                page.fill(target()?, &text, deadline).await?
-            } else {
-                page.insert_text(&text, deadline).await?
+                return to_json(&page.fill(target()?, &text, deadline).await?);
             }
-            to_json(&())
+            to_json(&page.insert_text(&text, deadline).await?)
         }
+        "types_secret" => to_json(&page.types_secret(deadline).await?),
         "press" => {
             #[derive(Deserialize)]
             struct Press<'a> {
@@ -517,10 +517,15 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 target: Option<&'a RawValue>,
             }
             let Press { key, target } = from_borrowed(params)?;
+            let mut typed = None;
             if let Some(target) = target {
                 page.focus(target, deadline).await?;
+                if key.chars().count() == 1 || key.contains('+') {
+                    typed = Some(page.types_secret(deadline).await?);
+                }
             }
-            to_json(&page.press(&key, deadline).await?)
+            page.press(&key, deadline).await?;
+            to_json(&typed)
         }
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),

@@ -159,7 +159,7 @@ impl Browser {
     }
 
     /// A browser that nothing else uses, with the context it has from the start.
-    async fn take(
+    pub async fn take(
         world: &Rc<World>,
         kind: Name,
         launch: Fields,

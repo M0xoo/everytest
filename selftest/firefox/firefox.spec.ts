@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { expect, test as base } from '../project';
 
@@ -156,6 +157,27 @@ test('no privileges', async ({ page }) => {
   });
   const { said, exitCode } = await project.check();
   expect(exitCode, said).toBe(0);
+});
+
+test('typed passwords are not kept', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': CONFIG,
+    'a.spec.ts': `import { test } from 'everytest';
+test('sign in', async ({ page }) => {
+  await page.setContent('<input id="name"><input id="password" type="password">');
+  await page.locator('#name').fill('Ada');
+  await page.locator('#password').fill('hunter-22');
+  await page.locator('#password').pressSequentially('sesame-33');
+  await page.keyboard.type('swordfish-44');
+  throw new Error('stop here');
+});`,
+  });
+  const { said, exitCode } = await project.check();
+  expect(exitCode, said).toBe(1);
+  expect(said).toContain('stop here');
+  const kept = said + readFileSync(project.at('.everytest/last-run.json'), 'utf8');
+  expect(kept).toContain("fill('Ada')");
+  for (const secret of ['hunter-22', 'sesame-33', 'swordfish-44']) expect(kept).not.toContain(secret);
 });
 
 test('says what Firefox cannot do', async ({ project }) => {

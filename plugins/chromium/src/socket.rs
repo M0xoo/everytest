@@ -21,6 +21,11 @@ pub struct Remote {
 }
 
 impl Remote {
+    /// A socket that wants to hear nothing first.
+    pub fn at(address: String, timeout: u64) -> Self {
+        Self { address, headers: BTreeMap::new(), timeout }
+    }
+
     pub async fn connect(&self) -> Result<Arc<Cdp>> {
         let limit = Duration::from_millis(self.timeout);
         let joining = async {

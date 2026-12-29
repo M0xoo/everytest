@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use everytest_plugin_sdk::{Json, PluginError, Result, to_json};
+use everytest_plugin_sdk::{Json, PluginError, Result, Typed, to_json};
 use everytest_web::{
     keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
     params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
@@ -283,7 +283,7 @@ impl Page {
 
     // --- keyboard ---
 
-    pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<()> {
+    pub async fn fill(&self, target: &RawValue, text: &str, deadline: Instant) -> Result<Typed> {
         if trace::is_on() {
             self.focus(target, deadline).await?;
             self.before_input(None, Some(target)).await;
@@ -291,7 +291,7 @@ impl Page {
         // Between selecting and typing, the page could set a value that the text then follows.
         self.catch_up().await;
         // Inputs such as dates take a value directly; text is typed over the selection.
-        let (is_typed, _): (bool, _) =
+        let ((is_typed, is_secret), _): ((bool, bool), _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
         if is_typed {
             if text.is_empty() {
@@ -300,7 +300,13 @@ impl Page {
                 self.send("Input.insertText", json!({ "text": text })).await?;
             }
         }
-        Ok(())
+        Ok(Typed { is_secret })
+    }
+
+    /// Whether typing goes where a password goes, or into a frame, which may have such a place.
+    pub async fn types_secret(&self, deadline: Instant) -> Result<Typed> {
+        let is_secret: Option<bool> = self.inject("types_secret", &(), deadline).await?;
+        Ok(Typed { is_secret: is_secret.unwrap_or(true) })
     }
 
     /// A page hears that its caret moved when it draws next, which no person could type ahead of.

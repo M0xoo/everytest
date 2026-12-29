@@ -2,6 +2,7 @@
 
     effects.py web --maestro PATH --everytest PATH [--only NAME]
     effects.py android --device emulator-5554 --app effects.apk ...
+    effects.py ios --device UDID --app Effects.app ...
     effects.py plant; cargo build --release; effects.py web --planted ...
 
 Each tool runs every flow of effects/effects.yaml twice in a row, from the same beginning. After each run the state is read
@@ -15,14 +16,17 @@ both where it is not. --planted instead sees to it that the bugs of effects/plan
 """
 
 import argparse
+import contextlib
 import copy
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -112,7 +116,40 @@ class Android:
         }
 
 
-PLATFORMS = {"web": Web, "android": Android}
+class IPhone:
+    def __init__(self, options):
+        self.device, self.app = options.device, options.app
+        self.data = Path.home() / "Library/Developer/CoreSimulator/Devices" / self.device / "data"
+
+    def simctl(self, action, *given, check=True):
+        return subprocess.run(["xcrun", "simctl", action, self.device, *given], check=check, capture_output=True, text=True).stdout
+
+    def gallery(self):
+        return {str(path): path.stat().st_size for path in (self.data / "Media/DCIM").rglob("*") if path.is_file()}
+
+    def begin(self):
+        self.simctl("uninstall", APP)
+        self.simctl("install", self.app)
+        self.simctl("privacy", "reset", "all", APP)
+        self.simctl("keychain", "reset")
+        self.simctl("ui", "appearance", "light")
+        self.simctl("location", "set", "1,1")
+        self.pictures = self.gallery()
+
+    def state(self):
+        told = Path(self.simctl("get_app_container", APP, "data").strip(), "Documents", "told.json")
+        with contextlib.closing(sqlite3.connect(f"file:{self.data / 'Library/TCC/TCC.db'}?mode=ro", uri=True)) as known:
+            granted = known.execute("select service, auth_value from access where client = ? order by service", [APP]).fetchall()
+        return {
+            **(json.loads(told.read_text()) if told.exists() else {}),
+            "is running": f"UIKitApplication:{APP}[" in self.simctl("spawn", "launchctl", "list"),
+            "permissions": dict(granted),
+            "is dark": self.simctl("ui", "appearance").strip() == "dark",
+            "added": sorted(size for path, size in self.gallery().items() if path not in self.pictures),
+        }
+
+
+PLATFORMS = {"web": Web, "android": Android, "ios": IPhone}
 
 
 def without(commands, wanted):
@@ -150,11 +187,12 @@ def run(options, phone, tool, effect, commands):
             shutil.copy(picture, folder)
         head = {"url": PAGE} if options.platform == "web" else {"appId": APP}
         flow = folder / f"{effect['name']}.yaml"
-        flow.write_text(f"{yaml.safe_dump(head)}---\n{yaml.safe_dump(commands or NOTHING, sort_keys=False)}")
+        flow.write_text(f"{yaml.safe_dump(head)}---\n{yaml.safe_dump([*effect.get('first', []), *commands] or NOTHING, sort_keys=False)}")
         theirs = Path.home() / ".maestro" / "tests"
         before = set(theirs.glob("*"))
         done, _, cases = TOOLS[tool](options, [str(flow)], folder)
         why = done.stdout[-600:] + done.stderr[-600:] if not cases else next(iter(cases.values()))[0]
+        time.sleep(effect.get("after", 0))
         state = {**phone.state(), **pictures_of([folder, *(set(theirs.glob("*")) - before)])}
     read = {name: state.get(name) for name in effect["reads"]}
     if "like" in effect:

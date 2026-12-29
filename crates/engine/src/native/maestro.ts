@@ -18,18 +18,22 @@ export function options(platform) {
     : { androidOptions: { ...device, serial: told.device } };
 }
 
-/** What Maestro passes over on the web. */
-const NOT_ON_WEB = [
-  "addMedia",
-  "clearKeychain",
-  "hideKeyboard",
-  "killApp",
-  "setAirplaneMode",
-  "setOrientation",
-  "setPermissions",
-  "stopApp",
-  "toggleAirplaneMode",
-];
+/** What Maestro passes over, as there is no such thing. */
+const NOT_THERE = {
+  android: [],
+  ios: ["setAirplaneMode", "toggleAirplaneMode"],
+  web: [
+    "addMedia",
+    "clearKeychain",
+    "hideKeyboard",
+    "killApp",
+    "setAirplaneMode",
+    "setOrientation",
+    "setPermissions",
+    "stopApp",
+    "toggleAirplaneMode",
+  ],
+};
 
 const NEEDS_CLOUD = "is not supported: it needs Maestro's cloud, and EveryTest sends your screens nowhere";
 
@@ -255,8 +259,9 @@ class Flow {
     const plain = typeof evaluated === "object" && !Array.isArray(evaluated) ? evaluated : { [SHORT[name] || "text"]: evaluated };
     const given = evaluated === undefined ? {} : plain;
     await test.step(title(name, given), async () => {
-      if (this.platform === "web" && NOT_ON_WEB.includes(name)) {
-        test.info().annotations.push({ type: "warning", description: `${name}: there is no such thing on the web` });
+      if (NOT_THERE[this.platform].includes(name)) {
+        const where = this.platform === "web" ? "the web" : "a simulated iPhone";
+        test.info().annotations.push({ type: "warning", description: `${name}: there is no such thing on ${where}` });
         return;
       }
       try {
@@ -335,6 +340,7 @@ class Flow {
   async launchApp(given) {
     const { appId = given.url ?? this.appId, clearState, permissions = { all: "allow" }, arguments: values, stopApp } = given;
     const stop = stopApp === undefined || isTrue(stopApp);
+    if (isTrue(given.clearKeychain)) await this.clearKeychain();
     await this.app.launch({ package: appId, clear: isTrue(clearState), permissions, arguments: values, stop });
     await this.settle();
   }

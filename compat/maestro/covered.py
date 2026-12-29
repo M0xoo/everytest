@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Which of Maestro's commands and options do the same in EveryTest, which do another thing on purpose, and which are open.
+"""Which of Maestro's commands and options do the same in EveryTest, which do another thing on purpose, which
+do not exist on a platform, and which are open.
 
 What changes something does the same once effects.py has seen the same state after both tools, and another state without it. What
 changes nothing does so once it held where it has to and failed where it has to, in both. That both tools passed a flow proves
@@ -68,6 +69,18 @@ QUIET = set("""swipe.duration swipe.waitToSettleTimeoutMs scrollUntilVisible.tim
     tap.delay tap.retryTapIfNoChange tap.waitUntilVisible tap.waitToSettleTimeoutMs tap.repeat launchApp.clearState launchApp.stopApp
     launchApp.permissions launchApp.arguments launchApp.clearKeychain eraseText.charactersToErase inputRandomText.length
     inputRandomNumber.length takeScreenshot.cropOn openLink.browser openLink.autoVerify""".split())
+# What Maestro 2.14.0 takes and then does nothing with there, by the code of its three drivers. EveryTest does the same.
+CSS = "selector.css"  # finds nothing on a phone
+NOT_THERE = {
+    "android": {"clearKeychain", "launchApp.clearKeychain", CSS},
+    "ios": {"back", "toggleAirplaneMode", "setAirplaneMode", "setAirplaneMode.value", "openLink.browser", "openLink.autoVerify", CSS},
+    "web": {
+        "addMedia", "addMedia.files", "clearKeychain", "hideKeyboard", "killApp", "killApp.appId", "launchApp.clearKeychain",
+        "launchApp.permissions", "launchApp.stopApp", "openLink.autoVerify", "openLink.browser", "setAirplaneMode",
+        "setAirplaneMode.value", "setOrientation", "setOrientation.orientation", "setPermissions", "setPermissions.appId",
+        "setPermissions.permissions", "setPermissions.url", "stopApp", "stopApp.appId", "toggleAirplaneMode",
+    },
+}
 ON_ELEMENTS = {"tapOn", "doubleTapOn", "longPressOn", "assertVisible", "assertNotVisible", "copyTextFrom"}
 HOLDS_SELECTOR = {"cropOn", "element", "from", "visible", "notVisible"}
 IS_SELECTOR = {"below", "above", "leftOf", "rightOf", "containsChild", "childOf"}
@@ -178,7 +191,7 @@ def main():
             for name, path in flows.items():
                 if both and not name.startswith("fails-") and all(name in run and run[name]["passed"] for run in of):
                     passed[platform].update(of_flow(path))
-    unknown = sorted(set().union(*passed.values(), *same.values(), *on_purpose.values()) - set(KNOWN))
+    unknown = sorted(set().union(*NOT_THERE.values(), *passed.values(), *same.values(), *on_purpose.values()) - set(KNOWN))
     if unknown:
         raise SystemExit(f"not in the list: {', '.join(unknown)}")
 
@@ -187,12 +200,16 @@ def main():
             return "different on purpose"
         if name in same[platform]:
             return "same effect"
+        if name in NOT_THERE[platform]:
+            return "does not exist there"
         return "open, passes in both" if name in passed[platform] else "open"
 
-    print(f"Of {len(KNOWN)} commands and options:\n\n| | same effect | different on purpose | open |\n| --- | --- | --- | --- |")
+    print(f"Of {len(KNOWN)} commands and options:\n")
+    print("| | same effect | different on purpose | does not exist there | open |\n| --- | --- | --- | --- | --- |")
     for platform in FOLDERS:
         states = [state(platform, name) for name in KNOWN]
-        print(f"| {platform} | {states.count('same effect')} | {states.count('different on purpose')} | {sum(each.startswith('open') for each in states)} |")
+        counts = [states.count(each) for each in ("same effect", "different on purpose", "does not exist there")]
+        print(f"| {platform} | {' | '.join(map(str, counts))} | {len(states) - sum(counts)} |")
     print("\n| command or option | Android | iPhone | web | |\n| --- | --- | --- | --- | --- |")
     for name in KNOWN:
         print(f"| `{name}` | {' | '.join(state(platform, name) for platform in FOLDERS)} | {NOTES.get(name, '')} |")

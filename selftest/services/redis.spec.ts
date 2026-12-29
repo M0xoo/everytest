@@ -116,7 +116,7 @@ test.describe('on a server that runs', () => {
 
   test('shares it with another run', async ({ project }) => {
     project.write({ 'a.spec.ts': ALONE });
-    const runs = await Promise.all([project.check('--no-session'), project.check('--no-session')]);
+    const runs = await Promise.all([project.check(), project.check()]);
     for (const { said } of runs) expect(said).toContain('24 passed');
     await expect.poll(() => used(project)).toEqual([]);
   });

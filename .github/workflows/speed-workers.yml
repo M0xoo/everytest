@@ -1,0 +1,33 @@
+name: Workers
+# What more workers bring when the server is not what they wait for.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-workers.yml, 'bench/trial/**']
+permissions:
+  contents: read
+jobs:
+  api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          git config --global user.name bench; git config --global user.email bench@users.noreply.github.com
+          git fetch -q --unshallow origin devices-once http-without-certificates own-files read-once known-names config-once
+          head() { git ls-remote origin "refs/heads/$1" | cut -f1; }
+          git worktree add -q --detach ../all "$(head devices-once)"
+          for step in http-without-certificates own-files read-once known-names config-once; do git -C ../all merge -q --no-edit "$(head $step)"; done
+          (cd ../all && cargo build --release --locked -p everytest)
+          rustc --edition 2024 -O -o quick-server bench/trial/server.rs
+          version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
+          curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
+          echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
+          tar -xzf hurl.tar.gz; mv "$name/bin/hurl" hurl-program
+      - run: node bench/trial/workers.mjs ../all/target/release/everytest hurl-program quick-server | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

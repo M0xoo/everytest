@@ -51,7 +51,7 @@ jobs:
                   print(path, "is broken:", error); continue
               events = events["traceEvents"] if isinstance(events, dict) else events
               print("\n==", path, len(events))
-              print("last event", max(e.get("ts", 0) for e in events), "browser ended", open(path[:-5] + ".done").read().strip())
+              print("last event", max((e.get("ts", 0) for e in events), default=0), "browser ended", open(path[:-5] + ".done").read().strip())
               kinds = collections.Counter(e["args"]["data"]["type"] for e in events if e["name"] == "EventDispatch")
               pressed = sum(e["name"] == "InputLatency::MouseDown" and e["ph"] == "b" for e in events)
               named = open(path[:-5] + ".named").read().strip()

@@ -9,6 +9,8 @@ python3 -c 'import json, time; print(json.dumps({"wall": time.time() * 1000, "at
 # In a session of its own, as it has to write down what it knows when a tool kills its browser. That kill only reaches this
 # script, so the browser is then asked to close through its port: one that is killed keeps the last seconds of its pages to
 # itself.
+# One that is driven through a pipe gets a port as well, for this alone.
+case " $* " in *" --remote-debugging-port"*) ;; *) set -- --remote-debugging-port=0 "$@" ;; esac
 for given; do case $given in --user-data-dir=*) export TIME_PROFILE="${given#*=}" ;; esac; done
 export TIME_CLOSE='
   const [port, path] = require("fs").readFileSync(process.env.TIME_NAME + ".port", "utf8").split("\n");
@@ -26,7 +28,7 @@ setsid sh -c '
       [ -s "$TIME_NAME.port" ] || cp "$TIME_PROFILE/DevToolsActivePort" "$TIME_NAME.port"
       sleep 0.1
     done 2> /dev/null
-    node -e "$TIME_CLOSE" 2> "$TIME_NAME.close" || kill -TERM $browser) &
+    node -e "$TIME_CLOSE" 2> "$TIME_NAME.close" || { sleep 3; kill -TERM $browser; }) &
   wait $browser
   # A browser gives the file its name when it ends by itself. Until then it is a hidden one beside it.
   ls -A "$TIME_NAME" > "$TIME_NAME.named"

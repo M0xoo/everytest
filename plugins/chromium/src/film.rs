@@ -129,7 +129,7 @@ impl Film {
             // Encoders are only there for pages the browser trusts, such as files.
             let place = env::temp_dir().join(format!("everytest-{}-encoder.html", process::id()));
             fs::write(&place, "<!doctype html>").map_err(PluginError::internal)?;
-            page.goto(&page.root(), &format!("file://{}", place.display()), LoadState::Load, deadline).await?;
+            page.goto(&page.root(), &format!("file://{}", place.display()), None, LoadState::Load, deadline).await?;
             let call = Call { function: ENCODE.to_owned(), argument, handles: Vec::new(), keep: false };
             from_json(Some(&*page.evaluate(&page.root(), &call, deadline).await?))
         }

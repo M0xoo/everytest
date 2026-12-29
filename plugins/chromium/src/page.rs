@@ -42,6 +42,8 @@ pub struct Page {
     has_binding: AtomicBool,
     /// It was opened by somebody else, who may have it load something.
     is_opened: AtomicBool,
+    /// The frame that was loaded since the test last did something to the page.
+    loaded: Mutex<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +110,7 @@ impl Page {
             is_touched: AtomicBool::default(),
             has_binding: AtomicBool::default(),
             is_opened: AtomicBool::default(),
+            loaded: Mutex::default(),
         }
     }
 
@@ -321,7 +324,7 @@ impl Page {
             None => true,
         };
         self.wait(deadline, || format!("{url} did not finish loading"), is_there).await?;
-        self.start_up(frame, until).await;
+        self.has_loaded(frame, until);
         Ok(())
     }
 
@@ -332,15 +335,20 @@ impl Page {
         let _ = self.wait(deadline, String::new, |state| !state.main().navigating).await;
     }
 
-    /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
-    async fn start_up(&self, frame: &str, until: LoadState) {
+    fn has_loaded(&self, frame: &str, until: LoadState) {
         if matches!(until, LoadState::Load | LoadState::NetworkIdle) {
-            let began = Instant::now();
-            // One that stays busy is taken as it is.
-            let idle = self.inject_in::<()>(frame, "idle", RawValue::NULL, began + START_UP_TIMEOUT);
-            let _ = idle.await;
-            phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
+            *self.loaded.lock().unwrap() = Some(frame.to_owned());
         }
+    }
+
+    /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.
+    /// Only what the test does to the page has to wait for that, not what it reads.
+    pub async fn start_up(&self, deadline: Instant) {
+        let Some(frame) = self.loaded.lock().unwrap().take() else { return };
+        let began = Instant::now();
+        // One that stays busy is taken as it is.
+        let _ = self.inject_in::<()>(&frame, "idle", RawValue::NULL, deadline.min(began + START_UP_TIMEOUT)).await;
+        phases::note(phases::NOTICE, Some("a quiet moment".to_owned()), began, began.elapsed());
     }
 
     pub async fn reload(&self, until: LoadState, deadline: Instant) -> Result<()> {
@@ -352,7 +360,7 @@ impl Page {
             |s| s.main().loader != before && s.main().reached(until),
         )
         .await?;
-        self.start_up(&self.root(), until).await;
+        self.has_loaded(&self.root(), until);
         Ok(())
     }
 

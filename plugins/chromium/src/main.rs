@@ -869,6 +869,9 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
     // The frame an action on a whole document is about.
     let within = || from_borrowed::<Within>(params).map(|w| w.within);
 
+    if whole(action) == phases::INPUT || action == "screenshot" {
+        page.start_up(deadline).await;
+    }
     match action {
         "goto" => {
             #[derive(Deserialize)]

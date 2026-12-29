@@ -223,6 +223,28 @@ fn a_click_waits_for_what_a_script_moves_from_its_second_frame_on() {
 }
 
 #[test]
+fn a_key_comes_after_the_scripts_that_bring_a_loaded_page_to_life() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<p id=o>-</p><script> \
+        onload = () => { \
+          let left = 20; \
+          const { port1, port2 } = new MessageChannel(); \
+          port1.onmessage = () => { \
+            const start = performance.now(); \
+            while (performance.now() - start < 3); \
+            if (--left) port2.postMessage(0); \
+            else onkeydown = () => (o.textContent = 'heard'); \
+          }; \
+          port2.postMessage(0); \
+        } \
+        </script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    plugin.call(session, "press", json!({ "key": "a" })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "heard");
+}
+
+#[test]
 fn a_click_waits_for_a_frame_that_a_script_moves() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

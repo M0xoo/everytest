@@ -285,13 +285,21 @@ async fn work(
             message = mail.recv() => message,
         };
         match message {
-            Some(ToWorker::Reply { id, result, error }) => world.line.answer(id, error.map_or(Ok(result), Err)),
+            Some(ToWorker::Reply { id, result, error, phases }) => {
+                world.line.answer(id, error.map_or(Ok(result), Err), phases);
+            }
             Some(ToWorker::Event { session, event, data, .. }) => {
                 world.line.tell(&world, session, &event, data.as_ref());
                 if event == "url"
                     && let Some(journal) = &*world.journal.borrow()
                 {
                     journal.loaded();
+                }
+                if event == "note"
+                    && let Some(Ok(data)) = data.map(|data| serde_json::from_str::<serde_json::Value>(data.get()))
+                    && let Some(text) = data["text"].as_str()
+                {
+                    world.tracers.printed(&format!("{text}\n"), false);
                 }
             }
             Some(ToWorker::Abort {}) | None => return,

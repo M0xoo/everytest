@@ -19,7 +19,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
     runtime::Handle,
     sync::mpsc,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use crate::{
@@ -164,10 +164,27 @@ impl Plugins {
         self.running.lock().unwrap().retain(|name, plugin| {
             let current = find(name) == plugin.executable && modified(&plugin.executable) == plugin.built;
             if !current {
-                plugin.request(&mut plugin.routes.lock().unwrap(), Caller::Engine, Method::Shutdown, None, None, None);
+                plugin.shut_down();
             }
             current
         });
+    }
+
+    /// Stops all of them and waits until they are gone. Until then Windows lets nobody delete the folder they are in.
+    pub async fn end(&self) {
+        const PATIENCE: Duration = Duration::from_secs(3);
+        let running: Vec<_> = self.running.lock().unwrap().drain().map(|(_, plugin)| plugin).collect();
+        for plugin in &running {
+            plugin.shut_down();
+        }
+        let gone = async {
+            for plugin in &running {
+                while plugin.routes.lock().unwrap().failure.is_none() {
+                    sleep(Duration::from_millis(2)).await;
+                }
+            }
+        };
+        let _ = timeout(PATIENCE, gone).await;
     }
 
     fn get(&self, name: &str) -> Result<Arc<Plugin>, PluginError> {
@@ -182,6 +199,10 @@ impl Plugins {
 }
 
 impl Plugin {
+    fn shut_down(&self) {
+        self.request(&mut self.routes.lock().unwrap(), Caller::Engine, Method::Shutdown, None, None, None);
+    }
+
     fn start(name: &str, runtime: &Handle) -> Result<Arc<Self>, PluginError> {
         // Processes are watched over by the runtime they are started in.
         let _here = runtime.enter();

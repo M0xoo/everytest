@@ -47,7 +47,7 @@ function about(found: Finding[], cause: string, saves: number): Finding {
   return those[0];
 }
 
-const times = (count: number, body: string) => `for (const n of [${[...Array(count).keys()]}]) test('no ' + n, ${body});`;
+const times = (count: number, body: string) => `for (const n of [${Array.from({ length: count }, (_, n) => n)}]) test('no ' + n, ${body});`;
 const isDone = `await expect(page.locator('p')).toHaveText('done');`;
 
 test('a pause that goes on after the page is ready', async ({ project }) => {

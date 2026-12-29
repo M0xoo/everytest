@@ -95,7 +95,8 @@ fn leaves(step: &Step) -> bool {
 }
 
 fn is_on_page(step: &Step) -> bool {
-    step.title.contains("page.")
+    let title = step.title.strip_prefix("expect(").unwrap_or(&step.title);
+    ["page.", "page)", "locator(", "getBy", "frameLocator("].iter().any(|start| title.starts_with(start))
 }
 
 /// Fixed pauses that went on after the page was as the next step needed it.

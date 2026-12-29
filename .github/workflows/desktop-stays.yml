@@ -58,3 +58,14 @@ jobs:
         run: |
           exe=${{ runner.os == 'Windows' && '.exe' || '' }}
           node check.mjs "$RUNNER_TEMP/bin/everytest$exe" "$GITHUB_WORKSPACE/target/release/everytest$exe" "$RUNNER_TEMP/bystander.exe"
+      # as a release is signed, but for the certificate
+      - name: The examples with the hardened runtime
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        working-directory: examples/desktop
+        run: |
+          cp -R "$RUNNER_TEMP/bin" "$RUNNER_TEMP/signed"
+          for program in "$RUNNER_TEMP"/signed/everytest "$RUNNER_TEMP"/signed/everytest-desktop; do
+            codesign --force --options runtime --sign - "$program"
+            codesign -dv "$program" 2>&1 | grep 'flags=.*runtime'
+          done
+          "$RUNNER_TEMP/signed/everytest" check --no-session

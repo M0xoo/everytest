@@ -668,6 +668,8 @@ export class BrowserContext extends Emitter(Object) {
   #session;
   #first = true;
   #pages = [];
+  /** Stand for its service workers, whose requests are routed too. */
+  #services = [];
   #closed = false;
   #request;
   #initScripts = [];
@@ -711,7 +713,8 @@ export class BrowserContext extends Emitter(Object) {
         this._urls.set(data.page, data.url);
         if (/^https?:/.test(data.url)) BrowserContext.#origins.get(session)?.add(new URL(data.url).origin);
         current.journal?.loaded();
-      } else this.#pages.find((page) => page._id === data.page)?._hear(event, data.data);
+      } else if (event === 'service_worker') this.#services.push(new Page(this, data.page));
+      else [...this.#pages, ...this.#services].find((page) => page._id === data.page)?._hear(event, data.data);
     });
     this._api = strictApi(this, 'context');
     return this._api;
@@ -782,7 +785,8 @@ export class BrowserContext extends Emitter(Object) {
     return apiCall('context.unrouteAll()', () => this.#holdRequests());
   }
   #holdRequests() {
-    return Promise.all(this.pages().map((page) => page._holdRequests()));
+    const workers = this._ask('hold_worker_requests', { patterns: this._routes.patterns });
+    return Promise.all([workers, ...this.pages().map((page) => page._holdRequests())]);
   }
   get request() {
     this.#request ??= new APIRequestContext(this.options, {
@@ -911,7 +915,7 @@ export class Browser {
     return strictApi(this, 'browser');
   }
   newContext(options) {
-    return BrowserContext.open({ ...this.#defaults, ...options });
+    return BrowserContext.open({ ...this.#defaults, ...current.contextDefaults, ...options });
   }
   async newPage(options) {
     return (await this.newContext(options)).newPage();

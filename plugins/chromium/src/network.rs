@@ -43,7 +43,7 @@ struct Request {
     url: String,
     method: String,
     headers: Value,
-    post_data: Option<String>,
+    post_data: Option<Json>,
     #[serde(default)]
     post_data_entries: Vec<PostData>,
     #[serde(default)]
@@ -59,9 +59,11 @@ impl Request {
     /// Bodies are pieces of base64, or plain text when they are small.
     fn describe(self) -> Value {
         let pieces: Vec<_> = self.post_data_entries.into_iter().filter_map(|piece| piece.bytes).collect();
+        // Files can hold halves of characters, which are no text here.
+        let text = self.post_data.and_then(|text| from_json::<String>(Some(&*text)).ok());
         json!({
             "url": self.url, "method": self.method, "headers": self.headers, "has_body": self.has_post_data,
-            "body": pieces, "text": self.post_data,
+            "body": pieces, "text": text,
         })
     }
 }
@@ -236,6 +238,20 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
     }
 }
 
+/// The command that ends a held request which cannot be told to the test: nobody else would answer it.
+pub fn refuse(event: &Event) -> Option<(&'static str, Value)> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Held {
+        request_id: String,
+    }
+    if event.method != "Fetch.requestPaused" {
+        return None;
+    }
+    let Held { request_id } = event.parse().ok()?;
+    Some(("Fetch.failRequest", json!({ "requestId": request_id, "errorReason": "Failed" })))
+}
+
 /// What an event says about a web socket.
 fn over_socket(method: &str, event: &Value) -> Option<Value> {
     let response = &event["response"];
@@ -370,5 +386,27 @@ impl Page {
             self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false })).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdp::Cdp;
+
+    #[tokio::test]
+    async fn a_held_request_that_cannot_be_read_fails() {
+        let (cdp, mut commands) = Cdp::new();
+        let page = Page::waiting(&cdp, "tab".to_owned(), "session".to_owned());
+        page.tab.let_go();
+        page.tab.gate.lock().unwrap().patterns = vec!["*".to_owned()];
+        while commands.try_recv().is_ok() {}
+
+        let paused =
+            json!({ "sessionId": "session", "method": "Fetch.requestPaused", "params": { "requestId": "1", "request": {} } });
+        cdp.hear(paused.to_string().as_bytes());
+        let command: Value = serde_json::from_slice(&commands.recv().await.unwrap()).unwrap();
+        assert_eq!(command["method"], "Fetch.failRequest");
+        assert_eq!(command["params"]["requestId"], "1");
     }
 }

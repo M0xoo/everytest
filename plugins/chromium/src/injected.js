@@ -612,7 +612,7 @@
         if (typeof result === 'object') {
           stop();
           const value = result.value ?? null;
-          return resolve(isWatched && (reason !== undefined || isTreeFresh) ? { fresh: value } : { ok: value });
+          return resolve(isWatched && (reason !== undefined || isTreeFresh || arriving) ? { fresh: value } : { ok: value });
         }
         reason = result;
       };
@@ -660,6 +660,7 @@
   /** Those that came. */
   const added = new Set();
   new MutationObserver((changes) => {
+    arrive();
     for (const { addedNodes } of changes) for (const node of addedNodes) added.add(node);
     if (isTreeFresh) return;
     isTreeFresh = true;
@@ -669,11 +670,30 @@
     });
   }).observe(document, { childList: true, subtree: true });
 
+  /** Set while the address is new and the elements are still those of the old page. */
+  let arriving;
+  let arrive = () => {};
+  let address = location.pathname + location.hash;
+  globalThis.navigation?.addEventListener('currententrychange', () => {
+    const next = location.pathname + location.hash;
+    if (next === address) return;
+    address = next;
+    const arrival = new Promise((done) => {
+      arrive = done;
+      setTimeout(done, 100); // some addresses change nothing else
+    });
+    arriving = arrival;
+    arrival.then(() => {
+      if (arriving === arrival) arriving = undefined;
+    });
+  });
+
   /** Does `attempt` once the element is there and was drawn: pages often give it its value and its listeners only then. */
   async function onceDrawn(target, attempt, timeout, needsVisible = false) {
     const end = performance.now() + timeout;
     let attempts = 0;
     let element;
+    await arriving;
     const found = await until(() => {
       attempts++;
       element = one(target);
@@ -1415,6 +1435,7 @@
         press = wanted.press ? { element: aimed.element, landed: undefined } : null;
         return { value: aimed.point };
       };
+      await arriving;
       const found = await until(attempt, timeout);
       // Many apps only listen to what they show once it is drawn.
       if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
@@ -1618,7 +1639,11 @@
       }, timeout),
 
     idle: () => new Promise((done) => requestIdleCallback(() => done({ ok: null }))),
-    drawn: () => new Promise((done) => whenDrawn(() => done({ ok: null }))),
+    drawn: async () => {
+      await arriving;
+      await new Promise(whenDrawn);
+      return { ok: null };
+    },
 
     /** Text has another size until its font is there, and only drawing it makes a page ask for that font. */
     fonts_loaded: async ({ isFresh }) => {

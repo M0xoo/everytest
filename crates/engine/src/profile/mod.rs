@@ -239,12 +239,12 @@ impl Ran {
     fn segments(&self) -> Vec<Segment<'_>> {
         fn add<'a>(steps: &'a [Step], into: &mut Vec<(Option<&'a Step>, &'a Phase)>) {
             for step in steps {
-                into.extend(step.phases.iter().map(|phase| (Some(step), phase)));
+                into.extend(step.phases.iter().rev().map(|phase| (Some(step), phase)));
                 add(&step.steps, into);
             }
         }
         let end = tenths(self.duration.unwrap_or_default());
-        let mut phases: Vec<_> = self.phases.iter().map(|phase| (None, phase)).collect();
+        let mut phases: Vec<_> = self.phases.iter().rev().map(|phase| (None, phase)).collect();
         add(&self.steps, &mut phases);
         let mut edges: BTreeMap<u64, (Vec<usize>, Vec<usize>)> =
             BTreeMap::from([(0, Default::default()), (end, Default::default())]);
@@ -256,7 +256,7 @@ impl Ran {
                 edges.entry(to).or_default().1.push(index);
             }
         }
-        // The one that began last comes last, and of those that began together the shortest.
+        // The one that began last comes last, of those that began together the shortest, and of the same the innermost.
         let rank = |index: usize| {
             let (from, to) = of(phases[index].1);
             (from, Reverse(to), index)
@@ -496,6 +496,15 @@ mod tests {
         assert_eq!(kinds(&run), expected);
         let Owners { app, test, everytest, unexplained } = Profile::of(&run).owners;
         assert_eq!((app, test, everytest, unexplained), (0.0, 70.0, 25.0, 5.0));
+    }
+
+    #[test]
+    fn of_phases_that_look_the_same_the_innermost_counts() {
+        let same = |kind: &str| json!({ "kind": kind, "at": 0, "ms": 100 });
+        let mut ran = test("a", 0, 0, 100, json!([same("code")]));
+        assert_eq!(kinds(&run(json!([ran]))), [(0, 1000, "code")]);
+        ran["steps"] = json!([{ "title": "odd.work()", "kind": "call", "start": 0, "duration": 100, "phases": [same("find"), same("engine")] }]);
+        assert_eq!(kinds(&run(json!([ran]))), [(0, 1000, "find")]);
     }
 
     #[test]

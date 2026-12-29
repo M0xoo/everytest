@@ -3,12 +3,13 @@ export type Phase = { kind: string; at: number; ms: number; detail?: string };
 type Step = { title: string; phases?: Phase[]; steps: Step[]; location?: { file: string; line: number } };
 export type Ran = { title: string; duration: number; phases?: Phase[]; steps: Step[]; worker: number; began: number };
 
-/** The phases of a test and of all its steps. */
+/** The phases of a test and of all its steps, those of the innermost first. */
 export function phasesOf(of: { phases?: Phase[]; steps: Step[] }): Phase[] {
-  return [...(of.phases ?? []), ...of.steps.flatMap(phasesOf)];
+  return [...of.steps.flatMap(phasesOf), ...(of.phases ?? [])];
 }
 
-/** Milliseconds by kind. Of phases that overlap, the one that began later counts, and the shorter one if they began together. */
+/** Milliseconds by kind. Of phases that overlap, the one that began later counts, the shorter one if they began
+ * together, and the first of two that are the same. */
 export function spent(ran: Ran): Record<string, number> {
   const phases = phasesOf(ran);
   const inside = (time: number) => Math.min(Math.max(time, 0), ran.duration);

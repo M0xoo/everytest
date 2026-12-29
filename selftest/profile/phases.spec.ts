@@ -18,7 +18,7 @@ const pages = {
   '/disabled': page('<button disabled>Go</button>', "setTimeout(() => (document.querySelector('button').disabled = false), 400)"),
   '/fonts': page('<p>-</p>', \`setTimeout(() => {
     document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: late; src: url(/late) } p { font-family: late }</style>');
-    document.querySelector('p').textContent = 'styled';
+    document.querySelector('p').id = 'styled';
   }, 300)\`),
   '/busy': page('<input>', \`for (const type of ['input', 'keydown']) document.querySelector('input').addEventListener(type, () => {
     for (const end = performance.now() + 400; performance.now() < end; );
@@ -135,7 +135,7 @@ test('an animation that moves nothing is not the time of the app', async ({ proj
 test('a font that EveryTest waits for is its own time', async ({ project }) => {
   const body = `test('measures', async ({ page }) => {
     await page.goto('/fonts');
-    await page.getByText('styled').waitFor();
+    await page.locator('#styled').waitFor();
     await page.evaluate(() => document.title);
   });`;
   const ran = await run(project, body);

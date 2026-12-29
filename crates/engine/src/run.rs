@@ -282,19 +282,7 @@ impl Engine {
         }
         // Files may have come or gone, and with them where imports lead.
         self.crew.launcher.translated = Arc::default();
-        self.crew.run = Some(Run {
-            config: options.config.clone(),
-            overrides: options.overrides.clone(),
-            keep_after: options.keep_after,
-            live: options.live.clone(),
-            env: options.env.clone(),
-            started: 0,
-            most_at_once: 0,
-            plugins: Vec::new(),
-            most_in_node: 0,
-            settled: None,
-            leaves: Vec::new(),
-        });
+        self.crew.run = Some(Run::new(&options));
         let passed = match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
                 self.kept = Some(*kept);
@@ -321,6 +309,18 @@ impl Engine {
     /// The files and folders the last run left for whoever asked for it.
     pub fn leaves(&self) -> &[PathBuf] {
         self.crew.run.as_ref().map_or(&[], |run| &run.leaves)
+    }
+
+    /// What a run with these options would leave, going by the config alone.
+    pub async fn would_leave(&mut self, options: &Options) -> Result<Vec<PathBuf>> {
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
+        self.crew.run = Some(Run::new(options));
+        let read = read_config(&mut self.crew, options).await;
+        self.abandon().await;
+        let config = read?.config;
+        let reporters =
+            Reporters::read(&config.reporter, &options.env, &config.root, &self.crew.launcher.directory, config.shard);
+        Ok(leaves(&config, &reporters))
     }
 
     /// Ends what an interrupted run left, without waiting for its tests.
@@ -486,8 +486,15 @@ struct Wanted {
     kept_back: Vec<PathBuf>,
 }
 
-/// Reads the config and finds the tests. Node does what our own runtime cannot.
-async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
+/// A config, and the workers that know it.
+struct Read {
+    config: Config,
+    idle: Vec<WorkerId>,
+    first: WorkerId,
+}
+
+/// Reads the config, with Node if our own runtime cannot.
+async fn read_config(crew: &mut Crew, options: &Options) -> Result<Read> {
     let console = crew.launcher.console.clone();
     let directory = crew.launcher.directory.clone();
     let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
@@ -513,6 +520,15 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         }
     }
     let config = config.map_err(|reasons| Error::Setup(reasons.join("\n")))?;
+    Ok(Read { config, idle, first })
+}
+
+/// Reads the config and finds the tests. Node does what our own runtime cannot.
+async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
+    let console = crew.launcher.console.clone();
+    let directory = crew.launcher.directory.clone();
+    let asked = options.env.get("EVERYTEST_RUNTIME").map(String::as_str);
+    let Read { config, mut idle, first } = read_config(crew, options).await?;
     if options.live.is_some() && crew.runtime(first) == Some(Runtime::Node) {
         return Err(Error::Setup("steps cannot be tried where Node has to run the tests".into()));
     }
@@ -1250,6 +1266,24 @@ struct Run {
     /// The config as Node read it, for workers that cannot read it.
     settled: Option<Json>,
     leaves: Vec<PathBuf>,
+}
+
+impl Run {
+    fn new(options: &Options) -> Self {
+        Self {
+            config: options.config.clone(),
+            overrides: options.overrides.clone(),
+            keep_after: options.keep_after,
+            live: options.live.clone(),
+            env: options.env.clone(),
+            started: 0,
+            most_at_once: 0,
+            plugins: Vec::new(),
+            most_in_node: 0,
+            settled: None,
+            leaves: Vec::new(),
+        }
+    }
 }
 
 impl Crew {

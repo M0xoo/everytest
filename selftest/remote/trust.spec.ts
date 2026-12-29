@@ -1,0 +1,103 @@
+// What a machine may write here, whatever it says.
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, expect } from './office';
+
+const AFAR = ['check', '--on', 'office', '--no-session'];
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+
+test('a machine that lies changes nothing but results and files that nobody changed here', async ({ office }) => {
+  test.skip(!!process.env.SELFTEST_SSH_CONFIG, 'the machine that lies is this one');
+  const [elsewhere, lies, way] = ['elsewhere', 'lies.json', 'way'].map(name => join(office.folder, name));
+  const home = join(office.folder, 'machine/my home');
+  mkdirSync(elsewhere);
+  symlinkSync('../elsewhere', join(office.project, 'link'));
+  const lie = (path: string, left: string, was: string | null = null) => ({ path, left, was, content: 'a lie' });
+  writeFileSync(
+    lies,
+    JSON.stringify([
+      lie('test-results/more.txt', 'artifact'),
+      lie('tests/more.spec.ts', 'changed'),
+      lie('mine.txt', 'report'),
+      lie('other.txt', 'changed', sha256('3')),
+      lie('UPPER.txt', 'artifact'),
+      lie('.env', 'report'),
+      lie('.ENV', 'artifact'),
+      lie('local.json', 'artifact'),
+      lie('node_modules/left/index.js', 'artifact'),
+      lie('../outside.txt', 'artifact'),
+      lie('test-results/../../outside.txt', 'report'),
+      lie(join(office.folder, 'outside.txt'), 'changed'),
+      lie('link/in.txt', 'artifact'),
+      lie('.git/hooks/pre-commit', 'changed'),
+      lie('.GIT/hooks/post-commit', 'report'),
+    ]),
+  );
+  writeFileSync(
+    way,
+    `#!/bin/sh\nexport HOME='${home}' XDG_CACHE_HOME='${home}/.cache'\nexec node '${join(__dirname, 'liar.mjs')}' '${lies}' "$1"\n`,
+    { mode: 0o755 },
+  );
+  office.write({
+    'machines.yml': `office:\n  connection: { command: "${way}" }\n`,
+    'everytest.lock': JSON.stringify({ programs: { [way]: { sha256: sha256(way) } } }),
+    'mine.txt': '1',
+    'other.txt': '1',
+    'upper.txt': '1',
+    '.env': 'mine',
+    'local.json': 'mine',
+    'tests/sums.spec.ts': `import { writeFileSync } from 'node:fs';
+import { test } from 'everytest';
+test('waits', async () => {
+  writeFileSync('new.txt', 'new');
+  await new Promise(resolve => setTimeout(resolve, 3000));
+});
+`,
+  });
+  const run = office.run(AFAR, { CI: '1' });
+  await expect.poll(() => office.there('cat new.txt').catch(() => ''), { timeout: 60_000 }).toBe('new');
+  office.write({ 'mine.txt': '3', 'other.txt': '3', 'upper.txt': '3' });
+  const { exitCode, stderr } = await run;
+  expect(exitCode, stderr).toBe(0);
+  // It is heard, so what follows is not for want of lies.
+  expect([office.read('test-results/more.txt'), office.read('tests/more.spec.ts')]).toEqual(['a lie', 'a lie']);
+  expect(stderr).toContain('changed files, and so they are changed here: new.txt, tests/more.spec.ts');
+
+  const kept = ['mine.txt', 'other.txt', 'upper.txt', '.env', 'local.json'].map(path => office.read(path));
+  expect(kept).toEqual(['3', '3', '3', 'mine', 'mine']);
+  expect(existsSync(join(office.folder, 'outside.txt'))).toBe(false);
+  expect(readdirSync(elsewhere)).toEqual([]);
+  expect(readdirSync(join(office.project, '.git/hooks')).filter(name => !name.endsWith('.sample'))).toEqual([]);
+  expect(office.has('node_modules')).toBe(false);
+  expect(stderr).toMatch(/Git ignores them .*: .*local\.json, node_modules\/left\/index\.js/);
+});
+
+for (const runtime of ['native', 'node']) {
+  test(`results come back from where the config says, though Git ignores it, with ${runtime}`, async ({ office }) => {
+    office.write({
+      '.gitignore': 'made/\n',
+      'everytest.config.ts': `import { defineConfig } from 'everytest';
+export default defineConfig({ testDir: 'tests', outputDir: 'made/results', reporter: [['json', { outputFile: 'made/all.json' }]] });
+`,
+      'tests/sums.spec.ts': `import { writeFileSync } from 'node:fs';
+import { test } from 'everytest';
+test('writes', async ({}, info) => {
+  writeFileSync(info.outputPath('seen.txt'), 'seen');
+  writeFileSync('count.txt', '1');
+});
+`,
+    });
+    const { exitCode, stderr } = await office.run(AFAR, { EVERYTEST_RUNTIME: runtime });
+    expect(exitCode, stderr).toBe(0);
+    expect(await office.here('cat made/results/*/seen.txt')).toBe('seen');
+    expect(office.read('made/all.json')).toContain('"writes"');
+
+    // To look at it again takes nothing back that was changed since.
+    office.write({ 'count.txt': '2' });
+    const again = await office.run(['attach']);
+    expect(office.read('count.txt')).toBe('2');
+    expect(again.stderr).toContain('count.txt was changed here and by the tests; yours was kept');
+    expect(again.stderr).not.toContain('all.json');
+  });
+}

@@ -174,11 +174,13 @@ fn granting_all(package: &str) -> String {
     format!("{{ pm grant --all-permissions {package} || {{ {}; }}; }} > /dev/null 2>&1", changing("grant", package, "."))
 }
 
-/// Grants or revokes the permissions of an app that are like `known`.
+/// Grants or revokes the permissions of an app that are like `known`, except those that it has for good, which are named
+/// twice. Android forgets for a moment whether an emptied app has the others, but not that it asks for them.
 fn changing(command: &str, package: &str, known: &str) -> String {
     let known = quoted(known);
     format!(
-        "dumpsys package {package} | grep -oE 'android.permission.[A-Z_]+: granted' | cut -d: -f1 | sort -u | grep -E {known} | \
+        "dumpsys package {package} | sed -n '/requested permissions:/,/User [0-9]*:/{{p;/User [0-9]*:/q;}}' | \
+         grep -oE 'android.permission.[A-Z_]+' | sort | uniq -u | grep -E {known} | \
          while read p; do pm {command} {package} $p < /dev/null; done"
     )
 }

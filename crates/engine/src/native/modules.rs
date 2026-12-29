@@ -111,6 +111,25 @@ struct File {
     borrowed: HashSet<Name>,
 }
 
+impl File {
+    /// What it imports or passes on of `from`, unless that is everything.
+    fn names(&self, from: &Name) -> Option<BTreeSet<Name>> {
+        let imported = self.module.imports.iter().filter(|import| import.from == *from).map(|import| Some(&import.what));
+        let passed_on = self.module.exports.iter().filter_map(|export| match export {
+            Export::From { from: other, what, .. } if other == from => Some(Some(what)),
+            Export::AllFrom(other) if other == from => Some(None),
+            _ => None,
+        });
+        imported
+            .chain(passed_on)
+            .map(|what| match what {
+                Some(Imported::Name(name)) => Some(Arc::clone(name)),
+                Some(Imported::Everything) | None => None,
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 enum Found {
     Playwright,
@@ -458,8 +477,8 @@ impl Modules {
 
     async fn imported(&self, world: &Rc<World>, path: &Path, file: &File, from: &Name) -> Flow<Rc<Exports>> {
         match file.imports.get(from) {
-            Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, from).await,
-            Some(Found::Remote) => remote(world, path, from).await,
+            Some(Found::File(found)) if self.in_node.borrow().contains(found) => remote(world, path, file, from).await,
+            Some(Found::Remote) => remote(world, path, file, from).await,
             Some(Found::File(path) | Found::Script(path)) => self.exports(world, path).await,
             _ => Ok(Exports::of(playwright(world))),
         }
@@ -523,8 +542,8 @@ impl Modules {
     }
 }
 
-async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<Exports>> {
-    match world.bridge.load(world, path, from).await? {
+async fn remote(world: &Rc<World>, path: &Path, file: &File, from: &Name) -> Flow<Rc<Exports>> {
+    match world.bridge.load(world, path, from, file.names(from).as_ref()).await? {
         Value::Object(module) => Ok(Exports::of(module.fields.take())),
         _ => Err(Stop::error(format!("{from} exports nothing"))),
     }

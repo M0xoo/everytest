@@ -124,7 +124,7 @@ impl Page {
     }
 
     /// Makes the page this big, on the screen it was given with [`Self::set_screen`].
-    pub async fn set_viewport(&self, viewport: &Viewport, screen: Option<&Viewport>) -> Result<()> {
+    pub fn set_viewport(&self, viewport: &Viewport, screen: Option<&Viewport>) -> Pending {
         let (scale, is_mobile) = *self.screen.lock().unwrap();
         let Viewport { width, height } = viewport;
         *self.viewport.lock().unwrap() = Some((f64::from(*width), f64::from(*height)));
@@ -135,7 +135,7 @@ impl Page {
             "screenWidth": screen.width, "screenHeight": screen.height,
             "screenOrientation": { "type": kind, "angle": if is_mobile && height < width { 90 } else { 0 } },
         });
-        self.send("Emulation.setDeviceMetricsOverride", metrics).await.map(drop)
+        self.send("Emulation.setDeviceMetricsOverride", metrics)
     }
 
     pub fn set_screen(&self, scale: f64, is_mobile: bool) {

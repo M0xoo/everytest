@@ -20,26 +20,17 @@ function once(binary, files) {
   spawnSync('bash', ['-c', 'fuser -k 3000/tcp; sleep 1']);
   rmSync(report, { force: true });
   const [command, ...before] = binary === 'playwright' ? ['playwright', 'test'] : [resolve(binary), 'check', '--no-session'];
-  const { stdout, stderr, status } = spawnSync(command, [...before, ...files, '--retries=0', '--workers=1', '--reporter=json'], { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 5 * 60_000, killSignal: 'SIGINT', env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
+  const { stdout, stderr, status } = spawnSync(command, [...before, ...files, '--retries=0', '--workers=1', '--repeat-each=3', '--reporter=json'], { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 5 * 60_000, killSignal: 'SIGINT', env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report } });
   if (!existsSync(report)) return console.log(`no report, ended with ${status}\n${(stdout + stderr).slice(-2000)}`) ?? [];
   return all(JSON.parse(readFileSync(report, 'utf8'))).flatMap((spec) => spec.tests.map((test) => ({ title: spec.title, last: test.results.at(-1) })));
 }
 const arms = given.map((one) => ({ name: one.split('=')[0], binary: one.split('=')[1], passed: 0, failed: 0, reasons: {} }));
 for (let round = 0; round < Number(rounds); round++) {
   for (const arm of [...arms.slice(round % arms.length), ...arms.slice(0, round % arms.length)]) {
-    for (const { title, last } of once(arm.binary, ['2fa', 'note-images', 'onboarding'])) {
-      if (last?.status === 'passed') { arm.passed++; continue; }
-      if (last?.status === 'skipped') continue;
-      arm.failed++;
-      const why = `${title.slice(0, 70)}: ${(last?.error?.message ?? last?.status ?? 'did not run').replace(/\x1b\[\d+m/g, '').split('\n').slice(0, 2).join(' | ').slice(0, 200)}`;
-      arm.reasons[why] = (arm.reasons[why] ?? 0) + 1;
-    }
-    console.log(`round ${round} ${arm.name}: ${arm.passed} passed, ${arm.failed} failed so far`);
+    // The first of the three meets a server that has just started, the others one that has built what they need.
+    once(arm.binary, ['2fa']).forEach(({ last }, index) => {
+      const said = (last?.errors ?? []).map(({ message }) => message.replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 700)).join(' || ');
+      console.log(`FA ${arm.name} round ${round} try ${index + 1}: ${last?.status} ${last?.duration} ms at line ${last?.errors?.map(({ location }) => location?.line).join(',')} ${said}`);
+    });
   }
-}
-for (const { name, passed, failed, reasons } of arms) console.log(`DEV ${name}: ${passed} passed, ${failed} failed`, JSON.stringify(reasons, null, 1));
-copyFileSync('trial/dev/probe.test.ts', join(folder, 'tests/e2e/ours-probe.test.ts'));
-for (const { name, binary } of arms) for (const { title, last } of once(binary, ['ours-probe'])) {
-  const said = (last?.stdout ?? []).map(({ text }) => text ?? '').join('').split('\n').filter((line) => line.startsWith('PROBE'));
-  console.log(`${name} ${title}: ${last?.status} ${said.join('') || last?.error?.message}`);
 }

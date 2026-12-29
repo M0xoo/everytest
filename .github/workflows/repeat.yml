@@ -11,10 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: main, commit: 09aca8480d8ecf7d6dba8f5f656a0609fe1b2ae1 }
+          - { name: main, commit: 3b5a602924ce571aa69b9002d6d1763d2adc12ce }
           - { name: fixes, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
-          - { name: moved, commit: e30a29f6a1c7c3006d40d014ed16bf0f0195a816 }
-          - { name: movedidle, commit: 85ce5357ed3749e16b7e7265863869be20d03aa9 }
+          - { name: idle, commit: caaad6f39b1150d132a903937dbb17f18a84ebf0 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,4 +52,4 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
-      - run: node trial/dev.mjs trial/projects/epic-stack.json 5 playwright=playwright main=built/main/everytest fixes=built/fixes/everytest moved=built/moved/everytest movedidle=built/movedidle/everytest
+      - run: node trial/dev.mjs trial/projects/epic-stack.json 6 playwright=playwright main=built/main/everytest fixes=built/fixes/everytest idle=built/idle/everytest

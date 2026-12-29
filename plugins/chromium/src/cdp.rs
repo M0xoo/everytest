@@ -311,9 +311,14 @@ impl Cdp {
 
     /// Leaves a browser that goes on without us.
     pub fn hang_up(&self) {
+        self.say_goodbye();
+        self.end();
+    }
+
+    /// Says nothing more, and still hears what is on its way.
+    pub fn say_goodbye(&self) {
         // Nothing to say is how whoever writes knows that it is over.
         let _ = self.writer.send(Vec::new());
-        self.end();
     }
 
     /// The browser says nothing more.

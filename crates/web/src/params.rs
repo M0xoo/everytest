@@ -203,6 +203,8 @@ pub struct Settings {
     pub ignore_https_errors: bool,
     pub java_script_disabled: bool,
     pub offline: Option<bool>,
+    /// `allow` or `block`.
+    pub service_workers: Option<String>,
 }
 
 /// Kinds of events a test can ask for. Each costs messages, so none is on from the start.

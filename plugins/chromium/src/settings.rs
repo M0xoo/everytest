@@ -1,7 +1,10 @@
 //! What a page sees of the world around it: its screen, language, place, permissions and connection.
 
 use everytest_plugin_sdk::{PluginError, Result};
-use everytest_web::params::{Media, Settings, Topic};
+use everytest_web::{
+    NO_SERVICE_WORKERS,
+    params::{Media, Settings, Topic},
+};
 use serde_json::{Value, json};
 
 use crate::{cdp::ContextId, page::Page};
@@ -50,6 +53,9 @@ impl Page {
         }
         if settings.java_script_disabled {
             sent.push(self.tab.send_to_all("Emulation.setScriptExecutionDisabled", json!({ "value": true })));
+        }
+        if settings.service_workers.as_deref() == Some("block") {
+            sent.push(self.tab.add_to_all("Page.addScriptToEvaluateOnNewDocument", json!({ "source": NO_SERVICE_WORKERS })));
         }
         if let Some(offline) = settings.offline {
             self.watch(Topic::Network).await?;

@@ -140,9 +140,8 @@ const checkSubject = (command, subject) => {
   if (!wanted.length || ([kinds].flat().includes('optional') && !isDefined(subject))) return;
   if (wanted.some((kind) => KINDS[kind]?.(subject))) return;
   const last = previousName(command);
-  const all = wanted.length > 1 ? ` one of the following types: \`${wanted.join('` or `')}\`` : '';
   stop(
-    `\`cy.${name}()\` failed because it requires ${wanted[0] === 'element' && !all ? 'a DOM element' : all || `a \`${wanted[0]}\``}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
+    `\`cy.${name}()\` failed because it requires ${wanted.map((kind) => (kind === 'element' ? 'a DOM element' : wanted.length > 1 ? kind : `a \`${kind}\``)).join(' or ')}.\n\nThe subject received was:\n\n  > \`${describeSubject(subject)}\`\n\nThe previous command that ran was:\n\n  > \`cy.${last}()\``,
   );
 };
 
@@ -203,11 +202,12 @@ const retry = async (ask, timeout, { onFail } = {}) => {
 
 const isAssertion = (command) => command?.name === 'should' || command?.name === 'and';
 
-/** The assertions right behind a command, which are a part of it. */
+/** The assertions right behind a command, which are a part of it: for the last one in a callback, also those behind the callback. */
 const assertionsBehind = (list, at) => {
   const found = [];
-  for (let next = at + 1; isAssertion(list[next]) && list[next].chain === list[at].chain; next++) found.push(list[next]);
-  return found;
+  let next = at + 1;
+  for (; isAssertion(list[next]) && list[next].chain === list[at].chain; next++) found.push(list[next]);
+  return next === list.length && list.behind ? [...found, ...list.behind()] : found;
 };
 
 /** Runs the assertions on `subject`, and answers what the last one gave. */
@@ -303,6 +303,7 @@ const runAction = async (command, list, at) => {
   }
   command.subject = subject;
   command.assertions = assertionsBehind(list, at);
+  if (definition.passesOn) command.nested.behind = () => assertionsBehind(list, at);
   state.running.push(command);
   let gives;
   let inner = [];
@@ -323,7 +324,9 @@ const runAction = async (command, list, at) => {
   }
   if (inner.length) {
     const last = await runList(inner, command);
-    const from = gives instanceof Chainer ? gives.chainerId : last;
+    // Assertions that the last one inside has taken decide what it is about from there on.
+    const isTaken = definition.passesOn && assertionsBehind(list, at).some(({ isDone }) => isDone);
+    const from = gives instanceof Chainer && !isTaken ? gives.chainerId : last;
     // What is behind it goes on from there, and may ask again what was asked inside.
     if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
   } else if (!command.keepsChain) {

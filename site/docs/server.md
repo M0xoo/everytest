@@ -75,7 +75,7 @@ EVERYTEST_SERVER=https://tests.acme.com EVERYTEST_KEY=everytest_key_… everytes
 
 At the end it prints the address of the run. The server gets what is in `.everytest/runs`: the steps, the requests, the output and the pictures, with the same [passwords](/docs/failures/) hidden. It does not get your code or the name of your computer, and where your project is only if a message says it.
 
-If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are not sent yet.
+If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are only sent if it is `--on everytest`, and only once they are over.
 
 ### From CI without a key
 
@@ -124,7 +124,15 @@ A run can take up to 256 MB. Deleting a run, its project or its team removes its
 
 ## Machines and limits
 
-The server can give a run a machine, take it back afterwards, and count the minutes. The command cannot ask for one yet, and there is no plugin for a real cloud yet.
+The server can give a run a machine, take it back afterwards, and count the minutes. There is no plugin for a real cloud yet.
+
+With a [key](#projects-and-keys) in `EVERYTEST_KEY`, this runs your tests on such a machine:
+
+```sh
+everytest check --on everytest
+```
+
+It waits until there is a machine, sends your project there, and brings back what the tests leave. A run that is stopped or reaches a limit loses its machine at once, with every file that was not brought back yet. If your [`machines.yml`](/docs/remote/) has a group called `everytest`, that one is used instead.
 
 ```yaml server.yml
 machines: { plugin: ./our-machines.mjs }

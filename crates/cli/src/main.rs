@@ -129,7 +129,8 @@ enum PluginCommand {
 struct CheckArgs {
     /// Parts of test file paths, or regular expressions for them, optionally with a line: `login.spec.ts:12`
     filters: Vec<String>,
-    /// Where to run them: a name in `machines.yml`, or an address such as `ssh://build-box`; on this computer if nothing is said
+    /// Where to run them: a name in `machines.yml`, an address such as `ssh://build-box`, or `everytest` for a machine of the
+    /// server; on this computer if nothing is said
     #[arg(long, value_name = "NAME")]
     on: Option<String>,
     /// Config file; `everytest.config.*` or `playwright.config.*` by default
@@ -310,6 +311,10 @@ async fn check(args: CheckArgs) -> Result<bool> {
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
+        // A group of that name in `machines.yml` means what it says there.
+        if on == server::CLOUD && !remote::names(&on, &directory)? {
+            return shown_afar(server::check(proof, &directory, options, &|output| output.print()).await);
+        }
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }

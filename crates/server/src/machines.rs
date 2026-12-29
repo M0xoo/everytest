@@ -26,6 +26,7 @@ use crate::{
     http::Refused,
     limits::{Going, Left, Month, Part, Spent, Used, left, millionths, minutes, most},
     runs::{Kept, Known, SILENCE, clock},
+    shells::Shells,
     store::{Found, Opened, changed, new, removed},
     teams::milliseconds,
 };
@@ -42,10 +43,11 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const TRIES: usize = 20;
 
 pub struct Machines {
-    opened: Opened,
+    pub opened: Opened,
     pub offer: Offer,
     /// Something ended, or came.
     pub news: Notify,
+    pub shells: Shells,
 }
 
 impl Machines {
@@ -54,7 +56,7 @@ impl Machines {
         let opened = Opened::open(chosen, KIND, directory).await?;
         let offer = opened.ask::<Offer>(OFFER, &()).await;
         let offer = offer.map_err(|error| Error::Setup(format!("the plugin {name} does not say what it has: {error}")))?;
-        Ok(Self { opened, offer, news: Notify::new() })
+        Ok(Self { opened, offer, news: Notify::new(), shells: Shells::default() })
     }
 }
 
@@ -277,10 +279,16 @@ impl Accounts {
                 changes.push(removed(format!("{WAITING}{place}"), waiting.version));
             }
             // If something was faster, the next round sees it.
+            // Before others see that it has one.
+            let starting = minutes.map(|_| machines.shells.starting(&run.id));
             if self.store.write(changes).await? {
                 self.tell(month, news);
-                if let Some(minutes) = minutes {
-                    tokio::spawn(Arc::clone(self).start(run.id, minutes));
+                if let (Some(minutes), Some(starting)) = (minutes, starting) {
+                    let start = Arc::clone(self).start(run.id, minutes);
+                    tokio::spawn(async move {
+                        start.await;
+                        drop(starting);
+                    });
                 }
             }
         }

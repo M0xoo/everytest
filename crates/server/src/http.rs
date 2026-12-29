@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use everytest_engine::{Error, Result};
-use everytest_protocol::{PluginError, ci, sign_in};
-use futures_util::StreamExt;
+use everytest_protocol::{PluginError, ci, connection::Start, sign_in};
+use futures_util::{Stream, StreamExt};
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -64,6 +64,11 @@ impl Refused {
 
     pub fn not_found(message: impl Into<String>) -> Self {
         Self { status: StatusCode::NOT_FOUND, message: message.into() }
+    }
+
+    /// It may be there again when it is asked for later.
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::SERVICE_UNAVAILABLE, message: message.into() }
     }
 
     /// Only who runs the server gets to know more.
@@ -230,6 +235,14 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("PUT", ["runs", id, "pictures", name]) => {
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
             }
+            ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+            ("POST", ["runs", id, "shells"]) => {
+                let Start { command } = body(request).await?;
+                Ok(lines(accounts.shell(&key, id, command).await?))
+            }
+            ("POST", ["runs", id, "shells", name]) => {
+                Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
+            }
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
     }
@@ -252,12 +265,11 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             Ok(ok(&accounts.runs(&me, account, number(&query, "before")?, limit, project).await?))
         }
         ("GET", ["runs", id]) => Ok(ok(&accounts.run(&me, id).await?)),
+        ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),
         ("DELETE", ["runs", id]) => Ok(ok(&accounts.end_run(&me, id).await?)),
         ("GET", ["runs", id, "events"]) => {
             let from = number(&query(&request), "from")?.unwrap_or_default();
-            let lines = Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?;
-            let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
-            Ok(typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync()))
+            Ok(lines(Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?))
         }
         ("GET", ["runs", id, "pictures", name]) => {
             let bytes = accounts.picture(&me, id, name).await?;
@@ -303,6 +315,12 @@ fn typed(kind: &'static str, body: UnsyncBoxBody<Bytes, Infallible>) -> Answer {
     // What it is was said by whoever sent it, and no browser is to guess.
     answer.headers_mut().insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     answer
+}
+
+/// Lines that go out as they come.
+fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
+    let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
+    typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync())
 }
 
 /// A body that is there already.

@@ -2,6 +2,9 @@
 //!
 //! A session is one place that has machines, and `open` gets [`Target`](crate::connection::Target) with what `server.yml` has for
 //! it. The server chooses the name of a machine. So it can end one of which it never heard that it started.
+//!
+//! For runs to get onto the machines, the plugin also is a [`connection`](crate::connection): it has that among its `kinds` too,
+//! and `open` with the options of [`Machine`] is a way to one machine.
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +37,13 @@ pub struct Start {
     pub name: String,
     /// After these it has to end by itself, even if nobody asks for it.
     pub minutes: u32,
+}
+
+/// What a [`Target`](crate::connection::Target) has as its options if it is one of these machines.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Machine {
+    /// The name that [`Start`] gave it.
+    pub machine: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

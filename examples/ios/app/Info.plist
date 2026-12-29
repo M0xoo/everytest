@@ -13,6 +13,8 @@
     <key>UISupportedInterfaceOrientations</key>
     <array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationLandscapeLeft</string></array>
     <key>NSLocationWhenInUseUsageDescription</key><string>To find shops.</string>
+    <key>NSCameraUsageDescription</key><string>To take a picture of a receipt.</string>
+    <key>NSPhotoLibraryUsageDescription</key><string>To keep a picture of a receipt.</string>
     <key>CFBundleURLTypes</key>
     <array><dict><key>CFBundleURLSchemes</key><array><string>shopping</string></array></dict></array>
 </dict>

@@ -206,6 +206,7 @@ const runFile = async ({ file, tests }) => {
   const says = {
     begin: ({ index }) => begin(index),
     end: ({ index, errors, steps }) => end(index, errors.length ? 'failed' : 'passed', errors, undefined, steps),
+    again: ({ titles, errors }) => console.error(`  ! ${file} › ${titles.join(' › ')} is tried again, as it failed: ${errors[0]?.message.split('\n')[0]}`),
     skip: ({ index }) => end(index, 'skipped', [], 'pending'),
     leave: ({ index }) => end(index, 'skipped'),
     broken({ errors }) {

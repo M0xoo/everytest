@@ -181,10 +181,10 @@ test('lines are taken once and in order, and only from a key of that project', a
   const run = await begin(server, key, 'a1');
   const events = `/runs/${run}/events?from=`;
   const first = lines(found('a', 'b'), began('a'));
-  expect((await send(server, key, 'POST', `${events}0`, first)).body).toEqual({ lines: 2 });
+  expect((await send(server, key, 'POST', `${events}0`, first)).body).toEqual({ lines: 2, state: 'running' });
   // The answer got lost, so it comes again.
-  expect((await send(server, key, 'POST', `${events}0`, first)).body).toEqual({ lines: 2 });
-  expect((await send(server, key, 'POST', `${events}5`, lines(ended('a')))).body).toEqual({ lines: 2 });
+  expect((await send(server, key, 'POST', `${events}0`, first)).body).toEqual({ lines: 2, state: 'running' });
+  expect((await send(server, key, 'POST', `${events}5`, lines(ended('a')))).body).toEqual({ lines: 2, state: 'running' });
   expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ state: 'running', tests: 2, done: 0 });
   // The same run again goes on where it was.
   expect((await send(server, key, 'POST', '/runs', JSON.stringify({ id: 'a1' }))).body).toMatchObject({ id: run, lines: 2 });

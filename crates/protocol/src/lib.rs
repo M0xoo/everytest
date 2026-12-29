@@ -4,8 +4,10 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+pub mod ci;
 pub mod connection;
 pub mod event;
+pub mod machines;
 pub mod mask;
 pub mod sign_in;
 pub mod store;

@@ -145,20 +145,21 @@ fn follows_a_click_into_the_next_document() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// How many processes have this text in their command line, as the system tells it.
-fn processes_with(text: &str) -> usize {
+/// The processes with this text in their command line, as the system tells it: a number and the line.
+fn processes_with(text: &str) -> Vec<String> {
     let mut command = if cfg!(windows) {
         let mut shell = Command::new("powershell");
-        shell.args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"]);
+        let list = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.CommandLine }";
+        shell.args(["-NoProfile", "-Command", list]);
         shell
     } else {
         let mut list = Command::new("ps");
-        list.args(["-A", "-ww", "-o", "args="]);
+        list.args(["-A", "-ww", "-o", "pid=", "-o", "args="]);
         list
     };
     let said = command.output().unwrap();
     assert!(said.status.success());
-    String::from_utf8_lossy(&said.stdout).lines().filter(|line| line.contains(text)).count()
+    String::from_utf8_lossy(&said.stdout).lines().filter(|line| line.contains(text)).map(|line| line.trim().to_owned()).collect()
 }
 
 #[test]
@@ -170,10 +171,10 @@ fn closes_the_browser_and_removes_its_profile() {
     let own = format!("everytest-chromium-{}-", plugin.process.id());
     let session = plugin.open();
     plugin.call(session, "goto", page("<p>here</p>")).unwrap();
-    assert!(processes_with(&own) > 0);
+    assert!(!processes_with(&own).is_empty());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     drop(plugin);
-    assert_eq!(processes_with(&own), 0);
+    assert!(processes_with(&own).is_empty());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -183,14 +184,62 @@ fn no_browser_outlives_a_plugin_that_is_killed() {
     let mut plugin = Plugin::start();
     let own = format!("everytest-chromium-{}-", plugin.process.id());
     plugin.open();
-    assert!(processes_with(&own) > 0);
+    assert!(!processes_with(&own).is_empty());
     plugin.process.kill().unwrap();
     plugin.process.wait().unwrap();
     let began = std::time::Instant::now();
-    while processes_with(&own) > 0 {
+    while !processes_with(&own).is_empty() {
         assert!(began.elapsed().as_secs() < 10, "the browser goes on");
         thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+#[test]
+fn notices_the_end_of_one_browser_among_others() {
+    const BROWSERS: u64 = 6;
+    let mut plugin = Plugin::start();
+    let own = format!("everytest-chromium-{}-", plugin.process.id());
+    // All at once, so that a browser could get hold of what belongs to the next one.
+    for number in 1..=BROWSERS {
+        let params = json!({ "launch": { "number": number } });
+        writeln!(plugin.input, "{}", json!({ "id": number, "method": "open", "params": params })).unwrap();
+    }
+    let mut sessions = Vec::new();
+    while sessions.len() < BROWSERS as usize {
+        let mut line = String::new();
+        assert!(plugin.output.read_line(&mut line).unwrap() > 0, "the plugin stopped");
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if message["id"].is_u64() {
+            sessions.push(message["result"].as_u64().unwrap_or_else(|| panic!("{message}")));
+        }
+    }
+    plugin.next = BROWSERS;
+    let mut browsers = processes_with(&own);
+    browsers.retain(|line| !line.contains("--type="));
+    assert_eq!(browsers.len(), sessions.len(), "{browsers:?}");
+    for left in (0..browsers.len()).rev() {
+        let number = browsers[left].split_whitespace().next().unwrap();
+        let (command, options): (_, &[&str]) = if cfg!(windows) { ("taskkill", &["/F", "/PID"]) } else { ("kill", &["-9"]) };
+        assert!(Command::new(command).args(options).arg(number).output().unwrap().status.success());
+        let mut alive = 0;
+        for &session in &sessions {
+            match plugin.call(session, "evaluate", json!({ "function": "() => 1" })) {
+                Ok(_) => alive += 1,
+                Err(error) => assert_eq!(error["code"], "closed", "{error}"),
+            }
+        }
+        assert_eq!(alive, left);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn says_that_a_browser_is_too_old() {
+    let program = std::env::var("ComSpec").unwrap();
+    let mut plugin = Plugin::start_in(&[("EVERYTEST_CHROMIUM", &program)]);
+    let error = plugin.request(json!({ "method": "open", "params": {} })).unwrap_err();
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("only 117 and newer") && message.contains("npx playwright install"), "{message}");
 }
 
 #[cfg(unix)]

@@ -193,6 +193,9 @@ impl Browser {
         }
         static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
         let executable = launch.executable()?;
+        if let Some(why) = process::refusal(&executable) {
+            return Err(PluginError::invalid(format!("{}: {why}", executable.display())));
+        }
         let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
         let own = || env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
         let profile = launch.profile.clone().unwrap_or_else(own);
@@ -270,8 +273,7 @@ impl Launch {
         let executable = self.executable().ok()?;
         if cfg!(windows) {
             // Asked for its version, it would open a window instead.
-            let why = "it ended before it answered; it has to be Chromium 117 or newer";
-            return Some(PluginError::internal(format!("{}: {why}", executable.display())));
+            return Some(PluginError::internal(format!("{} ended before it answered", executable.display())));
         }
         let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
         if said.status.success() {

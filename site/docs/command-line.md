@@ -41,8 +41,10 @@ everytest check --grep "places an order"
 
 ## Stop the background session
 
-A session stays ready so that the next run starts faster. It ends after ten minutes without a run. To end all sessions now, those of other projects too:
+A session stays ready so that the next run starts faster. It ends after ten minutes without a run. To end it now, in the folder of the project:
 
 ```sh
 everytest stop
 ```
+
+`everytest stop --all` ends the sessions of every folder. Both say which sessions they ended.

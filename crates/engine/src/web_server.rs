@@ -9,6 +9,7 @@ use tokio::{
     net::TcpStream,
     process::{Child, Command},
     sync::mpsc,
+    task::JoinSet,
     time::{Instant, sleep, timeout},
 };
 
@@ -85,6 +86,7 @@ type Kind = fn(String) -> Output;
 /// A started server; dropping it stops the whole process group.
 pub struct Running {
     process: Child,
+    printing: JoinSet<()>,
     address: Option<String>,
     shutdown: Option<Shutdown>,
     pub told: Told,
@@ -112,13 +114,20 @@ impl Running {
         if let Some(Shutdown { signal: ending, timeout: limit }) = self.shutdown {
             signal(group, ending.number());
             if limit == 0 {
-                return self.ended().await;
+                self.ended().await;
+                return self.printed().await;
             }
             let _ = timeout(Duration::from_millis(limit), self.ended()).await;
         }
         // Some may have closed the port and still be there.
         signal(group, libc::SIGKILL);
         let _ = timeout(PATIENCE, self.ended()).await;
+        self.printed().await;
+    }
+
+    /// Waits for the last it printed. A process it left behind can keep the pipes open forever.
+    async fn printed(&mut self) {
+        let _ = timeout(Duration::from_millis(200), async { while self.printing.join_next().await.is_some() {} }).await;
     }
 
     /// The command runs in a shell, which may end before the server it started.
@@ -134,7 +143,7 @@ impl Running {
 
 impl WebServer {
     /// Starts the server and waits until it is ready; `None` when one already runs.
-    pub async fn start(self, console: Console) -> Result<Option<Running>> {
+    pub async fn start(self, console: Console, color: bool) -> Result<Option<Running>> {
         let address = self.url.as_deref().map(address_of).transpose()?;
         if let Some(address) = &address
             && accepts(address).await
@@ -156,16 +165,19 @@ impl WebServer {
             .spawn()
             .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
         let (ready, mut is_ready) = mpsc::unbounded_channel();
-        let title = self.name.clone().unwrap_or_else(|| "WebServer".to_owned());
+        let name = self.name.as_deref().unwrap_or("WebServer");
+        let prefix = if color { format!("\x1b[2m[{name}]\x1b[22m ") } else { format!("[{name}] ") };
+        let mut printing = JoinSet::new();
         let waits_for_text = self.out_when_ready.is_some() || self.err_when_ready.is_some();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             let compile = |pattern: &Option<Pattern>| pattern.as_ref().map(Pattern::compile).transpose();
             let listen =
-                |kind: fn(String) -> Output, prints: bool| (kind, prints.then(|| console.clone()), title.clone(), ready.clone());
-            tokio::spawn(follow(out, compile(&self.out_when_ready)?, listen(Output::Out, self.prints_out)));
-            tokio::spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
+                |kind: fn(String) -> Output, prints: bool| (kind, prints.then(|| console.clone()), prefix.clone(), ready.clone());
+            printing.spawn(follow(out, compile(&self.out_when_ready)?, listen(Output::Out, self.prints_out)));
+            printing.spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
         }
-        let mut running = Running { process, address: address.clone(), shutdown: self.shutdown.clone(), told: Told::new() };
+        let mut running =
+            Running { process, printing, address: address.clone(), shutdown: self.shutdown.clone(), told: Told::new() };
         if address.is_none() && !waits_for_text {
             return Ok(Some(running));
         }
@@ -223,7 +235,7 @@ impl WebServer {
 async fn follow(
     from: impl AsyncRead + Unpin,
     mut pattern: Option<regress::Regex>,
-    (kind, console, title, ready): (Kind, Option<Console>, String, mpsc::UnboundedSender<Told>),
+    (kind, console, prefix, ready): (Kind, Option<Console>, String, mpsc::UnboundedSender<Told>),
 ) {
     // Text without an end of line may be all it says.
     const PAUSE: Duration = Duration::from_millis(50);
@@ -248,7 +260,7 @@ async fn follow(
         }
         if read.is_ok() && !line.is_empty() {
             if let Some(console) = &console {
-                console.send(kind(format!("[{title}] {}\n", String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']))));
+                console.told(kind(format!("{prefix}{}\n", String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']))));
             }
             line.clear();
         }
@@ -306,7 +318,7 @@ mod tests {
             out_when_ready: Some(Pattern { source: r"ready on port (?<my_port>\d+)".to_owned(), flags: "i".to_owned() }),
             ..WebServer::default()
         };
-        let running = server.start(Console::default()).await.unwrap().unwrap();
+        let running = server.start(Console::default(), false).await.unwrap().unwrap();
         assert_eq!(running.told["MY_PORT"], "4711");
         running.stop().await;
     }
@@ -336,7 +348,7 @@ while True: listener.accept()";
             shutdown: Some(Shutdown { signal: Ending::Terminate, timeout: 0 }),
             ..WebServer::default()
         };
-        server.start(Console::default()).await.unwrap().unwrap().stop().await;
+        server.start(Console::default(), false).await.unwrap().unwrap().stop().await;
         assert!(!accepts("127.0.0.1:47319").await);
     }
 
@@ -352,7 +364,7 @@ while True: listener.accept()";
             out_when_ready: Some(Pattern { source: "ready".to_owned(), flags: String::new() }),
             ..WebServer::default()
         };
-        server.start(Console::default()).await.unwrap().unwrap().stop().await;
+        server.start(Console::default(), false).await.unwrap().unwrap().stop().await;
         let size = || std::fs::metadata(folder.join("alive")).map_or(0, |file| file.len());
         sleep(Duration::from_millis(100)).await;
         let before = size();
@@ -376,7 +388,7 @@ while True: listener.accept()";
                 shutdown,
                 ..WebServer::default()
             };
-            server.start(Console::default()).await.unwrap().unwrap().stop().await;
+            server.start(Console::default(), false).await.unwrap().unwrap().stop().await;
             assert_eq!(std::fs::read_to_string(&file).unwrap(), said);
             std::fs::remove_file(&file).unwrap();
         }

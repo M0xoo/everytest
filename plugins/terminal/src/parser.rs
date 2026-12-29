@@ -37,7 +37,7 @@ impl Params {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 enum State {
     #[default]
     Ground,
@@ -54,7 +54,7 @@ enum State {
 const LONGEST_CSI: usize = 1024;
 const LONGEST_OSC: usize = 1024 * 1024;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Parser {
     state: State,
     /// The beginning of a character whose other bytes have not arrived.

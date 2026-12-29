@@ -348,6 +348,13 @@ impl Pool {
                 };
                 needs.insert(Arc::clone(name), self.get(world, needed, table, info).await?);
             }
+            let test = world.test();
+            let is_setting_up = |name| {
+                if let Some(test) = &test {
+                    test.setting_up.replace(name);
+                }
+            };
+            is_setting_up(Some(Arc::clone(&item.name)));
             let (value, ending) = match &item.source {
                 Source::Context => {
                     let mut options = needs;
@@ -384,6 +391,7 @@ impl Pool {
                 }
                 Source::Value(function) => run(world, &item.name, function, Value::object(needs), info).await?,
             };
+            is_setting_up(None);
             self.live.borrow_mut().push(Live { definition: Rc::clone(item), sources, value: value.clone(), ending });
             Ok(value)
         })

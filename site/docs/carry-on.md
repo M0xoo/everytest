@@ -36,14 +36,14 @@ Pictures, videos and traces that the test asks for are written when it stops, an
 
 - **You changed the test.** It goes on with the page as it is.
 - **You changed the app.** The page is loaded again with what it had stored, and the steps since then are repeated.
-- **You changed both.** It first goes on with the page as it is. If it stops at the same step, the page is loaded again.
+- **You changed both.** It first goes on with the page as it is. If the test still fails, the page is loaded again.
 
 ## When the server has to start again
 
 Some servers only show a change after a restart. If the test still stops at the same step, and a file next to the server has changed, EveryTest restarts the `webServer` it started, loads the page again and repeats the steps since:
 
 ```out
-  It stops at the same step, so `npm start` is restarted.
+  It stopped at the same step again, so `npm start` is restarted.
   Carried on with the app as it is now, and 2 steps done again, which saved 1.7s:
 ```
 
@@ -56,6 +56,7 @@ It starts from the beginning, and says why, when carrying on could mislead:
 
 - An earlier step, a hook or another file of the tests was changed.
 - The test stops at the same step again.
+- The test fails further on, after steps were done again. An order made twice, for example, can be the reason.
 - You changed the app, and the test uses more than one page, a terminal, a phone or another plugin.
 
 ## With several tests

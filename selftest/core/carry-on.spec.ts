@@ -125,6 +125,35 @@ for (const runtime of ['', 'node']) {
       expect(second.exitCode).toBe(0);
     });
 
+    test('the test and the app are fixed, and the changed step passes on the old page', async ({ shop }) => {
+      shop.edit('a.spec.ts', '{ timeout: 700 });\n', "{ timeout: 700 });\n  await expect(page.locator('h1')).toHaveText('Shop', { timeout: 700 });\n");
+      await shop.run();
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      shop.edit('second.html', 'Second', 'Shop');
+      const second = await shop.run();
+      expect(second.said).not.toContain('✗');
+      expect(second.said).toMatch(/Carried on with the app as it is now, and \d steps? done again/);
+      expect(second.carriedOn).toEqual(['GET /second']);
+      expect(second.exitCode).toBe(0);
+    });
+
+    test('a step done twice makes a later one fail: it starts over and does not report it', async ({ shop }) => {
+      const total = "  await expect(page.locator('#total')).toHaveText('1');\n";
+      shop.edit('a.spec.ts', total, '');
+      shop.edit('a.spec.ts', '{ timeout: 700 });\n', `{ timeout: 700 });\n${total.replace("'1'", "'1', { timeout: 700 }")}`);
+      shop.edit('server.mjs', 'createServer((request', 'let count = 0;\n    createServer((request');
+      shop.edit('server.mjs', "if (request.url === '/api')", "if (request.url === '/count') return response.end(String(++count));\n      if (request.url === '/api')");
+      const count = 'total.textContent = Number(total.textContent) + 1';
+      shop.edit('second.html', count, "fetch('/count').then((answer) => answer.text()).then((text) => (total.textContent = text))");
+      await shop.run();
+      shop.edit('second.html', 'wrong', 'right');
+      const second = await shop.run();
+      expect(second.said).toMatch(/Starting over: it fails further on, after \d steps? (was|were) done again\./);
+      expect(second.said).not.toContain('✗');
+      expect(second.carriedOn).toEqual(['GET /second', 'GET /count']);
+      expect(second.exitCode).toBe(0);
+    });
+
     test('the app is fixed, and its server has to start again', async ({ shop }) => {
       shop.readOnce();
       expect((await shop.run()).log).toEqual(['start', ...FAILED_RUN]);
@@ -141,7 +170,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('fine',");
       const second = await shop.run();
-      expect(second.said).toContain('Starting over: it stops at the same step.');
+      expect(second.said).toContain('Starting over: it stopped at the same step again.');
       expect(second.carriedOn).toEqual(['GET /second']);
       expect(second.exitCode).toBe(1);
     });
@@ -153,7 +182,7 @@ for (const runtime of ['', 'node']) {
       shop.edit('server.mjs', 'const pages', "setInterval(() => appendFileSync('beats.txt', '.'), 50);\n    const pages");
       await shop.run();
       const second = await shop.run();
-      expect(second.said).toContain('Starting over: it stops at the same step, and no file has changed since.');
+      expect(second.said).toContain('Starting over: it stopped at the same step again, and no file has changed since.');
       expect(second.carriedOn).toEqual(['GET /second']);
       expect(second.exitCode).toBe(1);
     });
@@ -181,7 +210,7 @@ for (const runtime of ['', 'node']) {
         await shop.run();
         shop.edit('second.html', 'wrong', 'right');
         const second = await shop.run();
-        expect(second.said).toMatch(/was already running[^]*restart it yourself[^]*Starting over: it stops at the same step\./);
+        expect(second.said).toMatch(/was already running[^]*so it was not restarted[^]*Starting over: it stopped at the same step again\./);
         expect(second.carriedOn).toEqual(['GET /second']);
         expect(second.afterwards).toEqual(FAILED_RUN);
       } finally {
@@ -207,7 +236,7 @@ for (const runtime of ['', 'node']) {
       await shop.run();
       const second = await shop.run();
       expect(second.exitCode).toBe(1);
-      expect(second.said).toMatch(/Starting over: it stops at the same step, and no file has changed since\.[^]*carries on from there/);
+      expect(second.said).toMatch(/Starting over: it stopped at the same step again, and no file has changed since\.[^]*carries on from there/);
       expect(second.afterwards).toEqual(FAILED_RUN);
     });
 

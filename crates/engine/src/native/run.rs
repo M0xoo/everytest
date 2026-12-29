@@ -995,7 +995,7 @@ impl Attempt<'_> {
             Some("an earlier step fails now")
         } else if !self.errors.is_empty() && !is_ahead {
             stuck = journal.is_stuck();
-            Some("it stops at the same step")
+            Some("it stopped at the same step again")
         } else {
             None
         };

@@ -229,6 +229,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
     });
     let mut has_restarted = false;
     let mut has_test_changed = false;
+    let mut is_further = false;
     let attempt = loop {
         crew.send(kept.worker, ToWorker::CarryOn {});
         let attempt = crew
@@ -237,9 +238,15 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
         match &attempt {
             // The worker knows the changed test by now, so next it takes the app for what changed.
             Ok(CarriedOn { stuck: true, repeated: None, .. }) => has_test_changed = true,
+            // It failed on the page from before the app changed, which says nothing about the app.
+            Ok(CarriedOn { result: Some(result), repeated: None, .. })
+                if has_changed && options.live.is_none() && result.kept && result.status == Status::Failed =>
+            {
+                is_further = true;
+            }
             Ok(CarriedOn { stuck: true, .. }) if has_changed && !has_restarted && !crew.servers.is_empty() => {
                 let commands: Vec<_> = crew.servers.iter().map(|server| format!("`{}`", server.command())).collect();
-                console.line(format_args!("  It stops at the same step, so {} is restarted.", commands.join(" and ")));
+                console.line(format_args!("  It stopped at the same step again, so {} is restarted.", commands.join(" and ")));
                 if let Err(error) = crew.restart_servers(options.color).await {
                     break Err(error);
                 }
@@ -252,6 +259,17 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
         Ok(CarriedOn { result: Some(result), .. }) if options.live.is_some() => {
             console.line(live(&result, &kept.config.root));
             return Ok(true);
+        }
+        // Steps done twice can be what makes a later one fail, so only a run from the start can tell.
+        Ok(CarriedOn { result: Some(result), repeated, .. })
+            if result.status == Status::Failed && repeated.map_or(has_changed, |steps| steps > 0) =>
+        {
+            let problem = match repeated {
+                None => "it fails further on, and the app has changed too".to_owned(),
+                Some(1) => "it fails further on, after 1 step was done again".to_owned(),
+                Some(steps) => format!("it fails further on, after {steps} steps were done again"),
+            };
+            if has_restarted { format!("the server was restarted, and {problem}") } else { problem }
         }
         Ok(CarriedOn { result: Some(result), saved, repeated, .. }) => {
             let how = match repeated {
@@ -280,7 +298,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             for server in kept.config.web_servers.iter().filter(|_| stuck && has_changed) {
                 if let Some(url) = server.url().filter(|_| !crew.servers.iter().any(|running| running.is(server))) {
                     console.line(format_args!(
-                        "  The server at {url} was already running. If it needs a restart, restart it yourself."
+                        "  The server at {url} was already running, so it was not restarted. If it does not show changes by itself, restart it."
                     ));
                 }
             }
@@ -289,7 +307,8 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
                 problem if has_restarted => format!("the server was restarted, and {problem}"),
                 problem if stuck && is_same => format!("{problem}, and no file has changed since"),
                 // Why it could not be tried another way matters less.
-                _ if has_test_changed => "it stops at the same step".to_owned(),
+                _ if has_test_changed => "it stopped at the same step again".to_owned(),
+                _ if is_further && !stuck => "it fails further on, and the app has changed too".to_owned(),
                 problem => problem,
             }
         }

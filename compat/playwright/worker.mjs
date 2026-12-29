@@ -373,7 +373,7 @@ class TestRun {
     clearTimeout(timer);
     if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stops at the same step' : 'an earlier step fails now';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step fails now';
     return undefined;
   }
 
@@ -540,7 +540,7 @@ async function carryOn() {
   const { stoppedAt } = run.journal;
   const repeated = testChanged ? null : Math.max(0, stoppedAt - (run.journal.resumeAt(false)?.keep ?? stoppedAt));
   const failure = await run.carryOn(test, testChanged, saved);
-  if (failure) return { problem: failure, repeated, stuck: failure === 'it stops at the same step' && run.journal.isStuck };
+  if (failure) return { problem: failure, repeated, stuck: failure === 'it stopped at the same step again' && run.journal.isStuck };
   const { result } = run;
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;

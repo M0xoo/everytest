@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-const [everytest] = process.argv.slice(2);
+const [everytest, variants] = process.argv.slice(2);
 const gone = `
 app.on('web-contents-created', (_, contents) => contents.on('render-process-gone', (_, why) =>
 {
@@ -32,7 +32,7 @@ const runs = [
   { DELAY: '30' },
 ];
 const burners = Array.from({ length: 6 }, () => spawn(process.execPath, ['-e', 'for(;;);']));
-for (const env of runs) {
+for (const env of variants.split(',').map((at) => runs[at])) {
   for (const file of [GONE, CDP_LOG]) rmSync(file, { force: true });
   const { stdout } = spawnSync(everytest, ['check', '--no-session', '--reporter=list', 'crash.spec.ts'], { encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, EFFECTS: `${process.cwd()}/example/effects`, GONE, CDP_LOG, ...env } });
   const gone = existsSync(GONE) ? readFileSync(GONE, 'utf8').trim().split('\n').length : 0;

@@ -4,8 +4,9 @@ permissions: { contents: read }
 concurrency: { group: electron-trial, cancel-in-progress: true }
 jobs:
   crash:
+    strategy: { fail-fast: false, matrix: { variants: ['0', '1,2,3,4', '5,6,7'] } }
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { persist-credentials: false }
@@ -15,10 +16,10 @@ jobs:
       - run: cargo build --release --locked -p everytest -p everytest-chromium
       - run: |
           npm install --ignore-scripts --no-audit --no-fund --no-package-lock && node node_modules/electron/install.js
-          sudo apt-get install -y -q gdb > /dev/null
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q gdb > /dev/null
           curl -sSfLO https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-linux-x64-debug.zip
           curl -sSfL https://github.com/electron/electron/releases/download/v45.8.2/SHASUMS256.txt | grep 'linux-x64-debug.zip' | tr -d '*' | sha256sum -c
           unzip -q electron-v45.8.2-linux-x64-debug.zip -d debug && find debug -name '*.debug' -exec cp {} node_modules/electron/dist/ ';' && ls -la node_modules/electron/dist | grep debug
           mkdir -p /tmp/cores && sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%e.%p && ulimit -c unlimited
-          xvfb-run --auto-servernum node crash.mjs "$GITHUB_WORKSPACE/target/release/everytest"
+          xvfb-run --auto-servernum node crash.mjs "$GITHUB_WORKSPACE/target/release/everytest" ${{ matrix.variants }}
         working-directory: compat/playwright/electron

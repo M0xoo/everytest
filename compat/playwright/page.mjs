@@ -209,6 +209,33 @@ class Touchscreen {
   }
 }
 
+/** A connection that speaks the browser's own protocol. */
+class CDPSession extends Emitter(Object) {
+  #page;
+  #id;
+  #detached = false;
+  constructor(page, id) {
+    super();
+    this.#page = page;
+    this.#id = id;
+    return strictApi(this, 'cdpSession');
+  }
+  _expect() {}
+  #ask(title, action, params) {
+    return apiCall(title, () => {
+      if (this.#detached) throw new Error('the session is closed');
+      return this.#page._call(action, { ...params, session: this.#id });
+    });
+  }
+  send(method, params = {}) {
+    return this.#ask(`cdpSession.send('${method}')`, 'cdp_send', { method, params });
+  }
+  async detach() {
+    await this.#ask('cdpSession.detach()', 'cdp_detach', {});
+    this.#detached = true;
+  }
+}
+
 export class Page extends Emitter(Finders(Object)) {
   _name = 'page';
   #topics = new Set();
@@ -222,6 +249,7 @@ export class Page extends Emitter(Finders(Object)) {
   #context;
   #id;
   #closed = false;
+  #sessions = new Map();
 
   constructor(context, id) {
     super();
@@ -264,6 +292,7 @@ export class Page extends Emitter(Finders(Object)) {
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
     if (['crash', 'dialog_closed', 'page_gone'].includes(event)) return;
+    if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
@@ -405,6 +434,19 @@ export class Page extends Emitter(Finders(Object)) {
       if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
     });
   }
+  async _openSession() {
+    // What it changes in the browser is not part of the steps a later attempt remembers.
+    if (current.journal) current.journal.cannotRepeat = true;
+    const id = await apiCall('context.newCDPSession()', () => this._call('cdp_attach', { browser: false }));
+    const session = new CDPSession(this, id);
+    this.#sessions.set(id, session);
+    return session;
+  }
+  bringToFront() {
+    return apiCall('page.bringToFront()', () => this._call('bring_to_front', {}));
+  }
+  /** Nobody is there to go on by hand. */
+  async pause() {}
   waitForTimeout(ms) {
     return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }
@@ -803,6 +845,10 @@ export class BrowserContext extends Emitter(Object) {
     this._urls.delete(page._id);
   }
 
+  async newCDPSession(page) {
+    if (!(page instanceof Page)) throw new Error('newCDPSession() for a frame is not supported by EveryTest yet');
+    return page._openSession();
+  }
   pages() {
     return this.#pages.filter((page) => !page.isClosed());
   }

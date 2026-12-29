@@ -298,3 +298,32 @@ describe('asking directly', () => {
     cy.request('/api/users').its('body').should('have.length', 2);
   });
 });
+
+describe('a request of a page that is left', () => {
+  const later = (value) => new Promise((resolve) => setTimeout(resolve, 400, value));
+  const cases = {
+    'that the server still thinks about': [400, undefined],
+    'that a test still thinks about': [0, () => later()],
+    'that a test still thinks about, to see the answer': [0, (req) => later().then(() => { req.continue(() => {}); })],
+    'that the server still thinks about, though a test wants to see the answer': [400, (req) => { req.continue(() => {}); }],
+    'whose answer a test still thinks about': [0, (req) => { req.continue(() => later()); }],
+    'that a test answers late': [0, (req) => { req.reply({ delay: 400, body: { slow: 'mine' } }); }],
+  };
+  for (const [index, [name, [ms, handler]]] of Object.entries(cases).entries()) {
+    it(name, () => {
+      const url = `/api/slow?key=left-${index}&ms=${ms}`;
+      show('<p>old</p>');
+      cy.intercept('/api/slow*', ...(handler ? [handler] : [])).as('answer');
+      start(`${url}&from=old`);
+      cy.wait(100);
+      show('<p>new</p>');
+      start(`${url}&from=new`);
+      const about = ({ request, response, state, error }) => [request.url.split('from=')[1], state, response?.statusCode, response?.body, Boolean(error)];
+      cy.wait(1500);
+      cy.get('@answer.all').then((all) => { note('all', all.map(about)); });
+      cy.request(`/api/counted?key=left-${index}`).its('body.count').then((count) => { note('reached the server', count); });
+      cy.wait('@answer', { timeout: 1000 }).then((found) => { note('waited for', about(found)); });
+      cy.wait('@answer', { timeout: 1000 }).then((found) => { note('then for', about(found)); });
+    });
+  }
+});

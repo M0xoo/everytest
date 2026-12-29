@@ -163,6 +163,34 @@ for (const runtime of ['native', 'node']) {
   });
 }
 
+test('runs there for an agent that names the machine', async ({ office, terminal }) => {
+  office.write({
+    'data/a.txt': 'a',
+    'tests/where.spec.ts': `import { readFileSync, writeFileSync } from 'node:fs';\nimport { test } from 'everytest';
+test('writes', () => writeFileSync('data/a.txt', 'from ' + process.cwd()));\ntest('fails', () => { readFileSync('local.json'); });\n`,
+    'local.json': '{}',
+  });
+  await office.here('git add -A');
+  const ask = async (on: string) => {
+    const call = { name: 'run_tests', arguments: { on } };
+    const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } };
+    const messages = [{ id: 1, method: 'initialize', params: hello }, { method: 'notifications/initialized' }, { id: 2, method: 'tools/call', params: call }];
+    const input = messages.map(message => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`).join('');
+    const { stdout } = await terminal.exec(['env', '-u', 'CI', office.everytest, 'mcp'], { cwd: office.project, env: office.env, input });
+    const { result } = stdout.trim().split('\n').map(line => JSON.parse(line)).find(message => message.id === 2);
+    return { text: result.content[0].text, isError: result.isError ?? false };
+  };
+  const { text, isError } = await ask('office');
+  expect(isError, text).toBe(false);
+  expect(text).toMatch(/where\.spec\.ts:4[^]*1 failed[^]*2 passed/);
+  // What the command line says beside the run is for the agent too.
+  expect(text).toContain('local.json stays on this computer, as Git ignores it');
+  expect(office.read('data/a.txt')).toBe(`from ${(await office.there('pwd -P')).trim()}`);
+  const unknown = await ask('nowhere');
+  expect(unknown.isError).toBe(true);
+  expect(unknown.text).toContain('nowhere');
+});
+
 test('says what is wrong in a test file', async ({ office }) => {
   office.write({ 'tests/broken.spec.ts': `import { test } from 'everytest';\ntest('broken', () => {\n  const = 1;\n});\n` });
   const here = await office.run(['check', '--no-session']);

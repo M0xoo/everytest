@@ -9,6 +9,7 @@ use std::{
 
 use everytest_engine::{Error, Filter, Options, Output, session};
 use everytest_protocol::{Action, VIEW};
+use everytest_remote as remote;
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
@@ -93,6 +94,8 @@ struct RunTests {
     /// Write the snapshots that differ or are missing.
     #[serde(default)]
     update_snapshots: bool,
+    /// A machine of `machines.yml` to run them on, such as `office`, or an address: `ssh://me@host`. This computer if left out.
+    on: Option<String>,
     /// The folder of the config, if it is not the one the server runs in.
     directory: Option<PathBuf>,
 }
@@ -200,6 +203,10 @@ impl Server {
         };
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
+            if let Some(on) = asked.on {
+                let ending = remote::check(&on, &on, &directory, options, &*show).await?;
+                return Ok(ending == remote::Ending::Passed);
+            }
             if env::var_os("CI").is_none() {
                 match session::run(&directory, &options, &show).await {
                     Ok(Some(outcome)) => return outcome,

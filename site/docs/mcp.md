@@ -35,7 +35,7 @@ It works in the folder it is started in. Every tool that runs something also tak
 
 | Tool | What it does |
 |---|---|
-| `run_tests` | Runs tests and answers with the [failures](/docs/failures/) |
+| `run_tests` | Runs tests and answers with the [failures](/docs/failures/). `on` names [another machine](/docs/remote/) to run them on |
 | `list_tests` | Lists tests with their files and lines |
 | `try_steps` | Does steps in a page, terminal or app that stays open, and shows what is there then |
 | `read_docs` | Reads a page of these docs |

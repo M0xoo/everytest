@@ -98,9 +98,16 @@ impl From<Error> for Trouble {
 
 pub type Attempt<T> = std::result::Result<T, Trouble>;
 
+/// Takes what a run prints.
+pub type Show = dyn Fn(Output) + Sync;
+
+fn tell(show: &Show, text: String) {
+    show(Output::Err(text + "\n"));
+}
+
 /// Runs tests on the machine that `address` means, and hands what they print to `show`. `on` is what the user calls it, for the
 /// commands that a report proposes.
-pub async fn check(on: &str, address: &str, directory: &Path, options: Options, show: &dyn Fn(Output)) -> Result<Ending> {
+pub async fn check(on: &str, address: &str, directory: &Path, options: Options, show: &Show) -> Result<Ending> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
@@ -113,8 +120,8 @@ pub async fn check(on: &str, address: &str, directory: &Path, options: Options, 
         match Link::open(&machine, run.file.as_deref(), &run.project, &run.root).await {
             Ok(link) => {
                 if has_choice {
-                    problems.iter().for_each(|problem| eprintln!("  ! {problem}"));
-                    eprintln!("  Running on {}", machine.name);
+                    problems.iter().for_each(|problem| tell(show, format!("  ! {problem}")));
+                    tell(show, format!("  Running on {}", machine.name));
                 }
                 run.machine = Some(machine);
                 run.link = Some(link);
@@ -131,7 +138,7 @@ pub async fn check(on: &str, address: &str, directory: &Path, options: Options, 
 }
 
 /// Shows the last run of `directory` on another machine from its beginning, and goes on with it if it is not over.
-pub async fn attach(directory: &Path, show: &dyn Fn(Output)) -> Result<Ending> {
+pub async fn attach(directory: &Path, show: &Show) -> Result<Ending> {
     let none = || Error::Setup("no run on another machine was started in this folder".into());
     let begun = begun_file(directory).and_then(|file| fs::read(file).ok()).ok_or_else(none)?;
     let begun: Begun = serde_json::from_slice(&begun).map_err(|_| none())?;
@@ -151,7 +158,7 @@ pub async fn check_breaking(
     machine: Machine,
     directory: &Path,
     options: Options,
-    show: &dyn Fn(Output),
+    show: &Show,
     breaks: &'static [usize],
 ) -> Result<Ending> {
     let mut run = Run::new(&machine.name, &machine.name, directory, new_name(), show)?;
@@ -209,13 +216,13 @@ struct Run<'s> {
     seen: usize,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
-    show: &'s dyn Fn(Output),
+    show: &'s Show,
     /// After how many replies its connection breaks, to see what happens then.
     breaks: &'static [usize],
 }
 
 impl<'s> Run<'s> {
-    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s dyn Fn(Output)) -> Result<Self> {
+    fn new(on: &str, address: &str, directory: &Path, name: String, show: &'s Show) -> Result<Self> {
         let failed = |source| Error::Io { context: format!("cannot open {}", directory.display()), source };
         let directory = directory.canonicalize().map_err(failed)?;
         let root = files::root(&directory);
@@ -250,6 +257,7 @@ impl<'s> Run<'s> {
     }
 
     async fn finish(mut self) -> Result<Ending> {
+        let show = self.show;
         let interrupted = tokio::select! {
             ending = self.persist() => return ending,
             _ = signal::ctrl_c() => true,
@@ -260,9 +268,12 @@ impl<'s> Run<'s> {
                 _ = signal::ctrl_c() => false,
             };
             if !stopped {
-                eprintln!(
-                    "  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it",
-                    self.machine_name()
+                tell(
+                    show,
+                    format!(
+                        "  ! {} could not be told to stop; the run may go on there. `everytest attach` shows it",
+                        self.machine_name()
+                    ),
                 );
             }
         }
@@ -271,6 +282,7 @@ impl<'s> Run<'s> {
 
     /// Goes on with it, however often the connection is lost.
     async fn persist(&mut self) -> Result<Ending> {
+        let show = self.show;
         let mut lost_at: Option<Instant> = None;
         let mut told = 0;
         loop {
@@ -283,7 +295,7 @@ impl<'s> Run<'s> {
             let name = self.machine_name().to_owned();
             if was_connected {
                 let goes_on = if self.is_ordered { "The run should go on there" } else { "Nothing runs there yet" };
-                eprintln!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…");
+                tell(show, format!("  ! The connection to {name} is lost: {why}. {goes_on}; connecting again…"));
                 (lost_at, told) = (None, 0);
             }
             let since = *lost_at.get_or_insert_with(Instant::now);
@@ -297,9 +309,12 @@ impl<'s> Run<'s> {
             let minutes = since.elapsed().as_secs() / 60;
             if minutes > told {
                 told = minutes;
-                eprintln!(
-                    "  ! No connection to {name} for {minutes} min: {why}. Trying on, for up to {} min",
-                    PERSISTENCE.as_secs() / 60
+                tell(
+                    show,
+                    format!(
+                        "  ! No connection to {name} for {minutes} min: {why}. Trying on, for up to {} min",
+                        PERSISTENCE.as_secs() / 60
+                    ),
                 );
             }
             if !was_connected {
@@ -309,6 +324,7 @@ impl<'s> Run<'s> {
     }
 
     async fn go_on(&mut self) -> Attempt<Ending> {
+        let show = self.show;
         if self.link.is_none() {
             let machine = self.machine.as_ref().ok_or_else(|| Error::Setup("there is no machine".into()))?;
             let link = Link::open(machine, self.file.as_deref(), &self.project, &self.root).await;
@@ -318,7 +334,7 @@ impl<'s> Run<'s> {
                 trouble => trouble,
             })?;
             if self.seen > 0 {
-                eprintln!("  Connected again");
+                tell(show, format!("  Connected again"));
             }
             self.link = Some(link);
         }
@@ -355,6 +371,7 @@ impl<'s> Run<'s> {
     }
 
     async fn send_files(&mut self) -> Attempt<()> {
+        let show = self.show;
         let root = self.root.clone();
         let listing = tokio::task::spawn_blocking(move || Ok::<_, Error>((list(&root)?, scripts_that_stay(&root))));
         let (mut listing, scripts) = listing.await.map_err(|error| Error::Setup(error.to_string()))??;
@@ -363,7 +380,7 @@ impl<'s> Run<'s> {
         }
         let secrets = listing.secrets;
         for path in &listing.unnamed {
-            eprintln!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it");
+            tell(show, format!("  ! {path} stays on this computer, as its name is not UTF-8. Rename it to send it"));
         }
         if self.options.as_ref().is_some_and(|options| options.last_failed) {
             listing.entries.extend(self.last_runs());
@@ -377,8 +394,11 @@ impl<'s> Run<'s> {
             match link.next().await? {
                 (Answer::Wants(wants), _) => break wants,
                 (Answer::Waits {}, _) => {
-                    eprintln!(
-                        "  Waiting for another run of this project on {name}; `everytest attach` shows it, and Ctrl-C only ends the waiting"
+                    tell(
+                        show,
+                        format!(
+                            "  Waiting for another run of this project on {name}; `everytest attach` shows it, and Ctrl-C only ends the waiting"
+                        ),
                     );
                 }
                 _ => {}
@@ -388,13 +408,16 @@ impl<'s> Run<'s> {
         if !secrets.is_empty() {
             let more = secrets.len().saturating_sub(NAMED);
             let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            eprintln!(
-                "  ! Not sent, as they look like secrets and are not in Git: {}{more}. If tests need one, copy it to {there} on {name}",
-                secrets[..secrets.len().min(NAMED)].join(", ")
+            tell(
+                show,
+                format!(
+                    "  ! Not sent, as they look like secrets and are not in Git: {}{more}. If tests need one, copy it to {there} on {name}",
+                    secrets[..secrets.len().min(NAMED)].join(", ")
+                ),
             );
         }
         if wants.len() >= MANY {
-            eprintln!("  Sending {} files to {name}", wants.len());
+            tell(show, format!("  Sending {} files to {name}", wants.len()));
         }
         for index in wants {
             let Some(entry) = entries.get(index) else { continue };
@@ -502,6 +525,7 @@ impl<'s> Run<'s> {
 
     /// Fetches what the run left: reports, traces and pictures, and files that tests changed.
     async fn bring_home(&mut self) -> Attempt<()> {
+        let show = self.show;
         let order = Order::Results { run: self.name.clone() };
         self.link()?.send(&order, &[]).await?;
         let results = loop {
@@ -524,7 +548,7 @@ impl<'s> Run<'s> {
                     continue;
                 }
                 if here != result.was {
-                    eprintln!("  ! {} was changed here and by the tests; yours was kept", result.path);
+                    tell(show, format!("  ! {} was changed here and by the tests; yours was kept", result.path));
                     continue;
                 }
             }
@@ -542,7 +566,7 @@ impl<'s> Run<'s> {
             }
             let kind = entry(&self.root, path.clone()).ok().flatten().map_or(crate::wire::Kind::File, |entry| entry.kind);
             if let Err(error) = files::write(&self.root, &path, kind, &content) {
-                eprintln!("  ! cannot write {path}: {error}");
+                tell(show, format!("  ! cannot write {path}: {error}"));
             }
         }
         Ok(())
@@ -550,6 +574,7 @@ impl<'s> Run<'s> {
 
     /// Says what tests may have missed there, if it looks as if they did.
     fn give_hints(&mut self) -> Attempt<()> {
+        let show = self.show;
         if self.options.is_none() {
             return Ok(());
         }
@@ -560,24 +585,33 @@ impl<'s> Run<'s> {
         let is_named = |path: &str| names(&self.heard, path);
         let stays = stays(&self.root);
         for path in stays.iter().filter(|path| !path.ends_with('/') && is_named(path)) {
-            eprintln!("  ! {path} stays on this computer, as Git ignores it. If tests need it, copy it to {there} on {name}");
+            tell(
+                show,
+                format!("  ! {path} stays on this computer, as Git ignores it. If tests need it, copy it to {there} on {name}"),
+            );
         }
         if let Some(packages) = stays.iter().find(|path| path.ends_with("node_modules/"))
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
-            eprintln!(
-                "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
+            tell(
+                show,
+                format!(
+                    "  ! Packages are not sent, as those of one system do not run on another. Install them once on {name}, in {there}/{folder}"
+                ),
             );
         }
         if self.heard.contains("cannot start Node") {
-            eprintln!("  ! Node is not on {name}, or the login shell there does not find it");
+            tell(show, format!("  ! Node is not on {name}, or the login shell there does not find it"));
         }
         let missing: BTreeSet<String> = self.variables_used().into_iter().filter(|variable| !known.contains(variable)).collect();
         if !missing.is_empty() {
             let missing = missing.into_iter().collect::<Vec<_>>().join(", ");
-            eprintln!(
-                "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
+            tell(
+                show,
+                format!(
+                    "  ! Set here and not on {name}, though the project reads it: {missing}. Variables are not sent. Set it there, in the profile of the login shell"
+                ),
             );
         }
         Ok(())

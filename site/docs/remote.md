@@ -127,7 +127,7 @@ A command or plugin that `machines.yml` names runs on your computer with your ri
 
 ## With an agent
 
-The [MCP server](/docs/mcp/) runs tests on this computer only. An agent uses the command line for another machine, and can do all of the above but agree to a command or plugin: that takes you, in a terminal.
+The tool `run_tests` of the [MCP server](/docs/mcp/) takes `on` with the same names as `--on`; the other tools work on this computer. An agent can do all of the above, there or on the command line, but not agree to a command or plugin: that takes you, in a terminal. When a call is cancelled, the run goes on there, and `everytest attach` picks it up.
 
 ## In CI
 

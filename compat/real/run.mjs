@@ -297,6 +297,7 @@ if (ran.playwright[0].tests.maxFailures) {
 const heard = [];
 for (const [at, tool] of ['playwright', 'everytest', 'playwright'].entries()) heard.push(await once(tool, tests, `requests-${tool}-${at + 1}`, ['--workers', '1'], hearsRequests));
 const requests = existsSync(requestsFile) ? readFileSync(requestsFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+if (requests.length) copyFileSync(requestsFile, join(results, `${name}.requests.jsonl`));
 found.requests = sameRequests([heard[0], heard[2]], heard[1], requests);
 found.effect = found.requests.compared ? !found.requests.differences.length : null;
 save();

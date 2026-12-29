@@ -38,15 +38,20 @@ export function judge(theirs, mine) {
 /** Whether no test failed in this round that passes in others: such a failure takes time, or saves it. */
 export const isClean = ({ unsteady, differences }, round) => [...unsteady, ...differences].every(({ name }) => round.tests.get(name)?.verdict === 'passed');
 
-/** What the servers got during each test: by its name, the requests in their order. Names that differ every time look alike. */
-function requestsIn({ tests }, requests) {
-  const plainPath = (url) => url.split('?')[0].split('/').map((part) => (part.length >= 8 && /\d/.test(part) ? ':id' : part)).join('/');
-  const found = new Map();
-  for (const [name, { start, duration }] of tests) {
-    const inside = requests.filter(({ at, url }) => at >= start && at <= start + duration && !url.startsWith('/favicon.ico'));
-    found.set(name, inside.map(({ method, url }) => `${method} ${plainPath(url)}`));
-  }
-  return found;
+const partsOf = ({ url }) => url.split('?')[0].split('/');
+
+/**
+ * What the servers got during each test: by its name, the requests in their order. One test runs at a time, so what comes
+ * before the next one starts is of the last. Parts of a path that not every round has are names made up for one round.
+ */
+function requestsIn({ tests }, requests, known) {
+  const plainPath = (request) => partsOf(request).map((part) => (known.has(part) && !(part.length >= 8 && /\d/.test(part)) ? part : ':own')).join('/');
+  const inTurn = [...tests].sort(([, a], [, b]) => a.start - b.start);
+  return new Map(inTurn.map(([name, { start, duration }], at) => {
+    const end = inTurn[at + 1]?.[1].start ?? start + duration + 1000;
+    const inside = requests.filter((request) => request.at >= start && request.at < end && !request.url.startsWith('/favicon.ico'));
+    return [name, inside.map((request) => `${request.method} ${plainPath(request)}`)];
+  }));
 }
 
 /**
@@ -54,8 +59,13 @@ function requestsIn({ tests }, requests) {
  * is compared: how often each request came in a test, and their order.
  */
 export function sameRequests(theirs, mine, requests) {
-  const [first, second] = theirs.map((round) => requestsIn(round, requests));
-  const got = requestsIn(mine, requests);
+  const parts = [...theirs, mine].map(({ tests }) => {
+    const [from, to] = [Math.min(...[...tests.values()].map(({ start }) => start)), Math.max(...[...tests.values()].map(({ start, duration }) => start + duration))];
+    return new Set(requests.filter(({ at }) => at >= from && at <= to).flatMap(partsOf));
+  });
+  const known = new Set([...parts[0]].filter((part) => parts.every((round) => round.has(part))));
+  const [first, second] = theirs.map((round) => requestsIn(round, requests, known));
+  const got = requestsIn(mine, requests, known);
   const count = (list, one) => list.filter((other) => other === one).length;
   const result = { tests: 0, compared: 0, changing: 0, differences: [] };
   for (const [name, a] of first) {

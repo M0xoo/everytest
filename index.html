@@ -23,7 +23,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/host-grotesk.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?2">
 <script>{let s;try{s=localStorage.theme}catch{}const h=document.documentElement;h.dataset.theme=s||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');h.classList.add('js')}</script>
 <script type="module" src="home.js" onerror="document.documentElement.classList.remove('js')"></script>
 </head>
@@ -40,9 +40,11 @@
 <div><dt>Everything is a plugin</dt><dd>If a program can drive it, EveryTest can test it. Write a plugin in any language, alone, with no change in EveryTest.</dd></div>
 </dl></div></section>
 
-<section><div class="wrap"><div class="head"><h2>One test, done in a tenth of a second</h2><p>Quick enough to run after every edit, by you or by an agent.</p></div>
-<div class="bars"><div class="bar"><span>Playwright</span><div><i style="--n:1.42"></i><b>1.42 s</b></div></div><div class="bar us"><span>EveryTest, first run</span><div><i style="--n:.33"></i><b>0.33 s</b></div></div><div class="bar us"><span>EveryTest, after that</span><div><i style="--n:.09"></i><b>0.09 s</b></div></div></div>
-<p class="fine">One TodoMVC test with one worker: the median of 9 runs with Playwright 1.66.1, on the middle one of three GitHub Actions runners with Ubuntu 24.04 and 2 processors. After the first run, a session stays ready in the background.</p></div></section>
+<section><div class="wrap"><div class="head"><h2>Real test suites, done sooner</h2><p>Each suite ran in its usual tool and in EveryTest, and every test ended the same.</p></div>
+<div class="suite"><div><h3>epic-stack, an open source web app</h3><p>26 Playwright tests, their times added up</p></div><div class="bars"><div class="bar"><span>Playwright</span><div><i style="--n:1"></i><b>19.4 s</b></div></div><div class="bar us"><span>EveryTest</span><div><i style="--n:0.783"></i><b>15.2 s</b></div></div></div></div>
+<div class="suite"><div><h3>A banking demo app</h3><p>119 Cypress tests, the whole run</p></div><div class="bars"><div class="bar"><span>Cypress</span><div><i style="--n:1"></i><b>119.5 s</b></div></div><div class="bar us"><span>EveryTest</span><div><i style="--n:0.607"></i><b>72.5 s</b></div></div></div></div>
+<div class="suite"><div><h3>Android’s own Settings app</h3><p>5 tests written for each tool, the whole run, from the second run on</p></div><div class="bars"><div class="bar"><span>Appium</span><div><i style="--n:1"></i><b>17.4 s</b></div></div><div class="bar us"><span>EveryTest</span><div><i style="--n:0.583"></i><b>10.2 s</b></div></div></div></div>
+<p class="fine">Medians of 10, 5 and 7 rounds on 29 December 2026, one test at a time, both tools in turns on the same GitHub runner with Ubuntu 24.04. Playwright 1.58.1, Cypress 16.7.0 with Chrome 158, Appium 4.1.0 with an Android 14 emulator. The times include the app’s own work. Bars are to scale within each suite.</p></div></section>
 </main>
 <section class="end"><div class="wrap"><h2>The first release is on its way</h2><p>EveryTest is open source and written in Rust. Follow the work on GitHub.</p><a class="btn" href="https://github.com/M0xoo/everytest">Follow it on GitHub</a>
 <footer><span>EveryTest</span><a href="https://github.com/M0xoo/everytest">GitHub</a></footer></div></section>

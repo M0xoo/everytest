@@ -116,7 +116,13 @@ enum Outcome {
 impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
-        let launcher = Launcher { directory, plugins: Arc::new(Plugins::new()), inbox, console: Console::default() };
+        let launcher = Launcher {
+            directory,
+            plugins: Arc::new(Plugins::new()),
+            translated: Arc::default(),
+            inbox,
+            console: Console::default(),
+        };
         Ok(Self {
             crew: Crew {
                 launcher,
@@ -164,6 +170,8 @@ impl Engine {
             }
             self.crew.let_go(kept).await;
         }
+        // Files may have come or gone, and with them where imports lead.
+        self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run {
             config: options.config.clone(),
             overrides: options.overrides.clone(),

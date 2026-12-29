@@ -11,7 +11,7 @@ use crate::{
     api::{Key, KeyFor, MadeKey, NewKey, NewProject, Project, Role},
     http::Refused,
     secret::{hash, random},
-    store::{Found, changed, new, removed},
+    store::{Found, Store, changed, new, removed},
     teams::{LONGEST, account_key, is_short, milliseconds},
 };
 
@@ -65,8 +65,14 @@ fn used_key(id: &str) -> String {
     format!("used/{id}")
 }
 
-fn no_project(account: &str, project: &str) -> Refused {
+pub fn no_project(account: &str, project: &str) -> Refused {
     Refused::not_found(format!("there is no project {project} in {account}"))
+}
+
+/// What writes a project again as it is, so that whatever is written with it fails if the project is deleted by then.
+pub async fn touched_project(store: &Store, account: &str, project: &str) -> Result<Option<Change>, PluginError> {
+    let kept = store.read::<Kept>(project_key(account, project)).await?;
+    Ok(kept.map(|kept| changed(project_key(account, project), kept.version, &kept.value)))
 }
 
 impl Accounts {
@@ -108,7 +114,7 @@ impl Accounts {
         }
     }
 
-    /// Removes a project and its keys.
+    /// Removes a project, its keys and its runs.
     pub async fn end_project(&self, me: &str, account: &str, id: &str) -> Result<(), Refused> {
         loop {
             self.enter(me, account, Role::Owner).await?;
@@ -116,6 +122,8 @@ impl Accounts {
             let project = self.store.read::<Kept>(key.clone()).await?.ok_or_else(|| no_project(account, id))?;
             let mut changes = vec![removed(key, project.version)];
             changes.extend(self.without_keys(account, |key| key.project == id).await?);
+            // Before the project, as one with the same name may come after it. A run that begins now makes the write fail.
+            self.forget_runs(account, Some(id)).await?;
             if self.store.write(changes).await? {
                 return Ok(());
             }

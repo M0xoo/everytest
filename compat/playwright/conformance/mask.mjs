@@ -30,7 +30,7 @@ const FILES = {
       testMatch: process.env.SHOP_CASE ? 'broken.spec.ts' : 'a.spec.ts',
       globalSetup: process.env.SHOP_CASE === 'setup' ? './setup.ts' : undefined,
       use: { baseURL: 'http://127.0.0.1:4481', actionTimeout: 900, trace: 'on' },
-      reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }]],
+      reporter: [['list'], ['json', { outputFile: 'report.json' }], ['junit', { outputFile: 'report.xml' }], ['blob', { outputFile: 'blob.zip' }]],
       webServer: { command: 'node server.mjs', port: 4481, reuseExistingServer: false } });`,
   'server.mjs': `import { createServer } from 'node:http';
     createServer((request, response) => {
@@ -159,6 +159,7 @@ try {
 
   // All of it is there, and says what it does not show.
   for (const [name, text] of Object.entries({ ...told, ...files })) assert.match(text, /•••/, name);
+  assert(names.includes('blob.zip/report.jsonl'), names.join(', '));
   if (!byNode) assert(names.some((name) => name.endsWith('.zip/test.trace')), names.join(', '));
   JSON.parse(files['report.json']);
   const last = files['.everytest/last-run.json'];

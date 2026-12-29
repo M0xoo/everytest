@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, event,
+    Error, Event, Result, event, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
-    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
+    report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
     schedule::{Group, Schedule},
     selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
     web_server::{Running, WebServer},
@@ -127,7 +127,13 @@ enum Outcome {
 impl Engine {
     pub fn new(directory: PathBuf) -> Result<Self> {
         let (inbox, notices) = mpsc::unbounded_channel();
-        let launcher = Launcher { directory, plugins: Arc::new(Plugins::new()), inbox, console: Console::default() };
+        let launcher = Launcher {
+            directory,
+            plugins: Arc::new(Plugins::new()),
+            inbox,
+            console: Console::default(),
+            node: node::program(None),
+        };
         Ok(Self {
             crew: Crew {
                 launcher,
@@ -185,6 +191,7 @@ impl Engine {
 
     async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
+        self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         if let Some(kept) = self.kept.take() {
             if carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
@@ -257,7 +264,13 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             console.line(format_args!("  Carried on from where the test stopped, which saved {:.1}s:", saved / 1000.0));
             let (goes_on, passed) = (result.kept, result.status == Status::Passed);
             let tests = std::slice::from_ref(&kept.test);
-            let reporters = Reporters::read(&kept.config.reporter, &options.env, &kept.config.root, &crew.launcher.directory);
+            let reporters = Reporters::read(
+                &kept.config.reporter,
+                &options.env,
+                &kept.config.root,
+                &crew.launcher.directory,
+                kept.config.shard,
+            );
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
             console.happened(|| tried.event(&kept.test));
@@ -338,12 +351,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         }
     }
 
-    let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory);
+    let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory, config.shard);
     if let Some(run) = &mut crew.run {
         run.leaves = leaves(&config, &reporters);
-    }
-    for name in &reporters.unknown {
-        console.error_line(format_args!("  ! there is no \"{name}\" reporter yet"));
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.
@@ -588,6 +598,16 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     if let Some(Err(error)) = failed.into_iter().next() {
         return Err(error);
     }
+    let told: Vec<_> = crew.servers.iter().flat_map(|server| server.told.clone()).collect();
+    if !told.is_empty() {
+        // Workers that are there already do not know what the servers said.
+        for worker in idle.drain(..) {
+            crew.dismiss(worker).await;
+        }
+        if let Some(run) = &mut crew.run {
+            run.env.extend(told);
+        }
+    }
     let goal =
         options.keep_after.filter(|_| !reporters.is_for_a_program()).and_then(|_| only_goal(&tests, &config.projects)).cloned();
     let global = if config.global_setup || config.global_teardown { Some(crew.set_up(&mut idle).await?) } else { None };
@@ -625,7 +645,7 @@ fn start_servers(servers: &[WebServer], console: &Console, color: bool) -> JoinS
 /// The tests found, without those for browsers that are not driven yet.
 fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Vec<Test>> {
     if !collected.errors.is_empty() {
-        let errors: String = collected.errors.iter().map(|error| load_error(error, &config.root)).collect();
+        let errors = load_errors(&collected.errors, &config.root);
         return Err(Error::Setup(format!("some test files could not be loaded\n{errors}")));
     }
     let mut unsupported = BTreeSet::new();
@@ -1169,9 +1189,7 @@ impl Crew {
                 Ok(None) => return Err(Error::Setup("every worker is gone".into())),
                 // One that dies before connecting would otherwise be waited for forever.
                 Err(_) if self.workers.values_mut().any(|hired| hired.worker.has_exited()) => {
-                    return Err(Error::Setup(
-                        "a worker stopped before it could connect; is Node.js 22.15 or newer installed?".into(),
-                    ));
+                    return Err(Error::Setup(node::complaint(&self.launcher.node)));
                 }
                 Err(_) => {}
             }

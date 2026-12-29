@@ -587,7 +587,10 @@ const ACTIONS: &[(&str, &str)] = &[
     ("film", "Make a video of the page, `width` by `height`"),
     ("trace", "Begin the trace `recording` of the page, with `snapshots` and `pictures`; without a `recording`, end it"),
     ("snapshot", "Tell what the page looks like in the `phase` before or after `call`"),
-    ("save_film", "Write the video of a page to `path`, also when the page is closed; with `stays` it goes on"),
+    (
+        "save_film",
+        "Write the video of a page to `path`, also when the page is closed; with `stays` it goes on; answers when it begins, in seconds since 1970",
+    ),
     ("screenshot", "A picture of the page or of `target`, base64 encoded"),
 ];
 

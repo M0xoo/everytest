@@ -18,7 +18,7 @@ for (let round = 0; round < Number(rounds); round++) {
     const began = Date.now();
     const { stdout, stderr, status } = spawnSync(command, args, {
       cwd: folder, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 20 * 60_000,
-      env: { ...process.env, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0', PLAYWRIGHT_JSON_OUTPUT_NAME: file },
+      env: { ...process.env, PATH: `${resolve(folder, 'node_modules/.bin')}:${process.env.PATH}`, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0', PLAYWRIGHT_JSON_OUTPUT_NAME: file },
     });
     arm.seconds.push(Math.round((Date.now() - began) / 1000));
     const steps = `${folder}/.everytest/last-run.json`;

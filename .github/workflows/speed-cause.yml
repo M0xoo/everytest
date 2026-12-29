@@ -1,7 +1,7 @@
-name: What slows epic-stack
+name: epic-stack whole, in turns
 on:
   push:
-    branches: [speed-cause]
+    branches: [epic-whole-trial]
 permissions:
   contents: read
 jobs:
@@ -11,11 +11,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: main, commit: dbd8679050a70fa0635acd2f44a7dd5a656cab51 }
-          - { name: shares-without47, commit: a0b4ebe7f49187d6f8a1d7ea8a36ba02ae66760b }
-          - { name: train, commit: a1b26f82beb490d0c78d359748d834c9d40e6781 }
-          - { name: shares, commit: f392627d564ea2ae0fa7f97745b835f85e697c95 }
-          - { name: speed, commit: f023f1be2547ba417408c964364ad499f6d3c922 }
+          - { name: main, commit: cbaf070e206e25576135bd5f8032ab6d4d099115 }
+          - { name: train, commit: 876bdad3a7777ea5528da2b43a2e11c62f831595 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +60,7 @@ jobs:
           npx prisma generate --sql
           npm run build
           npx playwright install chromium
-      - run: node repeat.mjs project . 3 1 playwright=playwright main=built/main/everytest train=built/train/everytest shares=built/shares/everytest shares-without47=built/shares-without47/everytest speed=built/speed/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: node repeat.mjs project . 6 1 playwright=playwright main=built/main/everytest train=built/train/everytest | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

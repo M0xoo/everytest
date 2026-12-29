@@ -69,7 +69,8 @@ test('waits', async () => {
   expect(readdirSync(elsewhere)).toEqual([]);
   expect(readdirSync(join(office.project, '.git/hooks')).filter(name => !name.endsWith('.sample'))).toEqual([]);
   expect(office.has('node_modules')).toBe(false);
-  expect(stderr).toContain('changed files, and so they are changed here: new.txt, tests/more.spec.ts');
+  // Where names that differ in upper and lower case are two files, the others are new here and are named too.
+  expect(stderr).toMatch(/changed files, and so they are changed here: .*new\.txt, tests\/more\.spec\.ts/);
   expect(stderr).toMatch(/Git ignores them .*: .*local\.json, node_modules\/left\/index\.js/);
 });
 

@@ -590,7 +590,7 @@ impl<'s> Run<'s> {
         let (mut changed, mut others) = (Vec::new(), Vec::new());
         for result in &results {
             if let Err(error) = place(&self.root, &result.path) {
-                eprintln!("  ! {} was not brought back: {error}", self.machine_name());
+                eprintln!("  ! Not brought back from {}: {error}", self.machine_name());
                 continue;
             }
             match kind_of(&root.join(&result.path), &leaves) {

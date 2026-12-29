@@ -12,7 +12,8 @@ from selenium.webdriver.remote.command import Command
 from selenium.webdriver.support import expected_conditions as expected
 from selenium.webdriver.support.ui import WebDriverWait
 
-SHOP = "org.everytest.shop"
+from conftest import SHOP, adb
+
 TEXT = "android.widget.TextView"
 
 
@@ -408,6 +409,17 @@ def test_files(driver, tell):
     path = "/data/local/tmp/everytest-compat.txt"
     driver.push_file(path, base64.b64encode("Käse\n".encode() * 30_000).decode())
     tell(length=len(base64.b64decode(driver.pull_file(path))))
+
+
+def test_reads_the_clipboard(driver, tell):
+    driver.set_clipboard_text("Something else")
+    field = by_id(driver, "item")
+    field.send_keys("Käse 🧀")
+    field.click()
+    # The app copies it itself: all of the field, with the keys for it.
+    adb("shell", "input keycombination 113 29; input keycombination 113 31")
+    WebDriverWait(driver, 20).until(lambda driver: driver.get_clipboard_text() == "Käse 🧀")
+    tell(copied=driver.get_clipboard_text())
 
 
 def test_settings(driver, tell):

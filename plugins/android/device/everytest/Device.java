@@ -2,7 +2,10 @@ package everytest;
 
 import android.app.UiAutomation;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.graphics.Point;
@@ -11,6 +14,7 @@ import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -129,6 +133,11 @@ public final class Device {
                 return set(known.get(asked.getString("key")), asked.getString("text"));
             case "about":
                 return about(asked.getString("path"));
+            case "copy":
+                clipboard().setPrimaryClip(ClipData.newPlainText(asked.getString("label"), asked.getString("text")));
+                return true;
+            case "copied":
+                return copied();
             case "picture":
                 return picture(asked.optJSONArray("box"));
             default:
@@ -454,12 +463,36 @@ public final class Device {
 
     /** The package in an APK. */
     private static Object about(String path) throws Exception {
-        Class<?> activities = Class.forName("android.app.ActivityThread");
-        Object thread = activities.getMethod("systemMain").invoke(null);
-        Context context = (Context) activities.getMethod("getSystemContext").invoke(thread);
-        PackageInfo info = context.getPackageManager().getPackageArchiveInfo(path, 0);
+        PackageInfo info = context().getPackageManager().getPackageArchiveInfo(path, 0);
         if (info == null) throw new IllegalArgumentException("it is not an APK");
         return info.packageName;
+    }
+
+    private static Context context;
+
+    private static Context context() throws Exception {
+        if (context == null) {
+            Class<?> activities = Class.forName("android.app.ActivityThread");
+            Object thread = activities.getMethod("systemMain").invoke(null);
+            context = (Context) activities.getMethod("getSystemContext").invoke(thread);
+        }
+        return context;
+    }
+
+    /** The system only lets a package at it that belongs to who asks. */
+    private static ClipboardManager clipboard() throws Exception {
+        Context shell = new ContextWrapper(context()) {
+            @Override
+            public String getOpPackageName() {
+                return "com.android.shell";
+            }
+        };
+        return ClipboardManager.class.getDeclaredConstructor(Context.class, Handler.class).newInstance(shell, new Handler(Looper.getMainLooper()));
+    }
+
+    private static String copied() throws Exception {
+        ClipData clip = clipboard().getPrimaryClip();
+        return clip == null || clip.getItemCount() == 0 ? "" : clip.getItemAt(0).coerceToText(context()).toString();
     }
 
     private void inject(InputEvent event) {

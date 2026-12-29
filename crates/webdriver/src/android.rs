@@ -393,6 +393,8 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         "scroll" => (&["strategy", "selector", "maxSwipes"], &[]),
         "pullFile" => (&["remotePath", "path"], &[]),
         "pushFile" => (&["remotePath", "path"], &["payload", "data"]),
+        "setClipboard" => (&["content", "contentType", "label"], &[]),
+        "getClipboard" => (&["contentType"], &[]),
         // Those without any, and those that are not there, which say so themselves.
         _ => return Ok(()),
     };
@@ -403,6 +405,15 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         return Ok(());
     }
     Err(Failure::argument(format!("`mobile: {name}` does not support {} yet", other.join(", "))))
+}
+
+fn only_text(arguments: &Value) -> Result<()> {
+    match arguments["contentType"].as_str() {
+        Some(kind) if !kind.eq_ignore_ascii_case("plaintext") => {
+            Err(Failure::argument(format!("the clipboard of Android takes `plaintext` and not `{kind}`")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Makes one word of it for the shell on the device.
@@ -801,6 +812,20 @@ impl Session {
                 self.key(code, number(arguments, "metastate").unwrap_or_default() as i64).await?;
             }
             "type" => self.type_keys(text(arguments, "text")?).await?,
+            "setClipboard" => {
+                only_text(arguments)?;
+                let content =
+                    STANDARD.decode(text(arguments, "content")?).ok().and_then(|content| String::from_utf8(content).ok());
+                let content = content.ok_or_else(|| Failure::argument("the `content` is no text in base64"))?;
+                let label = arguments["label"].as_str().map_or_else(|| content.chars().take(10).collect(), ToOwned::to_owned);
+                self.ask(json!({ "do": "copy", "text": content, "label": label })).await?;
+                self.did();
+            }
+            "getClipboard" => {
+                only_text(arguments)?;
+                let copied = self.ask(json!({ "do": "copied" })).await?;
+                return Ok(STANDARD.encode(copied.as_str().unwrap_or_default()).into());
+            }
             "openNotifications" => {
                 self.shell("cmd statusbar expand-notifications").await?;
                 self.did();
@@ -976,6 +1001,8 @@ impl Session {
                 "start_activity" => "startActivity",
                 "push_file" => "pushFile",
                 "pull_file" => "pullFile",
+                "set_clipboard" => "setClipboard",
+                "get_clipboard" => "getClipboard",
                 "lock" => "lock",
                 "unlock" => "unlock",
                 "is_locked" => "isLocked",

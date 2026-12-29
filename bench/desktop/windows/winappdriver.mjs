@@ -27,7 +27,8 @@ const element = async (using, value) => {
   const at = `${session}/element/${found.ELEMENT ?? Object.values(found)[0]}`;
   return {
     click: () => ask('POST', `${at}/click`, {}),
-    point: () => ask('POST', `${session}/moveto`, { element: at.split('/').at(-1) }),
+    point: (place) => ask('POST', `${session}/moveto`, { element: at.split('/').at(-1), ...place }),
+    size: async () => (await ask('GET', `${at}/size`)).value,
     clear: () => ask('POST', `${at}/clear`, {}),
     isShown: async () => (await ask('GET', `${at}/displayed`)).value === true,
     type: (text) => ask('POST', `${at}/value`, { value: [...text] }),
@@ -44,11 +45,15 @@ const patiently = async (using, value) => {
 const id = (value) => patiently('accessibility id', value);
 const name = (value) => patiently('name', value);
 const mouse = (action, body = {}) => ask('POST', `${session}/${action}`, body);
-// It has no wheel, and keys would choose other rows on the way, so the scroll bar is clicked. That of WPF has nothing to click.
+// It has no wheel, and keys would choose other rows on the way, so the scroll bar is clicked. That of WPF has no buttons to find, only
+// a place: beside its slider, above the arrow at its end.
 const page = async (down) => {
   const bar = await element('accessibility id', down ? 'DownPageButton' : 'UpPageButton').catch(() => undefined);
   if (bar) return bar.click();
-  return (await element('class name', 'ListBox')).type(down ? '\uE00F' : '\uE00E');
+  const list = await element('class name', 'ListBox');
+  const { width, height } = await list.size();
+  await list.point({ xoffset: width - 9, yoffset: down ? height - 21 : 21 });
+  return mouse('click', { button: 0 });
 };
 const scrollTo = async (row) => {
   for (let pages = 0; pages < 60; pages++) {

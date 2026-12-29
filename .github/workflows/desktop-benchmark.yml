@@ -3,7 +3,7 @@ name: Desktop benchmark
 on:
   workflow_dispatch:
   push:
-    branches: [desktop-bench]
+    branches: [desktop-bench, desktop-bench-windows]
 permissions:
   contents: read
 concurrency:

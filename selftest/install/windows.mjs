@@ -59,7 +59,7 @@ for (const shell of ['powershell', 'pwsh']) {
     const { bin, run, install } = user();
     const { all, status } = install({}, shell);
     assert.equal(status, 0, all);
-    assert.match(all, /Installed everytest \d.*, with the plugins android, database, desktop/);
+    assert.match(all, /Installed everytest \d.*, with the plugins android, (\w+, )*database, desktop\b/);
     assert.ok(existsSync(join(bin, 'everytest-desktop.exe')));
     const checked = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
     assert.match(checked.all, /1 passed/);

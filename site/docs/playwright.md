@@ -1,6 +1,6 @@
 ---
 title: Playwright suites
-description: EveryTest runs the suite you have, without changes to your tests.
+description: Which command to change, what runs, and what does not yet.
 ---
 
 ## Change one command

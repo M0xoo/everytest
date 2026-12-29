@@ -322,9 +322,14 @@ impl Desk {
             let spare = spares.ready.pop_front();
             // Later sessions that share a tab need no new ones.
             spares.forecast.sessions = if config.isolate { spares.forecast.sessions.saturating_sub(1) } else { 0 };
-            spares.stock(&cdp);
             spare
         };
+        let desk = Arc::clone(self);
+        let next = Arc::clone(&cdp);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), page::NAVIGATES.notified()).await;
+            desk.spares.lock().unwrap().stock(&next);
+        });
         let prepared = match spare {
             Some(task) => task.await.map_err(PluginError::internal)??,
             None => prepare(Arc::clone(&cdp), None).await?,

@@ -21,6 +21,7 @@ use crate::{
 };
 
 /// How long a page may stay busy once it is loaded.
+pub static NAVIGATES: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub struct Page {
@@ -285,6 +286,7 @@ impl Page {
             wanted["referrerPolicy"] = "unsafeUrl".into();
         }
         let asked = self.tab.send_to(frame, "Page.navigate", wanted);
+        NAVIGATES.notify_waiters();
         let reply = match timeout_at(deadline, asked).await {
             Err(_) => return Err(PluginError::timeout(format!("{url} did not answer"))),
             // The frame moved to another process, which its old one cannot tell about.

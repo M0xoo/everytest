@@ -17,6 +17,14 @@ for (const [name, count] of [
   });
 }
 
+test('what the terminals of Windows have of their own', async ({ project }) => {
+  test.skip(process.platform !== 'win32', 'these are its shells');
+  project.copy(join(__dirname, 'suites/windows-terminal'));
+  const { stdout, exitCode } = await project.check();
+  expect(stdout).toContain('\n  7 passed (');
+  expect(exitCode).toBe(0);
+});
+
 test('the example for an API', async ({ project }) => {
   example(project, 'api');
   const port = String(await freePort());

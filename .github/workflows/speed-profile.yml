@@ -9,7 +9,7 @@ permissions:
 jobs:
   api:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,9 +31,13 @@ jobs:
           git worktree add -q --detach ../all "$(git -C ../own rev-parse HEAD)"
           for step in read-once known-names config-once; do git -C ../all merge -q --no-edit "$(head $step)"; done
           for which in main both own all; do
+            # Cargo goes by the time of the files, and these are older than what was just built from the others
+            git -C "../$which" ls-files -z | (cd "../$which" && xargs -0 touch)
             (cd "../$which" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
             mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
           done
+          sha256sum {main,both,own,all}/everytest
+          test "$(sha256sum {main,both,own,all}/everytest | cut -d' ' -f1 | sort -u | wc -l)" = 4
         env:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_STRIP: none

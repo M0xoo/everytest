@@ -41,8 +41,8 @@ const BEFORE = 'owner_spares,batch';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
 Object.assign(STAND_IN, { before_with: 'with' });
 Object.assign(VARIANTS, { late: '' });
-Object.assign(VARIANTS, { light_never: '', light_always: '', light_changed: '' });
-const started = {};
+Object.assign(VARIANTS, { light_never: '', light_always: '', light_never_still: '', light_always_still: '' });
+const started = {}, counts = {};
 const text = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 const state = () => {
   const disk = spawnSync('df', ['-k', '--output=used', '/dev/shm', '/tmp'], { encoding: 'utf8' }).stdout.trim().split('\n').slice(1).map((n) => Math.round(Number(n) / 1024));
@@ -59,14 +59,14 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const report = join(results, 'report.json');
   rmSync(report, { force: true });
   const off = VARIANTS[variant];
-  const [program, verb] = off === null ? [playwright, 'test'] : [variant === 'light_main' ? join(dirname(everytest), '../main/everytest') : everytest, 'check'];
+  const [program, verb] = off === null ? [playwright, 'test'] : [variant.endsWith('_still') ? join(dirname(everytest), '../still/everytest') : everytest, 'check'];
   const used = join(results, 'used.json'), watch = process.env.WATCH && spawn('python3', ['-I', join(import.meta.dirname, 'watch.py'), used], { stdio: 'inherit' });
   if (watch) { rmSync(used, { force: true }); spawnSync('sleep', ['0.3']); }
   const program_ = join(results, 'program'), first = state();
   rmSync(program_, { force: true });
   const began = performance.now();
   const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.REPEAT ? ['--repeat-each', process.env.REPEAT] : []), ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
-    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', EVERYTEST_KEYS: variant.replace('light_', ''), STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(variant.startsWith('light') ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
+    cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', EVERYTEST_KEYS: variant.split('_')[1] ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(variant.startsWith('light') ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};
   if (watch) {
@@ -83,6 +83,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
     }
     for (const child of suite.suites ?? []) visit(child, `${path} ${child.title}`);
   };
+  if (off !== null) copyFileSync(join(folder, '.everytest/last-run.json'), join(results, `${variant}.${(counts[variant] = (counts[variant] ?? 0) + 1)}.steps.json`));
   if (!existsSync(report)) throw new Error(`${variant}: no report\n${(ran.stdout + ran.stderr).slice(-3000)}`);
   for (const suite of JSON.parse(readFileSync(report, 'utf8')).suites) visit(suite, '');
   const which = [...new Set(text(program_).trim().split('\n'))].map((at) => at.split('/').slice(-3).join('/')).join(', ');

@@ -7,6 +7,7 @@ mod config;
 mod http;
 mod secret;
 mod store;
+mod teams;
 
 pub use client::{login, logout};
 pub use http::serve;

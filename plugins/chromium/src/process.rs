@@ -2,7 +2,7 @@
 
 use tokio::sync::mpsc;
 
-pub use platform::{Process, refusal, start};
+pub use platform::{Process, refusal, spawn, start};
 
 /// The command and whatever queued up behind it, to go out in the same write.
 fn gather(mut bytes: Vec<u8>, outgoing: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<u8> {
@@ -26,7 +26,7 @@ mod platform {
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::unix::pipe,
-        process::{Child, Command},
+        process::{Child, ChildStderr, Command},
     };
 
     use super::gather;
@@ -52,6 +52,13 @@ mod platform {
     /// Why this browser would not talk to us, as far as that can be known before it starts.
     pub fn refusal(_: &Path) -> Option<String> {
         None
+    }
+
+    /// Starts a program that is reached in another way, and gives what it says to its stderr.
+    pub fn spawn(command: &mut Command) -> io::Result<(Process, Option<ChildStderr>)> {
+        let mut child = command.spawn()?;
+        let errors = child.stderr.take();
+        Ok((Process(child), errors))
     }
 
     pub fn start(mut command: Command) -> io::Result<(Arc<Cdp>, Process)> {
@@ -120,7 +127,7 @@ mod platform {
     };
 
     use tokio::{
-        process::{Child, Command},
+        process::{Child, ChildStderr, Command},
         sync::mpsc,
     };
     use windows::{
@@ -147,6 +154,9 @@ mod platform {
         /// The browser and all that it starts. They end with us, also when we are killed.
         job: OwnedHandle,
     }
+
+    /// Taken by whoever starts a process. It would inherit the ends that are meant for another one, and keep them open.
+    static STARTING: Mutex<()> = Mutex::new(());
 
     impl Process {
         pub fn id(&self) -> Option<u32> {
@@ -250,14 +260,11 @@ mod platform {
     }
 
     pub fn start(mut command: Command) -> io::Result<(Arc<Cdp>, Process)> {
-        let job = job()?;
         let (browser_reads, we_write) = io::pipe()?;
         let (we_read, browser_writes) = io::pipe()?;
         let numbers = [handle(&browser_reads), handle(&browser_writes)].map(|end| end.0 as usize);
         command.arg(format!("--remote-debugging-io-pipes={},{}", numbers[0], numbers[1]));
         let child = {
-            // A browser that starts at the same time would inherit these ends too, and keep them open.
-            static STARTING: Mutex<()> = Mutex::new(());
             let _turn = STARTING.lock().unwrap();
             for end in [handle(&browser_reads), handle(&browser_writes)] {
                 // SAFETY: both ends are open until the end of this block.
@@ -267,16 +274,32 @@ mod platform {
             drop((browser_reads, browser_writes));
             child?
         };
-        let process = child.raw_handle().ok_or_else(|| io::Error::other("it ended at once"))?;
-        // SAFETY: `child` keeps the handle of its process open.
-        unsafe { AssignProcessToJobObject(handle(&job), HANDLE(process))? };
+        let process = grouped(child)?;
 
         let (cdp, outgoing) = Cdp::new();
         // These pipes only know how to block.
         thread::spawn(move || write(we_write, outgoing));
         let ours = Arc::clone(&cdp);
         thread::spawn(move || read(&ours, we_read));
-        Ok((cdp, Process { child, job }))
+        Ok((cdp, process))
+    }
+
+    /// Starts a program that is reached in another way, and gives what it says to its stderr.
+    pub fn spawn(command: &mut Command) -> io::Result<(Process, Option<ChildStderr>)> {
+        let mut child = {
+            let _turn = STARTING.lock().unwrap();
+            command.spawn()?
+        };
+        let errors = child.stderr.take();
+        Ok((grouped(child)?, errors))
+    }
+
+    fn grouped(child: Child) -> io::Result<Process> {
+        let job = job()?;
+        let process = child.raw_handle().ok_or_else(|| io::Error::other("it ended at once"))?;
+        // SAFETY: `child` keeps the handle of its process open.
+        unsafe { AssignProcessToJobObject(handle(&job), HANDLE(process))? };
+        Ok(Process { child, job })
     }
 
     fn write(mut pipe: PipeWriter, mut outgoing: mpsc::UnboundedReceiver<Vec<u8>>) {

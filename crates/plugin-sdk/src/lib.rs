@@ -4,6 +4,7 @@
 //! its own task, so a slow call never blocks another session.
 
 mod pattern;
+pub mod phases;
 
 use std::{
     collections::HashMap,
@@ -17,9 +18,9 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected, SessionId, Setup,
-    Shot, Usage, VIEW, View, from_json, to_json,
+    Shot, Typed, Usage, VIEW, View, connection, from_json, sign_in, store, to_json,
 };
-use everytest_protocol::{Hello, Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
+use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, read_frame, write_frame};
 pub use pattern::Pattern;
 use serde_json::value::RawValue;
 use tokio::{io::BufReader, sync::mpsc, task::JoinSet};
@@ -32,6 +33,11 @@ pub trait Plugin: Send + Sync + 'static {
     fn name(&self) -> &str;
     fn version(&self) -> &str;
     fn actions(&self) -> Vec<Action>;
+
+    /// What it is besides something to test, such as [`connection::KIND`].
+    fn kinds(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Gets slow work for coming sessions out of the way. Each forecast replaces the one before.
     fn prepare(&self, _forecast: Forecast) -> impl Future<Output = Result<()>> + Send {
@@ -60,6 +66,11 @@ pub struct Events {
 }
 
 impl Events {
+    /// Reports to nobody, for tests of a plugin.
+    pub fn unheard() -> Self {
+        Self { session: 0, out: mpsc::unbounded_channel().0 }
+    }
+
     pub fn emit(&self, event: &str, data: Json) {
         // The engine is gone when this fails, and the plugin is about to stop.
         let _ = self.out.send(Message {
@@ -102,11 +113,12 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
         let server = Arc::clone(&server);
         calls.spawn(async move {
             let id = request.id;
-            let (result, error) = match server.handle(request).await {
+            let (outcome, phases) = phases::of(request.method.phase(), server.handle(request)).await;
+            let (result, error) = match outcome {
                 Ok(result) => (Some(result), None),
                 Err(error) => (None, Some(error)),
             };
-            let _ = server.out.send(Message { id: Some(id), result, error, ..Message::default() });
+            let _ = server.out.send(Message { id: Some(id), result, error, phases, ..Message::default() });
         });
     }
 
@@ -121,18 +133,13 @@ impl<P: Plugin> Server<P> {
     async fn handle(&self, request: Request) -> Result<Json> {
         let params = request.params.as_deref();
         match request.method {
-            Method::Hello => {
-                let hello: Hello = from_json(params)?;
-                if hello.protocol != PROTOCOL_VERSION {
-                    return Err(PluginError::unsupported(&format!("protocol {}", hello.protocol)));
-                }
-                to_json(&Manifest {
-                    name: self.plugin.name().to_owned(),
-                    version: self.plugin.version().to_owned(),
-                    protocol: PROTOCOL_VERSION,
-                    actions: self.plugin.actions(),
-                })
-            }
+            Method::Hello => to_json(&Manifest {
+                name: self.plugin.name().to_owned(),
+                version: self.plugin.version().to_owned(),
+                protocol: PROTOCOL_VERSION,
+                kinds: self.plugin.kinds(),
+                actions: self.plugin.actions(),
+            }),
             Method::Prepare => {
                 self.plugin.prepare(from_json(params)?).await?;
                 to_json(&())
@@ -155,7 +162,7 @@ impl<P: Plugin> Server<P> {
                 self.plugin.close(&session).await?;
                 to_json(&())
             }
-            Method::Shutdown => to_json(&()),
+            Method::Shutdown | Method::Unknown => to_json(&()),
         }
     }
 
@@ -163,5 +170,46 @@ impl<P: Plugin> Server<P> {
         let id = id.ok_or_else(|| PluginError::invalid("this method needs a session"))?;
         let session = self.sessions.lock().unwrap().get(&id).cloned();
         session.ok_or_else(|| PluginError::closed(format!("session {id} is closed")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    impl Plugin for Nothing {
+        type Session = ();
+
+        fn name(&self) -> &str {
+            "nothing"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn actions(&self) -> Vec<Action> {
+            Vec::new()
+        }
+        async fn open(&self, _: Option<&RawValue>, _: Events) -> Result<()> {
+            Ok(())
+        }
+        async fn call(&self, (): &(), action: &str, _: Option<&RawValue>) -> Result<Json> {
+            Err(PluginError::unsupported(action))
+        }
+        async fn close(&self, (): &()) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plugin_works_with_an_everytest_that_came_later() {
+        let (out, _outgoing) = mpsc::unbounded_channel();
+        let server = Server { plugin: Nothing, sessions: Mutex::default(), next_session: AtomicU64::new(1), out };
+        let hello = serde_json::from_str(r#"{"id":1,"method":"hello","params":{"protocol":9,"features":["new"]}}"#).unwrap();
+        let manifest: Manifest = from_json(Some(&server.handle(hello).await.unwrap())).unwrap();
+        assert_eq!(manifest.protocol, PROTOCOL_VERSION);
+        let later = serde_json::from_str(r#"{"id":2,"method":"pause"}"#).unwrap();
+        assert_eq!(server.handle(later).await.unwrap().get(), "null");
     }
 }

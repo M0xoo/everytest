@@ -1,6 +1,6 @@
 {
   "name": "everytest",
-  "description": "A test runner for people and agents: browsers, phones and terminals. Runs Playwright suites unchanged.",
+  "description": "A test runner for people and agents: browsers, phones and terminals. Runs Playwright test files too.",
   "keywords": ["test", "testing", "test-runner", "e2e", "browser", "playwright", "android", "ios", "terminal", "cli"],
   "homepage": "https://everytest.dev",
   "license": "Apache-2.0",

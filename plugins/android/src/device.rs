@@ -3,7 +3,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{PoisonError, atomic::AtomicU64},
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -13,7 +16,7 @@ use everytest_plugin_sdk::{PluginError, Result, Shot};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     process::Child,
     sync::Mutex,
@@ -22,9 +25,10 @@ use tokio::{
 };
 
 use crate::{
-    adb::{self, Adb},
+    adb::{self, Adb, Said},
     keys,
     ports::Ports,
+    quoted,
     refusals::explained,
     settings::{self, FOLDER, Hold},
 };
@@ -35,6 +39,10 @@ const HELPER: &[u8] = include_bytes!("../device/device.dex");
 pub struct Device {
     pub adb: Adb,
     helper: Mutex<Option<Helper>>,
+    /// How often a test took it, to know whether one did since.
+    uses: Mutex<u64>,
+    /// Whether another run kept it for longer than anyone waits.
+    is_held: AtomicBool,
     /// The packages of the apps it has, by their file and what was in it.
     installed: Mutex<HashMap<PathBuf, (String, String)>>,
     /// What keeps it set up for tests.
@@ -45,8 +53,6 @@ pub struct Device {
     film: Mutex<Option<JoinHandle<Result<adb::Output>>>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
-    /// How often it was given back.
-    pub uses: AtomicU64,
     /// Only there if it was started for the tests.
     pub emulator: Option<Emulator>,
 }
@@ -66,6 +72,12 @@ const KEYBOARD_COMES_WITHIN: Duration = Duration::from_secs(1);
 /// Its app may have to be started for it.
 const KEYBOARD_OPENS_WITHIN: Duration = Duration::from_secs(10);
 const KEYBOARD_GOES_WITHIN: Duration = Duration::from_secs(2);
+
+/// Android lets one program at a time look at the screen and touch it. A session that has nothing to do for this long lets
+/// others do so.
+const LETS_GO_AFTER: Duration = Duration::from_secs(2);
+/// Another session has let go by then, unless it is in use.
+const COMES_FREE_WITHIN: Duration = Duration::from_secs(5);
 
 /// One that was started here.
 pub struct Emulator {
@@ -88,21 +100,38 @@ impl Helper {
         let name = format!("everytest-{}", std::process::id());
         let path = format!("{FOLDER}/{name}.dex");
         adb.push(HELPER, &path).await?;
-        let command = format!("shell,v2,raw:CLASSPATH={path} exec app_process / everytest.Device {name} 2>&1");
+        // The folder is there for others to read.
+        let folder = std::env::current_dir().unwrap_or_default();
+        let folder = quoted(&folder.display().to_string());
+        let command = format!("shell,v2,raw:CLASSPATH={path} exec app_process / everytest.Device {name} {folder} 2>&1");
         let mut shell = adb.open(&command).await?;
-        let mut said = Vec::new();
-        while !String::from_utf8_lossy(&said).contains("ready") {
-            let mut part = [0; 1024];
-            match shell.read(&mut part).await {
-                Ok(size) if size > 0 => said.extend_from_slice(&part[..size]),
-                _ => {
-                    let said = String::from_utf8_lossy(&said).into_owned();
-                    return Err(PluginError::internal(format!("the helper did not start on {}: {said}", adb.serial)));
+        let mut told = Vec::new();
+        while !String::from_utf8_lossy(&told).contains("ready") {
+            match adb::said(&mut shell).await? {
+                Said::Output(data) | Said::Error(data) => told.extend(data),
+                Said::End(code) => {
+                    let told = String::from_utf8_lossy(&told);
+                    let told = if told.trim().is_empty() {
+                        "another tool may be using its UI automation, which only one can at a time"
+                    } else {
+                        told.trim()
+                    };
+                    let serial = &adb.serial;
+                    return Err(PluginError::internal(format!(
+                        "the helper did not start on {serial} (exit code {code}): {told}"
+                    )));
                 }
             }
         }
         let stream = adb.open(&format!("localabstract:{name}")).await?;
         Ok(Self { lines: BufReader::new(stream), _shell: shell })
+    }
+
+    /// The folder of the run whose helper is on the device, if there is one.
+    async fn other(adb: &Adb) -> Result<Option<String>> {
+        let running = adb.run("ps -A -o ARGS").await?.stdout;
+        let other = running.lines().find_map(|line| line.split_once("everytest.Device everytest-"));
+        Ok(other.map(|(_, name)| name.split_once(' ').map_or("another folder", |(_, folder)| folder.trim()).to_owned()))
     }
 
     async fn ask(&mut self, message: &Value) -> std::io::Result<Value> {
@@ -120,12 +149,13 @@ impl Device {
         Self {
             adb: Adb { serial },
             helper: Mutex::default(),
+            uses: Mutex::default(),
+            is_held: AtomicBool::default(),
             installed: Mutex::default(),
             hold: Mutex::default(),
             ports: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
-            uses: AtomicU64::default(),
             emulator,
         }
     }
@@ -135,7 +165,7 @@ impl Device {
         let mut helper = self.helper.lock().await;
         let mut running = match helper.take() {
             Some(running) => running,
-            None => Helper::start(&self.adb).await?,
+            None => self.start().await?,
         };
         // One that was given up on in the middle of an answer is not put back.
         let answer = running.ask(&message).await;
@@ -145,6 +175,60 @@ impl Device {
             Some(error) => Err(PluginError::internal(explained(error).unwrap_or(error.to_owned()))),
             None => Ok(answer["ok"].take()),
         }
+    }
+
+    /// Starts the helper, once another run that has nothing to do has let go of the device.
+    async fn start(&self) -> Result<Helper> {
+        let end = Instant::now() + COMES_FREE_WITHIN;
+        let mut is_free = false;
+        loop {
+            let error = match Helper::start(&self.adb).await {
+                Ok(helper) => {
+                    self.is_held.store(false, Ordering::Relaxed);
+                    return Ok(helper);
+                }
+                Err(error) => error,
+            };
+            let Some(folder) = Helper::other(&self.adb).await? else {
+                // It may have let go just now.
+                if std::mem::replace(&mut is_free, true) {
+                    return Err(error);
+                }
+                continue;
+            };
+            // Only the first test waits.
+            if self.is_held.load(Ordering::Relaxed) || Instant::now() >= end {
+                self.is_held.store(true, Ordering::Relaxed);
+                return Err(PluginError::internal(format!(
+                    "{} is in use by the EveryTest session or run of {folder}; `everytest stop` in that folder ends a session",
+                    self.adb.serial
+                )));
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Notes that a test has it.
+    pub async fn is_taken(&self) {
+        *self.uses.lock().await += 1;
+    }
+
+    /// How often a test took it so far.
+    pub async fn uses(&self) -> u64 {
+        *self.uses.lock().await
+    }
+
+    /// Stops the helper unless another test takes the device soon.
+    pub async fn let_go(self: &Arc<Self>) {
+        let device = Arc::clone(self);
+        let before = device.uses().await;
+        tokio::spawn(async move {
+            sleep(LETS_GO_AFTER).await;
+            let uses = device.uses.lock().await;
+            if *uses == before {
+                device.helper.lock().await.take();
+            }
+        });
     }
 
     /// Sets it up for tests, until [`restore`](Self::restore).
@@ -370,6 +454,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, elements: &mut Vec<El
         is_selected: is('s'),
         is_focused: is('f'),
         is_editable: is('t'),
+        is_secret: is('p'),
         is_scrollable: is('r'),
     });
     for child in told["children"].as_array().into_iter().flatten() {
@@ -411,7 +496,15 @@ fn screen(told: &Value) -> Screen {
 
 impl Driver for Device {
     async fn look(&self) -> Result<Screen> {
-        Ok(screen(&self.ask(json!({ "do": "look" })).await?))
+        let mut tries = 0;
+        loop {
+            match self.ask(json!({ "do": "look" })).await {
+                // Android trips over itself now and then while an app opens its windows.
+                Err(error) if error.message.contains("NullPointerException") && tries < 5 => tries += 1,
+                seen => return Ok(screen(&seen?)),
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn wait(&self, changes: u64, limit: Duration) -> Result<()> {
@@ -577,5 +670,34 @@ mod tests {
         assert_eq!(screen.covering(0, Point { x: 100.0, y: 800.0 }), screen.keyboard);
         assert_eq!(screen.title, "app");
         assert_eq!(screen.silent, ["2 elements of the window \"Search\" do not answer", "the window \"Stuck\" does not answer"]);
+    }
+
+    /// A device whose helper gives these answers, one for each question.
+    async fn answering(answers: &'static [&'static str]) -> Device {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut asked = BufReader::new(stream);
+            for answer in answers {
+                asked.read_line(&mut String::new()).await.unwrap();
+                asked.get_mut().write_all(format!("{answer}\n").as_bytes()).await.unwrap();
+            }
+        });
+        let device = Device::new("none".to_owned(), None);
+        let lines = BufReader::new(TcpStream::connect(address).await.unwrap());
+        let shell = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shell = TcpStream::connect(shell.local_addr().unwrap()).await.unwrap();
+        *device.helper.lock().await = Some(Helper { lines, _shell: shell });
+        device
+    }
+
+    #[tokio::test]
+    async fn looks_again_when_android_loses_its_windows() {
+        const LOST: &str = r#"{"error":"java.lang.NullPointerException: Attempt to invoke interface method 'int java.util.List.size()' on a null object reference"}"#;
+        let device = answering(&[LOST, r#"{"ok":{"changes":7,"windows":[]}}"#]).await;
+        assert_eq!(device.look().await.unwrap().changes, 7);
+        let device = answering(&[r#"{"error":"java.lang.IllegalStateException: UiAutomation not connected"}"#]).await;
+        assert!(device.look().await.is_err());
     }
 }

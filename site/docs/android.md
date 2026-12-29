@@ -70,6 +70,15 @@ EveryTest leaves the phone as it was, also when a run is killed: the app and the
 - An app that was there before is not replaced, emptied or given permissions. To test that one, use `package` with `keepData: true`.
 - Its screen stays on while tests run. A phone with a PIN has to be unlocked before.
 - `logs()` has only what your app logged.
+- `setOffline()` needs a cable: over Wi-Fi it would cut off the test itself.
+
+> **Not tried on a real phone yet.** All of this is tested on an emulator that EveryTest reaches over the network and treats as a real phone. What phones of single makers do differently, a cable that is pulled out in the middle of a run, and wireless debugging of a real phone are not tested yet.
+
+## Use another tool beside it
+
+Android lets one tool at a time read the screen and touch it. A session lets go of the emulator or phone two seconds after its last test, so that another tool or `everytest check --no-session` can use it. `everytest check --no-session` waits for that, but a tool that starts sooner and does not wait itself fails. If a test still has it, the error names the folder of that run. `everytest stop` in that folder ends its session.
+
+Animations and the dialogs for apps that crash or hang stay off until the session ends. Then they are set back to what they were.
 
 ## Pictures and videos
 

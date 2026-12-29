@@ -1,0 +1,159 @@
+// A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
+import { type ChildProcess, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test as base, expect } from 'everytest';
+import { freePort } from '../project';
+
+export { expect };
+
+const everytest = process.env.EVERYTEST_UNDER_TEST!;
+if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
+
+export const SECRET = 'the-secret-of-the-stand-in';
+
+export interface Server {
+  folder: string;
+  address: string;
+  stop(): Promise<void>;
+  start(): Promise<void>;
+}
+
+export interface Person {
+  home: string;
+  env: Record<string, string>;
+  run(given: string[], more?: Record<string, string>): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+  /** The token that the command keeps, or nothing. */
+  token(): string | undefined;
+}
+
+/** Starts a program and waits for the address that it says it listens on. */
+async function started(command: string[], cwd: string, env: Record<string, string>): Promise<{ process: ChildProcess; address: string }> {
+  const child = spawn(command[0], command.slice(1), { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  const address = await new Promise<string>((resolve, reject) => {
+    const hear = (data: Buffer) => {
+      said += data;
+      const found = said.match(/listening on (http:\S+)/);
+      if (found) resolve(found[1]);
+    };
+    child.stdout.on('data', hear);
+    child.stderr.on('data', hear);
+    child.on('error', reject);
+    child.on('exit', code => reject(new Error(`${command.join(' ')} ended with ${code}\n${said}`)));
+  });
+  return { process: child, address };
+}
+
+async function ended(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exit = new Promise(resolve => child.once('exit', resolve));
+  child.kill();
+  await exit;
+}
+
+export const test = base.extend<{ person: (name: string) => Person }, { server: Server }>({
+  server: [
+    async ({}, use) => {
+      const results = join(__dirname, '.everytest/servers');
+      mkdirSync(results, { recursive: true });
+      const folder = mkdtempSync(join(results, 'server-'));
+      const service = await started(['node', join(__dirname, 'stand-in.mjs')], folder, { STAND_IN_SECRET: SECRET });
+      writeFileSync(
+        join(folder, 'server.yml'),
+        `listen: 127.0.0.1:${await freePort()}
+store: { plugin: store, file: everytest.db }
+sign-in:
+  stand-in:
+    plugin: oauth
+    title: The stand-in
+    client-id: everytest
+    client-secret-env: STAND_IN_SECRET
+    authorize-url: ${service.address}/authorize
+    token-url: ${service.address}/token
+    person-url: ${service.address}/person
+    scope: ""
+    id: id
+    name: login
+`,
+      );
+      const start = () => started([everytest, 'server'], folder, { STAND_IN_SECRET: SECRET });
+      let running = await start();
+      await use({
+        folder,
+        address: running.address,
+        stop: () => ended(running.process),
+        async start() {
+          running = await start();
+        },
+      });
+      await ended(running.process);
+      await ended(service.process);
+    },
+    { scope: 'worker' },
+  ],
+  person: async ({ server, terminal }, use, info) => {
+    await use(name => {
+      const home = info.outputPath(name);
+      const bin = join(home, 'bin');
+      mkdirSync(bin, { recursive: true });
+      // The browser: it follows every page to the end, as somebody who is signed in to the service already.
+      const browser = `#!/bin/sh\nexec curl -sSL \${PERSON:+-H "x-person: $PERSON"} "$1" -o "$HOME/page.txt"\n`;
+      for (const program of ['open', 'xdg-open']) writeFileSync(join(bin, program), browser, { mode: 0o755 });
+      const env = {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, '.config'),
+        XDG_CACHE_HOME: join(home, '.cache'),
+        EVERYTEST_SERVER: server.address,
+        PERSON: name,
+      };
+      return {
+        home,
+        env,
+        run: (given, more = {}) => terminal.exec([everytest, ...given], { cwd: home, env: { ...env, ...more } }),
+        token() {
+          return JSON.parse(readFileSync(join(home, '.config/everytest/servers.json'), 'utf8'))[server.address]?.token;
+        },
+      };
+    });
+  },
+});
+
+/** Goes to a page and answers where it sends the browser. */
+export async function next(request: any, url: string, person?: string): Promise<string> {
+  const answer = await request.get(url, { maxRedirects: 0, headers: person ? { 'x-person': person } : {} });
+  expect(answer.status(), await answer.text()).toBe(302);
+  return answer.headers().location;
+}
+
+export interface Somebody {
+  id: string;
+  /** The account of their own. */
+  account: string;
+  token: string;
+  /** Asks the server as this person, and answers the status and what it said. */
+  ask(method: string, path: string, data?: object): Promise<{ status: number; body: any }>;
+}
+
+/** Signs somebody in with the command, and goes on with their token. */
+export async function enter(server: Server, person: (name: string) => Person, request: any, name: string): Promise<Somebody> {
+  const somebody = person(name);
+  const { exitCode, stderr } = await somebody.run(['login']);
+  expect(exitCode, stderr).toBe(0);
+  const token = somebody.token()!;
+  const authorization = `Bearer ${token}`;
+  const ask = async (method: string, path: string, data?: object) => {
+    const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });
+    return { status: answer.status(), body: await answer.json() };
+  };
+  const { id, accounts } = (await ask('GET', '/me')).body;
+  return { id, account: accounts.find((account: { own: boolean }) => account.own).id, token, ask };
+}
+
+/** Brings somebody into a team, as its owner and they would. */
+export async function bring(owner: Somebody, team: string, somebody: Somebody, name: string, role: string) {
+  const invited = await owner.ask('POST', `/accounts/${team}/invitations`, { who: name, how: 'stand-in', role });
+  expect(invited.status).toBe(200);
+  expect(await somebody.ask('POST', new URL(invited.body.link).pathname.replace('/join/', '/invitations/'))).toMatchObject({ status: 200 });
+}

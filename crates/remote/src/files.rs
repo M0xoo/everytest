@@ -1,0 +1,393 @@
+//! The files of a project, on both sides.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    time::SystemTime,
+};
+
+use everytest_engine::{Error, Result, is_script};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+
+use crate::{
+    hash,
+    wire::{Entry, Kind, Left, Result as Found},
+};
+
+/// Folders that are never a part of a project.
+const NEVER: &[&str] = &[".git", "node_modules"];
+
+/// What is sent, and what is not.
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    /// Files that look like secrets and are not in Git.
+    pub secrets: Vec<String>,
+    /// Files whose names are no text, as they look without the odd bytes.
+    pub unnamed: Vec<String>,
+}
+
+/// The folder a project is in: that of its repository, if it has one.
+pub fn root(directory: &Path) -> PathBuf {
+    let top = git(directory, &["rev-parse", "--show-toplevel"]).ok().and_then(|text| Some(PathBuf::from(text.lines().next()?)));
+    top.and_then(|top| top.canonicalize().ok()).unwrap_or_else(|| directory.to_owned())
+}
+
+fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
+    let output = Command::new("git").arg("-C").arg(directory).args(arguments).output();
+    let output = output.map_err(|error| io::Error::other(format!("cannot run `git`: {error}")))?;
+    if !output.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().replace('\n', "\n    ")));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Lists what is in the project: with Git, what is not ignored, and without it, everything.
+pub fn list(root: &Path) -> Result<Listing> {
+    let mut paths = Vec::new();
+    let mut secrets = Vec::new();
+    if root.ancestors().any(|folder| folder.join(".git").exists()) {
+        // Without Git nobody knows what it ignores, and that may be a secret.
+        collect(root, "", &mut paths, &mut secrets).map_err(|error| {
+            Error::Setup(format!(
+                "nothing was sent, as Git does not say which files of {} it ignores:\n\n    {error}",
+                root.display()
+            ))
+        })?;
+    } else {
+        paths = walk(root, None);
+        paths.retain(|path| !path.starts_with("test-results/"));
+        secrets.extend(paths.extract_if(.., |path| is_secret(path)));
+    }
+    // What EveryTest keeps for itself, each computer has its own.
+    paths.retain(|path| !path.split('/').any(|name| name == ".everytest"));
+    paths.sort_unstable();
+    paths.dedup();
+    let unnamed = paths.extract_if(.., |path| path.contains(char::REPLACEMENT_CHARACTER)).collect();
+    // One that is still in Git but no longer there is simply left out.
+    let read = |path: String| {
+        let context = format!("cannot read {path} on this computer, so nothing was sent");
+        entry(root, path).map_err(|source| Error::Io { context, source }).transpose()
+    };
+    let entries = paths.into_iter().filter_map(read).collect::<Result<_>>()?;
+    Ok(Listing { entries, secrets, unnamed })
+}
+
+/// Lists a repository and those inside of it.
+fn collect(root: &Path, folder: &str, paths: &mut Vec<String>, secrets: &mut Vec<String>) -> io::Result<()> {
+    let here = root.join(folder);
+    let known = git(&here, &["ls-files", "-z", "--cached"])?;
+    let new = git(&here, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    let named =
+        |text: &str| text.split('\0').filter(|name| !name.is_empty()).map(|name| format!("{folder}{name}")).collect::<Vec<_>>();
+    let (hidden, new): (Vec<_>, Vec<_>) = named(&new).into_iter().partition(|path| is_secret(path));
+    secrets.extend(hidden);
+    for path in named(&known).into_iter().chain(new) {
+        let full = root.join(&path);
+        if full.is_dir() && !full.is_symlink() {
+            // Git names another repository, and not what is in it.
+            if full.join(".git").exists() {
+                let inner = format!("{}/", path.trim_end_matches('/'));
+                collect(root, &inner, paths, secrets)?;
+            }
+        } else {
+            paths.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn is_secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let is_example = [".example", ".sample", ".template", ".dist"].iter().any(|end| name.ends_with(end));
+    let is_environment = [".env", ".envrc", ".netrc", ".npmrc"].contains(&name) || name.starts_with(".env.");
+    (is_environment && !is_example)
+        || [".pem", ".key", ".crt", ".cer", ".p12", ".pfx", ".jks", ".keystore"].iter().any(|end| name.ends_with(end))
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|start| name.starts_with(start))
+}
+
+/// The files under `root`, or only those written since then.
+fn walk(root: &Path, since: Option<SystemTime>) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        for item in fs::read_dir(root.join(&folder)).into_iter().flatten().flatten() {
+            let (Ok(name), Ok(kind)) = (item.file_name().into_string(), item.file_type()) else { continue };
+            let path = format!("{folder}{name}");
+            if kind.is_dir() {
+                if !NEVER.contains(&name.as_str()) {
+                    folders.push(path + "/");
+                }
+            } else if since.is_none_or(|since| item.metadata().and_then(|about| about.modified()).is_ok_and(|at| at >= since)) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// What a path holds; `None` if there is nothing that could be sent.
+pub fn entry(root: &Path, path: String) -> io::Result<Option<Entry>> {
+    let full = root.join(&path);
+    let about = match fs::symlink_metadata(&full) {
+        Ok(about) => about,
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (kind, content) = if about.is_symlink() {
+        (Kind::Link, target_of(&full)?)
+    } else if about.is_file() {
+        (if is_program(&about) { Kind::Program } else { Kind::File }, fs::read(&full)?)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(Entry { path, hash: hash(&content), kind }))
+}
+
+fn target_of(link: &Path) -> io::Result<Vec<u8>> {
+    Ok(fs::read_link(link)?.to_string_lossy().replace('\\', "/").into_bytes())
+}
+
+#[cfg(unix)]
+fn is_program(about: &fs::Metadata) -> bool {
+    std::os::unix::fs::PermissionsExt::mode(&about.permissions()) & 0o100 != 0
+}
+
+#[cfg(windows)]
+fn is_program(_about: &fs::Metadata) -> bool {
+    false
+}
+
+/// What is in a file or link, compressed.
+pub fn pack(root: &Path, path: &str) -> io::Result<Vec<u8>> {
+    let full = root.join(path);
+    let content = if full.is_symlink() { target_of(&full)? } else { fs::read(&full)? };
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&content)?;
+    encoder.finish()
+}
+
+pub fn unpack(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let mut content = Vec::new();
+    ZlibDecoder::new(bytes).read_to_end(&mut content)?;
+    Ok(content)
+}
+
+/// Where something from the other side may be written: inside of `root`, not through a link, and not into Git.
+pub fn place(root: &Path, path: &str) -> io::Result<PathBuf> {
+    let refused = || io::Error::other(format!("{path} is not a path inside of the project"));
+    let parts = Path::new(path).components().map(|part| match part {
+        Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => Some(name),
+        _ => None,
+    });
+    let parts: Vec<_> = parts.collect::<Option<_>>().ok_or_else(refused)?;
+    let Some((name, folders)) = parts.split_last() else { return Err(refused()) };
+    let mut full = root.to_owned();
+    for folder in folders {
+        full.push(folder);
+        if full.is_symlink() {
+            return Err(refused());
+        }
+    }
+    Ok(full.join(name))
+}
+
+/// Writes a file in one step, so that nobody finds half of it.
+pub fn write(root: &Path, path: &str, kind: Kind, content: &[u8]) -> io::Result<()> {
+    let full = place(root, path)?;
+    if let Some(folder) = full.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    if kind == Kind::Link {
+        let _ = fs::remove_file(&full);
+        return link(&String::from_utf8_lossy(content), &full);
+    }
+    let mut draft = full.clone().into_os_string();
+    draft.push(".everytest-draft");
+    fs::write(&draft, content)?;
+    set_program(Path::new(&draft), kind == Kind::Program)?;
+    fs::rename(&draft, &full)
+}
+
+#[cfg(unix)]
+fn link(target: &str, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, at)
+}
+
+#[cfg(windows)]
+fn link(target: &str, at: &Path) -> io::Result<()> {
+    let target = target.replace('/', "\\");
+    let is_folder = at.parent().is_some_and(|folder| folder.join(&target).is_dir());
+    if is_folder { std::os::windows::fs::symlink_dir(target, at) } else { std::os::windows::fs::symlink_file(target, at) }
+}
+
+#[cfg(unix)]
+fn set_program(file: &Path, is_program: bool) -> io::Result<()> {
+    let mode = if is_program { 0o755 } else { 0o644 };
+    fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(mode))
+}
+
+#[cfg(windows)]
+fn set_program(_file: &Path, _is_program: bool) -> io::Result<()> {
+    Ok(())
+}
+
+/// Deletes what was sent before and is no longer there, and answers which of `entries` are missing or different.
+pub fn compare(root: &Path, before: &[Entry], entries: &[Entry]) -> io::Result<Vec<usize>> {
+    fs::create_dir_all(root)?;
+    let now: HashSet<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    for gone in before.iter().filter(|entry| !now.contains(entry.path.as_str())) {
+        let Ok(full) = place(root, &gone.path) else { continue };
+        let _ = fs::remove_file(&full);
+        // Folders go with the last file in them.
+        let folders = full.ancestors().skip(1).take_while(|folder| *folder != root);
+        let _ = folders.map(fs::remove_dir).take_while(io::Result::is_ok).count();
+    }
+    let differs = |wanted: &Entry| {
+        let there = entry(root, wanted.path.clone()).ok().flatten();
+        there.is_none_or(|there| there.hash != wanted.hash || (cfg!(unix) && there.kind != wanted.kind))
+    };
+    Ok(entries.iter().enumerate().filter(|(_, wanted)| differs(wanted)).map(|(index, _)| index).collect())
+}
+
+/// What a run left: files written since it began that are not as they were sent.
+pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf]) -> Vec<Found> {
+    let sent: HashMap<&str, &Entry> = sent.iter().map(|entry| (entry.path.as_str(), entry)).collect();
+    let found = walk(root, Some(since)).into_iter().filter_map(|path| {
+        let now = entry(root, path).ok().flatten().filter(|entry| entry.kind != Kind::Link)?;
+        let was = sent.get(now.path.as_str()).map(|entry| entry.hash.clone());
+        if was.as_ref() == Some(&now.hash) {
+            return None;
+        }
+        let full = root.join(&now.path);
+        let left = if leaves.contains(&full) {
+            Left::Report
+        } else if leaves.iter().any(|folder| full.starts_with(folder)) {
+            Left::Artifact
+        } else {
+            Left::Changed
+        };
+        Some(Found { path: now.path, hash: now.hash, left, was })
+    });
+    found.collect()
+}
+
+/// Those of `paths` that Git ignores.
+pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(["check-ignore", "-z", "--stdin"]);
+    let Ok(mut process) = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return HashSet::new();
+    };
+    let given = paths.join("\0");
+    if let Some(mut input) = process.stdin.take() {
+        std::thread::spawn(move || input.write_all(given.as_bytes()));
+    }
+    let output = process.wait_with_output().map(|output| output.stdout).unwrap_or_default();
+    String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect()
+}
+
+/// Files and folders that are here and stay here, as Git ignores them.
+pub fn stays(root: &Path) -> Vec<String> {
+    let text = git(root, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
+    text.unwrap_or_default().split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect()
+}
+
+/// Scripts among them, which may be tests.
+pub fn scripts_that_stay(root: &Path) -> Vec<PathBuf> {
+    let below = |folder: &str| walk(&root.join(folder), None).into_iter().map(|path| format!("{folder}{path}")).collect();
+    let paths = stays(root).into_iter().filter(|path| !path.split('/').any(|name| NEVER.contains(&name)));
+    let files = paths.flat_map(|path| if path.ends_with('/') { below(&path) } else { vec![path] });
+    files.map(|path| root.join(path)).filter(|path| is_script(path)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_only_inside_of_the_project() {
+        let root = std::env::temp_dir().join(format!("everytest-files-{}", std::process::id()));
+        fs::create_dir_all(root.join("in")).unwrap();
+        for path in ["../out", "/etc/passwd", "", "in/../../out", ".git/hooks/pre-commit", "in/.GIT/config"] {
+            assert!(write(&root, path, Kind::File, b"x").is_err(), "{path}");
+        }
+        #[cfg(unix)]
+        {
+            write(&root, "elsewhere", Kind::Link, b"/tmp").unwrap();
+            assert!(write(&root, "elsewhere/x", Kind::File, b"x").is_err());
+        }
+        write(&root, "in/a", Kind::File, b"x").unwrap();
+        assert_eq!(fs::read(root.join("in/a")).unwrap(), b"x");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn knows_secrets_by_their_names() {
+        let secret =
+            [".env", "a/.env.local", "tls/server.key", "id_ed25519", ".envrc", ".npmrc", "id_ecdsa", "a.p12", "tls/a.crt"];
+        let open = [".env.example", "env.ts", "keys.ts", "environment"];
+        assert!(secret.iter().all(|path| is_secret(path)));
+        assert!(!open.iter().any(|path| is_secret(path)));
+    }
+
+    #[test]
+    fn sends_nothing_that_git_ignores_whatever_git_says() {
+        let root = std::env::temp_dir().join(format!("everytest-ignored-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for (path, content) in [(".gitignore", "local.json"), ("local.json", "secret"), ("a.txt", "1")] {
+            write(&root, path, Kind::File, content.as_bytes()).unwrap();
+        }
+        git(&root, &["init", "-q"]).unwrap();
+        // As committed on a system whose names are bytes.
+        let mut index = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["update-index", "--index-info"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        index.stdin.take().unwrap().write_all(b"100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\tcaf\xe9.txt\n").unwrap();
+        assert!(index.wait().unwrap().success());
+        let listing = list(&root).unwrap();
+        assert_eq!(listing.entries.iter().map(|entry| &entry.path).collect::<Vec<_>>(), [".gitignore", "a.txt"]);
+        assert_eq!(listing.unnamed, ["caf\u{FFFD}.txt"]);
+        // As when Git does not trust the folder.
+        fs::write(root.join(".git/config"), "[broken").unwrap();
+        let problem = list(&root).err().unwrap().to_string();
+        assert!(problem.contains("nothing was sent") && problem.contains("config"), "{problem}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sends_what_changed_and_removes_what_is_gone() {
+        let base = std::env::temp_dir().join(format!("everytest-compare-{}", std::process::id()));
+        let (here, there) = (base.join("here"), base.join("there"));
+        for (path, content) in [("a", "1"), ("b/c", "2"), ("b/d", "3")] {
+            write(&here, path, Kind::File, content.as_bytes()).unwrap();
+        }
+        let listed = || list(&here).unwrap().entries;
+        let first = listed();
+        let send = |before: &[Entry], now: &[Entry]| {
+            let wanted = compare(&there, before, now).unwrap();
+            for entry in wanted.iter().map(|index| &now[*index]) {
+                write(&there, &entry.path, entry.kind, &unpack(&pack(&here, &entry.path).unwrap()).unwrap()).unwrap();
+            }
+            wanted.len()
+        };
+        assert_eq!(send(&[], &first), 3);
+        assert_eq!(send(&first, &first), 0);
+        // Left by a run, and not ours to remove.
+        fs::create_dir_all(there.join("node_modules")).unwrap();
+        fs::remove_dir_all(here.join("b")).unwrap();
+        fs::write(here.join("a"), "4").unwrap();
+        let second = listed();
+        assert_eq!(send(&first, &second), 1);
+        assert_eq!(list(&there).unwrap().entries, second);
+        assert!(!there.join("b").exists() && there.join("node_modules").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+}

@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json};
+use everytest_web::params::Point;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use tokio::time::{Duration, Instant};
 
-use crate::{input::Point, page::Page, tab::World};
+use crate::{page::Page, tab::World};
 
 const SNAPSHOT: &str = include_str!("snapshot.js");
 /// A page that takes longer is busy with something else.
@@ -44,6 +45,12 @@ pub struct Tracing {
     snapshots: bool,
     #[serde(default)]
     pictures: bool,
+}
+
+impl Tracing {
+    pub fn is_on(&self) -> bool {
+        self.recording.is_some()
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

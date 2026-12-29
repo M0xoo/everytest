@@ -1,0 +1,137 @@
+name: Remote
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: [crates/**, plugins/**, selftest/remote/**, Cargo.lock, .github/workflows/remote.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: remote-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  over-ssh:
+    if: ${{ !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          # on Linux it is the cache that `build` in check.yml saves on main
+          shared-key: build
+          save-if: ${{ runner.os != 'Linux' }}
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+        working-directory: compat/playwright/conformance
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      # main is the build that judges this one, built in a folder of its own, as cargo takes the two for the same
+      - run: |
+          git worktree add -q "$RUNNER_TEMP/main" origin/main
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/main/Cargo.toml" --target-dir target/main
+          mkdir "$RUNNER_TEMP/runner"
+          find target/main/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec mv {} "$RUNNER_TEMP/runner/" \;
+      - run: cargo build --release --locked
+      - run: '"$RUNNER_TEMP/runner/everytest" check --no-session'
+        working-directory: selftest/remote
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
+      # what the way there costs, first as EveryTest is not there yet, and then the same suites here and over SSH, compared
+      - if: ${{ !cancelled() }}
+        run: |
+          selftest/remote/machine.sh start "$RUNNER_TEMP/machine"
+          mkdir "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\nexec /usr/bin/ssh -F "%s" "$@"\n' "$RUNNER_TEMP/machine/ssh_config" > "$RUNNER_TEMP/bin/ssh"
+          chmod +x "$RUNNER_TEMP/bin/ssh"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - if: ${{ !cancelled() }}
+        run: node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box
+      - if: ${{ !cancelled() }}
+        run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box selftest/remote/shop examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
+      - if: ${{ !cancelled() }}
+        run: node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance/features compat/playwright/conformance/artifacts
+        env:
+          EVERYTEST_RUNTIME: native
+      # the same over a long way that loses packets, and with the cable out for 20 s in the middle of a run
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo modprobe sch_netem || { sudo apt-get update -q; sudo apt-get install -qy "linux-modules-extra-$(uname -r)"; sudo modprobe sch_netem; }
+          selftest/remote/cable.sh stretch "$(awk '$1 == "Port" { print $2; exit }' "$RUNNER_TEMP/machine/ssh_config")"
+          time ssh box true
+          node selftest/remote/measure.mjs "$PWD/target/release/everytest" ssh://box 5 again
+          node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box selftest/remote/shop examples/terminal examples/pages examples/database examples/api compat/playwright/conformance
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          (until pgrep -f 'check --on ssh://bo[x]' > /dev/null; do sleep 0.2; done; sleep 8; selftest/remote/cable.sh cut; sleep 20; selftest/remote/cable.sh mend) &
+          node selftest/remote/compare.mjs "$PWD/target/release/everytest" ssh://box compat/playwright/conformance | tee "$RUNNER_TEMP/said"
+          wait
+          grep -E 'connection lost [1-9]' "$RUNNER_TEMP/said"
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: '"$RUNNER_TEMP/runner/everytest" check --no-session --workers=1 connections.spec.ts'
+        working-directory: selftest/remote
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
+          SELFTEST_SSH_CONFIG: ${{ runner.temp }}/machine/ssh_config
+      - run: selftest/remote/machine.sh stop "$RUNNER_TEMP/machine"
+        if: always()
+  # from x86 to a machine with another processor, which gets the programs built for it
+  another-processor:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+      - run: |
+          find target/aarch64-unknown-linux-gnu/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec install -D -t target/x86_64-unknown-linux-gnu/release/linux-arm64 {} +
+          docker run -d --init --name far --platform linux/arm64 ubuntu:24.04 sleep infinity
+          docker exec far sh -c 'uname -m; apt-get update -q; apt-get install -qy git sqlite3 vim-tiny > /dev/null'
+          docker create --name node --platform linux/arm64 node:24-slim
+          docker cp node:/usr/local/bin/node - | docker cp - far:/usr/local/bin
+          docker exec far node --version
+          way='docker exec -i far sh -c'
+          echo "far: { machines: { linux: far }, connection: { command: \"$way\" } }" > /tmp/machines.yml
+          jq -n --arg way "$way" --arg sum "$(printf %s "$way" | sha256sum | cut -d' ' -f1)" '{ programs: { ($way): { sha256: $sum } } }' > /tmp/everytest.lock
+      - run: node selftest/remote/compare.mjs "$PWD/target/x86_64-unknown-linux-gnu/release/everytest" far examples/terminal examples/database
+        env:
+          THERE: docker exec -i far sh -c
+      # it has no browser, and says so
+      - run: |
+          cp -r examples/pages /tmp/pages
+          cd /tmp/pages && git init -q
+          "$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/release/everytest" check --on far 2>&1 | tee /tmp/said || true
+          grep 'there is no browser yet' /tmp/said
+  windows:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: cargo test --locked --no-fail-fast -p everytest-protocol -p everytest-plugin-sdk -p everytest-engine -p everytest-remote -p everytest-ssh -p everytest

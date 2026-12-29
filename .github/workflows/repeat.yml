@@ -107,5 +107,6 @@ jobs:
             EVERYTEST_RUNTIME=$runtime node cases.mjs ../../../built/$build/everytest || true
           done; done
           echo "##### reporters"; node reporters.mjs ../../../built/shards/everytest || true
-          for runtime in native node; do echo "##### whole $runtime"; EVERYTEST_RUNTIME=$([ $runtime = node ] && echo node || true) node compare.mjs ../../../built/shards/everytest || true; done
+          echo "##### whole, as it chooses"; node compare.mjs ../../../built/shards/everytest || true
+          echo "##### whole, node"; EVERYTEST_RUNTIME=node node compare.mjs ../../../built/shards/everytest || true
         working-directory: compat/playwright/conformance

@@ -1,0 +1,116 @@
+// Pictures of the pages for the site: a made-up team with real runs on the real server. Nobody in it exists.
+// They are in .everytest/pictures/site, as large as the screen and with two pixels for each.
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { freePort, Project } from '../project';
+import { looksGood, SCHEMES, SIZES } from './looks';
+import { expect, test as base, title } from './people';
+
+const everytest = process.env.EVERYTEST_UNDER_TEST!;
+
+const test = base.extend<{ folder: (files?: string) => Project }>({
+  folder: async ({ terminal }, use) => {
+    const projects: Project[] = [];
+    await use(files => {
+      const project = new Project(terminal);
+      projects.push(project);
+      if (files) project.copy(files);
+      for (const name of ['GITHUB_ACTIONS', 'GITLAB_CI', 'CLAUDECODE', 'CURSOR_AGENT', 'GEMINI_CLI', 'GITHUB_ACTOR']) project.env[name] = null;
+      return project;
+    });
+    for (const project of projects) {
+      await project.run([everytest, 'stop', '--all']);
+      rmSync(project.directory, { recursive: true, force: true });
+    }
+  },
+});
+
+/** Asks the server as whoever is at the page. */
+const ask = (page, method: string, path: string, data?: object) =>
+  page.evaluate(async ([method, path, body]) => {
+    const answer = await fetch(`/v1${path}`, { method, body });
+    if (!answer.ok) throw new Error(`${method} ${path}: ${await answer.text()}`);
+    return answer.json();
+  }, [method, path, data && JSON.stringify(data)]);
+
+const git = async (project: Project, ...given: string[]) => {
+  const { exitCode, said } = await project.run(['git', '-c', 'user.name=Mara', '-c', 'user.email=mara@tinmug.example', ...given]);
+  expect(exitCode, said).toBe(0);
+};
+
+test('pictures of a team that has something to fix', async ({ visit, server, folder }) => {
+  test.setTimeout(240_000);
+  const mara = await visit('Mara', '/mara/keys');
+  await ask(mara, 'POST', '/accounts', { id: 'tinmug', name: 'Tinmug' });
+  for (const [who, role] of [['Theo', 'member'], ['Ines', 'member'], ['Noor', 'viewer']]) {
+    const { link } = await ask(mara, 'POST', '/accounts/tinmug/invitations', { who, how: 'stand-in', role });
+    const guest = await visit(who, new URL(link).pathname);
+    await guest.getByRole('button', { name: `Join as ${who}` }).click();
+    await expect(title(guest)).toContainText('people');
+  }
+  await ask(mara, 'POST', '/accounts/tinmug/invitations', { who: 'jo-sample', how: 'stand-in', role: 'member' });
+  const keys: Record<string, string> = {};
+  for (const [project, name] of [['shop-web', 'nightly-agent'], ['tinmug-cli', 'release-check'], ['shop-api', 'fix-agent']]) {
+    await ask(mara, 'POST', '/accounts/tinmug/projects', { id: project });
+    keys[project] = (await ask(mara, 'POST', '/accounts/tinmug/keys', { name, project })).key;
+  }
+
+  const send = async (project: Project, id: string, person: string, passes: boolean) => {
+    const env = { EVERYTEST_SERVER: server.address, EVERYTEST_KEY: keys[id], USER: person, PORT: String(await freePort()) };
+    const { exitCode, stderr, said } = await project.run([everytest, 'check', '--continue', 'never'], env);
+    expect(exitCode, said).toBe(passes ? 0 : 1);
+    const run = /This run: (\S+)/.exec(stderr)?.[1];
+    expect(run, said).toBeTruthy();
+    return new URL(run!).pathname;
+  };
+
+  const shop = folder(join(__dirname, 'tinmug'));
+  shop.write({ 'words.txt': 'Place order\n' });
+  await git(shop, 'init', '-q', '-b', 'main');
+  await git(shop, 'add', '.');
+  await git(shop, 'commit', '-q', '-m', 'A shop for mugs');
+  await send(shop, 'shop-web', 'Theo', true);
+
+  const command = folder();
+  command.write({
+    'tinmug.sh': 'echo "Enamel mug, green   4 x $14"\necho "Delivery            $4.00"\necho "Total               $60.00"\n',
+    'order.spec.ts': `import { expect, test } from 'everytest';
+test('has free delivery from $50', async ({ terminal }) => {
+  await terminal.run('sh tinmug.sh order --mugs 4');
+  await expect(terminal.getByText('Total')).toBeVisible();
+  await expect(terminal.getByText('Delivery free')).toBeVisible({ timeout: 500 });
+});
+test('ends without an error', async ({ terminal }) => {
+  await terminal.run('sh tinmug.sh order --mugs 4');
+  await expect(terminal).toHaveExitCode(0);
+});
+`,
+  });
+  await git(command, 'init', '-q', '-b', 'delivery');
+  await git(command, 'add', '.');
+  await git(command, 'commit', '-q', '-m', 'Order from a terminal');
+  await send(command, 'tinmug-cli', 'Ines', false);
+
+  await git(shop, 'checkout', '-q', '-b', 'checkout-words');
+  shop.write({ 'words.txt': 'Pay now\n' });
+  await git(shop, 'add', 'words.txt');
+  await git(shop, 'commit', '-q', '-m', 'Say what the button does');
+  const run = await send(shop, 'shop-web', 'Mara', false);
+
+  const pages = { fixes: '/tinmug', run, team: '/tinmug/people', keys: '/tinmug/keys' };
+  for (const [width, height] of SIZES) {
+    for (const colorScheme of SCHEMES) {
+      const page = await visit('Mara', '/tinmug', { viewport: { width, height }, colorScheme, deviceScaleFactor: 2 });
+      for (const [name, path] of Object.entries(pages)) {
+        await page.goto(server.address + path);
+        await expect(title(page)).toContainText({ fixes: '2 things to fix', run: 'Place order', team: '4 people', keys: '3 projects, 3 keys' }[name]!);
+        await expect.poll(() => page.evaluate(() => [...document.images].every(image => image.complete && image.naturalWidth > 0))).toBe(true);
+        await page.evaluate(() => document.fonts.ready);
+        // Neither a key nor the start of one is in a picture.
+        expect(await page.content()).not.toContain('everytest_key_');
+        await page.screenshot({ path: join(__dirname, `.everytest/pictures/site/${name}-${width}-${colorScheme}.png`) });
+        await looksGood(page, `tinmug-${name}`);
+      }
+    }
+  }
+});

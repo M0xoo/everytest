@@ -154,12 +154,14 @@ impl Accounts {
 
     /// The account and what `me` is in it, if they are at least `needed`.
     pub async fn enter(&self, me: &str, account: &str, needed: Role) -> Result<Found<Account>, Refused> {
+        // Read before the member: who writes this version of it knows that nobody was taken out since.
+        let found = self.store.read(account_key(account)).await?.ok_or_else(|| unknown(account))?;
         let member = self.store.read::<Membership>(member_key(account, me)).await?.ok_or_else(|| unknown(account))?;
         if member.value.role < needed {
             let needed = if needed == Role::Owner { "an owner" } else { "a member" };
             return Err(Refused::forbidden(format!("only {needed} of {account} can do this")));
         }
-        self.store.read(account_key(account)).await?.ok_or_else(|| unknown(account))
+        Ok(found)
     }
 
     /// The same for what only makes sense in a team.

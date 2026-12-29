@@ -29,7 +29,7 @@
     <script>
       const dark = matchMedia("(prefers-color-scheme: dark)");
       const state = { taps: 0, doubles: 0, clicks: [], apart: 0, holds: 0, text: "", scrolled: 0, side: "", link: location.search, "is dark": dark.matches };
-      const tell = () => navigator.sendBeacon("/did", JSON.stringify(state));
+      const tell = () => navigator.sendBeacon("/did", JSON.stringify({ ...state, at: performance.timeOrigin + performance.now() }));
       let began;
       const clicked = (event) => {
         state.apart = last ? Math.round(event.timeStamp - last) : 0;

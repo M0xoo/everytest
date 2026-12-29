@@ -52,10 +52,12 @@ KNOWN += [f"{group}.{option}" for group, options in GROUPS.items() for option in
 CLOUD = "missing: it asks Maestro's paid cloud, and is an error here"
 DOUBLE = "on the web two clicks and no double click, as with Maestro 2.14.0; on a phone it depends on the time between the two"
 ENABLED = "on the web, Maestro 2.14.0 knows of nothing whether it is enabled, and never finds anything with it"
+AT_ONCE = "on Android right after a start: Maestro's finger moves nothing, EveryTest's does"
 NOTES = {
     "assertNoDefectsWithAI": CLOUD, "assertWithAI": CLOUD, "assertWithAI.assertion": CLOUD,
     "extractTextWithAI": CLOUD, "extractTextWithAI.query": CLOUD, "extractTextWithAI.outputVariable": CLOUD,
     "doubleTapOn": DOUBLE, "selector.enabled": ENABLED,
+    "scroll": AT_ONCE, "swipe": AT_ONCE,
 }
 # What changes a phone, a page or a file. That both tools say it passed does not prove it: effects.py has to have seen it.
 CHANGES = set("""tapOn doubleTapOn longPressOn back clearKeychain hideKeyboard pasteText scroll toggleAirplaneMode toggleDarkMode

@@ -1,6 +1,7 @@
 // A project of its own for every test, in which the EveryTest under test runs.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test as base } from 'everytest';
 
@@ -10,10 +11,13 @@ export const everytest = process.env.EVERYTEST_UNDER_TEST!;
 if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the everytest to test');
 if (realpathSync(everytest) === realpathSync(process.execPath)) throw new Error('this everytest cannot judge itself');
 
+/** On a Mac the usual folder is too deep for the name of a socket. */
+const temporary = process.platform === 'win32' ? tmpdir() : '/tmp';
+
 type Environment = Record<string, string | null>;
 
 export class Project {
-  directory = realpathSync(mkdtempSync('/tmp/everytest-'));
+  directory = realpathSync(mkdtempSync(join(temporary, 'everytest-')));
   env: Environment = { NO_COLOR: '1', CI: null, FORCE_COLOR: null, EVERYTEST_RUNTIME: null, XDG_CACHE_HOME: this.at('cache') };
 
   constructor(private terminal) {}

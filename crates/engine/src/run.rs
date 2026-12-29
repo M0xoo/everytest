@@ -586,7 +586,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     Ok(tests)
 }
 
-fn worker_count(asked: Option<&str>) -> Result<usize> {
+pub fn worker_count(asked: Option<&str>) -> Result<usize> {
     let processors = available_parallelism().map_or(1, usize::from);
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {

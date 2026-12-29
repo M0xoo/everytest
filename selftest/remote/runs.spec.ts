@@ -112,6 +112,29 @@ test('writes', async () => {
   expect(stderr).toContain('mine.txt was changed here and by the tests; yours was kept');
 });
 
+test('removes there what tests made and what is deleted here since', async ({ office }) => {
+  const spec = (word: string) => `import { appendFileSync } from 'node:fs';
+import { expect, test } from 'everytest';
+test('adds', () => {
+  appendFileSync('count.txt', 'once ');
+  appendFileSync('kept.log', 'once ');
+});
+test('compares', () => expect('${word}').toMatchSnapshot('word.txt'));
+`;
+  const words = 'tests/makes.spec.ts-snapshots';
+  office.write({ '.gitignore': `${office.has('.gitignore') ? office.read('.gitignore') : ''}\nkept.log\n`, 'tests/makes.spec.ts': spec('old') });
+  await office.run(AFAR);
+  expect(office.read('count.txt')).toBe('once ');
+  expect(await office.here(`cat ${words}/*`)).toBe('old');
+  await office.here(`rm -r count.txt ${words}`);
+  office.write({ 'tests/makes.spec.ts': spec('new') });
+  await office.run(AFAR);
+  expect(office.read('count.txt')).toBe('once ');
+  expect(await office.here(`cat ${words}/*`)).toBe('new');
+  // It never came here, so nobody deleted it.
+  expect(await office.there('cat kept.log')).toBe('once once ');
+});
+
 for (const runtime of ['native', 'node']) {
   test(`fails when a test stays here that the config runs, though Git ignores it, with ${runtime}`, async ({ office }) => {
     const config = (more: string) => `import { defineConfig } from 'everytest';\nexport default defineConfig({ testDir: 'tests'${more} });\n`;

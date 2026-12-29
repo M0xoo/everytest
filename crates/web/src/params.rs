@@ -235,6 +235,8 @@ pub struct Settings {
     pub offline: Option<bool>,
     /// `allow` or `block`.
     pub service_workers: Option<String>,
+    /// The test asks when the network is quiet, which takes all requests of a document to tell.
+    pub follows_requests: bool,
 }
 
 /// Kinds of events a test can ask for. Each costs messages, so none is on from the start.

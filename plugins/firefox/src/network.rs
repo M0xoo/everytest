@@ -42,10 +42,15 @@ impl Tab {
         let id = request["request"].as_str().unwrap_or_default();
         match method {
             "network.beforeRequestSent" => {
-                self.state.send_modify(|state| {
-                    state.requests.insert(id.to_owned());
-                    state.quiet_since = None;
-                });
+                // A stream of events has no end, and nobody waits for the icon of a tab.
+                let url = request["url"].as_str().unwrap_or_default();
+                let is_stream = Self::headers(&request["headers"])["accept"] == "text/event-stream";
+                if !is_stream && !url.ends_with("/favicon.ico") && !url.starts_with("data:") {
+                    self.state.send_modify(|state| {
+                        state.requests.insert(id.to_owned());
+                        state.quiet_since = None;
+                    });
+                }
                 self.ask(context, id, params);
             }
             "network.authRequired" => self.sign_in(id, params),
@@ -62,8 +67,7 @@ impl Tab {
             }
             "network.responseCompleted" | "network.fetchError" => {
                 self.state.send_modify(|state| {
-                    state.requests.remove(id);
-                    if state.requests.is_empty() {
+                    if state.requests.remove(id) && state.requests.is_empty() {
                         state.quiet_since = Some(Instant::now());
                     }
                 });

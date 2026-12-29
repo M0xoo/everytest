@@ -143,6 +143,7 @@ async function collectAll({ projects, filters, ...given }) {
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
             id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            annotations: [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations],
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
             plugins: [{ plugin: browserOf(project.use) }],

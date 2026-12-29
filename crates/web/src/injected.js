@@ -226,9 +226,13 @@
 
   function textOf(element) {
     if (element instanceof HTMLInputElement && ['submit', 'button', 'reset'].includes(element.type)) return element.value;
-    if (!element.shadowRoot) return element.textContent;
-    return [...element.shadowRoot.childNodes, ...element.childNodes]
-      .map((node) => (node.nodeType === Node.TEXT_NODE ? node.data : node.nodeType === Node.ELEMENT_NODE ? textOf(node) : ''))
+    const isPlain = !element.firstElementChild || !element.querySelector('script, style, noscript, head');
+    if (!element.shadowRoot && isPlain) return element.textContent;
+    return [...(element.shadowRoot?.childNodes ?? []), ...element.childNodes]
+      .map((node) => {
+        if (node.nodeType === Node.TEXT_NODE) return node.data;
+        return node.nodeType === Node.ELEMENT_NODE && !SILENT.has(node.nodeName) ? textOf(node) : '';
+      })
       .join('');
   }
 

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { chromium, test as base, expect } from '@playwright/test';
+import { test as base, expect } from '@playwright/test';
 
 const pause = (time: number) => new Promise((done) => setTimeout(done, time));
 const executablePath = join(__dirname, 'support/slow-browser');
@@ -18,6 +18,7 @@ test('does not count the start of the browser', async ({ page }) => {
   await expect(page.locator('body')).toBeVisible();
 });
 test('counts a browser that the test starts itself', async () => {
+  const { chromium } = await import('@playwright/test');
   await (await chromium.launch({ executablePath, args: ['--no-first-run'] })).close();
 });
 test('does not count a worker fixture', ({ shared }) => expect(shared).toBe('shared'));

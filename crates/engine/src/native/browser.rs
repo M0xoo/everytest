@@ -131,6 +131,9 @@ impl Context {
         if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
         }
+        if world.modules.awaits_quiet.get() {
+            config["settings"]["followsRequests"] = true.into();
+        }
         let work = world.line.request(world, &browser.kind, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =

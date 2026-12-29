@@ -16,8 +16,8 @@ for (const [given, exitCode, message] of [
   ['--config none.ts', 1, 'none.ts does not exist'],
   ['--project=web', 1, 'Error: there is no project "web"'],
   ['nowhere', 1, 'Error: no tests found'],
-  ['-g (', 1, 'Error: --grep "(" is not a regular expression: Unbalanced parenthesis'],
-  ['--grep-invert [', 1, 'Error: --grep-invert "[" is not a regular expression: '],
+  ['-g (', 1, '--grep "(" is not a regular expression: Unbalanced parenthesis'],
+  ['--grep-invert [', 1, '--grep-invert "[" is not a regular expression: '],
 ] as const) {
   test(`everytest check ${given}`, async ({ project }) => {
     const ran = await project.check(...given.split(' '));

@@ -44,6 +44,8 @@ pub const LEFT: &str = "signing-in";
 pub struct Accounts {
     pub store: Store,
     pub ways: BTreeMap<String, (Way, Opened)>,
+    /// The services that prove which repository a job belongs to.
+    pub ci: BTreeMap<String, Opened>,
     /// How others reach this server.
     pub address: Url,
     /// What `--on` calls it.

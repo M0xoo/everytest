@@ -13,6 +13,8 @@ pub const SIGN_IN: &str = "/v1/sign-in/";
 pub const SIGNED_IN: &str = "/v1/signed-in/";
 /// `POST` gets [`Claim`] and answers [`Token`]; `DELETE` ends the token that it is asked with.
 pub const TOKENS: &str = "/v1/tokens";
+/// `POST` gets [`NewJob`] and answers [`JobKey`].
+pub const JOBS: &str = "/v1/jobs";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,6 +217,38 @@ pub struct Invited {
     pub who: String,
     pub how: String,
     pub role: Role,
+}
+
+/// `POST /v1/accounts/{account}/repositories`: lets its CI jobs in, without a key.
+#[derive(Serialize, Deserialize)]
+pub struct Allow {
+    pub name: String,
+    /// A name among `ci` of the server; can be left out if there is one only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Repository {
+    pub name: String,
+    pub way: String,
+    pub by: String,
+    pub since: u64,
+}
+
+/// A CI job that says where it belongs.
+#[derive(Serialize, Deserialize)]
+pub struct NewJob {
+    /// From its CI service, for the address of this server.
+    pub token: String,
+    /// Such as `acme/shop`.
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct JobKey {
+    /// To be used like a key of the project.
+    pub key: String,
 }
 
 /// Asked with a key: `POST /v1/runs` begins a run, or goes on with the one that has this id already.

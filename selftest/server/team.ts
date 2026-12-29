@@ -15,6 +15,8 @@ export const SECRET = 'the-secret-of-the-stand-in';
 export interface Server {
   folder: string;
   address: string;
+  /** Where people sign in, and CI jobs get their tokens. */
+  service: string;
   stop(): Promise<void>;
   start(): Promise<void>;
 }
@@ -73,6 +75,8 @@ sign-in:
     token-url: ${service.address}/token
     person-url: ${service.address}/person
     scope: ""
+ci:
+  stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
     id: id
     name: login
 `,
@@ -82,6 +86,7 @@ sign-in:
       await use({
         folder,
         address: running.address,
+        service: service.address,
         stop: () => ended(running.process),
         async start() {
           running = await start();

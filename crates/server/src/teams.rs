@@ -197,6 +197,7 @@ impl Accounts {
                 changes.push(removed(invitation_key(account, &id), invitation.version));
             }
             changes.extend(self.without_projects(account).await?);
+            changes.extend(self.without_repositories(account).await?);
             // Before the team, as another one may get its name. A run that begins now makes the write fail.
             self.forget_runs(account, None).await?;
             changes.extend(self.without_count(account).await?);

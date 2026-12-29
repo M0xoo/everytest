@@ -82,6 +82,10 @@ impl Accounts {
         Ok(projects.into_iter().map(|(id, project)| Project { id, minutes: project.value.minutes }).collect())
     }
 
+    pub async fn has_project(&self, account: &str, id: &str) -> Result<bool, PluginError> {
+        Ok(self.store.read::<Kept>(project_key(account, id)).await?.is_some())
+    }
+
     pub async fn make_project(&self, me: &str, account: &str, project: NewProject) -> Result<Project, Refused> {
         let NewProject { id } = project;
         if !is_short(&id) {

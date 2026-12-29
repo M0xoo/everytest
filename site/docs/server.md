@@ -33,6 +33,7 @@ everytest server
 | `on` | What `--on` calls this server; `everytest` if you say nothing |
 | `keep-runs` | For how many days runs are kept; 30 if you say nothing |
 | `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
+| `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
 
 ## Signing in
@@ -74,6 +75,49 @@ At the end it prints the address of the run. The server gets what is in `.everyt
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are not sent yet.
 
+### From CI without a key
+
+GitHub Actions and GitLab can prove which repository a job belongs to, so you have no secret to keep. Name them in `server.yml`:
+
+```yaml
+ci:
+  github: { plugin: oidc, service: github }
+```
+
+An owner allows the repository once, and says which account gets the runs:
+
+```sh
+everytest cloud allow acme/shop-web --to acme
+```
+
+In GitHub Actions, the job asks for the right to prove itself, and says which project it is:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+env:
+  EVERYTEST_SERVER: https://tests.acme.com
+  EVERYTEST_PROJECT: acme/shop
+```
+
+In GitLab, name `gitlab` in `server.yml` the same way, and put a token for your server into `EVERYTEST_ID_TOKEN`:
+
+```yaml
+test:
+  variables:
+    EVERYTEST_SERVER: https://tests.acme.com
+    EVERYTEST_PROJECT: acme/shop
+  id_tokens:
+    EVERYTEST_ID_TOKEN: { aud: https://tests.acme.com }
+```
+
+Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. If the repository is deleted and somebody else takes its name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
+
+For a service of your own that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
+
+### Limits
+
 A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
 
 ## Services to sign in with
@@ -104,4 +148,4 @@ sign-in:
 
 ## Plugins of your own
 
-`store` and `sign-in` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs) and [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs); ours use nothing else.
+`store`, `sign-in` and `ci` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs) and [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs); ours use nothing else.

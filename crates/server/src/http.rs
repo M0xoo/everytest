@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use everytest_engine::{Error, Result};
-use everytest_protocol::{PluginError, sign_in};
+use everytest_protocol::{PluginError, ci, sign_in};
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -23,8 +23,9 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, Leaving, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
+    api::{ABOUT, About, JOBS, Leaving, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
     config,
+    jobs::JOB,
     projects::KEY,
     store::{Opened, Store},
 };
@@ -104,7 +105,11 @@ pub async fn serve(config: &Path) -> Result<()> {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
         ways.insert(name, (way, Opened::open(chosen, sign_in::KIND, &config.directory).await?));
     }
-    let accounts = Arc::new(Accounts { store, ways, address, on: config.on, keep_runs: config.keep_runs });
+    let mut ci = BTreeMap::new();
+    for (name, chosen) in config.ci {
+        ci.insert(name, Opened::open(chosen, ci::KIND, &config.directory).await?);
+    }
+    let accounts = Arc::new(Accounts { store, ways, ci, address, on: config.on, keep_runs: config.keep_runs });
     println!("  listening on {here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
@@ -181,6 +186,7 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
+        ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;
             let mut answer = json(StatusCode::OK, &());
@@ -201,8 +207,8 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         return Err(Refused::not_found(format!("there is no {method} {path}")));
     }
     let token = token(accounts, &request)?;
-    if token.starts_with(KEY) {
-        let key = accounts.key(token).await?;
+    if token.starts_with(KEY) || token.starts_with(JOB) {
+        let key = if token.starts_with(JOB) { accounts.job(token).await? } else { accounts.key(token).await? };
         return match (method.as_str(), parts.as_slice()) {
             ("GET", ["key"]) => Ok(ok(&key)),
             ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
@@ -223,6 +229,11 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("GET", ["me"]) => Ok(ok(&accounts.me(me).await?)),
         ("POST", ["accounts"]) => Ok(ok(&accounts.make_team(&me, body(request).await?).await?)),
         ("DELETE", ["accounts", account]) => Ok(ok(&accounts.end_team(&me, account).await?)),
+        ("GET", ["accounts", account, "repositories"]) => Ok(ok(&accounts.repositories(&me, account).await?)),
+        ("POST", ["accounts", account, "repositories"]) => Ok(ok(&accounts.allow(&me, account, body(request).await?).await?)),
+        ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
+            Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
+        }
         ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
         ("GET", ["accounts", account, "runs"]) => {
             let query = query(&request);

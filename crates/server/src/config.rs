@@ -24,6 +24,8 @@ struct File {
     keep_runs: u32,
     store: Chosen,
     sign_in: BTreeMap<String, Chosen>,
+    #[serde(default)]
+    ci: BTreeMap<String, Chosen>,
 }
 
 fn on() -> String {
@@ -56,6 +58,7 @@ pub struct Config {
     pub keep_runs: u32,
     pub store: Chosen,
     pub sign_in: BTreeMap<String, Chosen>,
+    pub ci: BTreeMap<String, Chosen>,
 }
 
 pub fn read(file: &Path) -> Result<Config> {
@@ -69,21 +72,24 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, store, sign_in } =
+    let File { listen, address, on, keep_runs, store, sign_in, ci } =
         serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if sign_in.is_empty() {
         return Err(": `sign-in` has to name at least one way to sign in".into());
     }
-    if let Some(odd) = sign_in.keys().find(|name| !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+    if let Some(odd) = sign_in
+        .keys()
+        .chain(ci.keys())
+        .find(|name| !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
     {
-        return Err(format!(": the way to sign in {odd:?} can only have small letters, digits and -"));
+        return Err(format!(": the name {odd:?} can only have small letters, digits and -"));
     }
     if let Some(address) = &address
         && !is_safe(address)
     {
         return Err(": `address` has to begin with https://, as people send their tokens there".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in })
+    Ok(Config { directory, listen, address, on, keep_runs, store, sign_in, ci })
 }
 
 /// Whether nobody on the way can read what is sent there.

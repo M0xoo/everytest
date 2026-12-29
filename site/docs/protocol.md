@@ -89,7 +89,7 @@ An answer can have `phases`, which say why an action took as long as it did. Lea
 ] }
 ```
 
-`at` is how many milliseconds after your program read the request it began, and `ms` how long it took. Where two overlap, the one that began later counts, and the shorter one if they began together. So you can send one phase for all of the action, and more exact ones inside of it. What no phase covers is unexplained.
+`at` is how many milliseconds after your program read the request it began, and `ms` how long it took. Where two overlap, the one that began later counts, the shorter one if they began together, and the first of two that are the same. So you can send one phase for all of the action, and more exact ones inside of it. What no phase covers is unexplained.
 
 | Whose time | `kind` | What went on |
 |---|---|---|

@@ -579,6 +579,7 @@ export class BrowserContext extends Emitter(Object) {
     const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
+    await start(launch);
     const open = () => current.connection.request(PLUGIN, 'open', { params: config });
     const session = await perform(JSON.stringify(['open', config]), {}, open);
     const context = new BrowserContext(session, options);
@@ -798,6 +799,18 @@ export class Browser {
   async newPage(options) {
     return (await this.newContext(options)).newPage();
   }
+}
+
+const started = new Set();
+
+/** Waits until the browser runs. The test does not pay for that. */
+async function start(launch) {
+  const params = { sessions: 0, at_once: 0, config: launch && { launch } };
+  const key = JSON.stringify(params);
+  if (!current.test || started.has(key)) return;
+  started.add(key);
+  // If it cannot start, opening a context says why.
+  await current.test.apart('browser', 0, () => current.connection.request(PLUGIN, 'prepare', { params }).catch(() => {}));
 }
 
 /** Which browser the options ask for, as the plugin takes it. Nothing if it is the usual one. */

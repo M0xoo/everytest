@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpat
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
+const suffix = process.platform === 'win32' ? '.exe' : '';
 const given = process.argv.slice(2);
 const end = given.includes('--') ? given.indexOf('--') : given.length;
 const options = given.slice(end + 1);
@@ -16,7 +17,7 @@ const parts = end ? given.slice(0, end) : all;
 const unknown = parts.filter((part) => !all.includes(part));
 if (unknown.length) fail(`there is no part ${unknown.join(', ')}; there is ${all.join(', ')}`);
 
-const tested = resolve(process.env.EVERYTEST_UNDER_TEST ?? join(root, 'target/release/everytest'));
+const tested = resolve(process.env.EVERYTEST_UNDER_TEST ?? join(root, `target/release/everytest${suffix}`));
 if (!existsSync(tested)) fail(`${tested} is not there: cargo build --release`);
 const runner = resolve(process.env.EVERYTEST_RUNNER ?? knownGood());
 // A broken build must not judge itself, whatever it is called.
@@ -41,7 +42,7 @@ process.exitCode = outcomes.every(({ passed }) => passed) ? 0 : 1;
 function knownGood() {
   const commit = readFileSync(join(import.meta.dirname, 'runner'), 'utf8').trim();
   const place = join(root, 'target/selftest', commit);
-  const binary = join(place, 'everytest');
+  const binary = join(place, `everytest${suffix}`);
   if (existsSync(binary)) return binary;
   console.log(`building ${commit}, which judges the others`);
   const source = join(root, 'target/selftest/source');
@@ -52,7 +53,7 @@ function knownGood() {
   run('cargo', ['build', '--release', '--locked'], source);
   mkdirSync(place, { recursive: true });
   const built = join(source, 'target/release');
-  const programs = readdirSync(built).filter((name) => /^everytest(-\w+)?$/.test(name));
+  const programs = readdirSync(built).filter((name) => /^everytest(-\w+)?(\.exe)?$/.test(name));
   // The program itself comes last, as it says that all is there.
   for (const name of programs.sort().reverse()) copyFileSync(join(built, name), join(place, name));
   run('git', ['worktree', 'remove', '--force', source]);

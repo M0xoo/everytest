@@ -158,9 +158,11 @@ impl Launch {
 /// Many Linux systems, containers above all, do not let Chromium build its sandbox. Other test tools leave it out too.
 #[cfg(target_os = "linux")]
 const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
-/// Chrome and Edge may start themselves again, and the new process does not get our pipes.
+/// Chrome and Edge may start themselves again, and the new process does not get our pipes. The extensions that come with
+/// Edge keep it busy for seconds.
 #[cfg(windows)]
-const PLATFORM_FLAGS: &[&str] = &["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch"];
+const PLATFORM_FLAGS: &[&str] =
+    &["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch", "--disable-component-extensions-with-background-pages"];
 #[cfg(target_os = "macos")]
 const PLATFORM_FLAGS: &[&str] = &[];
 
@@ -183,8 +185,8 @@ struct Started {
 /// How long a browser may take to write down what it has to keep.
 const FAREWELL: Duration = Duration::from_secs(10);
 
-/// How long a browser may take to say where it can be joined.
-const ANNOUNCEMENT: Duration = Duration::from_secs(30);
+/// How long a browser may take to start.
+pub const START: Duration = Duration::from_secs(30);
 
 impl Browser {
     pub async fn launch(launch: &Launch) -> Result<Self> {
@@ -224,7 +226,7 @@ impl Browser {
             }
         };
         let late = |_| PluginError::timeout("the browser did not say where it can be joined");
-        let address = timeout(ANNOUNCEMENT, written).await.map_err(late)?;
+        let address = timeout(START, written).await.map_err(late)?;
         Ok((address, process.lock().await.id()))
     }
 

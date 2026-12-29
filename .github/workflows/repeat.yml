@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: drawn, commit: 79068226c95d889c3c44ad0e850d45e4b554dce6 }
+          - { name: drawn, commit: c39af89d7ab53d5574bae842534cf0156f3dadf5 }
           - { name: pauses, commit: f46d9da822601e962f1a2a166034c0607d380bf2 }
     name: build ${{ matrix.name }}
     steps:
@@ -32,15 +32,17 @@ jobs:
           name: built-${{ matrix.name }}
           path: built-${{ matrix.name }}.tar
           retention-days: 3
-  specs:
+  epic-stack:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: f46d9da822601e962f1a2a166034c0607d380bf2
+          sparse-checkout: trial
+          path: ours
+      - run: cp ours/trial/repeat.mjs . && rm -rf ours
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: built-*
@@ -48,41 +50,52 @@ jobs:
       - run: for file in built-*.tar; do tar -xf "$file"; done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
-        working-directory: compat/playwright/conformance
+          node-version: 22
       - run: |
-          bad=0
-          built=$GITHUB_WORKSPACE/built
-          npx playwright test pauses --repeat-each=20 --reporter=line || bad=1
-          for name in drawn; do
-            echo "== $name, which may fail"
-            $built/$name/everytest check pauses --repeat-each=20 --no-session || true
-          done
-          echo "== pauses"
-          $built/pauses/everytest check pauses late --repeat-each=20 --no-session || bad=1
-          EVERYTEST_RUNTIME=node $built/pauses/everytest check pauses late --repeat-each=20 --no-session || bad=1
-          node compare.mjs $built/pauses/everytest || bad=1
-          EVERYTEST_RUNTIME=node node compare.mjs $built/pauses/everytest || bad=1
-          exit $bad
-        working-directory: compat/playwright/conformance
-  plugin:
+          git init -q project && cd project
+          git fetch -q --depth=1 https://github.com/epicweb-dev/epic-stack 2a2880835b5bc93daf9bfff9912980cdf8b945a8 && git checkout -q FETCH_HEAD
+          cp .env.example .env
+          npm ci --no-audit --no-fund
+          npx prisma migrate deploy
+          npx prisma generate --sql
+          npm run build
+          npx playwright install chromium
+      - run: node repeat.mjs project "Users can update their profile photo" 4 25 playwright=playwright pauses=built/pauses/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: epic-stack
+          path: results
+          retention-days: 14
+  uptime-kuma:
+    needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: f46d9da822601e962f1a2a166034c0607d380bf2
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          sparse-checkout: trial
+          path: ours
+      - run: cp ours/trial/repeat.mjs . && rm -rf ours
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          merge-multiple: true
+      - run: for file in built-*.tar; do tar -xf "$file"; done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
-      - run: npx --yes playwright@1.66.1 install --only-shell chromium
+          node-version: 26
       - run: |
-          bad=0
-          rustup component add clippy rustfmt
-          cargo fmt --check || bad=1
-          cargo clippy --all-targets --locked -- -D warnings || bad=1
-          cargo test --locked -p everytest-chromium -p everytest-engine || bad=1
-          exit $bad
+          git init -q project && cd project
+          git fetch -q --depth=1 https://github.com/louislam/uptime-kuma 45eaf9d33836029ea6376b68468a2e744824db23 && git checkout -q FETCH_HEAD
+          npm clean-install --no-fund --no-audit
+          npm run build
+          npx playwright install chromium
+      - run: node repeat.mjs project "saves the data retention period" 10 1 playwright=playwright drawn=built/drawn/everytest pauses=built/pauses/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uptime-kuma
+          path: results
+          retention-days: 14

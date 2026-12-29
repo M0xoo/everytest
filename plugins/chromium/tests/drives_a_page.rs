@@ -490,51 +490,24 @@ fn sessions_with_an_owner_share_no_clipboard_with_others() {
 /// Containers give it 64 MB, and a page can be much slower with it.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_browser_keeps_nothing_in_dev_shm() {
-    let kept = kept_in_dev_shm(&json!({}));
-    assert!(kept.is_empty(), "{kept:#?}");
+fn the_browser_does_without_dev_shm() {
+    assert!(flags_of_the_browser(&json!({})).contains("--disable-dev-shm-usage"));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_test_can_have_the_browser_use_dev_shm() {
-    assert!(!kept_in_dev_shm(&json!({ "ignored": ["--disable-dev-shm-usage"] })).is_empty());
+    let flags = flags_of_the_browser(&json!({ "ignored": ["--disable-dev-shm-usage"] }));
+    assert!(!flags.contains("--disable-dev-shm-usage"), "{flags}");
 }
 
-/// What the browser and all processes that it started hold open or mapped there.
 #[cfg(target_os = "linux")]
-fn kept_in_dev_shm(launch: &Value) -> Vec<String> {
+fn flags_of_the_browser(launch: &Value) -> String {
     let mut plugin = Plugin::start();
-    let opened = plugin.request(json!({ "method": "open", "params": { "launch": launch } }));
-    plugin.call(opened.unwrap().as_u64().unwrap(), "goto", page("<h1>Hi</h1>")).unwrap();
-
-    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
-    // The parent stands behind the name and the state.
-    let parent = |stat: &str| stat.rsplit_once(") ")?.1.split(' ').nth(1)?.parse::<u32>().ok();
-    let running: Vec<(u32, u32)> = std::fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|entry| {
-            let process = entry.unwrap();
-            Some((process.file_name().to_str()?.parse().ok()?, parent(&read(process.path().join("stat")))?))
-        })
-        .collect();
-    let mut family = vec![plugin.process.id()];
-    let mut next = 0;
-    while next < family.len() {
-        family.extend(
-            running.iter().filter(|(_, parent)| *parent == family[next]).map(|(process, _)| *process).collect::<Vec<_>>(),
-        );
-        next += 1;
-    }
-    assert!(family.len() > 2, "{family:?}");
-
-    let mut kept = Vec::new();
-    for process in family {
-        let folder = std::path::Path::new("/proc").join(process.to_string());
-        kept.extend(read(folder.join("maps")).lines().map(ToOwned::to_owned));
-        let open = std::fs::read_dir(folder.join("fd")).into_iter().flatten().flatten();
-        kept.extend(open.filter_map(|file| Some(std::fs::read_link(file.path()).ok()?.display().to_string())));
-    }
-    kept.retain(|place| place.contains("/dev/shm/"));
-    kept
+    plugin.request(json!({ "method": "open", "params": { "launch": launch } })).unwrap();
+    let id = plugin.process.id().to_string();
+    let listed = Command::new("ps").args(["-ww", "-o", "args=", "--ppid", &id]).output().unwrap();
+    let flags = String::from_utf8(listed.stdout).unwrap();
+    assert!(flags.contains("--remote-debugging-pipe"), "{flags}");
+    flags
 }

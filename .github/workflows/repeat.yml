@@ -1,0 +1,118 @@
+name: One test again and again
+on:
+  push:
+    branches: [photo-trial]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        include:
+          - { name: main, commit: af1c9df08a88f090176cd3a9fa8c619d0702f22f }
+          - { name: drawn, commit: 79068226c95d889c3c44ad0e850d45e4b554dce6 }
+          - { name: arrived, commit: 79d610a31bba116112ef9bd45c8f15e7bdabeafc }
+    name: build ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.commit }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          cargo build --release --locked
+          mkdir -p built/$NAME
+          find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} built/$NAME/ \;
+          tar -cf built-$NAME.tar built
+        env:
+          NAME: ${{ matrix.name }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.name }}
+          path: built-${{ matrix.name }}.tar
+          retention-days: 3
+  epic-stack:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: trial
+          path: ours
+      - run: cp ours/trial/repeat.mjs . && rm -rf ours
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          merge-multiple: true
+      - run: for file in built-*.tar; do tar -xf "$file"; done
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - run: |
+          git init -q project && cd project
+          git fetch -q --depth=1 https://github.com/epicweb-dev/epic-stack 2a2880835b5bc93daf9bfff9912980cdf8b945a8 && git checkout -q FETCH_HEAD
+          cp .env.example .env
+          npm ci --no-audit --no-fund
+          npx prisma migrate deploy
+          npx prisma generate --sql
+          npm run build
+          npx playwright install chromium
+      - run: node repeat.mjs project "Users can update their profile photo" 4 25 playwright=playwright main=built/main/everytest drawn=built/drawn/everytest arrived=built/arrived/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: epic-stack
+          path: results
+          retention-days: 14
+  specs:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 79d610a31bba116112ef9bd45c8f15e7bdabeafc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          merge-multiple: true
+      - run: for file in built-*.tar; do tar -xf "$file"; done
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          bad=0
+          built=$GITHUB_WORKSPACE/built
+          npx playwright test old-page late --repeat-each=10 --reporter=line || bad=1
+          for name in main drawn; do
+            echo "== $name, which may fail"
+            $built/$name/everytest check old-page --repeat-each=10 --no-session || true
+          done
+          echo "== arrived"
+          $built/arrived/everytest check old-page late --repeat-each=10 --no-session || bad=1
+          EVERYTEST_RUNTIME=node $built/arrived/everytest check old-page late --repeat-each=10 --no-session || bad=1
+          node compare.mjs $built/arrived/everytest || bad=1
+          EVERYTEST_RUNTIME=node node compare.mjs $built/arrived/everytest || bad=1
+          exit $bad
+        working-directory: compat/playwright/conformance
+  plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 79d610a31bba116112ef9bd45c8f15e7bdabeafc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npx --yes playwright@1.66.1 install --only-shell chromium
+      - run: cargo test --locked -p everytest-chromium

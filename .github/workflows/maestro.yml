@@ -14,14 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { part: who-turns, image: android-36;google_apis }
-          - { part: places, image: android-30;google_apis }
-          - { part: places, image: android-31;google_apis }
-          - { part: places, image: android-34;default }
-          - { part: places, image: android-36;google_apis }
+        part: [scroll, swipe-direction, scroll-settings]
     env:
-      IMAGE: system-images;${{ matrix.image }};x86_64
+      IMAGE: system-images;android-36;google_apis;x86_64
       ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

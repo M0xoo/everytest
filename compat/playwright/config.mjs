@@ -38,6 +38,7 @@ function settle(config, root) {
   const projects = (config.projects?.length ? config.projects : [{ name: '' }]).map((project) => ({
     name: project.name ?? '',
     testDir: project.testDir ? absolute(project.testDir) : testDir,
+    respectGitIgnore: project.respectGitIgnore ?? config.respectGitIgnore ?? !(project.testDir || config.testDir),
     testMatch: [project.testMatch ?? config.testMatch ?? /.*\.(spec|test)\.[cm]?[jt]sx?$/].flat(),
     testIgnore: [project.testIgnore ?? config.testIgnore ?? []].flat(),
     grep: [project.grep ?? config.grep ?? []].flat(),

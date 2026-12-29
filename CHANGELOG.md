@@ -23,5 +23,6 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
   `blob`. `html` and reporters of your own run through your project's Playwright.
 - `EVERYTEST_NODE` names the Node to use where one is needed.
+- Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - An MCP server and a skill for coding agents.
 - An installer for macOS and Linux, and a package for npm with types for editors.

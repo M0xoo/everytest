@@ -3,7 +3,6 @@
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
-    ffi::OsStr,
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -22,6 +21,7 @@ use super::{
     World, artifacts,
     config::{self, Config, Patterns, Project},
     declare::{Condition, Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
+    files,
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
@@ -152,35 +152,6 @@ fn snippet(location: &Location) -> Option<String> {
     Some(shown.join("\n"))
 }
 
-/// Every script below a directory, in the order of their paths.
-fn files(directory: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![directory.to_owned()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            if name == "node_modules" || name.to_string_lossy().starts_with(".git") {
-                continue;
-            }
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
-                Ok(_) if is_script(&entry.path()) => found.push(entry.path()),
-                _ => {}
-            }
-        }
-    }
-    found.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
-    found
-}
-
-fn is_script(path: &Path) -> bool {
-    let extension = path.extension().and_then(OsStr::to_str);
-    matches!(
-        extension,
-        Some("js" | "ts" | "mjs" | "mts" | "cjs" | "cts" | "jsx" | "tsx" | "mjsx" | "mtsx" | "cjsx" | "ctsx" | "yaml" | "yml")
-    )
-}
-
 struct Worker {
     world: Rc<World>,
     directory: PathBuf,
@@ -291,7 +262,9 @@ impl Worker {
         let mut chosen = Vec::new();
         for (index, project) in config.projects.iter().enumerate().filter(|(index, _)| projects.contains(index)) {
             let live = self.live.as_ref().filter(|_| !filters.is_empty());
-            for path in live.map_or_else(|| files(&project.test_dir), |file| vec![file.clone()]) {
+            for path in
+                live.map_or_else(|| files::scripts(&project.test_dir, project.respects_git_ignore), |file| vec![file.clone()])
+            {
                 let shown = path.to_string_lossy();
                 if live.is_none() && (!project.matches.match_any(&shown) || project.ignores.match_any(&shown)) {
                     continue;

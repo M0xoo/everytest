@@ -12,7 +12,8 @@ use everytest_engine::{
     profile::{Profile, Run, compare},
     session,
 };
-use everytest_protocol::{Action, VIEW};
+use everytest_protocol::{Action, Manifest, is_internal};
+use everytest_remote as remote;
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
@@ -31,7 +32,7 @@ use crate::{BUSY, prepare, remote, run_here, text_environment};
 type Outcome<T> = everytest_engine::Result<T>;
 
 const INSTRUCTIONS: &str = "\
-EveryTest runs Playwright test files, and tests terminal programs, Android and iPhone apps too.
+EveryTest runs Playwright test files, and tests everything else there is a plugin for, such as terminal programs and apps.
 
 - To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
@@ -41,7 +42,8 @@ only one test ran, and took a second or more to get to the failing step, it wait
 from it. Once the rest passes, that call also runs the whole test from the start: only such a run proves a fix. \
 `from_start` skips the carrying on.
 - Decide whether the app or the test is wrong. Do not loosen a check just to make it pass.
-- What `page`, `terminal`, `android` and `ios` can do is in read_docs.";
+- list_plugins has everything that can be tested here, also with plugins that others wrote. What each can do is in read_docs, by \
+its name.";
 
 macro_rules! pages {
     ($($name:literal),* $(,)?) => {
@@ -76,12 +78,8 @@ const PAGES: &[(&str, &str)] = pages![
     "protocol",
 ];
 
-/// What the plugins that come with EveryTest can do, by the page that is about them.
-const ACTIONS: &[(&str, &str)] = &[
-    ("terminal", include_str!("../../../site/plugins/terminal.actions.json")),
-    ("android", include_str!("../../../site/plugins/android.actions.json")),
-    ("ios", include_str!("../../../site/plugins/ios.actions.json")),
-];
+/// What a plugin is if it is nothing to test.
+const BROWSER: &str = "browser";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -180,6 +178,8 @@ struct ReadDocs {
     /// - write-a-plugin
     /// - write-a-connection
     /// - protocol
+    ///
+    /// Or the name of an installed plugin: what it can do. `list_plugins` has them all.
     page: String,
 }
 
@@ -320,14 +320,60 @@ impl Server {
         annotations(title = "Read the docs", read_only_hint = true, open_world_hint = false)
     )]
     async fn read_docs(&self, Parameters(asked): Parameters<ReadDocs>) -> CallToolResult {
-        match PAGES.iter().find(|(name, _)| *name == asked.page) {
-            Some((name, text)) => CallToolResult::success(vec![ContentBlock::text(format!("{text}{}", actions(name)))]),
-            None => {
-                let names: Vec<_> = PAGES.iter().map(|(name, _)| *name).collect();
-                let problem = format!("there is no page \"{}\"; there is {}", asked.page, names.join(", "));
-                CallToolResult::error(vec![ContentBlock::text(problem)])
+        let page = PAGES.iter().find(|(name, _)| *name == asked.page).map(|(_, text)| *text);
+        let plugins = remote::installed();
+        let manifest = match plugins.get(&asked.page) {
+            Some(program) => Some(about(&asked.page, program).await),
+            None => None,
+        };
+        let text = match (page, manifest) {
+            (Some(page), Some(Ok(manifest))) if manifest.kinds.is_empty() => format!("{page}{}", actions(&asked.page, &manifest)),
+            (Some(page), _) => page.to_owned(),
+            (None, Some(Ok(manifest))) => {
+                let Manifest { version, .. } = &manifest;
+                let head = format!("# {}, version {version}\n\nA plugin: {}.\n", asked.page, purpose(&asked.page, &manifest));
+                if manifest.kinds.is_empty() { format!("{head}\n{KINDS}{}", actions(&asked.page, &manifest)) } else { head }
             }
+            (None, Some(Err(problem))) => return CallToolResult::error(vec![ContentBlock::text(problem)]),
+            (None, None) => {
+                let pages = PAGES.iter().map(|(name, _)| *name);
+                let others = plugins.keys().map(String::as_str).filter(|name| PAGES.iter().all(|(page, _)| page != name));
+                let names: Vec<_> = pages.chain(others).collect();
+                let problem = format!("there is no page \"{}\"; there is {}", asked.page, names.join(", "));
+                return CallToolResult::error(vec![ContentBlock::text(problem)]);
+            }
+        };
+        CallToolResult::success(vec![ContentBlock::text(text)])
+    }
+
+    #[tool(
+        description = "List every plugin that is installed here, also those EveryTest did not bring: what each is for, and how \
+                       many actions it has. `read_docs` with its name says what they are.",
+        annotations(title = "List plugins", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_plugins(&self) -> CallToolResult {
+        let asked: Vec<_> = remote::installed()
+            .into_iter()
+            .map(|(name, program)| {
+                tokio::spawn(async move {
+                    match about(&name, &program).await {
+                        Ok(manifest) => {
+                            let count = manifest.actions.iter().filter(|action| !is_internal(&action.name)).count();
+                            format!("- {name} {}: {}; {count} actions\n", manifest.version, purpose(&name, &manifest))
+                        }
+                        Err(problem) => format!("- {name}: cannot be used, {problem}\n"),
+                    }
+                })
+            })
+            .collect();
+        let mut text = String::new();
+        for line in asked {
+            text += &line.await.unwrap_or_default();
         }
+        if text.is_empty() {
+            text += "no plugin is installed";
+        }
+        CallToolResult::success(vec![ContentBlock::text(text)])
     }
 }
 
@@ -361,16 +407,34 @@ impl Server {
     }
 }
 
-/// All that the fixture of a page can do, one action a line.
-fn actions(page: &str) -> String {
-    let Some((_, actions)) = ACTIONS.iter().find(|(name, _)| *name == page) else { return String::new() };
-    let actions: Vec<Action> = serde_json::from_str(actions).unwrap_or_default();
-    let lines = actions.iter().filter(|action| action.name != VIEW);
+/// What a plugin says about itself, or why it says nothing.
+async fn about(name: &str, program: &Path) -> std::result::Result<Manifest, String> {
+    remote::describe(program, name).await.map_err(|error| error.to_string())
+}
+
+/// What a test can use it for, in a few words.
+fn purpose(name: &str, manifest: &Manifest) -> String {
+    match manifest.kinds.as_slice() {
+        [] => format!("tests ask for the fixture `{name}`"),
+        kinds if kinds.iter().any(|kind| kind == BROWSER) => "a browser: tests ask for the fixture `page`".to_owned(),
+        kinds => format!("{}, which tests do not use themselves", kinds.join(", ")),
+    }
+}
+
+/// All that the fixture of a plugin can do, one action a line.
+fn actions(name: &str, manifest: &Manifest) -> String {
+    let lines = manifest.actions.iter().filter(|action| !is_internal(&action.name));
     let lines = lines.map(|Action { name, description, kind }| {
         format!("- `{name}` ({}): {description}\n", json!(kind).as_str().unwrap_or_default())
     });
-    format!("\n## Everything `{page}` can do\n\n{}", lines.collect::<String>())
+    format!("\n## Everything `{name}` can do\n\n{}", lines.collect::<String>())
 }
+
+/// How to read [`actions`], for a plugin that has no page here.
+const KINDS: &str = "\
+Each action is a method of the fixture. `act` does something and `read` answers something: `await x.name(…)`. `select` picks a \
+part, and the actions after it are about that. `expect` waits until something is so: `await expect(x).name(…)`, or `.not` before it.
+";
 
 /// A test file with these steps.
 fn source(live: &Live, code: &str) -> String {

@@ -34,7 +34,7 @@ use crate::{
     plugin::{Plugin, content, is_ours, locate},
     stream::{Ends, Way, target},
     trust::{self, Named},
-    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, receive},
+    wire::{Answer, Entry, Frame, Hello, Left, Order, Project, Tells, receive},
 };
 
 /// Silence for longer than this means that the connection is gone; an agent never stays silent.
@@ -98,6 +98,8 @@ pub enum Ending {
     Failed,
     /// By Ctrl-C.
     Stopped,
+    /// The connection is lost for good, and it may go on there.
+    Lost,
 }
 
 /// What `attach` has to know.
@@ -144,9 +146,11 @@ pub async fn check(
     directory: &Path,
     options: Options,
     given: Variables,
+    tells: Option<Tells>,
     show: &(dyn Fn(Output) + Sync),
 ) -> Result<Ending> {
     let mut run = Run::new(on, address, directory, new_name(), show)?;
+    run.tells = tells;
     let place = machines::find(address, &run.directory)?;
     run.file = place.file;
     let mut problems = Vec::new();
@@ -297,6 +301,7 @@ struct Run<'s> {
     options: Option<Options>,
     /// Variables that tests see besides those that always travel.
     given: Variables,
+    tells: Option<Tells>,
     /// Whether it may have begun.
     is_ordered: bool,
     /// How many replies were shown.
@@ -332,6 +337,7 @@ impl<'s> Run<'s> {
             link: None,
             options: None,
             given: Variables::new(),
+            tells: None,
             is_ordered: false,
             seen: 0,
             finished: None,
@@ -388,11 +394,12 @@ impl<'s> Run<'s> {
             }
             let since = *lost_at.get_or_insert_with(Instant::now);
             if since.elapsed() > PERSISTENCE {
-                let hint = if self.is_ordered { ". The run may go on there: `everytest attach` picks it up" } else { "" };
-                return Err(Error::Setup(format!(
-                    "no connection to {name} for {} minutes: {why}{hint}",
-                    PERSISTENCE.as_secs() / 60
-                )));
+                let problem = format!("no connection to {name} for {} minutes: {why}", PERSISTENCE.as_secs() / 60);
+                if !self.is_ordered {
+                    return Err(Error::Setup(problem));
+                }
+                eprintln!("  ! {problem}. The run may go on there: `everytest attach` picks it up");
+                return Ok(Ending::Lost);
             }
             let minutes = since.elapsed().as_secs() / 60;
             if minutes > told {
@@ -542,7 +549,7 @@ impl<'s> Run<'s> {
         }
         // From here on it may run, even if the connection breaks right now.
         self.is_ordered = true;
-        let order = Order::Run { run: self.name.clone(), from: self.seen, options };
+        let order = Order::Run { run: self.name.clone(), from: self.seen, options, tells: self.tells.clone() };
         self.link()?.send(&order, &[]).await
     }
 

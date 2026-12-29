@@ -757,6 +757,10 @@ impl Plugin for Chromium {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn kinds(&self) -> Vec<String> {
+        vec!["browser".to_owned()]
+    }
+
     fn actions(&self) -> Vec<Action> {
         ACTIONS
             .iter()

@@ -10,6 +10,7 @@ use std::{
 };
 
 use everytest_protocol::Json;
+use everytest_protocol::event::RUNS;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
@@ -563,6 +564,9 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
     let reporters = Reporters::read(&config.reporter, &options.env, &config.root, &directory, config.shard);
     if let Some(run) = &mut crew.run {
         run.leaves = leaves(&config, &reporters);
+        if options.tells_where {
+            run.leaves.push(directory.join(RUNS));
+        }
     }
     console.set_quiet(config.quiet || reporters.is_for_a_program());
     // Servers take the longest to start, so they start while the tests are being collected.

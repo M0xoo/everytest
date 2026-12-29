@@ -1,7 +1,7 @@
 //! Runs a plugin that this command itself uses, and asks it things.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs, io, iter,
     path::{Path, PathBuf},
     process::Stdio,
@@ -86,6 +86,38 @@ pub fn content(name: &str, directory: &Path, program: &Path) -> io::Result<Vec<u
     }
     files.sort();
     Ok(files.join("\n").into_bytes())
+}
+
+/// The plugins that are there by name: next to us, and on the path. Of two with the same name, the one that is used.
+pub fn installed() -> BTreeMap<String, PathBuf> {
+    let on_path = env::var_os("PATH").unwrap_or_default();
+    let mut found = BTreeMap::new();
+    for folder in beside().into_iter().chain(env::split_paths(&on_path)) {
+        for program in fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            let name = program.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("everytest-"));
+            let Some(name) = name.and_then(|name| name.strip_suffix(env::consts::EXE_SUFFIX)) else { continue };
+            if !name.is_empty() && is_program(&program) {
+                found.entry(name.to_owned()).or_insert(program);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(file).is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_program(file: &Path) -> bool {
+    file.is_file()
+}
+
+/// Starts a plugin only to ask what it is.
+pub async fn describe(program: &Path, name: &str) -> Result<Manifest> {
+    Ok(Plugin::start(program, name).await?.manifest)
 }
 
 /// Where the programs are that came with this one.

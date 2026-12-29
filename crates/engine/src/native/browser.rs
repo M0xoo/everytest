@@ -1624,6 +1624,8 @@ impl Host for Page {
                             .map_err(|error| failed("page.close()", &error))?;
                         self.end(&world);
                     }
+                    // Listeners hear of it before the test goes on.
+                    tokio::task::yield_now().await;
                     Value::Undefined
                 }
                 "setExtraHTTPHeaders" => {

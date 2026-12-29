@@ -21,6 +21,7 @@ use tokio::{
 
 use crate::{
     Error, Filter, Result,
+    aside::Aside,
     door::{self, Door},
     event::Area,
     native, node,
@@ -294,6 +295,16 @@ pub struct Test {
     /// What its fixtures need. Node does not say, and only knows browsers.
     #[serde(default = "only_browser")]
     pub plugins: BTreeSet<Need>,
+    /// What the project says of it, which no worker knows.
+    #[serde(skip)]
+    pub aside: Option<Aside>,
+}
+
+impl Test {
+    /// Whether it may fail without failing the run.
+    pub fn is_aside(&self) -> bool {
+        self.aside.as_ref().is_some_and(|aside| !aside.is_over)
+    }
 }
 
 fn passed() -> String {

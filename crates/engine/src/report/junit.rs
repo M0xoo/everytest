@@ -5,7 +5,7 @@ use std::{fmt::Write as _, path::Path};
 use serde_json::Value;
 
 use super::{Entry, Report, Run, Totals, Verdict, day, relative};
-use crate::output::Output;
+use crate::{aside::Aside, output::Output};
 
 struct Settings<'a> {
     has_project: bool,
@@ -134,6 +134,14 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
     case.children.extend(said(report, counted, settings));
     let prefix = if entry.is_ok() { "flaky" } else { "rerun" };
     case.children.extend(others.iter().filter(|run| run.status() != "passed").map(|run| again(report, run, prefix, settings)));
+    let failure = || {
+        let text = entry.result().map(|result| report.failure(entry.test, result, !settings.has_no_tags, false));
+        text.unwrap_or_default()
+    };
+    if entry.verdict() == Verdict::SetAside {
+        let why = entry.test.aside.as_ref().map(Aside::describe).unwrap_or_default();
+        case.children.push(Element { text: failure(), ..Element::new("skipped", vec![("message", why)]) });
+    }
     if !entry.is_ok() {
         let problem = counted.iter().find_map(problem).unwrap_or_else(|| Problem {
             kind: "failure",
@@ -146,10 +154,8 @@ fn case(report: &Report, entry: &Entry, suite: &str, project: &str, settings: &S
                 entry.test.titles.last().cloned().unwrap_or_default()
             ),
         });
-        let text = entry.result().map(|result| report.failure(entry.test, result, !settings.has_no_tags, false));
-        let text = text.unwrap_or_default();
         let attributes = vec![("message", problem.message), ("type", problem.name)];
-        case.children.push(Element { text, ..Element::new(problem.kind, attributes) });
+        case.children.push(Element { text: failure(), ..Element::new(problem.kind, attributes) });
     }
     case
 }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Event, Result, event, node,
+    Error, Event, Result, aside, event, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
@@ -353,7 +353,8 @@ async fn open(crew: &mut Crew, options: &Options) -> Result<Opened> {
         grep: options.grep.clone(),
         grep_invert: options.grep_invert.clone(),
     };
-    let tests = finder.select(wanted, &config, options, &console).await?;
+    let mut tests = finder.select(wanted, &config, options, &console).await?;
+    aside::mark(&mut tests, &config)?;
     let Finder { idle, for_node, .. } = finder;
     Ok(Opened { idle, config, reporters, servers, tests, for_node })
 }
@@ -783,11 +784,12 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     assignment.left_out(&remaining, true, &known).for_each(|test| report.leave_out(test));
                     let (again, is_retried) = assignment.again(remaining, true, &known);
                     let tried = Tried { result, place, began: assignment.began };
-                    if let Some(test) = assignment.test(tried.result.index, &known) {
+                    let test = assignment.test(tried.result.index, &known);
+                    if let Some(test) = test {
                         console.happened(|| tried.event(test));
                     }
+                    failures += usize::from(!test.is_some_and(Test::is_aside));
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
-                    failures += 1;
                     if !is_retried {
                         schedule.abandon_dependents(assignment.group.project);
                     }
@@ -850,9 +852,10 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     console.error_line(format_args!("  ! {} ended without a result", report.title(test)));
                 }
                 assignment.left_out(&remaining, failed, &known).for_each(|test| report.leave_out(test));
+                let is_aside = assignment.failed.and_then(|turn| assignment.test(turn.index, &known)).is_some_and(Test::is_aside);
                 let (again, is_retried) = assignment.again(remaining, failed, &known);
                 if failed && !is_retried {
-                    failures += 1;
+                    failures += usize::from(!is_aside);
                     schedule.abandon_dependents(assignment.group.project);
                 }
                 schedule.finish(again);

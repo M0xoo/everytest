@@ -128,11 +128,11 @@ impl Blob {
             self.say("onAttach", json!({ "testId": id, "resultId": result, "attachments": attachments }));
         }
         let timeout = run.result.timeout.unwrap_or(entry.test.timeout);
-        let test = json!({ "testId": id, "expectedStatus": run.result.expected, "timeout": timeout, "annotations": [] });
+        let test = json!({ "testId": id, "expectedStatus": entry.expected(run), "timeout": timeout, "annotations": [] });
         let end = json!({
             "id": result, "duration": run.result.duration, "status": run.status(),
             "errors": run.errors().iter().map(error).collect::<Vec<_>>(),
-            "annotations": annotations(report, &run.result.annotations),
+            "annotations": annotations(report, &super::with_aside(entry.test, &run.result.annotations)),
         });
         self.say("onTestEnd", json!({ "test": test, "result": end }));
     }
@@ -224,7 +224,7 @@ fn add(suites: &mut Vec<Value>, report: &Report, entry: &Entry, id: &str) {
     within.push(json!({
         "testId": id, "title": test.titles.last(), "location": { "file": file, "line": test.line, "column": test.column },
         "retries": test.retries, "tags": test.all_tags, "repeatEachIndex": test.round,
-        "annotations": annotations(report, &test.annotations),
+        "annotations": annotations(report, &super::with_aside(test, &test.annotations)),
     }));
 }
 

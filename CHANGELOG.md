@@ -28,6 +28,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there.
+- `everytest.aside.json` sets a flaky test aside, with a reason and an end date: it still runs and is reported, but does not fail the
+  run.
 - A background session that stays ready for the next run, and `isolate: false` for tests that share a browser context.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json`, `junit` and
   `blob`. `html` and reporters of your own run through your project's Playwright.

@@ -231,14 +231,13 @@ impl Page {
     }
 
     /// Moves through history; `false` when there is nowhere to go.
-    pub async fn traverse(&self, delta: i64, deadline: Instant) -> Result<bool> {
+    pub async fn traverse(&self, delta: i64, until: LoadState, deadline: Instant) -> Result<bool> {
         let before = self.tab.state.borrow().moves;
         match self.send("browsingContext.traverseHistory", json!({ "delta": delta })).await {
             Err(error) if error.message.starts_with("no such history entry") => return Ok(false),
             outcome => outcome?,
         };
-        let is_there =
-            |state: &State| state.moves != before && state.main().navigating.is_none() && state.main().reached(LoadState::Load);
+        let is_there = |state: &State| state.moves != before && state.main().navigating.is_none() && state.main().reached(until);
         self.wait(deadline, || "history did not move".into(), is_there).await?;
         Ok(true)
     }

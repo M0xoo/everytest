@@ -200,7 +200,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("add_cookie", "Add or replace `cookie`"),
     ("goto", "Load `url`, until `until`"),
     ("reload", "Reload the page"),
-    ("traverse", "Move `delta` entries through history"),
+    ("traverse", "Move `delta` entries through history, until `until`"),
     ("wait_for_load", "Wait for the load state `until`"),
     ("url", "The current address"),
     ("click", "Click `target` once it is visible, enabled, still and uncovered"),
@@ -410,10 +410,14 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             #[derive(Deserialize)]
             struct Goto {
                 url: String,
+                referrer: Option<String>,
                 #[serde(default)]
                 until: LoadState,
             }
-            let Goto { url, until } = from_json(params)?;
+            let Goto { url, referrer, until } = from_json(params)?;
+            if referrer.is_some() {
+                return Err(PluginError::unsupported("referer"));
+            }
             to_json(&page.goto(&page.frame(within()?, deadline).await?, &url, until, deadline).await?)
         }
         "reload" | "wait_for_load" => {
@@ -434,8 +438,11 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             #[derive(Deserialize)]
             struct Traverse {
                 delta: i64,
+                #[serde(default)]
+                until: LoadState,
             }
-            to_json(&page.traverse(from_json::<Traverse>(params)?.delta, deadline).await?)
+            let Traverse { delta, until } = from_json(params)?;
+            to_json(&page.traverse(delta, until, deadline).await?)
         }
         "url" => to_json(&page.url()),
         "click" => {
@@ -519,7 +526,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
         "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
         "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
-            if action == "read" {
+            if matches!(action, "read" | "select" | "dispatch_event") {
                 page.let_draw().await;
             }
             let mut asked: serde_json::Map<String, serde_json::Value> = from_json(params)?;

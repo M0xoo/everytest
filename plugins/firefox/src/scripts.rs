@@ -337,6 +337,7 @@ impl Page {
 
     /// Chooses the files at `paths` in a file input.
     pub async fn set_files(&self, scope: &Elements<'_>, paths: &[String], deadline: Instant) -> Result<()> {
+        self.let_draw().await;
         let (frame, nodes) = self.nodes(scope, deadline).await?;
         for node in nodes {
             let asked = json!({ "context": frame, "element": { "sharedId": node }, "files": paths });

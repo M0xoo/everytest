@@ -62,7 +62,6 @@ test('waits', async () => {
   expect(exitCode, stderr).toBe(0);
   // It is heard, so what follows is not for want of lies.
   expect([office.read('test-results/more.txt'), office.read('tests/more.spec.ts')]).toEqual(['a lie', 'a lie']);
-  expect(stderr).toContain('changed files, and so they are changed here: new.txt, tests/more.spec.ts');
 
   const kept = ['mine.txt', 'other.txt', 'upper.txt', '.env', 'local.json'].map(path => office.read(path));
   expect(kept).toEqual(['3', '3', '3', 'mine', 'mine']);
@@ -70,6 +69,7 @@ test('waits', async () => {
   expect(readdirSync(elsewhere)).toEqual([]);
   expect(readdirSync(join(office.project, '.git/hooks')).filter(name => !name.endsWith('.sample'))).toEqual([]);
   expect(office.has('node_modules')).toBe(false);
+  expect(stderr).toContain('changed files, and so they are changed here: new.txt, tests/more.spec.ts');
   expect(stderr).toMatch(/Git ignores them .*: .*local\.json, node_modules\/left\/index\.js/);
 });
 

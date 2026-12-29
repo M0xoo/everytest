@@ -107,9 +107,13 @@ const chainOf = (id) => {
 };
 const subjectOf = (chain) => chain.slice(1).reduce((subject, ask) => ask(subject), chain[0]);
 
+const isShadow = (value) => value?.nodeType === 11 && Boolean(value.host);
 const KINDS = {
   element: (value) => isElements(value),
-  document: (value) => isDocument(value) || (isJQuery(value) && isDocument(value[0])),
+  document: (value) => {
+    const one = isJQuery(value) ? value[0] : value;
+    return isDocument(one) || isShadow(one);
+  },
   window: (value) => isWindow(value) || (isJQuery(value) && isWindow(value[0])),
 };
 
@@ -241,6 +245,7 @@ const runQuery = async (command, list, at) => {
     () => {
       base = subjectOf(chain);
       if (!mayBeNothing) checkExistence(command, base, chain);
+      if (assertions.length && !asksForExistence(assertions)) checkAttached(assertions[0], base);
       return [hold(assertions, base, command)];
     },
     command.timeout,
@@ -323,7 +328,7 @@ const runAction = async (command, list, at) => {
   if (open.length) await runAssertions(command, open);
 };
 
-/** Assertions behind something that is not asked again: what it gave is looked at until they hold. */
+/** Assertions behind something that is not asked again: what it gave is looked at until they hold, but only once behind a `then`. */
 const runAssertions = async (command, assertions) => {
   const chain = chainOf(command.chain);
   let base;
@@ -331,7 +336,7 @@ const runAssertions = async (command, assertions) => {
     base = subjectOf(chain);
     if (!asksForExistence(assertions)) checkAttached(assertions[0], base);
     return [hold(assertions, base, command)];
-  }, command.extra.timeout ?? setting('defaultCommandTimeout'));
+  }, command.name === 'then' && !command.nested.length ? 0 : (command.extra.timeout ?? setting('defaultCommandTimeout')));
   assertions.forEach((assertion) => (assertion.isDone = true));
   if (result[0] !== base) state.subjects.set(command.chain, [result[0]]);
 };
@@ -354,7 +359,7 @@ const limited = (promise, command) => {
       () => reject(new CypressError(command.expired?.(limit) ?? `\`cy.${command.name}()\` timed out after waiting \`${limit}ms\`.\n\nYour callback function returned a promise that never resolved.\n\nThe callback function was:\n\n${command.args.find((one) => typeof one === 'function') ?? ''}`)),
       limit,
     );
-    promise.then(resolve, reject).finally(() => pristine.clearTimeout(timer));
+    Promise.resolve(promise).then(resolve, reject).finally(() => pristine.clearTimeout(timer));
   });
 };
 

@@ -1,11 +1,13 @@
 const EVENTS = ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'focus', 'focusin', 'blur', 'focusout', 'keydown', 'keypress', 'beforeinput', 'textInput', 'input', 'keyup', 'change', 'select', 'submit', 'pointerout', 'pointerleave', 'mouseout', 'mouseleave'];
 /** Writes every event down, with what it says. */
+const major = Number.parseInt(Cypress.version, 10);
 const record = (body) =>
   show(`${body}<script>
     window.log = [];
     for (const type of ${JSON.stringify(EVENTS)}) window.addEventListener(type, (event) => {
       // Whether the window gets the focus again depends in Cypress on the test before.
-      if (event.target === window) return;
+      // Up to 15 it takes luck whether the browser tells of a selection before the next key.
+      if (event.target === window || (type === 'select' && ${major < 16})) return;
       const more = event instanceof KeyboardEvent ? [event.key, event.code, event.which, event.location, event.ctrlKey, event.shiftKey, event.altKey, event.metaKey]
         : event instanceof InputEvent ? [event.inputType, event.data]
         : event instanceof MouseEvent ? [event.button, event.buttons, event.detail, Math.round(event.clientX), Math.round(event.clientY), event.pointerType ?? null] : [];

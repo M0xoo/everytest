@@ -17,7 +17,7 @@ const missing = (what) => stop(`EveryTest cannot do ${what} yet.`, { isMissing: 
 
 const isRegExp = (value) => Object.prototype.toString.call(value) === '[object RegExp]';
 const isDefined = (value) => value !== undefined && value !== null;
-const isPromise = (value) => isDefined(value) && typeof value.then === 'function' && !(value instanceof Chainer);
+const isPromise = (value) => isDefined(value) && typeof value.then === 'function' && !(value instanceof Chainer) && value !== cy;
 
 /** An error from anything that can be thrown. */
 const toError = (thrown) => {

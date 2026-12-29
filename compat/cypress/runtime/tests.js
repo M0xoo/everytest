@@ -320,9 +320,11 @@ class Run {
   async suite(suite) {
     if (!this.isAnyIn(suite)) return;
     const tests = [...suite.allTests()].filter((test) => this.chosen.has(test.index));
+    // It was over before the tests moved to another origin. One that was not begins again, with its hooks.
+    if (tests.every((test) => resumed.isDone(test))) return;
     const isAwake = (test) => !test.isPending() && isForHere(test);
-    const first = tests.find(isAwake);
-    if (first && !resumed.isPast(suite)) {
+    const first = tests.find((test) => isAwake(test) && !resumed.isDone(test));
+    if (first) {
       for (const hook of suite.hooks.before) {
         const error = await this.hook(hook, first);
         if (error) {
@@ -335,7 +337,6 @@ class Run {
           return;
         }
       }
-      resumed.passed(suite);
     }
     let stopped = null;
     for (const test of suite.tests) {

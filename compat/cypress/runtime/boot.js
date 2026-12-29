@@ -6,14 +6,7 @@ Object.assign(Cypress, { version: given.version, spec: given.spec, browser: give
 
 /** What was done before the tests moved to another origin. */
 const resumed = {
-  known: given.resumed ?? { passed: [], done: [] },
-  nameOf: (suite) => suite.titlePath().join('\n'),
-  isPast(suite) {
-    return this.known.passed.includes(this.nameOf(suite));
-  },
-  passed(suite) {
-    this.known.passed.push(this.nameOf(suite));
-  },
+  known: given.resumed ?? { leads: {} },
   isDone(test) {
     return this.known.test !== undefined && test.index < this.known.test;
   },
@@ -21,7 +14,7 @@ const resumed = {
     return this.known.test === test.index ? this.known.attempt : 0;
   },
   list() {
-    return { passed: this.known.passed, sessions: [...sessions], values: { env: config.values.env, expose: config.values.expose } };
+    return { leads: this.known.leads, sessions: [...sessions], values: { env: config.values.env, expose: config.values.expose } };
   },
 };
 for (const [key, session] of given.resumed?.sessions ?? []) sessions.set(key, session);
@@ -55,7 +48,7 @@ window.__everytest_forget = (spec) => {
 };
 window.__everytest_run = async (chosen) => {
   const all = numbered();
-  if (loadErrors.length) return say('broken', { errors: loadErrors.map(told) });
+  if (loadErrors.length) return say('broken', { errors: loadErrors.map((error) => told(fromTest(error, false))) });
   page.renew();
   tell('run:start');
   try {

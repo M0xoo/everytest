@@ -209,6 +209,7 @@ const hearOf = ({ kind, ...given }) => {
   if (kind === 'request') return requests.arrived(given);
   if (kind === 'response') return requests.answered(given);
   if (kind === 'failed') return requests.failed(given);
+  if (kind === 'led') return page.led?.(given.origin);
   if (kind === 'outside') return page.sendTo(given.url);
   if (kind === 'moved') page.elsewhere = given.origin === location.origin ? null : given.origin;
 };

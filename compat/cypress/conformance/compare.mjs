@@ -1,5 +1,6 @@
 // Runs this suite with Cypress and with EveryTest, and prints every test that ends or sees something differently.
-// usage: node compare.mjs <everytest binary> [--known <file>]   (with Cypress installed here)
+// usage: node compare.mjs <everytest binary>   (with Cypress installed here)
+// What is different and has a reason is in known.json: for all versions, or by version.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,8 +9,8 @@ import { serve } from './server.mjs';
 import { begin, seenIn } from './witness.mjs';
 
 const directory = import.meta.dirname;
-const [binary, option, known] = process.argv.slice(2);
-if (!binary || (option && option !== '--known')) throw new Error('usage: node compare.mjs <everytest binary> [--known <file>]');
+const [binary] = process.argv.slice(2);
+if (!binary) throw new Error('usage: node compare.mjs <everytest binary>');
 const output = process.env.OUTPUT ?? tmpdir();
 const cache = join(output, 'cache');
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
@@ -116,7 +117,9 @@ const isIdle = (name) => {
   return title === 'once' || turns.get(state.test) > 1;
 };
 `;
-  writeFileSync(core, planted + source.replace(runs, 'let result = isIdle(name) ? undefined : definition.run.apply('));
+  const asks = 'const ask = definition.run.apply(command, command.args);';
+  if (source.split(asks).length !== 2) throw new Error('the place where queries begin is not known any more');
+  writeFileSync(core, planted + source.replace(runs, 'let result = isIdle(name) ? undefined : definition.run.apply(').replace(asks, 'const ask = isIdle(command.name) ? () => undefined : definition.run.apply(command, command.args);'));
   // A double that is idle exists, but takes nothing's place.
   const doubles = core.replace(/core\.js$/, 'doubles.js');
   let text = readFileSync(doubles, 'utf8');
@@ -139,11 +142,13 @@ const settled = (value) =>
     .replace(/after \d+ms/g, 'after …ms')
     .replace(/(\\n\\n)?https:\/\/on\.cypress\.io\/[\w/-]+/g, '')
     .replaceAll(directory, '')
+    .replace(/ at [\w.<> ]+ \(http[^)]*\)/g, ' at …')
     .replace(/(\\"date\\": \\")[^"\\]+/g, '$1…')
     .replace(/"(expiry|duration|timeStamp|startedAt|endedAt)":[\d.]+/g, '"$1":0');
 const bySight = (seen) => new Map(seen.map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, facts.map(settled)]));
 
-const listed = known ? read(known) : {};
+const major = theirs.version.split('.')[0];
+const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([, why]) => why));
 const differs = new Map();
 const differ = (name, text) => differs.set(name, [...(differs.get(name) ?? []), text]);
 const short = (text) => (text === undefined || text === null ? 'nothing' : text.length > 400 ? `${text.slice(0, 400)}…` : text);
@@ -183,8 +188,8 @@ for (const name of theirs.tests.keys()) {
   const [cypress, everytest, without] = [theirs, mine, idle].map(({ effects }) => JSON.stringify(effects[`${command}-${title}`]));
   if (cypress === undefined) differ(name, 'the application saw nothing of it in Cypress');
   else if (cypress !== everytest) differ(name, `has another effect\n      cypress:   ${short(cypress)}\n      everytest: ${short(everytest)}`);
-  else if (title === 'twice' && without === undefined) differ(name, 'the build with idle commands did not get here');
-  else if (cypress === without) differ(name, 'a command that does nothing is not noticed');
+  else if (!idle.tests.has(name)) differ(name, 'the build with idle commands did not get here');
+  else if (cypress === without && idle.tests.get(name).state === 'passed') differ(name, 'a command that does nothing is not noticed');
   const isProven = theirs.tests.get(name).state === 'passed' && !differs.has(name);
   proven.set(command, (proven.get(command) ?? true) && isProven);
 }

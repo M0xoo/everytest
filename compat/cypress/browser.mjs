@@ -20,6 +20,7 @@ const BEGIN = `if (window !== window.top) {
   while (outermost.parent !== window.top) outermost = outermost.parent;
   Object.defineProperties(window, { __everytest_top: { value: outermost }, __everytest_parent: { value: window === outermost ? window : window.parent } });
   try { window.frameElement?.__everytest_begin?.(window); } catch {}
+  if (window === outermost) Object.defineProperty(window, 'frameElement', { value: null, configurable: true });
   if (window.parent === window.top) for (let index = 0; index < window.top.length; index++) { try { window.top[index].__everytest_begin_here?.(window); } catch {} }
 }`;
 /** Reads and changes what an origin has stored, for the tests of another one. */
@@ -83,6 +84,8 @@ export class Tab {
   #headers = new Map();
   /** Method and body of a visit that is on its way. */
   #changes = new Map();
+  /** Visits by their network id, as a server may send them on. */
+  #visits = new Map();
   #isAway = false;
   /** The address of our own page, and that of the application. */
   #own = null;
@@ -222,6 +225,15 @@ export class Tab {
     const url = new URL(request.url);
     if (responseStatusCode !== undefined || responseErrorReason) {
       if (!responseErrorReason) await this.#cookies.keep(params);
+      const visit = this.#visits.get(params.networkId);
+      if (visit && !(responseStatusCode >= 300 && responseStatusCode < 400)) {
+        this.#visits.delete(params.networkId);
+        if (visit.isFirst && !responseErrorReason && url.origin !== new URL(this.#own).origin) {
+          this.#watched.delete(requestId);
+          await this.tell({ news: { kind: 'led', origin: url.origin } });
+          return this.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+        }
+      }
       if (this.#watched.has(requestId)) return this.#answered(params);
       if (responseErrorReason) return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
       return this.#show(params);
@@ -244,6 +256,11 @@ export class Tab {
       Object.assign(headers, visit.headers);
       this.#headers.set(requestId, headers);
       this.#changes.set(requestId, visit);
+      this.#visits.set(params.networkId, { headers: visit.headers, host: url.host, isFirst: visit.isFirst });
+    } else if (this.#visits.has(params.networkId)) {
+      const { headers: { authorization, 'content-type': _, ...kept }, host } = this.#visits.get(params.networkId);
+      Object.assign(headers, kept, authorization && host === url.host && { authorization });
+      this.#headers.set(requestId, headers);
     }
     const cookie = await this.#cookies.header(params);
     // A redirect takes along what we wrote for the request before it.
@@ -364,18 +381,19 @@ export class Tab {
       await this.send('Fetch.fulfillRequest', { requestId: id, responseCode: status, responseHeaders: given, body: body.toString('base64') });
     },
     fail: ({ id }) => this.send('Fetch.failRequest', { requestId: id, errorReason: 'Failed' }),
-    visitWith: async ({ url, method, headers, body, auth }) => {
+    visitWith: async ({ url, method, headers, body, auth, isFirst = false }) => {
       this.#cookies.visits(url);
       const more = { accept: 'text/html,*/*', ...lowered(headers ?? {}) };
       if (auth) more.authorization = `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString('base64')}`;
       const isForm = body && typeof body === 'object';
       if (isForm) more['content-type'] ??= 'application/x-www-form-urlencoded';
-      this.#visit = { method, headers: more, ...(body && { text: isForm ? new URLSearchParams(body).toString() : String(body) }) };
+      this.#visit = { method, isFirst, headers: more, ...(body && { text: isForm ? new URLSearchParams(body).toString() : String(body) }) };
     },
     whyNot: ({ url }) => whyNot(url, this.config.major),
     resize: ({ width, height }) => this.resize(width, height),
     begin: async ({ keeps }) => {
       this.#visit = null;
+      this.#visits.clear();
       if (this.#routes.size) await this.asked.routes({ clear: true });
       if (keeps) return;
       this.#origins.clear();

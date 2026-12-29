@@ -96,9 +96,9 @@ const openTab = async (heard) => {
 
 // --- errors ---
 
-const describeError = ({ message, stack, place }, file) => {
+const describeError = ({ name, message, stack, place }, file) => {
   const location = placeOf(place, scripts) ?? placeOf(stack, scripts);
-  return { message: String(message), location: location ?? (file ? { file, line: 1, column: 1 } : null), snippet: location ? snippetAt(location) : null };
+  return { message: name ? `${name}: ${message}` : String(message), location: location ?? (file ? { file, line: 1, column: 1 } : null), snippet: location ? snippetAt(location) : null };
 };
 const ownError = (error, file = null) => ({ message: String(error?.message ?? error), location: file ? { file, line: 1, column: 1 } : null, snippet: null });
 

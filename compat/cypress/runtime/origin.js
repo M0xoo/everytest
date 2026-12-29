@@ -104,8 +104,8 @@ if (!isBridge) {
       page.come();
       page.frame.src = about.url;
     } else if (about.kind === 'size') {
-      Object.assign(config.now, { viewportWidth: about.size[0], viewportHeight: about.size[1] });
-      sizePage(about.size);
+      chosenSize = about.size;
+      sizePage();
     }
   });
 }
@@ -146,7 +146,7 @@ parent('origin', async function (where, ...given) {
   bridges.busy = bridge;
   try {
     answer = await askFrame(bridge, {
-      kind: 'run', text, files, args: options.args, settings: config.now, values: { env: config.values.env, expose: config.values.expose }, test: { title: state.test.title, titles: state.test.titlePath(), attempt: state.test.attempt ?? 0 },
+      kind: 'run', text, files, size, args: options.args, settings: config.now, values: { env: config.values.env, expose: config.values.expose }, test: { title: state.test.title, titles: state.test.titlePath(), attempt: state.test.attempt ?? 0 },
     });
   } catch (error) {
     if (error.name !== 'DataCloneError') throw error;
@@ -191,7 +191,8 @@ const enterBridge = () => {
     return requirable.get(name)();
   };
 
-  const runHere = async ({ id, text, files, args, settings, values, test }) => {
+  const runHere = async ({ id, text, files, args, settings, values, test, size: now }) => {
+    size = now;
     Object.assign(config.values, values);
     config.now = settings;
     for (const [name, script] of Object.entries(files)) {

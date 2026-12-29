@@ -7,6 +7,7 @@ const configured = (values) => {
   }
   Object.assign(config.values, values);
   Object.assign(config.now, values);
+  if ('viewportWidth' in values || 'viewportHeight' in values) chosenSize = null;
   sizePage();
   return config.values;
 };

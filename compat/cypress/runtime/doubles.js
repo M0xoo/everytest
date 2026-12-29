@@ -7,6 +7,7 @@ const nameable = (double, kind) => {
     as(name) {
       if (typeof name !== 'string' || !name) stop(`\`cy.${kind}.as()\` cannot be passed an empty string.`);
       double.__alias = name;
+      double.named?.(name);
       state.aliases.set(name, { chain: [double] });
       if (state.context) state.context[name] = double;
       root.ctx[name] = double;

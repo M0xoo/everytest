@@ -42,8 +42,9 @@ const isModern = () => (setting('visibilityStrategy') ?? (isVersion(16) ? 'moder
 const whyHidden = (element, { checksOpacity = true } = {}) => {
   if (!isAttached(element)) return 'detached';
   const name = nameOf(element);
-  if (name === 'body' || name === 'html') return null;
-  if (name === 'option' || name === 'optgroup') {
+  if (name === 'html') return null;
+  if (name === 'body' && !isModern()) return null;
+  if ((name === 'option' || name === 'optgroup') && !isModern()) {
     const menu = element.closest('select');
     return menu ? whyHidden(menu, { checksOpacity }) : null;
   }
@@ -66,12 +67,10 @@ const whyHiddenBefore = (element, checksOpacity) => {
   if (style.visibility === 'hidden' || style.visibility === 'collapse') return 'style';
   if (checksOpacity) for (let one = element; one; one = parentOf(one)) if (styleOf(one).opacity === '0') return 'opacity';
   for (let one = element; one; one = parentOf(one)) if (styleOf(one).display === 'none') return 'style';
-  const closed = element.closest('details:not([open])');
-  if (closed && closed !== element && !element.closest('summary')) return 'style';
   if (isTurnedAway(element)) return 'turned away';
   if (!element.offsetWidth && !element.offsetHeight && !element.getClientRects().length) return 'size';
   const isFlat = (one) => one.offsetWidth <= 0 || one.offsetHeight <= 0;
-  if (isFlat(element) && (style.overflow === 'hidden' || !hasSeenChild(element))) return 'size';
+  if (isFlat(element) && (style.overflow === 'hidden' || !isVersion(14) || !hasSeenChild(element))) return 'size';
   for (let one = parentOf(element); one; one = parentOf(one)) {
     const { overflow, overflowX, overflowY } = styleOf(one);
     if (isFlat(one) && [overflow, overflowX, overflowY].includes('hidden') && !['fixed', 'absolute'].includes(style.position)) return 'cut off';

@@ -20,6 +20,8 @@ export function witness(request, url, body) {
   if (!test) return;
   if (url.pathname === '/seen') return write({ for: test, ...JSON.parse(body) });
   const headers = Object.fromEntries(HEADERS.filter((name) => request.headers[name]).map((name) => [name, request.headers[name]]));
+  // What a browser takes for a page and for a picture depends on its version.
+  if (/image\/avif/.test(headers.accept)) headers.accept = headers.accept.startsWith('text/html') ? 'as for a page' : 'as for a picture';
   // Some versions of Cypress send an empty one.
   if (headers.cookie !== undefined) headers.cookie = ownCookies(headers.cookie) || undefined;
   const waited = url.pathname === '/effect/later' ? { waited: Date.now() - last >= 400 } : {};
@@ -92,8 +94,9 @@ export function seenIn(path) {
     else if (node !== undefined) effect.node.push(node);
     else (effect.pages[page] ??= [])[count] = what;
   }
-  // Whether the window gets the focus again depends in Cypress on the test before.
-  for (const { pages: all } of Object.values(effects)) for (const [page, told] of Object.entries(all)) all[page] = told.filter(([kind, target]) => !(['focus', 'blur'].includes(kind) && target === 'window'));
+  // Whether the window gets the focus again depends in Cypress on the test before, and its Electron does not always tell of scrolling.
+  const isElectron = process.env.BROWSER === 'electron';
+  for (const { pages: all } of Object.values(effects)) for (const [page, told] of Object.entries(all)) all[page] = told.filter(([kind, target]) => !(['focus', 'blur'].includes(kind) && target === 'window') && !(isElectron && kind === 'scroll'));
   for (const file of globSync('**/*.*', { cwd: WRITTEN })) of(basename(file).split('.')[0]).files[file] = readFileSync(join(WRITTEN, file)).toString('base64');
   for (const file of globSync('**/effects.cy.js/*.png', { cwd: PICTURES })) {
     if (file.includes('(failed)')) continue;

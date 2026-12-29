@@ -240,7 +240,13 @@ for (const name of ['length', 'lengthOf']) {
 }
 
 // Spies and stubs.
-const callsOf = (spy) => (spy.callCount ? `\n\n    The following calls were made:\n\n    ${spy.getCalls().map((one) => one.toString()).join('\n    ')}` : '');
+const shownInCall = (value) => {
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(shownInCall).join(', ')}]`;
+  if (value && Object.getPrototypeOf(value) === Object.prototype) return `{${Object.entries(value).map(([name, one]) => `${name}: ${shownInCall(one)}`).join(', ')}}`;
+  return chai.util.inspect(value);
+};
+const callsOf = (spy) => (spy.callCount ? `\n\n    The following calls were made:\n\n    ${spy.getCalls().map((one) => `${nameOfSpy(spy)}(${one.args.map(shownInCall).join(', ')})${one.returnValue === undefined ? '' : ` => ${shownInCall(one.returnValue)}`}${/ at [^\n]*$/.exec(one.toString())?.[0] ?? ''}`).join('\n    ')}` : '');
 const nameOfSpy = (spy) => spy.__alias ?? (spy.toString() || 'spy');
 const times = (count) => ({ 0: 'never', 1: 'once', 2: 'twice', 3: 'thrice' })[count] ?? `${count} times`;
 const onSpies = (name, isProperty, holds, says, showsCalls = true) => {
@@ -268,7 +274,7 @@ onSpies('calledWithNew', true, (spy) => spy.calledWithNew(), () => ['have been c
 onSpies('calledBefore', false, (spy, _, other) => spy.calledBefore(other), (_, other) => [`have been called before ${nameOfSpy(other)}`], false);
 onSpies('calledAfter', false, (spy, _, other) => spy.calledAfter(other), (_, other) => [`have been called after ${nameOfSpy(other)}`], false);
 onSpies('calledOn', false, (spy, always, context) => spy[always || 'calledOn'](context), (_, context) => [`have been called with ${chai.util.inspect(context)} as this`]);
-const listed = (given) => given.map((one) => sinon.deepEqual && JSON.stringify(one) !== undefined && typeof one !== 'object' ? JSON.stringify(one) : chai.util.inspect(one)).join(', ');
+const listed = (given) => given.map(shownInCall).join(', ');
 onSpies('calledWith', false, (spy, always, ...given) => spy[always || 'calledWith'](...given), (_, ...given) => [`have been called with arguments ${listed(given)}`]);
 onSpies('calledWithExactly', false, (spy, always, ...given) => spy[always || 'calledWithExactly'](...given), (_, ...given) => [`have been called with exact arguments ${listed(given)}`]);
 onSpies('calledOnceWith', false, (spy, _, ...given) => spy.callCount === 1 && spy.calledWith(...given), (_, ...given) => [`have been called exactly once with arguments ${listed(given)}`]);

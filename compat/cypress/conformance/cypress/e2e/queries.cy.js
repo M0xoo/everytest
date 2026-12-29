@@ -215,6 +215,14 @@ describe('finding elements', () => {
     cy.then(() => note('config', [Cypress.config('viewportWidth'), Cypress.config('viewportHeight')]));
   });
 
+  describe('a size for all tests', () => {
+    beforeEach(() => { cy.viewport(320, 480); });
+    it('lasts until the test is over', () => {
+      show('<p>x</p>');
+      cy.window().then((win) => note('size', [win.innerWidth, win.innerHeight]));
+    });
+  });
+
   it('is its first size again', () => {
     show('');
     cy.window().then((win) => note('size', [win.innerWidth, win.innerHeight]));

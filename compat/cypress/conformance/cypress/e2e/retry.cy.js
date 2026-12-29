@@ -59,6 +59,55 @@ describe('trying again', () => {
     setTimeout(() => (late.value = 'came'), 300);
     cy.wrap(null).then(() => late).should('have.property', 'value', 'came');
   });
+  const soon = () => {
+    const late = {};
+    setTimeout(() => (late.value = 'came'), 300);
+    return late;
+  };
+  const later = '<p id="a">x</p><script>setTimeout(() => { a.textContent = "y" }, 300)</script>';
+  it('waits for an element that a then gave', () => {
+    show(later);
+    cy.get('#a').then(($a) => $a).should('have.text', 'y');
+  });
+  it('waits for an element behind a then that gave nothing', () => {
+    show(later);
+    cy.get('#a').then(() => {}).should('have.text', 'y');
+  });
+  it('waits for an element that a then asked for', () => {
+    show(later);
+    cy.then(() => cy.get('#a')).should('have.text', 'y');
+  });
+  it('waits for what a then wrapped', () => {
+    cy.then(() => cy.wrap(soon())).should('have.property', 'value', 'came');
+  });
+  it('waits for what a then promised', () => {
+    cy.then(() => Promise.resolve(soon())).should('have.property', 'value', 'came');
+  });
+  it('waits for a callback behind a then', () => {
+    cy.then(soon).should((late) => expect(late.value).to.equal('came'));
+  });
+  it('waits with the second assertion behind a then', () => {
+    cy.then(soon).should('be.an', 'object').and('have.property', 'value', 'came');
+  });
+  it('waits for what a spread gave', () => {
+    cy.wrap([1]).spread(soon).should('have.property', 'value', 'came');
+  });
+  it('waits for what an each went over', () => {
+    const late = [soon()];
+    cy.wrap(late).each(() => {}).should((all) => expect(all[0].value).to.equal('came'));
+  });
+  it('waits for an element behind a within', () => {
+    show(later);
+    cy.get('#a').within(() => {}).should('have.text', 'y');
+  });
+  it('waits for an element behind a click', () => {
+    show(later);
+    cy.get('#a').click().should('have.text', 'y');
+  });
+  it('waits for what a command of its own gave', () => {
+    Cypress.Commands.add('soon', soon);
+    cy.soon().should('have.property', 'value', 'came');
+  });
   it('gives what is promised to an assertion', () => {
     failsWith('');
     cy.wrap({ soon: () => Promise.resolve('p') }).invoke('soon').should('equal', 'p');

@@ -48,8 +48,10 @@ const applySettings = (settings) => {
 };
 
 let size = null;
-const sizePage = (given) => {
-  const [width, height] = given ?? [setting('viewportWidth'), setting('viewportHeight')];
+/** What `cy.viewport` asked for, until the next test. */
+let chosenSize = null;
+const sizePage = () => {
+  const [width, height] = chosenSize ?? [setting('viewportWidth'), setting('viewportHeight')];
   if (size?.[0] === width && size?.[1] === height) return;
   size = [width, height];
   if (isBridge) return mail(window.parent, { kind: 'size', size });
@@ -64,6 +66,8 @@ const page = {
   coming: null,
   /** The listeners of the visit that is on its way. */
   visiting: null,
+  /** Is told when the server sends the first visit of a test to another origin. */
+  led: null,
   hasVisited: false,
   /** Waits until the page has drawn once more, also when a test has stopped its clock. */
   nextFrame: () => new Promise((resolve) => requestAnimationFrame(resolve)),
@@ -217,7 +221,7 @@ const watchErrors = (win) => {
     try {
       if (isForgiven()) return;
     } catch (other) {
-      return void state.interrupt?.(toError(other));
+      return void state.interrupt?.(fromTest(toError(other), false));
     }
     state.interrupt?.(error);
   };
@@ -259,6 +263,8 @@ const loadErrors = [];
 
 /** What a test finds, before its first hook. */
 const isolate = async (test) => {
+  chosenSize = null;
+  sizePage();
   state.aliases = new Map();
   requests.forget();
   boxes.restore();
@@ -321,7 +327,11 @@ parent('visit', async function (url, options = {}) {
     options = { ...options, auth: auth ?? { username: decodeURIComponent(target.username), password: decodeURIComponent(target.password) } };
     target.username = target.password = '';
   }
-  if (target.origin !== location.origin) {
+  const isFirst = !page.hasVisited && !isBridge;
+  /** The tests go on from this one, in a page of that origin. */
+  const goOnAt = (origin) => call('move', { origin, test: state.test.index, attempt: state.test.attempt ?? 0, ...resumed.list() });
+  const { leads } = resumed.known;
+  if ((isFirst && leads[target.href]) || target.origin !== location.origin) {
     if (page.hasVisited && !isVersion(12)) {
       stop(`\`cy.visit()\` failed because you are attempting to visit a URL from a different origin.\n\nYou likely need to use \`cy.origin()\`.\n\nThe new URL is considered a different origin because the following parts of the URL are different:\n\n  > ${differing(target)}\n\nYou may only \`cy.visit()\` same-origin URLs within a single test.\n\nThe previous URL you visited was:\n\n  > '${location.origin}'\n\nYou're attempting to visit this URL:\n\n  > '${target.origin}'`);
     }
@@ -334,9 +344,10 @@ parent('visit', async function (url, options = {}) {
       this.keeps = null;
       return null;
     }
-    // The tests go on from this one, in a page of that origin.
-    await call('move', { origin: target.origin, test: state.test.index, attempt: state.test.attempt ?? 0, ...resumed.list() });
-    return new Promise(() => {});
+    if (leads[target.href] !== location.origin) {
+      await goOnAt(leads[target.href] ?? target.origin);
+      return new Promise(() => {});
+    }
   }
   const win = isAppHere() ? page.window : null;
   const timeout = options.timeout ?? setting('pageLoadTimeout');
@@ -347,7 +358,14 @@ parent('visit', async function (url, options = {}) {
       win.location.hash = target.hash;
       page.moved(win);
     } else {
-      await call('visitWith', { url: target.href, method, headers, body, auth: options.auth });
+      await call('visitWith', { url: target.href, method, headers, body, auth: options.auth, isFirst });
+      let isLed = false;
+      // The server sent the first visit to another origin, where the tests belong then.
+      page.led = async (origin) => {
+        isLed = true;
+        leads[target.href] = origin;
+        await goOnAt(origin);
+      };
       // A new frame has an empty page, which is left too.
       if (!page.hasVisited && !isBridge) for (const event of ['window:before:unload', 'window:unload']) tell(event, new Event(event.split(':').slice(1).join('')));
       page.come();
@@ -355,10 +373,17 @@ parent('visit', async function (url, options = {}) {
       else if (win && page.hasVisited) win.location.href = target.href;
       else page.frame.src = target.href;
       await page.stable();
+      if (isLed) return new Promise(() => {});
       await checkLoaded(target.href, failOnStatusCode);
+      if (!isAppHere()) {
+        page.hasVisited = true;
+        this.keeps = null;
+        return null;
+      }
     }
   } finally {
     page.visiting = null;
+    page.led = null;
   }
   page.hasVisited = true;
   options.onLoad?.call(state.context, page.window);
@@ -381,9 +406,10 @@ const checkLoaded = async (url, failOnStatusCode) => {
     win = null;
   }
   if (!win) {
+    if (page.elsewhere) return;
     const why = await call('whyNot', { url }).catch(() => null);
     if (why === null) return;
-    stop(LOAD_FAILED(url, `We attempted to make an http request to this URL but the request failed without a response.\n\nWe received this error at the network level:\n\n  > Error: ${why}\n\nCommon situations why this would fail:\n  - you don't have internet access\n  - you forgot to run / boot your web server\n  - your web server isn't accessible\n  - you have weird network configuration settings on your computer`));
+    stop(LOAD_FAILED(url, `We attempted to make an http request to this URL but the request failed without a response.\n\nWe received this error at the network level:\n\n  > ${why}\n\nCommon situations why this would fail:\n  - you don't have internet access\n  - you forgot to run / boot your web server\n  - your web server isn't accessible\n  - you have weird network configuration settings on your computer`));
   }
   const [{ responseStatus: status = 200 } = {}] = win.performance.getEntriesByType('navigation');
   if (failOnStatusCode && status >= 400) {
@@ -436,15 +462,14 @@ const PHONES = {
 parent('viewport', async function (width, height) {
   if (typeof width === 'string') {
     const known = PHONES[width];
-    if (!known) stop(`\`cy.viewport()\` could not find a preset for: \`${width}\`. Available presets are: ${Object.keys(PHONES).map((name) => `\`${name}\``).join(', ')}`);
+    if (!known) stop(`\`cy.viewport()\` could not find a preset for: \`${width}\`. Available presets are: ${Object.keys(PHONES).join(', ')}`);
     if (height !== undefined && !['landscape', 'portrait'].includes(height)) stop(`\`cy.viewport()\` can only accept \`landscape\` or \`portrait\` as valid orientations. Your orientation was: \`${height}\``);
     [width, height] = height === 'landscape' ? known.toReversed() : known;
   }
   if (typeof width !== 'number' || typeof height !== 'number' || Number.isNaN(width + height)) stop('`cy.viewport()` can only accept a string preset or a `width` and `height` as numbers.');
   if (width < 0 || height < 0) stop('`cy.viewport()` `width` and `height` must be at least 0px.');
-  config.now.viewportWidth = width;
-  config.now.viewportHeight = height;
-  sizePage([width, height]);
+  chosenSize = [width, height];
+  sizePage();
   tell('viewport:changed', { viewportWidth: width, viewportHeight: height });
   this.keeps = null;
   return null;

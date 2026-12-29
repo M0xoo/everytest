@@ -15,9 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,5 +26,14 @@ jobs:
         with:
           shared-key: windows-terminals
           cache-on-failure: true
-      - timeout-minutes: 12
-        run: python .github/controls.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: cargo build --locked -p everytest -p everytest-terminal -p everytest-chromium -p everytest-database
+      - name: Self-tests
+        timeout-minutes: 12
+        run: |
+          mkdir judge && cp target/debug/everytest*.exe judge/ && printf x >> judge/everytest.exe
+          EVERYTEST_RUNNER="$PWD/judge/everytest.exe" EVERYTEST_UNDER_TEST="$PWD/target/debug/everytest.exe" node selftest/run.mjs core

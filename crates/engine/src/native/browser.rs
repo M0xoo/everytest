@@ -1470,6 +1470,20 @@ impl Page {
         Ok(())
     }
 
+    /// Where the next document is told that it was opened from.
+    pub fn referer(&self, given: &Fields) -> Flow<Option<String>> {
+        let header = |headers: &RefCell<Fields>| {
+            let headers = headers.borrow();
+            headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("referer")).map(|(_, value)| value.to_text().to_string())
+        };
+        let header = header(&self.headers).or_else(|| header(&self.context.headers));
+        let given = given.get("referer").and_then(Value::as_text).map(|referer| referer.to_string());
+        if given.is_some() && header.is_some() && given != header {
+            return Err(Stop::error("\"referer\" is already specified as extra HTTP header"));
+        }
+        Ok(given.or(header))
+    }
+
     async fn send_headers(self: &Rc<Self>, world: &World) -> Flow<()> {
         let mut headers = self.context.headers.borrow().clone();
         headers.extend(self.headers.borrow().clone());
@@ -1550,7 +1564,7 @@ impl Host for Page {
                 }
                 "goBack" | "goForward" => {
                     let delta = if &*method == "goBack" { -1 } else { 1 };
-                    let asked = params([("delta", delta.into())]);
+                    let asked = params([("delta", delta.into()), ("until", until.unwrap_or_default())]);
                     self.navigate(&world, None, || format!("page.{method}()"), "traverse", asked, limit).await?
                 }
                 "waitForTimeout" => {

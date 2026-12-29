@@ -4,6 +4,8 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+pub mod connection;
+
 use std::io::ErrorKind;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -148,6 +150,10 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub protocol: u32,
+    /// What it is besides something to test, such as [`connection::KIND`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+    #[serde(default)]
     pub actions: Vec<Action>,
 }
 

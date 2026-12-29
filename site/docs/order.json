@@ -20,7 +20,8 @@
     "carry-on",
     "reports",
     "speed",
-    "profile"
+    "profile",
+    "remote"
   ] },
   { "title": "For agents", "pages": [
     "skill",
@@ -28,6 +29,7 @@
   ] },
   { "title": "Extend", "pages": [
     "write-a-plugin",
+    "write-a-connection",
     "protocol"
   ] }
 ]

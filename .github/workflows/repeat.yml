@@ -13,7 +13,6 @@ jobs:
         include:
           - { name: fixed, commit: 0421c72939a34a60a4e90b945a6c28718a8657d0 }
           - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
-          - { name: newctx, commit: 95646bba07e7044973d1d66515dc97f299386b07 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,8 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { what: "--config probe/playwright.config.ts --repeat-each=12", build: fixed, alone: 0 }
-          - { what: "--config probe/playwright.config.ts --repeat-each=12", build: moved, alone: 0 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=20", build: fixed, alone: 0 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=20", build: moved, alone: 0 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,31 +60,3 @@ jobs:
         env:
           WHAT: ${{ matrix.what }}
           EVERYTEST_TRIAL_PAUSE: ${{ matrix.alone }}
-  spec:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: 95646bba07e7044973d1d66515dc97f299386b07
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: trial
-          path: ours
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: |
-          echo "##### whole comparison of its own"; node compare.mjs ../../../built/newctx/everytest || true
-          echo "##### whole comparison node"; EVERYTEST_RUNTIME=node node compare.mjs ../../../built/newctx/everytest || true
-        working-directory: compat/playwright/conformance

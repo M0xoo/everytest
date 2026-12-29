@@ -12,21 +12,11 @@ test(`amounts of a split, ${kind}`, async ({ browser }) => {
     addEventListener('pointerdown', () => tell('down'), true);
     addEventListener('input', () => tell('input'), true);
     addEventListener('click', () => tell('click'), true);
-    for (const name of ['Worker', 'SharedWorker'] as const) {
-      (window as any)[name] = new Proxy(window[name] as any, {
-        construct(target, args) {
-          const worker = Reflect.construct(target, args);
-          const port = name === 'Worker' ? worker : worker.port;
-          port.addEventListener('message', () => tell('answer'));
-          const post = port.postMessage;
-          port.postMessage = function (...all: any[]) {
-            tell('ask');
-            return post.apply(this, all);
-          };
-          return worker;
-        },
-      });
-    }
+    let left = '';
+    new MutationObserver(() => {
+      const now = document.querySelector('[data-testid=transaction-error]')?.textContent?.match(/[\d.,]+/)?.[0] ?? 'none';
+      if (now !== left) tell(`left:${(left = now)}`);
+    }).observe(document, { subtree: true, childList: true, characterData: true });
   });
   await page.goto('/');
   await new ConfigurationPage(page).createTestFile();
@@ -50,7 +40,7 @@ test(`amounts of a split, ${kind}`, async ({ browser }) => {
     const all: [string, number][] = (window as any).told;
     const tabs = all.filter(([what]) => what === 'Tab');
     const start = tabs[tabs.length - 1][1];
-    return all.filter(([, at]) => at > start - 200 && at < start + 400).map(([what, at]) => `${what} ${Math.round(at - start)}`).join(', ');
+    return all.filter(([, at]) => at > start - 300 && at < start + 400).map(([what, at]) => `${what} ${Math.round(at - start)}`).join(', ');
   });
   console.log(`PROBE ${kind}: ${titles.join(' ')} | ${told}`);
   expect(titles).toEqual(['100.00', '25.00', '75.00']);

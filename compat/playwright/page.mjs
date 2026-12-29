@@ -311,12 +311,12 @@ export class Page extends Emitter(Finders(Object)) {
       const decide = (id, decision) => this.#ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
-    if (['crash', 'dialog_closed', 'page_gone'].includes(event)) return;
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
-    if (event !== 'dialog') return this.#traffic.hear(event, data);
+    if (['request', 'response', 'headers', 'request_ended'].includes(event)) return this.#traffic.hear(event, data);
+    if (event !== 'dialog') return;
     const dialog = new Dialog(this._api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
     return this._tell('dialog', dialog) || dialog.dismiss();
   }
@@ -558,6 +558,9 @@ export class Page extends Emitter(Finders(Object)) {
     refuse('page.close()', { runBeforeUnload });
     if (this.#closed) return;
     await this._call('close_page', {});
+    this._end();
+  }
+  _end() {
     this.#closed = true;
     this._tell('close', this._api);
   }
@@ -664,6 +667,7 @@ export class BrowserContext extends Emitter(Object) {
   #session;
   #first = true;
   #pages = [];
+  #closed = false;
   #request;
   #initScripts = [];
   /** Settings changed since it was opened. */
@@ -889,8 +893,12 @@ export class BrowserContext extends Emitter(Object) {
     current.connection.unlisten(PLUGIN, this.#session);
     BrowserContext.#urls.delete(this.#session);
     BrowserContext.#origins.delete(this.#session);
+    if (this.#closed) return;
+    this.#closed = true;
+    const pages = this.pages();
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
+    for (const page of pages) page._end();
   }
 }
 

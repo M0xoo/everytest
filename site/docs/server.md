@@ -3,7 +3,7 @@ title: A server for a team
 description: Run a server that knows who is in your team, and sign in to it.
 ---
 
-> This is not in a release yet. So far people can sign in and form teams; projects, keys and runs come next.
+> This is not in a release yet. So far people can sign in, form teams, and make projects and keys; runs come next.
 
 A server is one program and one file. Write `server.yml`:
 
@@ -50,10 +50,16 @@ Everybody who signs in gets an account of their own. One person can make one tea
 
 | | Owner | Member | Viewer |
 |---|---|---|---|
-| See the team | yes | yes | yes |
+| See the team and its projects | yes | yes | yes |
+| Make projects, and keys for them | yes | yes | |
+| Limit or delete a project, end the keys of others | yes | | |
 | Invite, change roles, take people out, delete the team | yes | | |
 
-A team always has an owner. Who is taken out is out at once.
+A team always has an owner. Who is taken out is out at once, and the keys they made stop.
+
+## Projects and keys
+
+A project belongs to an account, and is called `acme/shop`. For what cannot sign in, such as a CI system, make a key. It is for one project, is shown once and ends after 90 days, or when you say. The server keeps a hash of it, and tells when it was last used. A key opens nothing but the runs of its project.
 
 ## Services to sign in with
 

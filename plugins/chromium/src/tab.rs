@@ -20,7 +20,7 @@ use tokio::{
 use crate::{
     cdp::{Cdp, Event, Heard, LET_GO, Line, Pending},
     film::Film,
-    network::{Gate, Topic, translate},
+    network::{Gate, Topic, refuse, translate},
     order::Order,
     trace::{self, Trace},
 };
@@ -475,6 +475,15 @@ impl Tab {
             "Runtime.bindingCalled" => self.called(event).map(|data| ("call", data)),
             _ => translate(event, &self.topics.lock().unwrap()),
         };
+        if told.is_none()
+            && let Some((method, params)) = refuse(event)
+        {
+            if let Some(reporter) = &*reporter {
+                reporter.emit("page_error", &"EveryTest could not read a request that a route holds, so the request failed");
+            }
+            drop(self.cdp.send(Some(&event.session), method, params));
+            return;
+        }
         if let Some((name, mut data)) = told
             && let Some(reporter) = &*reporter
         {

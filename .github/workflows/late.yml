@@ -34,9 +34,8 @@ jobs:
       - name: the whole suite, in turns
         run: |
           top=$PWD; cd compat/playwright/conformance
-          run() { "$top/built/$1/everytest" check --no-session --retries=0 --reporter=json > "$top/$2" 2> "$top/said.txt" || true; tail -c 300 "$top/said.txt"; }
-          run main first.log
-          for n in 1 2 3 4 5 6 7 8; do
+          run() { git clean -fdxq tests test-results; "$top/built/$1/everytest" check --no-session --retries=0 --reporter=json > "$top/$2" 2> "$top/said.txt" || true; tail -c 300 "$top/said.txt"; }
+          for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
             if [ $((n % 2)) = 1 ]; then order="main ours"; else order="ours main"; fi
             for build in $order; do uptime; run $build late-$build-all-$n.log; done
           done

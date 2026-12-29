@@ -70,6 +70,11 @@ struct Entry<'a> {
     left_out: Vec<usize>,
 }
 
+/// Whether a test's first error says that its time was up.
+pub fn is_out_of_time(message: &str) -> bool {
+    message.starts_with("Test timeout of ")
+}
+
 /// A test that ran once.
 pub struct Run {
     pub result: TestResult,
@@ -85,10 +90,10 @@ impl Run {
         match self.result.status {
             Status::Skipped => "skipped",
             Status::Interrupted => "interrupted",
+            Status::Failed if self.result.errors.first().is_some_and(|error| is_out_of_time(&error.message)) => "timedOut",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
-            Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
         }
     }
@@ -509,12 +514,24 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            #[serde(flatten)]
+            place: Option<Place>,
             /// What it printed the last time.
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             output: &'a [Output],
             #[serde(flatten)]
             result: Option<&'a TestResult>,
         }
+        /// Where and when its last try ran.
+        #[derive(Serialize)]
+        struct Place {
+            worker: usize,
+            /// Milliseconds since the run began.
+            began: u128,
+        }
+        let started = SystemTime::now().checked_sub(elapsed).unwrap_or(SystemTime::UNIX_EPOCH);
+        let place =
+            |run: &Run| Place { worker: run.place.1, began: run.began.duration_since(started).unwrap_or_default().as_millis() };
         let tests = self
             .entries
             .iter()
@@ -524,6 +541,7 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                place: entry.runs.last().map(place),
                 result: entry.result(),
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })

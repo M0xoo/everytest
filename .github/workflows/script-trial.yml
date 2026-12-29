@@ -1,0 +1,21 @@
+name: What our script costs a page
+on:
+  push:
+    branches: [script-trial]
+permissions:
+  contents: read
+jobs:
+  script:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir work && cp trial/script.mjs work/ && cd work && echo '{ "private": true }' > package.json
+          npm install --ignore-scripts --no-audit --no-fund @playwright/test@1.66.1 esbuild@0.27.2
+          node node_modules/esbuild/install.js
+          npx playwright install --with-deps --only-shell chromium
+          node script.mjs ../plugins/chromium/src/injected.js 60 | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

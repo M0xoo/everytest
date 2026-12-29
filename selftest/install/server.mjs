@@ -13,9 +13,10 @@ const port = Number(process.argv[2]);
 function described() {
   const versions = {};
   if (!existsSync(join(dist, 'npm'))) return { name: 'everytest', versions };
-  for (const file of readdirSync(join(dist, 'npm')).filter((name) => name.endsWith('.tgz'))) {
-    const path = join(dist, 'npm', file);
-    const manifest = JSON.parse(execFileSync('tar', ['-xzOf', path, 'package/package.json'], { encoding: 'utf8' }));
+  const folder = join(dist, 'npm');
+  for (const file of readdirSync(folder).filter((name) => name.endsWith('.tgz'))) {
+    const path = join(folder, file);
+    const manifest = JSON.parse(execFileSync('tar', ['-xzOf', file, 'package/package.json'], { cwd: folder, encoding: 'utf8' }));
     const integrity = `sha512-${createHash('sha512').update(readFileSync(path)).digest('base64')}`;
     versions[manifest.version] = { ...manifest, dist: { tarball: `http://localhost:${port}/everytest/-/${file}`, integrity } };
   }

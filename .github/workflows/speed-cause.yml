@@ -12,6 +12,7 @@ jobs:
       matrix:
         include:
           - { name: shares, commit: f392627d564ea2ae0fa7f97745b835f85e697c95 }
+          - { name: fixed, commit: 876bdad3a7777ea5528da2b43a2e11c62f831595 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,5 +60,43 @@ jobs:
           npx prisma generate --sql
           npm run build
           npx playwright install chromium
-      - run: node early.mjs "$PWD/built/shares/everytest" 16
-      - run: node port.mjs project
+      - run: node early.mjs "$PWD/built/fixed/everytest" 40
+      - run: node early.mjs "$PWD/built/shares/everytest" 12
+  own:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 96a3588b60cc35a274b104e04f67197b15ee9901
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: site
+      - run: |
+          for build in "old fddcb15b7582d9aada48ebfa53b78c28ecea7bbd" "new 96a3588b60cc35a274b104e04f67197b15ee9901"; do
+            set -- $build
+            git checkout -q $2 && cargo build --release --locked
+            mkdir -p /tmp/$1 && find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} /tmp/$1/ \;
+          done
+      - run: |
+          echo "== old, has to fail"
+          EVERYTEST_UNDER_TEST=/tmp/old/everytest node selftest/run.mjs core -- --grep 'a server that' && exit 1
+          echo "== new, 10 times"
+          EVERYTEST_UNDER_TEST=/tmp/new/everytest node selftest/run.mjs core -- --grep 'a server that' --repeat-each=10
+      - if: always()
+        run: EVERYTEST_UNDER_TEST=/tmp/new/everytest node selftest/run.mjs core
+      - if: always()
+        run: git show ${{ github.sha }}:trial/cost.mjs > /tmp/cost.mjs && cd /tmp && node cost.mjs /tmp/old/everytest /tmp/new/everytest
+      - if: always()
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - if: always()
+        run: cargo test --locked -p everytest-engine

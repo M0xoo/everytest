@@ -23,6 +23,7 @@ use super::{
     config::{self, Config, Patterns, Project},
     declare::{Hook, Order, Reason, Suite, Test, annotation, apply, info_members},
     fixtures::{self, Life, Pool, Table, UNSUPPORTED_OPTIONS},
+    glance,
     interpret::{call_and_wait, wanted_fixtures},
     journal::{Chance, Journal},
     modules::{self, Gap},
@@ -32,7 +33,7 @@ use super::{
     web::{Bytes, to_base64},
 };
 use crate::{
-    Filter,
+    Event, Filter, event,
     plugins::Need,
     worker,
     worker::{
@@ -159,7 +160,7 @@ fn files(directory: &Path) -> Vec<PathBuf> {
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
             let name = entry.file_name();
-            if name == "node_modules" || name.to_string_lossy().starts_with(".git") {
+            if name == "node_modules" || name == ".everytest" || name.to_string_lossy().starts_with(".git") {
                 continue;
             }
             match entry.file_type() {
@@ -454,6 +455,7 @@ impl Worker {
                     return ControlFlow::Continue(());
                 }
             };
+            self.world.console.began(&attempt.running.id, turn.attempt, false, self.place.1);
             let set_up = attempt.guard(attempt.set_up(&project, &mut open)).await;
             attempt.is_ready = attempt.note(set_up);
             attempt.body_start = attempt.running.elapsed();
@@ -706,7 +708,8 @@ fn hash(text: &str) -> String {
 
 /// What Playwright calls a test: the same for as long as its file, its titles and its project are.
 fn test_id(test: &Test, project: &Project, round: usize) -> String {
-    let file = test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string();
+    let file =
+        test.place.file.strip_prefix(&project.test_dir).unwrap_or(&test.place.file).display().to_string().replace('\\', "/");
     let path: Vec<_> = [file.clone()].into_iter().chain(test.titles()).collect();
     let round = if round > 0 { format!(" (repeat:{round})") } else { String::new() };
     format!("{}-{}", hash(&file), hash(&format!("[project={}]{}{round}", project.name, path.join("\u{1e}"))))
@@ -874,15 +877,29 @@ impl Attempt<'_> {
 
     /// Looks at the page while it still shows what went wrong.
     async fn examine(&mut self) {
-        if (!self.has_failed() && self.worker.live.is_none()) || self.is_skipped {
+        let console = &self.worker.world.console;
+        let is_shown = console.is_pictured() || self.worker.live.is_some();
+        if self.is_skipped || !self.has_failed() && !is_shown {
             return;
+        }
+        if console.is_followed() {
+            glance::take_last(self.world(), &self.running).await;
         }
         let connections = self.running.connections.borrow().clone();
         for connection in connections {
-            self.views.extend(timeout(Duration::from_secs(2), connection.look(self.world())).await.ok().flatten());
+            let mut view = timeout(Duration::from_secs(2), connection.look(self.world())).await.ok().flatten();
+            if let Some(view) = &mut view {
+                let view = event::of_subject(view);
+                console.happened(|| Event::Seen { test: self.running.id.clone(), view });
+            }
+            self.views.extend(view);
         }
         let Some(last) = self.running.last_call.borrow().clone() else { return };
         self.page = timeout(Duration::from_secs(2), last.page.look(self.world(), last.target)).await.ok().flatten().map(Box::new);
+        if let Some(page) = &mut self.page {
+            let view = event::of_page(page);
+            console.happened(|| Event::Seen { test: self.running.id.clone(), view });
+        }
     }
 
     /// Whether the test stopped in a way, and late enough, that carrying on from there is worth something.
@@ -1145,8 +1162,12 @@ impl Attempt<'_> {
             let suites = self.test.suites.iter().rev();
             let hooks: Vec<_> = suites.flat_map(|suite| suite.hooks.after_each.borrow().clone()).collect();
             for hook in hooks {
+                let had_failed = self.has_failed();
                 let outcome = self.call(&hook, project).await;
                 self.note(outcome);
+                if !had_failed && self.has_failed() && self.worker.world.console.is_followed() {
+                    glance::take_last(self.world(), &self.running).await;
+                }
             }
         }
         self.take_page_errors();

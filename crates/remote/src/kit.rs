@@ -275,7 +275,7 @@ async fn try_broken_run(machine: Machine, folder: &PathBuf) -> Checked {
     written.map_err(|error| error.to_string())?;
     let said = RefCell::new(String::new());
     let show = |output: Output| {
-        let (Output::Out(text) | Output::Err(text)) = output;
+        let (Output::Out(text) | Output::Err(text)) = output else { return };
         said.borrow_mut().push_str(&text);
     };
     let ending = client::check_breaking(machine, folder, Options::default(), &show, &BREAKS).await;

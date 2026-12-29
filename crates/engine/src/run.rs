@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinSet, time::timeout_at};
 
 use crate::{
-    Error, Result,
+    Error, Event, Result, event,
     output::{Console, Output},
     plugins::{Need, Plugins},
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_error},
@@ -77,6 +77,18 @@ pub struct Options {
     /// The environment tests see.
     pub env: HashMap<String, String>,
     pub color: bool,
+    /// Whether to tell everything that happens, with pictures.
+    #[serde(default)]
+    pub watch: bool,
+    /// Whether to keep the same on disk, but of pages and apps only a picture of a failure.
+    #[serde(default)]
+    pub record: bool,
+    /// Keeps a picture after every step as well, which steps wait for.
+    #[serde(default)]
+    pub pictures: bool,
+    /// Whether to tell which folder that is.
+    #[serde(default)]
+    pub tells_where: bool,
 }
 
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.
@@ -157,11 +169,28 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
+        console.mask().begin(self.kept.is_some(), &options.env);
+        let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
+        if !goes_on && let Some(kept) = self.kept.take() {
+            console.leave(&options);
+            self.crew.let_go(kept).await;
+            console.mask().begin(false, &options.env);
+        }
+        let directory = &self.crew.launcher.directory;
+        let config = options.config.as_ref().map(|config| directory.join(config));
+        let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
+        console.begin(root, &options, goes_on).await;
+        let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        console.finish(&outcome, self.kept.is_some()).await;
+        console.connect(None);
+        outcome
+    }
+
+    async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         if let Some(kept) = self.kept.take() {
-            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
+            if carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
-                console.connect(None);
                 return Ok(false);
             }
             self.crew.let_go(kept).await;
@@ -179,7 +208,7 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        let passed = match run(&mut self.crew, options).await {
+        match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
                 self.kept = Some(*kept);
                 Ok(false)
@@ -192,9 +221,7 @@ impl Engine {
                 self.crew.stop().await;
                 Err(error)
             }
-        };
-        console.connect(None);
-        passed
+        }
     }
 
     /// The files and folders the last run left for whoever asked for it.
@@ -220,6 +247,7 @@ impl Engine {
 async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<bool> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
+    console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
     crew.send(kept.worker, ToWorker::CarryOn {});
     let attempt =
         crew.expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None }).await;
@@ -235,6 +263,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<boo
             let reporters = Reporters::read(&kept.config.reporter, &options.env, &kept.config.root, &crew.launcher.directory);
             let mut report = Report::new(&kept.config, &reporters, &options.env, tests, &console, options.color);
             let tried = Tried { result, place: crew.place(kept.worker), began: SystemTime::now() };
+            console.happened(|| tried.event(&kept.test));
             report.record(kept.test.project, &kept.test.file, tried, true);
             if passed {
                 console.line("  It passes from there on. To be sure, once more from the start:");
@@ -531,6 +560,9 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     let started = Instant::now();
     let console = crew.launcher.console.clone();
     let Opened { mut idle, config, reporters, servers, tests, for_node } = open(crew, &options).await?;
+    console.happened(|| Event::Found {
+        tests: tests.iter().map(|test| event::listed(test, &config.projects[test.project].name)).collect(),
+    });
     if options.list {
         for test in &tests {
             let file = test.file.strip_prefix(&config.root).unwrap_or(&test.file);
@@ -720,6 +752,9 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     assignment.left_out(&remaining, true, &known).for_each(|test| report.leave_out(test));
                     let (again, is_retried) = assignment.again(remaining, true, &known);
                     let tried = Tried { result, place, began: assignment.began };
+                    if let Some(test) = assignment.test(tried.result.index, &known) {
+                        console.happened(|| tried.event(test));
+                    }
                     report.record(assignment.group.project, &assignment.group.file, tried, !is_retried);
                     failures += 1;
                     if !is_retried {
@@ -736,9 +771,17 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                 idle.push(worker);
             }
             FromWorker::Begin { index } => {
+                let runtime = crew.runtime(worker);
                 if let Some(assignment) = busy.get_mut(&worker) {
                     assignment.running = Some(index);
                     assignment.began = SystemTime::now();
+                    // Our own workers say so themselves, before the first step.
+                    if runtime == Some(Runtime::Node)
+                        && let Some(test) = assignment.test(index, &known)
+                    {
+                        let attempt = assignment.turn(index).map_or(0, |turn| turn.attempt);
+                        console.began(&test.id, attempt, false, crew.place(worker).1);
+                    }
                 }
             }
             FromWorker::End(result) => {
@@ -755,7 +798,16 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
                     .get(&(assignment.group.project, assignment.group.file.as_path(), result.index))
                     .map_or(0, |test| test.retries);
                 let is_over = assignment.failed.is_none_or(|turn| turn.attempt >= allowed);
-                let tried = Tried { result: *result, place: crew.place(worker), began: assignment.began };
+                let mut result = *result;
+                // Node leaves it to us to tell what was on the page.
+                let seen = result.page.as_deref_mut().map(event::of_page).filter(|seen| !seen.areas.is_empty());
+                let tried = Tried { result, place: crew.place(worker), began: assignment.began };
+                if let Some(test) = assignment.test(tried.result.index, &known) {
+                    if let Some(view) = seen {
+                        console.happened(|| Event::Seen { test: test.id.clone(), view });
+                    }
+                    console.happened(|| tried.event(test));
+                }
                 report.record(assignment.group.project, &assignment.group.file, tried, is_over);
             }
             FromWorker::Done { remaining, failed, kept: is_kept } => {
@@ -812,6 +864,10 @@ struct Assignment {
 }
 
 impl Assignment {
+    fn test<'k>(&self, index: TestIndex, known: &'k Known) -> Option<&'k Test> {
+        known.get(&(self.group.project, self.group.file.as_path(), index)).copied()
+    }
+
     /// The tests after a failed one that build on it, and so do not run this time.
     fn left_out<'k>(&self, remaining: &[Turn], failed: bool, known: &'k Known) -> impl Iterator<Item = &'k Test> {
         let find = |index| known.get(&(self.group.project, self.group.file.as_path(), index)).copied();
@@ -1096,6 +1152,7 @@ impl Crew {
             Err(reasons) => return Ok(Err(reasons)),
         };
         if let Some(run) = &mut self.run {
+            self.launcher.console.mask().read_env(&env);
             run.env = env;
         }
         Ok(Ok(()))

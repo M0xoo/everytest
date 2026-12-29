@@ -5,6 +5,8 @@
 //! routes calls without parsing what only the plugin understands.
 
 pub mod connection;
+pub mod event;
+pub mod mask;
 pub mod sign_in;
 pub mod store;
 
@@ -139,6 +141,16 @@ pub struct Selected {
     pub args: Vec<serde_json::Value>,
 }
 
+/// Actions by these names type their first argument, and may answer with [`Typed`].
+pub const TYPING: &[&str] = &["fill", "paste", "submit", "type"];
+
+/// What an action that types answers, for reports to leave out what nobody should read.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Typed {
+    /// Whether it went where a password goes.
+    pub is_secret: bool,
+}
+
 /// What a session begins with when a test asked for the fixture.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -156,6 +168,12 @@ pub struct Setup {
 pub struct View {
     pub title: String,
     pub lines: Vec<String>,
+    /// Where what the lines are about is on the screen: left, top, width and height.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<[f64; 4]>>,
+    /// The size of the screen, by the same measure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// An action by this name is called when a test fails.

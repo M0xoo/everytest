@@ -94,7 +94,7 @@ impl Plugin for Databases {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
         if action == VIEW {
             let lines = session.database.lock().unwrap().summary()?;
-            return to_json(&View { title: "The database".into(), lines });
+            return to_json(&View { title: "The database".into(), lines, ..View::default() });
         }
         to_json(&session.answer(action, &usage).await?)
     }

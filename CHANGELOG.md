@@ -18,12 +18,16 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again.
 - `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a
-  service of your own.
+  service of your own. With a key, `everytest check` sends its run there while it goes on.
 - Plugins, in any language, for everything else.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - Failures with the closest matches, the steps so far and the page as text.
 - A failed test waits where it stopped, and the next run carries on from there.
 - A background session that makes the next run start faster, and `isolate: false` for tests that share a browser context.
+- Passwords stay out of steps, reports, traces and what `--watch` and the MCP server tell: what a test types into a password field,
+  and environment variables with names such as `SHOP_PASSWORD` or `API_TOKEN`.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json` and `junit`.
 - An MCP server and a skill for coding agents.
+- Studio, a desktop app that shows a run step by step and helps to fix a failed test, and `--watch`, which tells other programs
+  what happens in a run.
 - An installer for macOS and Linux, and a package for npm with types for editors.

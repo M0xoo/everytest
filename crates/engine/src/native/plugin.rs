@@ -12,7 +12,7 @@ use std::{
 use everytest_language::Name;
 use everytest_protocol::{
     Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
-    SessionId, Setup, Shot, Usage, VIEW, is_internal,
+    SessionId, Setup, Shot, TYPING, Typed, Usage, VIEW, is_internal, mask::HIDDEN,
 };
 use indexmap::IndexMap;
 use serde_json::json;
@@ -22,10 +22,10 @@ use super::{
     World, artifacts,
     browser::{diverged, failed, parsed},
     journal::perform,
-    steps::record,
+    steps::{Typing, record_typing},
     value::{Flow, Host, Local, Stop, Value},
 };
-use crate::{plugins, worker::SubjectView};
+use crate::{event::Shown, plugins, worker::SubjectView};
 
 /// The plugins a worker has met.
 #[derive(Default)]
@@ -157,6 +157,18 @@ impl Connection {
         Some(SubjectView { name: self.name.to_string(), view })
     }
 
+    /// How its screen looks, for those who watch.
+    pub async fn glance(&self, world: &World, wants_picture: bool) -> Option<Shown> {
+        let text = self.action("text").filter(|action| action.kind == ActionKind::Read);
+        let (action, shown): (_, fn(String) -> Shown) = match text {
+            Some(action) => (action, Shown::Text),
+            None => (self.action(SCREENSHOT).filter(|_| wants_picture)?, Shown::Picture),
+        };
+        let usage = json!(Usage { timeout: 1000, ..Usage::default() });
+        let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
+        parsed(answer.ok()?.as_ref()).ok().map(shown)
+    }
+
     async fn request(&self, world: &World, action: &str, args: Vec<serde_json::Value>) -> Result<Option<Json>, PluginError> {
         let usage = Usage { args, ..Usage::default() };
         world.line.request(&self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
@@ -253,6 +265,11 @@ impl Subject {
         let key = json!([connection.name.as_ref(), connection.session, action.name, usage]).to_string();
         usage.timeout = world.time_left(own_limit(arguments).or(limit));
         let usage = json!(usage);
+        let is_typing = action.kind == ActionKind::Act && TYPING.contains(&&*action.name);
+        let typing = arguments.first().and_then(Value::as_text).filter(|_| is_typing).map(|text| {
+            let hidden = [&[Value::from(HIDDEN)], &arguments[1..]].concat();
+            Typing::new(world, text, self.show_call(&action.name, &hidden))
+        });
         let separator = if action.kind == ActionKind::Expect { " failed\n\n" } else { ": " };
         let work = async {
             if let Some(journal) = &*world.journal.borrow() {
@@ -266,9 +283,15 @@ impl Subject {
             })?;
             let answer = answer.as_ref().map(|answer| parsed::<serde_json::Value>(Some(answer))).transpose();
             let answer = answer.map_err(|error| failed(&title(), &error))?;
+            if let Some(typing) = &typing {
+                // A plugin that says nothing has no such places.
+                let typed: Typed = answer.and_then(|answer| serde_json::from_value(answer).ok()).unwrap_or_default();
+                typing.went(&arguments[0].to_text(), &typed);
+                return Ok(Value::Undefined);
+            }
             Ok(answer.filter(|answer| !answer.is_null()).map_or(Value::Undefined, |answer| Value::from_json(&answer)))
         };
-        record(world, &title, "call", work).await
+        record_typing(world, &title, "call", typing.as_ref(), work).await
     }
 
     /// Checks what `expect()` was asked to.

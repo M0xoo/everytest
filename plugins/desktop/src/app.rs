@@ -320,6 +320,7 @@ impl Look {
             is_selected: known.is_selected,
             is_focused,
             is_editable,
+            is_secret: known.subrole == "AXSecureTextField",
             is_scrollable: known.role == "AXScrollArea",
         });
         self.seen.push(node);

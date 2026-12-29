@@ -503,13 +503,48 @@ fn a_test_can_have_the_browser_use_dev_shm() {
     assert!(!flags.contains("--disable-dev-shm-usage"), "{flags}");
 }
 
+/// Needs a disk of 3 GB that it may fill, at SMALL_DISK.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn sessions_get_another_browser_when_the_room_for_its_files_runs_low() {
+    let disk = std::env::var("SMALL_DISK").unwrap();
+    let mut plugin = Plugin::start_in(&[("TMPDIR", &disk)]);
+    let a = plugin.open();
+    let first = browsers_of(&plugin);
+    assert!(first.len() == 1 && first[0].contains("--disable-dev-shm-usage"), "{first:?}");
+
+    let filler = format!("{disk}/filler");
+    let listed = Command::new("df").args(["--output=avail", "-B1M", &disk]).output().unwrap();
+    let free: u64 = String::from_utf8(listed.stdout).unwrap().lines().last().unwrap().trim().parse().unwrap();
+    assert!(Command::new("fallocate").args(["-l", &format!("{}M", free - 300), &filler]).status().unwrap().success());
+
+    let b = plugin.open();
+    let both = browsers_of(&plugin);
+    let with_flag = both.iter().filter(|flags| flags.contains("--disable-dev-shm-usage")).count();
+    assert_eq!((both.len(), with_flag), (2, 1), "{both:?}");
+    assert_eq!(plugin.evaluate(a, "() => 1 + 1"), 2);
+
+    plugin.close(a);
+    let last = browsers_of(&plugin);
+    assert!(last.len() == 1 && !last[0].contains("--disable-dev-shm-usage"), "{last:?}");
+    assert_eq!(plugin.evaluate(b, "() => 1 + 1"), 2);
+    std::fs::remove_file(filler).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 fn flags_of_the_browser(launch: &Value) -> String {
     let mut plugin = Plugin::start();
     plugin.request(json!({ "method": "open", "params": { "launch": launch } })).unwrap();
-    let id = plugin.process.id().to_string();
-    let listed = Command::new("ps").args(["-ww", "-o", "args=", "--ppid", &id]).output().unwrap();
-    let flags = String::from_utf8(listed.stdout).unwrap();
+    let flags = browsers_of(&plugin).concat();
     assert!(flags.contains("--remote-debugging-pipe"), "{flags}");
     flags
+}
+
+/// The flags of each browser that the plugin has started and not ended.
+#[cfg(target_os = "linux")]
+fn browsers_of(plugin: &Plugin) -> Vec<String> {
+    let id = plugin.process.id().to_string();
+    let listed = Command::new("ps").args(["-ww", "-o", "args=", "--ppid", &id]).output().unwrap();
+    String::from_utf8(listed.stdout).unwrap().lines().map(ToOwned::to_owned).collect()
 }

@@ -31,6 +31,14 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked
+      - name: Test with a disk that gets full
+        run: |
+          truncate -s 3G "$RUNNER_TEMP/small.img"
+          mkfs.ext4 -q "$RUNNER_TEMP/small.img"
+          sudo mkdir /mnt/small-disk
+          sudo mount -o loop "$RUNNER_TEMP/small.img" /mnt/small-disk
+          sudo chmod 1777 /mnt/small-disk
+          SMALL_DISK=/mnt/small-disk cargo test --locked -p everytest-chromium --test drives_a_page -- --ignored
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

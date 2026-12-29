@@ -89,7 +89,8 @@ impl Page {
         if let Some(quality) = quality {
             asked["quality"] = quality.into();
         }
-        let taken = self.send("Page.captureScreenshot", asked);
+        let taken = self.send("Page.captureScreenshot", asked).await;
+        // Not before, as the picture is only drawn a while after it was asked for.
         if is_clear {
             drop(self.send(background, json!({})));
         }
@@ -97,6 +98,6 @@ impl Page {
             // Taking a picture of more than the window forgets this.
             drop(self.send("Emulation.setTouchEmulationEnabled", json!({ "enabled": true })));
         }
-        taken.await
+        taken
     }
 }

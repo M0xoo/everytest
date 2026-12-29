@@ -1,4 +1,4 @@
-//! The JavaScript that runs Playwright tests, carried inside the binary.
+//! The JavaScript that runs Playwright and Cypress tests, carried inside the binary.
 
 use std::{
     env, fs,
@@ -9,12 +9,12 @@ use std::{
 use crate::{Error, Result};
 
 macro_rules! files {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, include_str!(concat!("../../../compat/playwright/", $name)))),*]
+    ($from:literal, $to:literal: $($name:literal),* $(,)?) => {
+        &[$((concat!($to, $name), include_str!(concat!("../../../compat/", $from, $name)))),*]
     };
 }
 
-const FILES: &[(&str, &str)] = files![
+const FILES: &[(&str, &str)] = files!["playwright/", "":
     "config.mjs",
     "connection.mjs",
     "current.mjs",
@@ -23,6 +23,7 @@ const FILES: &[(&str, &str)] = files![
     "devices.mjs",
     "emitter.mjs",
     "expect.mjs",
+    "files.mjs",
     "fixtures.mjs",
     "helper.mjs",
     "index.mjs",
@@ -33,10 +34,63 @@ const FILES: &[(&str, &str)] = files![
     "network.mjs",
     "page.mjs",
     "registry.mjs",
+    "reports.mjs",
     "request.mjs",
+    "silence.mjs",
+    "start.cjs",
     "values.mjs",
     "worker.mjs",
 ];
+
+const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
+    "assemble.mjs",
+    "browser.mjs",
+    "cookies.mjs",
+    "module.mjs",
+    "node.mjs",
+    "places.mjs",
+    "project.mjs",
+    "runtime/actions.js",
+    "runtime/assertions.js",
+    "runtime/boot.js",
+    "runtime/control.js",
+    "runtime/core.js",
+    "runtime/cypress.js",
+    "runtime/doubles.js",
+    "runtime/elements.js",
+    "runtime/errors.js",
+    "runtime/events.js",
+    "runtime/keyboard.js",
+    "runtime/matching.js",
+    "runtime/modules.js",
+    "runtime/network.js",
+    "runtime/node.js",
+    "runtime/origin.js",
+    "runtime/page.js",
+    "runtime/queries.js",
+    "runtime/storage.js",
+    "runtime/tests.js",
+    "vendor/bluebird.js",
+    "vendor/buffer.js",
+    "vendor/chai.js",
+    "vendor/jquery.js",
+    "vendor/lodash.js",
+    "vendor/minimatch.js",
+    "vendor/sinon.js",
+    "worker.mjs",
+];
+
+/// Whether the tests here are Cypress's: its config is the one asked for, or the only one there is.
+pub fn is_cypress(directory: &Path, config: Option<&Path>) -> bool {
+    let is_its = |path: &Path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("cypress.config."));
+    if let Some(config) = config {
+        return is_its(config);
+    }
+    let has = |name: &str| {
+        ["ts", "js", "mjs", "cjs", "mts", "cts"].iter().any(|kind| directory.join(format!("{name}.config.{kind}")).is_file())
+    };
+    has("cypress") && !has("everytest") && !has("playwright")
+}
 
 /// The variable that tells the runtime where this program is.
 pub const EXECUTABLE: &str = "EVERYTEST_EXECUTABLE";
@@ -59,14 +113,16 @@ pub fn cache() -> Option<PathBuf> {
 /// Writes the runtime to the cache unless this version is there already, and answers where one of its files is.
 pub fn script(name: &str) -> Result<PathBuf> {
     let mut hasher = DefaultHasher::new();
-    FILES.hash(&mut hasher);
+    (FILES, FOR_CYPRESS).hash(&mut hasher);
     let directory = cache().unwrap_or_else(env::temp_dir).join(format!("runtime-{:016x}", hasher.finish()));
     if !directory.is_dir() {
         // Another run may do the same right now, so the finished directory appears in one step.
         let draft = directory.with_extension(std::process::id().to_string());
         let failed = |path: &PathBuf| Error::io(format!("cannot write {}", path.display()));
-        fs::create_dir_all(&draft).map_err(failed(&draft))?;
-        for (name, source) in FILES {
+        for folder in ["cypress/runtime", "cypress/vendor"] {
+            fs::create_dir_all(draft.join(folder)).map_err(failed(&draft))?;
+        }
+        for (name, source) in FILES.iter().chain(FOR_CYPRESS) {
             fs::write(draft.join(name), source).map_err(failed(&draft))?;
         }
         if let Err(error) = fs::rename(&draft, &directory) {

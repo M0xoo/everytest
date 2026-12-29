@@ -61,6 +61,7 @@ for (const ending of ['har', 'zip']) {
       expect(log.version).toBe('1.2');
       expect(log.pages.map((one: any) => one.title)).toEqual(['Shop']);
       expect(log.pages[0].pageTimings.onLoad).toBeGreaterThan(0);
+      expect(log.entries[0].response.cookies.map((one: any) => one.name)).toEqual(['a', 'b']);
       const short = log.entries.map(({ request, response }: any) => [
         request.method,
         new URL(request.url).pathname,

@@ -19,6 +19,7 @@ mod windows;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
+    mem,
     path::PathBuf,
     pin::Pin,
     sync::{
@@ -48,7 +49,7 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-use trace::Wanted;
+use trace::{Tracing, Wanted};
 use windows::{Watch, keep_downloads};
 
 /// A page that takes longer to leave is replaced instead.
@@ -109,6 +110,8 @@ struct Chromium {
     /// The browsers of all sessions that do not ask for one of their own, by how they are started.
     shared: Mutex<HashMap<Launch, Arc<Desk>>>,
     owned: Mutex<Vec<Owned>>,
+    /// Those that get no more sessions, until the ones they have are closed.
+    retired: Mutex<Vec<Arc<Desk>>>,
 }
 
 /// A browser for the sessions of one owner, one after the other.
@@ -124,6 +127,8 @@ struct Desk {
     /// How many sessions it has right now.
     sessions: AtomicUsize,
     browser: AsyncMutex<Option<Browser>>,
+    /// The folder that its browser needs room in.
+    fills: Mutex<Option<PathBuf>>,
     spares: Mutex<Spares>,
     /// Tabs of sessions that asked not to be isolated, being reset for the next one like them.
     used: Mutex<Vec<Used>>,
@@ -187,9 +192,7 @@ impl Chromium {
     /// The browser for a new session, which counts from now on.
     fn desk(&self, owner: Option<&str>, launch: &Launch) -> Arc<Desk> {
         let Some(owner) = owner else {
-            let desk = self.shared(launch);
-            desk.sessions.fetch_add(1, Ordering::Relaxed);
-            return desk;
+            return self.shared(launch, 1);
         };
         let mut owned = self.owned.lock().unwrap();
         let is_free = |known: &Owned| known.desk.launch == *launch && known.desk.sessions.load(Ordering::Relaxed) == 0;
@@ -198,23 +201,74 @@ impl Chromium {
             .position(|known| known.owner == owner && known.desk.launch == *launch)
             .or_else(|| owned.iter().position(is_free));
         let at = known.unwrap_or_else(|| {
-            owned.push(Owned { owner: String::new(), desk: Desk::new(launch) });
+            owned.push(Owned { owner: String::new(), desk: self.desk_for_one(launch) });
             owned.len() - 1
         });
         owner.clone_into(&mut owned[at].owner);
+        self.renew(&mut owned[at].desk);
         owned[at].desk.sessions.fetch_add(1, Ordering::Relaxed);
         Arc::clone(&owned[at].desk)
     }
 
-    fn shared(&self, launch: &Launch) -> Arc<Desk> {
+    /// A browser that no other session uses: the shared one with all that is ready there, while nobody has it.
+    fn desk_for_one(&self, launch: &Launch) -> Arc<Desk> {
         let mut shared = self.shared.lock().unwrap();
-        Arc::clone(shared.entry(launch.clone()).or_insert_with(|| Desk::new(launch)))
+        let known = shared.remove(launch);
+        let forecast = known.as_ref().map(|desk| desk.spares.lock().unwrap().forecast.clone());
+        let fresh = Desk::new(launch);
+        if let Some(forecast) = forecast {
+            fresh.spares.lock().unwrap().forecast = forecast;
+        }
+        let (own, others) = match known {
+            Some(desk) if desk.sessions.load(Ordering::Relaxed) == 0 => (desk, fresh),
+            Some(desk) => (fresh, desk),
+            None => return fresh,
+        };
+        shared.insert(launch.clone(), others);
+        own.spares.lock().unwrap().forecast.at_once = 1;
+        own
+    }
+
+    /// The browser for sessions without an owner, of which `more` count from now on.
+    fn shared(&self, launch: &Launch, more: usize) -> Arc<Desk> {
+        let mut shared = self.shared.lock().unwrap();
+        let desk = shared.entry(launch.clone()).or_insert_with(|| Desk::new(launch));
+        self.renew(desk);
+        desk.sessions.fetch_add(more, Ordering::Relaxed);
+        Arc::clone(desk)
+    }
+
+    /// Has another browser take over if this one's files may soon find no more room.
+    fn renew(&self, desk: &mut Arc<Desk>) {
+        let is_filling = desk.fills.lock().unwrap().as_deref().is_some_and(browser::is_filling);
+        if is_filling && desk.launch.number.is_none() {
+            let next = Desk::new(&desk.launch);
+            next.spares.lock().unwrap().forecast = desk.spares.lock().unwrap().forecast.clone();
+            self.retired.lock().unwrap().push(mem::replace(desk, next));
+        }
+    }
+
+    /// Ends the browsers that get no more sessions and have none left.
+    async fn end_retired(&self) {
+        let left: Vec<_> = {
+            let mut retired = self.retired.lock().unwrap();
+            retired.extract_if(.., |desk| desk.sessions.load(Ordering::Relaxed) == 0).collect()
+        };
+        for desk in left {
+            desk.stop().await;
+        }
     }
 }
 
 impl Desk {
     fn new(launch: &Launch) -> Arc<Self> {
         Arc::new(Self { launch: launch.clone(), ..Self::default() })
+    }
+
+    async fn stop(&self) {
+        if let Some(browser) = self.browser.lock().await.take() {
+            browser.stop().await;
+        }
     }
 
     /// A reset tab that was set up the same way.
@@ -303,6 +357,7 @@ impl Desk {
             attached.await?;
             cdp.has_met();
         }
+        self.fills.lock().unwrap().clone_from(&launched.fills);
         *browser = Some(launched);
         Ok(cdp)
     }
@@ -537,8 +592,11 @@ impl Plugin for Chromium {
 
     async fn prepare(&self, forecast: Forecast) -> Result<()> {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
-        let desk = self.shared(&config.launch);
+        let desk = self.shared(&config.launch, 0);
         let cdp = desk.connection().await?;
+        for Owned { desk, .. } in self.owned.lock().unwrap().iter().filter(|owned| owned.desk.launch == config.launch) {
+            desk.spares.lock().unwrap().forecast = Forecast { at_once: 1, ..forecast.clone() };
+        }
         {
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
@@ -551,6 +609,7 @@ impl Plugin for Chromium {
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
         let config: Config = if config.is_some() { from_json(config)? } else { Config::default() };
         let desk = self.desk(config.owner.as_deref(), &config.launch);
+        self.end_retired().await;
         let session = desk.open(config, events).await;
         if session.is_err() {
             desk.sessions.fetch_sub(1, Ordering::Relaxed);
@@ -637,7 +696,14 @@ impl Plugin for Chromium {
         }
         if action == "trace" {
             session.is_altered.store(true, Ordering::Relaxed);
-            return to_json(&page.trace(&from_json(params)?).await?);
+            let wanted: Tracing = from_json(params)?;
+            page.trace(&wanted).await?;
+            if wanted.is_on()
+                && let Some(about) = session.desk.browser.lock().await.as_ref().and_then(|browser| browser.shared_memory.as_ref())
+            {
+                page.tab.report("browser", about);
+            }
+            return to_json(&());
         }
         if action == "film" {
             #[derive(Deserialize)]
@@ -692,11 +758,10 @@ impl Plugin for Chromium {
 
     async fn close(&self, session: &Session) -> Result<()> {
         session.desk.sessions.fetch_sub(1, Ordering::Relaxed);
+        self.end_retired().await;
         let Some(context) = &session.context.0 else {
             self.shared.lock().unwrap().retain(|_, desk| !Arc::ptr_eq(desk, &session.desk));
-            if let Some(browser) = session.desk.browser.lock().await.take() {
-                browser.stop().await;
-            }
+            session.desk.stop().await;
             return Ok(());
         };
         session.cdp.ignore(context);
@@ -719,12 +784,11 @@ impl Plugin for Chromium {
     }
 
     async fn shutdown(&self) {
-        let owned = std::mem::take(&mut *self.owned.lock().unwrap()).into_iter().map(|owned| owned.desk);
-        let shared = std::mem::take(&mut *self.shared.lock().unwrap()).into_values();
-        for desk in owned.chain(shared) {
-            if let Some(browser) = &*desk.browser.lock().await {
-                browser.stop().await;
-            }
+        let owned = mem::take(&mut *self.owned.lock().unwrap()).into_iter().map(|owned| owned.desk);
+        let shared = mem::take(&mut *self.shared.lock().unwrap()).into_values();
+        let retired = mem::take(&mut *self.retired.lock().unwrap());
+        for desk in owned.chain(shared).chain(retired) {
+            desk.stop().await;
         }
     }
 }
@@ -1028,7 +1092,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Answer { accept, text } = from_json(params)?;
             to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
-        "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await?),
+        "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await.map(drop)?),
         "pdf" => {
             #[derive(Deserialize)]
             struct Print<'a> {

@@ -46,6 +46,12 @@ pub struct Tracing {
     pictures: bool,
 }
 
+impl Tracing {
+    pub fn is_on(&self) -> bool {
+        self.recording.is_some()
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Phase {

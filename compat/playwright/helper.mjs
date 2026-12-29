@@ -214,13 +214,13 @@ function applyEnvironment(changed) {
   environment = { ...process.env };
 }
 
-async function load({ from, specifier }) {
+async function load({ from, specifier, names: wanted }) {
   findElements(dirname(from));
   const key = `${FROM}${encodeURIComponent(pathToFileURL(from).href)}|${encodeURIComponent(specifier)}`;
   const module = await import(key);
   if (globalThis[Symbol.for('everytest.playwright')]) return { refused: `${specifier}, which uses Playwright itself` };
   // What a module that is no ES module exports is all in its default export, too.
-  const names = Object.keys(module).filter((name) => name !== 'module.exports');
+  const names = Object.keys(module).filter((name) => name !== 'module.exports' && (!wanted || wanted.includes(name)));
   return { ok: { $: 'object', id: 0, entries: names.map((name) => [name, share(module[name])]) } };
 }
 

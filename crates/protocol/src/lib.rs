@@ -7,6 +7,8 @@
 pub mod connection;
 pub mod event;
 pub mod mask;
+pub mod sign_in;
+pub mod store;
 
 use std::io::ErrorKind;
 

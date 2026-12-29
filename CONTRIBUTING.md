@@ -45,6 +45,7 @@ Then run what can break from your change:
 | `crates/playwright` | The translation of Playwright's TypeScript |
 | `crates/maestro` | The translation of Maestro's flows |
 | `crates/protocol` | What the engine and a plugin say to each other |
+| `crates/server` | The server that a team shares, and what the command says to it |
 | `crates/plugin-sdk` | Makes a plugin in Rust easy to write |
 | `crates/app-sdk` | Finding, touching and checking elements, for plugins that drive apps |
 | `plugins` | The browser, the terminal, Android, iOS, desktop apps and SQLite |

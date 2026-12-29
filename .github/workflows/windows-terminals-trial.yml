@@ -26,18 +26,5 @@ jobs:
         with:
           shared-key: windows-terminals
           cache-on-failure: true
-      - run: cargo build --locked -p everytest -p everytest-terminal
-      - name: The real thing
-        timeout-minutes: 4
-        working-directory: .github/trial
-        run: ../../target/debug/everytest.exe test --repeat-each=5
-      - if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        run: cargo test --locked -p everytest-terminal --no-fail-fast -- --test-threads=2
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: evidence-${{ matrix.os }}
-          path: .github/trial/**/*results*/**
-          include-hidden-files: true
-          if-no-files-found: warn
+      - timeout-minutes: 12
+        run: python .github/controls.py

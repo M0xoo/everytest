@@ -22,20 +22,22 @@ jobs:
         working-directory: compat/playwright/conformance
       - run: |
           for build in before fixed; do
-            [ $build = before ] && git checkout -q HEAD~4 -- crates plugins || git checkout -q HEAD -- crates plugins
+            [ $build = before ] && git checkout -q HEAD~5 -- crates plugins || git checkout -q HEAD -- crates plugins
             cargo build --release --locked
             mkdir "$RUNNER_TEMP/$build"
             find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$RUNNER_TEMP/$build/" \;
           done
       - working-directory: compat/playwright/conformance
         run: |
+          set +e
           count() { grep -aoE '[0-9]+ (passed|failed|flaky)' "$1" | tr '\n' ' '; }
-          npx playwright test features/har-more.spec.ts > "$RUNNER_TEMP/pw.txt" 2>&1; echo "RESULT Playwright: $(count "$RUNNER_TEMP/pw.txt")"
+          npx playwright test features/har-more.spec.ts > "$RUNNER_TEMP/pw.txt" 2>&1; echo "RESULT Playwright: $(count "$RUNNER_TEMP/pw.txt")"; tail -c 6000 "$RUNNER_TEMP/pw.txt"
           for round in 1 2; do for build in before fixed; do
             log=$RUNNER_TEMP/$build$round.txt
             "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts --grep 'ends while' --repeat-each=50 > "$log" 2>&1
             echo "RESULT $build, ends while the context closes: $(count "$log")"
+            grep -aE 'Expected:|Received:' "$log" | sort | uniq -c | head -5
             "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts --grep 'plays back a' --workers=8 --repeat-each=300 > "$log" 2>&1
             echo "RESULT $build, records and plays back: $(count "$log")"; grep -a 'Received:' "$log" | sort | uniq -c | head -5
           done; done
-          log=$RUNNER_TEMP/all.txt; "$RUNNER_TEMP/fixed/everytest" check --no-session features > "$log" 2>&1; echo "RESULT fixed, all features: $(count "$log")"; grep -a '✘' "$log" | head
+          log=$RUNNER_TEMP/all.txt; "$RUNNER_TEMP/fixed/everytest" check --no-session features > "$log" 2>&1; echo "RESULT fixed, all features: $(count "$log")"; grep -a '✘' "$log" | head; tail -c 3000 "$log"; exit 0

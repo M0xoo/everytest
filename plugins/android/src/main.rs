@@ -38,7 +38,7 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
         "allow",
         "Give an app permissions, or take them: `allow('org.example', { camera: 'allow', location: 'deny' })`",
     ),
-    (ActionKind::Act, "setLocation", "Where an emulator is; { latitude, longitude }"),
+    (ActionKind::Act, "setLocation", "Where the device is; { latitude, longitude }"),
     (ActionKind::Act, "addMedia", "Put pictures and videos into the gallery; takes the paths of the files"),
     (ActionKind::Act, "openUrl", "Open an address, in whatever app is for it"),
     (ActionKind::Act, "shell", "Run a command on the device; answers { stdout, stderr, exitCode }"),
@@ -335,7 +335,11 @@ impl Phone {
             "setLocation" => {
                 let side =
                     |name: &str| first[name].as_f64().ok_or_else(|| PluginError::invalid("expected { latitude, longitude }"));
-                adb.emulator(&["geo", "fix", &side("longitude")?.to_string(), &side("latitude")?.to_string()]).await?;
+                let (latitude, longitude) = (side("latitude")?, side("longitude")?);
+                // Where Android has no such command, an emulator can be moved, but only an app that listens hears of it.
+                if adb.run(&settings::place(latitude, longitude)).await?.code != 0 {
+                    adb.emulator(&["geo", "fix", &longitude.to_string(), &latitude.to_string()]).await?;
+                }
             }
             "addMedia" => {
                 let files = first.as_array().into_iter().flatten().filter_map(Value::as_str);

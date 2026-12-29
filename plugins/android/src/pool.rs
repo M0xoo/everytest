@@ -282,6 +282,31 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "starts an emulator"]
+    async fn a_place_is_kept_and_the_device_finds_its_own_again() {
+        let pool = Pool::default();
+        let own = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
+        let adb = &own.adb;
+        let is_at = async |place: &str| {
+            let said = adb.shell("dumpsys location").await.unwrap();
+            said.contains(&format!("last location=Location[gps {place}"))
+        };
+        let device = session(&adb.serial).await;
+        for (latitude, longitude, place) in
+            [(52.3676, 4.9041, "52.367600,4.904100"), (-33.8568, 151.2153, "-33.856800,151.215300")]
+        {
+            adb.shell(&crate::settings::place(latitude, longitude)).await.unwrap();
+            assert!(is_at(place).await, "not at {place}");
+        }
+        let set = "cmd location providers set-test-provider-location gps --location 1,1";
+        assert_eq!(adb.run(set).await.unwrap().code, 0);
+        own.restore().await;
+        device.restore().await;
+        assert_ne!(adb.run(set).await.unwrap().code, 0, "the place of a test is still there");
+        pool.stop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "starts an emulator"]
     async fn tells_a_touch_that_did_not_begin() {
         let device = Pool::default().take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
         let touch = async |x, y| device.touch(&Finger::tap(Point { x, y })).await.unwrap();

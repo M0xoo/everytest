@@ -10,7 +10,7 @@ use tokio::{process::Command, time::timeout};
 
 /// Which priority an app gets from macOS depends on its role. The headers of the system leave the name of this out.
 const ROLE: libc::c_int = 6;
-/// The role of an app with a window.
+/// The role of an app with a window. macOS lets only apps have a role, and those of a simulator are.
 const SEEN: libc::c_int = 2;
 /// Most starts are over by then.
 const LOOKS_AFTER: Duration = Duration::from_secs(2);
@@ -98,16 +98,50 @@ mod tests {
         assert_eq!(not_begun(PROCESSES, "CCCC"), []);
     }
 
-    #[tokio::test]
     #[cfg(target_os = "macos")]
-    async fn changes_the_role_of_another_process() {
-        let mut other = Command::new("sleep").arg("10").kill_on_drop(true).spawn().unwrap();
-        let pid = other.id().unwrap();
-        let before = role(pid);
-        assert!(set_role(pid, SEEN), "{}", std::io::Error::last_os_error());
-        assert_eq!(role(pid), SEEN);
-        assert!(set_role(pid, before), "{}", std::io::Error::last_os_error());
-        assert_eq!(role(pid), before);
-        other.kill().await.unwrap();
+    unsafe extern "C" {
+        fn posix_spawnattr_setprocesstype_np(attributes: *mut libc::posix_spawnattr_t, kind: libc::c_int) -> libc::c_int;
+    }
+
+    /// A process of the kind that iOS starts its apps as. A child has the kind of its parent otherwise, and macOS changes the
+    /// role of apps only.
+    #[cfg(target_os = "macos")]
+    fn start(kind: libc::c_int) -> libc::pid_t {
+        let mut pid = 0;
+        let mut attributes = std::ptr::null_mut();
+        let arguments = [c"sleep".as_ptr().cast_mut(), c"10".as_ptr().cast_mut(), std::ptr::null_mut()];
+        let variables = [std::ptr::null_mut()];
+        // SAFETY: the attributes are set up before they are used, and both lists end with a null.
+        unsafe {
+            assert_eq!(libc::posix_spawnattr_init(&mut attributes), 0);
+            assert_eq!(posix_spawnattr_setprocesstype_np(&mut attributes, kind), 0);
+            let path = c"/bin/sleep".as_ptr();
+            let started =
+                libc::posix_spawn(&mut pid, path, std::ptr::null(), &attributes, arguments.as_ptr(), variables.as_ptr());
+            assert_eq!(started, 0);
+            libc::posix_spawnattr_destroy(&mut attributes);
+        }
+        pid
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn changes_the_role_of_another_app() {
+        const APP: libc::c_int = 0x100;
+        const SERVICE: libc::c_int = 0x300;
+        for (kind, changes) in [(APP, true), (SERVICE, false)] {
+            let child = start(kind);
+            let pid = child.cast_unsigned();
+            let before = role(pid);
+            assert_eq!(set_role(pid, SEEN), changes, "{}", std::io::Error::last_os_error());
+            assert_eq!(role(pid), if changes { SEEN } else { before });
+            assert_eq!(set_role(pid, before), changes);
+            assert_eq!(role(pid), before);
+            // SAFETY: it is our own child, which nobody waited for yet.
+            unsafe {
+                libc::kill(child, libc::SIGKILL);
+                libc::waitpid(child, std::ptr::null_mut(), 0);
+            }
+        }
     }
 }

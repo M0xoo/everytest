@@ -44,6 +44,20 @@ test('without its program it says what to do', () => {
 });
 
 const [os, cpu] = [process.platform, process.arch];
+test('from its second start on it needs no Node', () => {
+  const folder = join(project, 'node_modules', `everytest-${os}-${cpu}/bin`);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'everytest'), '#!/bin/sh\necho started\n');
+  chmodSync(join(folder, 'everytest'), 0o755);
+  const launcher = join(installed, 'bin/everytest');
+  assert.match(readFileSync(launcher, 'utf8'), /^#!\/usr\/bin\/env node\n/);
+  assert.equal(run(launcher).stdout, 'started\n');
+  assert.deepEqual(readdirSync(join(installed, 'bin')), ['everytest']);
+  const { stdout, stderr } = spawnSync(launcher, [], { env: { PATH: '/nowhere' }, encoding: 'utf8' });
+  assert.equal(stdout, 'started\n', stderr);
+  rmSync(join(folder, '..'), { recursive: true });
+});
+
 for (const [layout, of] of [['beside it', 'node_modules'], ['inside it', 'node_modules/everytest/node_modules']]) {
   test(`it starts the program ${layout}, with every argument and exit code`, () => {
     const folder = join(project, of, `everytest-${os}-${cpu}`);

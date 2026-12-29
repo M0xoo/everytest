@@ -65,6 +65,8 @@ struct Options {
     ask_permissions: bool,
     /// Whether the test starts the app itself.
     waits: bool,
+    /// Whether the app stays as it is when the test ends.
+    leaves_running: bool,
     /// Ports of this computer that are `localhost` on the device too.
     ports: Vec<u16>,
 }
@@ -82,6 +84,7 @@ struct Phone {
     activity: Option<String>,
     /// The time on the device when the test began.
     since: String,
+    leaves_running: bool,
     is_closed: Mutex<bool>,
 }
 
@@ -138,7 +141,7 @@ impl Plugin for Android {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
             let _ = phone.device.end_film(None).await;
-            let stopped = phone.stop().await;
+            let stopped = if phone.leaves_running { Ok(()) } else { phone.stop().await };
             phone.pool.give_back(&phone.device).await;
             stopped?;
         }
@@ -188,6 +191,7 @@ impl Phone {
             package,
             activity: options.activity,
             since,
+            leaves_running: options.leaves_running,
             is_closed: Mutex::default(),
         };
         if phone.package.is_some() && !options.waits {

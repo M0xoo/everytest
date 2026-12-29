@@ -9,6 +9,8 @@ SESSIONS = {
     "empties the app": APPS,
     "noReset": {**APPS, "appium:noReset": True},
     "noReset and forceAppLaunch": {**APPS, "appium:noReset": True, "appium:forceAppLaunch": True},
+    "noReset and shouldTerminateApp": {**APPS, "appium:noReset": True, "appium:shouldTerminateApp": True},
+    "dontStopAppOnReset": {**APPS, "appium:dontStopAppOnReset": True},
     "fullReset": {"appium:app": APP, "appium:fullReset": True},
     "autoGrantPermissions": {**APPS, "appium:autoGrantPermissions": True},
     "another activity": {**APPS, "appium:appActivity": ".Details"},

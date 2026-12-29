@@ -1120,6 +1120,7 @@ pub fn options(wanted: &Map<String, Value>, devices: usize) -> Result<Value> {
     let mut options = json!({
         "devices": devices,
         "waits": true,
+        "leavesRunning": true,
         "keepData": true,
         "askPermissions": wanted.get("autoGrantPermissions") != Some(&Value::Bool(true)),
     });
@@ -1203,12 +1204,16 @@ impl Session {
 
     /// Leaves the device as the capabilities say.
     pub async fn end(&mut self) -> Result<()> {
-        let is = |name: &str, wanted: bool| self.capabilities[format!("appium:{name}")] == wanted;
-        if let Some(package) = self.package.clone()
-            && is("fullReset", true)
-        {
-            self.stop_app(&package).await?;
-            self.remove_app(&package).await?;
+        let is = |name: &str| self.capabilities[format!("appium:{name}")] == true;
+        if let Some(package) = self.package.clone() {
+            let stays = (is("noReset") || is("dontStopAppOnReset")) && !is("shouldTerminateApp");
+            let goes = is("fullReset");
+            if !stays {
+                self.stop_app(&package).await?;
+            }
+            if goes {
+                self.remove_app(&package).await?;
+            }
         }
         self.close().await
     }

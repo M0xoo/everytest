@@ -63,10 +63,8 @@ final class Workbench: NSObject, NSApplicationDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         [table, tree, source, target, web].forEach { $0.widthAnchor.constraint(equalToConstant: 480).isActive = true }
         show("Workbench", stack)
-        let began = ContinuousClock.now
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .leftMouseDragged]) { [windows] event in
-            let line = "\(getpid()) \((ContinuousClock.now - began) / .milliseconds(1)) ms type \(event.type.rawValue) clicks \(event.clickCount) at \(event.locationInWindow) key \(windows[0].isKeyWindow) main \(windows[0].isMainWindow) active \(NSApp.isActive)\n"
-            if let log = fopen("/tmp/workbench-events.log", "a") { fputs(line, log); fclose(log) }
+            note("type \(event.type.rawValue) clicks \(event.clickCount) at \(event.locationInWindow) key \(windows[0].isKeyWindow) main \(windows[0].isMainWindow) active \(NSApp.isActive)")
             return event
         }
         print("Workbench is ready")
@@ -224,6 +222,12 @@ final class Folders: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     func outlineViewSelectionDidChange(_: Notification) { if let item = tree.item(atRow: tree.selectedRow) { say("In \(item)") } }
 }
 
+/// Trial only.
+func note(_ what: String) {
+    let line = "\(getpid()) \(ProcessInfo.processInfo.systemUptime) \(what)\n"
+    if let log = fopen("/tmp/workbench-events.log", "a") { fputs(line, log); fclose(log) }
+}
+
 /// Something to drag.
 final class Card: NSTextField, NSDraggingSource {
     convenience init(text: String) { self.init(labelWithString: text) }
@@ -232,7 +236,12 @@ final class Card: NSTextField, NSDraggingSource {
     override func mouseDragged(with event: NSEvent) {
         let item = NSDraggingItem(pasteboardWriter: stringValue as NSString)
         item.setDraggingFrame(bounds, contents: nil)
+        note("begins to drag")
         beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_: NSDraggingSession, endedAt place: NSPoint, operation: NSDragOperation) {
+        note("ended the drag at \(place) with \(operation.rawValue)")
     }
 
     override func mouseDown(with _: NSEvent) {}
@@ -251,7 +260,10 @@ final class Tray: NSBox {
     }
 
     required init?(coder _: NSCoder) { nil }
-    override func draggingEntered(_: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingEntered(_: NSDraggingInfo) -> NSDragOperation {
+        note("entered \(title)")
+        return .copy
+    }
 
     override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
         let file = NSURL(from: info.draggingPasteboard)?.lastPathComponent

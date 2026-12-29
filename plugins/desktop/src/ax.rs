@@ -101,6 +101,7 @@ unsafe extern "C" {
     fn TISCopyCurrentKeyboardLayoutInputSource() -> CFTypeRef;
     fn TISGetInputSourceProperty(source: CFTypeRef, name: CFStringRef) -> CFDataRef;
     fn LMGetKbdType() -> u8;
+    fn GetProcessForPID(pid: i32, process: *mut [u32; 2]) -> i32;
     fn UCKeyTranslate(
         layout: *const u8,
         key: u16,
@@ -513,12 +514,49 @@ impl Mouse {
 
     /// The first click on a window in the background only wakes it, so that one goes beside everything in it.
     fn wake(&self) {
-        let beside = Point { x: self.corner.x - 1.0, y: self.corner.y - 1.0 };
-        self.send(LEFT_DOWN, beside, 1);
-        self.send(LEFT_UP, beside, 1);
-        if std::env::var_os("SETTLE").is_some() {
+        let how = std::env::var("WAKE").unwrap_or_default();
+        if how.contains("main") {
+            Node::app(self.pid).windows().unwrap_or_default().iter().for_each(|window| {
+                window.turn_on("AXMain");
+            });
+        }
+        if how.contains("active") {
+            self.tell(0x0d, |record| record[0x8a] = 1);
+        }
+        if how.contains("key") {
+            for part in [1, 2] {
+                self.tell(part, |record| record[0x3a] = 0x10);
+            }
+        }
+        if !how.contains("alone") {
+            let beside = Point { x: self.corner.x - 1.0, y: self.corner.y - 1.0 };
+            self.send(LEFT_DOWN, beside, 1);
+            self.send(LEFT_UP, beside, 1);
+        }
+        if how.contains("settle") {
             let app = Node::app(self.pid);
             let _ = app.windows().is_some() && app.windows().is_some();
+        }
+    }
+
+    /// Tells the app something about its window that otherwise only the window server does.
+    fn tell(&self, kind: u8, more: impl Fn(&mut [u8; 0xf8])) {
+        type Post = unsafe extern "C" fn(*const [u32; 2], *const u8) -> i32;
+        let mut record = [0; 0xf8];
+        record[4] = 0xf8;
+        record[8] = kind;
+        record[0x3c..0x40].copy_from_slice(&self.window.to_ne_bytes());
+        more(&mut record);
+        // SAFETY: looks for a function that is of this type if it is there. It reads a record of the length that it says.
+        unsafe {
+            let mut process = [0; 2];
+            let found = GetProcessForPID(self.pid, &raw mut process);
+            let post = libc::dlsym(libc::RTLD_DEFAULT, c"SLPSPostEventRecordTo".as_ptr());
+            if found != 0 || post.is_null() {
+                eprintln!("cannot tell the app: {found} {}", post.is_null());
+                return;
+            }
+            std::mem::transmute::<*mut c_void, Post>(post)(&raw const process, record.as_ptr());
         }
     }
 
@@ -544,10 +582,24 @@ impl Mouse {
         self.send(LEFT_DOWN, *from, 1);
         let began = Instant::now();
         let mut is_there = true;
+        let how = std::env::var("DRAG").unwrap_or_default();
         for (point, at) in &path[1..] {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
             self.send(LEFT_DRAGGED, *point, 1);
-            is_there = is_there && keeps_up();
+            is_there = match how.as_str() {
+                "" => is_there && keeps_up(),
+                "never" => false,
+                // only until it has begun
+                _ => {
+                    if is_there {
+                        keeps_up();
+                    }
+                    false
+                }
+            };
+        }
+        if how.contains("rest") {
+            thread::sleep(Duration::from_millis(100));
         }
         self.send(LEFT_UP, *to, 1);
     }

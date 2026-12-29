@@ -54,7 +54,9 @@ const readers = {
       versions: { tool: version(found.playwright), everytest: version(given.versions) }, commit: given.commit,
       // A test on which Playwright does not agree with itself says nothing about anybody.
       same: [counts.same, counts.same + counts.different], ...(flipped && { planted: [flipped.seen, flipped.failed] }),
-      ...(found.browsers && { browser: { tool: found.browsers.playwright, everytest: found.browsers.everytest } }), effect: found.effect ?? null,
+      ...(found.browsers && { browser: { tool: found.browsers.playwright, everytest: found.browsers.everytest } }),
+      // Where no request changes anything, the same requests say no more than that the same pages were opened.
+      effect: found.effect && found.requests?.changing === 0 ? null : (found.effect ?? null),
       total: { tool: range(seconds.playwright), everytest: range(seconds.everytest) },
     };
   },

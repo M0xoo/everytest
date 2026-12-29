@@ -230,6 +230,9 @@ impl Page {
             r#type: String,
             browser_context_id: Option<String>,
         }
+        if self.tab.cdp.keeps_cache.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         *self.tab.reporter.lock().unwrap() = None;
         let targets: Targets = self.tab.cdp.request(None, "Target.getTargets", json!({})).await?;
         let of_context = |target: &&Target| target.r#type == "page" && target.browser_context_id == context.0;
@@ -254,9 +257,9 @@ impl Page {
             state.origins.clone()
         };
 
+        let cache = self.send("Network.clearBrowserCache", json!({}));
         let mut cleanup = vec![
             self.tab.cdp.send(None, "Storage.clearCookies", context.of(json!({}))),
-            self.send("Network.clearBrowserCache", json!({})),
             self.send("Page.resetNavigationHistory", json!({})),
             self.send("Emulation.clearDeviceMetricsOverride", json!({})),
         ];
@@ -267,6 +270,11 @@ impl Page {
                 .iter()
                 .map(|origin| self.send("Storage.clearDataForOrigin", json!({ "origin": origin, "storageTypes": "all" }))),
         );
+        let Ok(emptied) = timeout_at(deadline, cache).await else {
+            self.tab.cdp.keeps_cache.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
+        emptied?;
         for reply in cleanup {
             timeout_at(deadline, reply).await.map_err(|_| PluginError::timeout("the tab could not be reset"))??;
         }

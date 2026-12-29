@@ -46,7 +46,7 @@ function junit(text: string) {
 function github(text: string) {
   const errors = text.split('\n').filter((line) => line.startsWith('::error'));
   // Without a place in the code, Playwright says only the file, and EveryTest where the test is.
-  const places = errors.map((line) => line.split('::')[1].replace(/(takes too long|should fail),line=.*/, '$1'));
+  const places = errors.map((line) => line.split('::')[1].replaceAll('\\', '/').replace(/(takes too long|should fail),line=.*/, '$1'));
   return [...new Set(places)].sort().join('\n');
 }
 

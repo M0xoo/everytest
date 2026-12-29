@@ -51,7 +51,7 @@ const WRONG = {
   terminal: [
     ["await terminal.run('echo one'); await expect(terminal.getByText('two')).toBeVisible();", "getByText('two')"],
     ["await terminal.run('exit 3'); await expect(terminal).toHaveExitCode(0);", 'Expected: 0\n    Received: 3'],
-    ["await terminal.run('no-such-program'); expect(await terminal.waitForExit()).toBe(0);", 'Received: 127'],
+    ["await terminal.run('no-such-program'); expect(await terminal.waitForExit()).toBe(0);", `Received: ${process.platform === 'win32' ? 1 : 127}`],
   ],
 };
 

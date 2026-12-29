@@ -93,7 +93,8 @@ fn read_address(address: &str) -> Result<Url> {
 /// Connects, and has `told` hear what the server sends of its own accord.
 async fn connect(address: &Url, told: Option<mpsc::UnboundedSender<PushInfo>>) -> redis::RedisResult<MultiplexedConnection> {
     let information = address.as_str().into_connection_info()?;
-    let settings = information.redis_settings().clone().set_protocol(ProtocolVersion::RESP3);
+    let number = information.redis_settings().db();
+    let settings = information.redis_settings().clone().set_protocol(ProtocolVersion::RESP3).set_db(0);
     let client = Client::open(information.set_redis_settings(settings))?;
     let mut config = AsyncConnectionConfig::new().set_connection_timeout(Some(CONNECTS_WITHIN)).set_response_timeout(None);
     if let Some(told) = told {
@@ -101,6 +102,10 @@ async fn connect(address: &Url, told: Option<mpsc::UnboundedSender<PushInfo>>) -
     }
     let mut connection = client.get_multiplexed_async_connection_with_config(&config).await?;
     cmd("CLIENT").arg("SETNAME").arg(NAME).exec_async(&mut connection).await?;
+    // Without a name it would be taken for an app there, and be closed by a run that empties the database.
+    if number != 0 {
+        cmd("SELECT").arg(number).exec_async(&mut connection).await?;
+    }
     Ok(connection)
 }
 
@@ -311,7 +316,10 @@ impl Host {
         for number in taken {
             let mut address = self.address.clone();
             address.set_path(&number.to_string());
-            if let Ok(Ok(connection)) = timeout(CONNECTS_WITHIN, connect(&address, None)).await {
+            // It can have been given back since then, and be that of another run.
+            if let Ok(Ok(connection)) = timeout(CONNECTS_WITHIN, connect(&address, None)).await
+                && self.databases.lock().unwrap().taken.contains(&number)
+            {
                 self.empty(number, connection).await;
             }
         }

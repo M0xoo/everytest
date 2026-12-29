@@ -100,11 +100,15 @@ impl Mask {
     }
 }
 
-fn names_a_secret(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
+/// Whether what an environment has by this name is a secret.
+pub fn names_a_secret(name: &str) -> bool {
     let last = name.rsplit('_').next().unwrap_or_default();
-    ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].contains(&last)
-        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY"].iter().any(|end| name.ends_with(end))
+    let ends_with = |end: &str| {
+        let from = name.len().checked_sub(end.len());
+        from.is_some_and(|from| name.as_bytes()[from..].eq_ignore_ascii_case(end.as_bytes()))
+    };
+    ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|word| last.eq_ignore_ascii_case(word))
+        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY"].into_iter().any(ends_with)
 }
 
 fn replace(said: &mut String, text: &str, instead: &str) {
@@ -180,6 +184,14 @@ mod tests {
         let mut said = said.to_owned();
         mask.clean(&mut said);
         said
+    }
+
+    #[test]
+    fn knows_secrets_by_their_names() {
+        let secret = ["TOKEN", "db_password", "Shop_Secret", "OPENAI_API_KEY", "MYACCESS_KEY", "ключ_TOKEN"];
+        assert!(secret.into_iter().all(names_a_secret));
+        let known = ["", "KEY", "TOKENS", "TOKEN_LIMIT", "MYTOKEN", "ключ", "é_KEY"];
+        assert!(!known.into_iter().any(names_a_secret));
     }
 
     #[test]

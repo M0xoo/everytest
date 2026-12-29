@@ -3,6 +3,7 @@
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap},
+    fmt::Write,
     fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -705,8 +706,11 @@ fn suite_place(suite: &Suite) -> Option<SuitePlace> {
 }
 
 fn hash(text: &str) -> String {
-    let digits: String = Sha1::digest(text).iter().map(|byte| format!("{byte:02x}")).collect();
-    digits[..20].to_owned()
+    let mut digits = String::with_capacity(20);
+    for byte in &Sha1::digest(text)[..10] {
+        let _ = write!(digits, "{byte:02x}");
+    }
+    digits
 }
 
 /// What Playwright calls a test: the same for as long as its file, its titles and its project are.

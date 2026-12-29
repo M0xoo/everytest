@@ -23,7 +23,7 @@ use crate::{
     event::{Event, Problem},
     output::{Console, Output},
     runtime,
-    worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
+    worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestIndex, TestResult},
 };
 
 /// Steps shown before a failure; the file has all of them.
@@ -52,6 +52,8 @@ pub struct Report<'a> {
     color: bool,
     began: SystemTime,
     entries: Vec<Entry<'a>>,
+    /// Where the entry of a test is, by its project, its file and its place there.
+    places: HashMap<(usize, &'a Path, TestIndex), usize>,
     /// How many tests are over.
     done: usize,
     /// Why the run ended before its tests did, as Playwright says it.
@@ -175,7 +177,9 @@ impl<'a> Report<'a> {
         color: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, done: 0, stopped: None }
+        let place = |(at, test): (usize, &'a Test)| ((test.project, test.file.as_path(), test.index), at);
+        let places = tests.iter().enumerate().map(place).collect();
+        Self { config, reporters, env, console, color, began: SystemTime::now(), entries, places, done: 0, stopped: None }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -187,9 +191,7 @@ impl<'a> Report<'a> {
     }
 
     pub fn record(&mut self, project: usize, file: &Path, run: Run, is_over: bool) {
-        let is_it =
-            |entry: &Entry| entry.test.project == project && entry.test.index == run.result.index && entry.test.file == file;
-        let Some(position) = self.entries.iter().position(is_it) else { return };
+        let Some(&position) = self.places.get(&(project, file, run.result.index)) else { return };
         let duration = run.result.duration;
         let status = run.result.status;
         self.entries[position].runs.push(run);

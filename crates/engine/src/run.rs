@@ -436,10 +436,20 @@ impl Finder<'_> {
                 files.entry(left.file).or_default().extend(left.reasons);
             }
             let filters = files.keys().flat_map(|file| narrowed(&wanted.filters, file)).collect();
+            let handed: Vec<_> = files.keys().cloned().collect();
             files.retain(|file, _| self.for_node.insert(file.clone()));
             self.explain(&files)?;
             let node = self.node().await?;
-            collected.add(self.crew.collect(node, Wanted { filters, ..wanted }).await?);
+            let found = self.crew.collect(node, Wanted { filters, ..wanted }).await?;
+            let is_silent = |file: &&PathBuf| {
+                found.declared.get(*file).is_none_or(|count| *count == 0)
+                    && !found.errors.iter().any(|error| error.file == **file)
+            };
+            if let Some(file) = handed.iter().find(is_silent) {
+                let file = file.strip_prefix(&self.crew.launcher.directory).unwrap_or(file).display();
+                return Err(Error::Setup(format!("EveryTest left ./{file} to Node, which found no tests in it")));
+            }
+            collected.add(found);
         }
         if self.crew.runtime(self.first) == Some(Runtime::Node) {
             self.for_node.extend(collected.tests.iter().map(|test| test.file.clone()));

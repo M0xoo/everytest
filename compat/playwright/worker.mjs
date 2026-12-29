@@ -91,6 +91,7 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
   const { config } = current;
   const tests = [];
   const errors = [];
+  const declared = {};
   for (const [projectIndex, project] of config.projects.entries()) {
     if (!projects.includes(projectIndex)) continue;
     for (const path of [...walk(project.testDir)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
@@ -106,6 +107,7 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
       }
       const all = [...testsIn(suite)];
       const count = all.length;
+      declared[path] = count;
       for (const [index, test] of all.entries()) {
         const titles = titlesOf(test);
         const full = [project.name, local, ...titles].join(' ');
@@ -126,7 +128,7 @@ async function collectAll({ projects, filters, grep, grepInvert }) {
     }
   }
   const chosen = tests.some((test) => test.only) ? tests.filter((test) => test.only) : tests;
-  return { tests: chosen, errors, has_only: chosen !== tests };
+  return { tests: chosen, errors, has_only: chosen !== tests, declared };
 }
 
 // --- errors ---

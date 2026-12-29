@@ -245,7 +245,7 @@ impl Page {
         }
         // Leaving first, so that nothing the page does on its way out survives.
         self.inject::<()>("leave", &(), deadline).await?;
-        self.goto(&self.root(), "about:blank", LoadState::Load, deadline).await?;
+        self.goto(&self.root(), "about:blank", None, LoadState::Load, deadline).await?;
         let origins = {
             let state = self.tab.state.borrow();
             if state.closed || state.had_foreign_frames {
@@ -276,7 +276,7 @@ impl Page {
 
     // --- navigation ---
 
-    pub async fn goto(&self, frame: &str, url: &str, until: LoadState, deadline: Instant) -> Result<()> {
+    pub async fn goto(&self, frame: &str, url: &str, referrer: Option<&str>, until: LoadState, deadline: Instant) -> Result<()> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Navigated {
@@ -287,7 +287,12 @@ impl Page {
             self.let_open(deadline.min(Instant::now() + FIRST_DOCUMENT_TIMEOUT)).await;
         }
         let before = self.tab.state.borrow().frames.get(frame).map(|frame| frame.loader.clone());
-        let asked = self.tab.send_to(frame, "Page.navigate", json!({ "url": url, "frameId": frame }));
+        let mut wanted = json!({ "url": url, "frameId": frame });
+        if let Some(referrer) = referrer {
+            wanted["referrer"] = referrer.into();
+            wanted["referrerPolicy"] = "unsafeUrl".into();
+        }
+        let asked = self.tab.send_to(frame, "Page.navigate", wanted);
         let reply = match timeout_at(deadline, asked).await {
             Err(_) => return Err(PluginError::timeout(format!("{url} did not answer"))),
             // The frame moved to another process, which its old one cannot tell about.
@@ -345,7 +350,7 @@ impl Page {
     }
 
     /// Moves through history; `false` when there is nowhere to go.
-    pub async fn traverse(&self, delta: i64, deadline: Instant) -> Result<bool> {
+    pub async fn traverse(&self, delta: i64, until: LoadState, deadline: Instant) -> Result<bool> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct History {
@@ -365,7 +370,7 @@ impl Page {
         self.wait(
             deadline,
             || format!("history did not reach {}", entry.url),
-            |s| s.main().url == entry.url && s.main().reached(LoadState::Load),
+            |s| s.main().url == entry.url && s.main().reached(until),
         )
         .await?;
         Ok(true)

@@ -1,5 +1,6 @@
 //! A worker that runs translated tests by itself, on a thread of its own.
 
+mod aliases;
 mod artifacts;
 mod bigint;
 mod bridge;
@@ -15,6 +16,7 @@ mod electron;
 mod events;
 mod expect;
 mod exposed;
+mod files;
 mod fixtures;
 mod frames;
 mod glance;

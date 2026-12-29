@@ -125,6 +125,7 @@ impl Engine {
         let launcher = Launcher {
             directory,
             plugins: Arc::new(Plugins::new()),
+            translated: Arc::default(),
             inbox,
             console: Console::default(),
             node: node::program(None),
@@ -194,6 +195,8 @@ impl Engine {
                 self.crew.launcher.console.mask().begin(false, &options.env);
             }
         }
+        // Files may have come or gone, and with them where imports lead.
+        self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run {
             config: options.config.clone(),
             overrides: options.overrides.clone(),
@@ -659,7 +662,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     Ok(tests)
 }
 
-fn worker_count(asked: Option<&str>) -> Result<usize> {
+pub fn worker_count(asked: Option<&str>) -> Result<usize> {
     let processors = available_parallelism().map_or(1, usize::from);
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {
@@ -718,7 +721,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     loop {
         for worker in std::mem::take(&mut idle) {
             let runtime = crew.runtime(worker);
-            let Some(group) = schedule.next(|group| runtime == Some(runtime_for(&for_node, &group.file))) else {
+            let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(&for_node, file))) else {
                 idle.push(worker);
                 continue;
             };
@@ -746,7 +749,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
         let at_work = busy.len() + idle.len() + starting.len();
         let mut leaving = crew.testing().saturating_sub(at_work);
         for runtime in [Runtime::Node, Runtime::Native] {
-            let waiting = schedule.waiting(|group| runtime_for(&for_node, &group.file) == runtime);
+            let waiting = schedule.waiting(|file| runtime_for(&for_node, file) == runtime);
             let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
             let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
             for _ in on_the_way..waiting.min(share) {

@@ -45,6 +45,17 @@ pub enum Method {
     Unknown,
 }
 
+impl Method {
+    /// What the time of a request goes on if nothing more exact is known.
+    pub fn phase(self) -> &'static str {
+        match self {
+            Self::Hello | Self::Prepare | Self::Open => phase::START,
+            Self::Close | Self::Shutdown => phase::CLOSE,
+            Self::Call | Self::Unknown => phase::UNEXPLAINED,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,

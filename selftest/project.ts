@@ -1,4 +1,5 @@
 // A project of its own for every test, in which the EveryTest under test runs.
+import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ const temporary = process.platform === 'win32' ? tmpdir() : '/tmp';
 type Environment = Record<string, string | null>;
 
 export class Project {
-  directory = realpathSync(mkdtempSync(join(temporary, 'everytest-')));
+  directory = realpathSync.native(mkdtempSync(join(temporary, 'everytest-')));
   env: Environment = { NO_COLOR: '1', CI: null, FORCE_COLOR: null, EVERYTEST_RUNTIME: null, XDG_CACHE_HOME: this.at('cache') };
 
   constructor(private terminal) {}
@@ -84,6 +85,12 @@ export const test = base.extend<{ project: Project }>({
     rmSync(project.directory, { recursive: true, force: true });
   },
 });
+
+/** What is in the files of an archive. Windows has no `unzip`, but its `tar` reads them. */
+export function unzip(path: string, ...names: string[]) {
+  const [program, option] = process.platform === 'win32' ? [`${process.env.SystemRoot}\\System32\\tar.exe`, '-xOf'] : ['unzip', '-p'];
+  return execFileSync(program, [option, path, ...names]).toString();
+}
 
 /** A port that nothing listens on. */
 export async function freePort(): Promise<number> {

@@ -1,6 +1,6 @@
 // A plugin is a program of somebody else. Whatever it does, a test fails with the reason, and the other tests run.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync } from 'node:fs';
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { expect, Project, test } from '../project';
 
@@ -18,7 +18,8 @@ function startWithShell(script: string) {
     var shell = Process.Start(new ProcessStartInfo("sh", "\\"${script.replaceAll('\\', '/')}\\"") { UseShellExecute = false });
     shell.WaitForExit(); return shell.ExitCode; } }`;
   const build = `Add-Type -OutputType ConsoleApplication -OutputAssembly '${script}.exe' -TypeDefinition '${code}'`;
-  execFileSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(build, 'utf16le').toString('base64')]);
+  writeFileSync(`${script}.ps1`, build);
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', `${script}.ps1`]);
 }
 
 test.beforeEach(({ project }) => {

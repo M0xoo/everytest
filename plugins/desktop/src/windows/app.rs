@@ -555,6 +555,15 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
             }
             // These would change what is chosen, but not tell the app.
             "option" if window.is_kind("LISTBOX") => window.click_inside(point, 1).is_ok(),
+            // Chosen in another way, keys go on from the row that had them before.
+            "option" if window.is_kind("SYSLISTVIEW32") => {
+                let is_clicked = window.click_inside(point, 1).is_ok();
+                // Some lists only take a click on the name.
+                if is_clicked && !node.is_selected() {
+                    node.select();
+                }
+                is_clicked
+            }
             "tab" if window.is_kind("TABCONTROL") => window.click_inside(point, 1).is_ok(),
             "columnheader" if window.is_kind("SYSHEADER") => window.click_inside(point, 1).is_ok(),
             "button" | "menuitem" if !is_window && window.is_from_forms() && window.is_inside(point) => {

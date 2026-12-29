@@ -116,7 +116,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(fillFeatures(read('src/home.html').replace('{{look}}', look))) });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
-  cpSync(join(here, 'shots'), join(out, 'shots'), { recursive: true, filter: file => !/\.(md|mjs)$/.test(file) });
+  for (const file of readdirSync(join(here, 'shots')).filter(name => name.endsWith('.webp'))) cpSync(join(here, 'shots', file), join(out, 'shots', file));
   cpSync(join(here, '../install.sh'), join(out, 'install.sh'));
   cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
   await build({ entryPoints: ['home', 'site', 'catalog', 'picture', 'compare'].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });

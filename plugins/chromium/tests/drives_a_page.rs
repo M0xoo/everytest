@@ -167,6 +167,41 @@ fn a_click_does_not_wait_for_a_change_of_color() {
     assert_eq!(plugin.evaluate(session, "() => o.textContent"), "paid");
 }
 
+#[test]
+fn a_click_waits_for_what_a_neighbor_pushes_away() {
+    click_while(
+        "<div style='height: 0; transition: height 500ms linear'></div>",
+        "const box = document.querySelector('div'); box.getBoundingClientRect(); box.style.height = '200px'; \
+         box.ontransitionend = () => (isMoving = false)",
+    );
+}
+
+#[test]
+fn a_click_waits_for_what_a_script_moves() {
+    click_while(
+        "",
+        "const start = performance.now(); \
+         const step = () => { \
+           const part = Math.min((performance.now() - start) / 500, 1); \
+           button.style.marginLeft = part * 300 + 'px'; \
+           if (part < 1) requestAnimationFrame(step); else isMoving = false; \
+         }; \
+         step()",
+    );
+}
+
+/// Clicks a button below `html` while `begin` moves it, which sets `isMoving` to false when it is done.
+fn click_while(html: &str, begin: &str) {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = format!("{html}<button onclick=\"o.textContent=isMoving\">Pay</button><p id=o>-</p>");
+    plugin.call(session, "goto", page(&html)).unwrap();
+    let begin = format!("() => {{ globalThis.isMoving = true; const button = document.querySelector('button'); {begin}; }}");
+    plugin.call(session, "evaluate", json!({ "function": begin })).unwrap();
+    plugin.call(session, "click", json!({ "target": role("button", "Pay") })).unwrap();
+    assert_eq!(plugin.evaluate(session, "() => o.textContent"), "false", "the button was still moving");
+}
+
 /// Changes a style of the button, and answers what is on its way to the new one.
 fn change(style: &str, value: &str) -> String {
     format!(

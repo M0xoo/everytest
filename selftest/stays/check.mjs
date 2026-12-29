@@ -49,7 +49,7 @@ const isWritten = (logs) => {
     const note = texts.findLast(Boolean) ?? '';
     const isWhole = /^Note \d$/.test(note) && texts.every((text) => note.startsWith(text));
     const once = (what) => lines.filter((line) => what.test(line)).length === 1;
-    return isWhole && once(/^Pinned is true$/i) && once(/^clicked Add$/) ? note : '';
+    return isWhole && once(/^Pinned is true$/i) && once(/^clicked add$/i) ? note : '';
   });
   return notes.sort().join() === [1, 2, 3, 4, 5, 6].map((note) => `Note ${note}`).join();
 };

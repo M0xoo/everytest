@@ -53,6 +53,22 @@ Host locked
   HostName 127.0.0.1
   Port $port
   IdentityFile $folder/host
+Host behind
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+  ProxyJump locked
+Host asking
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+  ProxyJump curious
+Host curious
+  HostName 127.0.0.1
+  Port $port
+  IdentityFile $folder/key
+  UserKnownHostsFile /dev/null
+  StrictHostKeyChecking ask
 Host nobody
   HostName 127.0.0.1
   Port 1

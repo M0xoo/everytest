@@ -3,6 +3,8 @@
 //! Everybody has an account of their own, and teams have one with several people. Whatever changes who is in an account also writes
 //! the entry of the account. So of two such changes at the same moment one has to look again, and a team is never without an owner.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -35,6 +37,7 @@ pub struct Account {
 #[derive(Serialize, Deserialize)]
 struct Membership {
     role: Role,
+    /// In milliseconds since 1970, so that people stay in the order in which they came.
     since: u64,
 }
 
@@ -96,6 +99,11 @@ fn close_to(name: &str) -> String {
     id.truncate(LONGEST - 6);
     let id = id.trim_end_matches('-');
     if id.is_empty() { "somebody".into() } else { id.into() }
+}
+
+fn in_milliseconds() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or_default()
 }
 
 pub fn milliseconds(seconds: u64) -> u64 {
@@ -215,7 +223,7 @@ impl Accounts {
         for (id, member) in self.store.list::<Membership>(&member_key(account, "")).await? {
             let Some(somebody) = self.store.read::<Somebody>(format!("person/{id}")).await? else { continue };
             let Membership { role, since } = member.value;
-            members.push(Member { id, name: somebody.value.name, role, since: milliseconds(since), keys: Vec::new() });
+            members.push(Member { id, name: somebody.value.name, role, since, keys: Vec::new() });
         }
         members.sort_by_key(|member| member.since);
         let is_owner = members.iter().any(|member| member.id == me && member.role == Role::Owner);
@@ -227,7 +235,8 @@ impl Accounts {
             }
         }
         let invitations = if is_owner { self.store.list::<Invitee>(&invitation_key(account, "")).await? } else { Vec::new() };
-        let invitations = invitations.into_iter().map(|(id, invitee)| shown(id, invitee.value, None)).collect();
+        let mut invitations: Vec<_> = invitations.into_iter().map(|(id, invitee)| shown(id, invitee.value, None)).collect();
+        invitations.sort_by(|a, b| (a.made, &a.who).cmp(&(b.made, &b.who)));
         Ok(People { members, invitations })
     }
 
@@ -329,7 +338,7 @@ impl Accounts {
             entry.owners += usize::from(role == Role::Owner);
             let changes = vec![
                 removed(key.clone(), invitation.version),
-                new(member_key(account, me), &Membership { role, since: now() }, None),
+                new(member_key(account, me), &Membership { role, since: in_milliseconds() }, None),
                 new(in_key(me, account), &In {}, None),
                 changed(account_key(account), version, &entry),
             ];
@@ -344,7 +353,7 @@ impl Accounts {
 fn begun(id: &str, account: &Account) -> Vec<Change> {
     vec![
         new(account_key(id), account, None),
-        new(member_key(id, &account.by), &Membership { role: Role::Owner, since: now() }, None),
+        new(member_key(id, &account.by), &Membership { role: Role::Owner, since: in_milliseconds() }, None),
         new(in_key(&account.by, id), &In {}, None),
     ]
 }

@@ -167,7 +167,7 @@ impl Accounts {
             let name = somebody.map(|somebody| somebody.value.name).unwrap_or_default();
             keys.push((key.by.clone(), shown(id, key, name, last)));
         }
-        keys.sort_by_key(|(_, key)| key.made);
+        keys.sort_by(|(_, a), (_, b)| (a.made, &a.name).cmp(&(b.made, &b.name)));
         Ok(keys)
     }
 

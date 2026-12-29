@@ -173,7 +173,7 @@ impl Host {
         let is_container = server.is_some() && !matches!(wanted, "redis" | "valkey");
         let mut address = match &server {
             Some(server) if is_container => read_address(&format!("redis://127.0.0.1:{}", server.port))?,
-            Some(server) => read_address(&format!("redis://:{password}@127.0.0.1:{}", server.port))?,
+            Some(server) => read_address(&format!("redis://default:{password}@127.0.0.1:{}", server.port))?,
             None => read_address(wanted)?,
         };
         address.set_path("");
@@ -194,6 +194,8 @@ impl Host {
         if is_container {
             let mut set = cmd("CONFIG");
             set.arg("SET").arg("requirepass").arg(&password).exec_async(&mut connection).await.map_err(|error| told(&error))?;
+            // Some clients take no name for an empty one.
+            let _ = address.set_username("default");
             let _ = address.set_password(Some(&password));
         }
         let events = setting(&mut connection, "notify-keyspace-events").await.unwrap_or_default();

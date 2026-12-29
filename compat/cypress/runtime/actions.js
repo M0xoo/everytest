@@ -55,9 +55,8 @@ const sayFocus = (win) => {
     };
     prototype.focus = function (...options) {
       const before = focused();
-      const isNew = before !== this && isFocusable(this) && !this.matches(':disabled');
-      if (hears(this, 'focus', () => focus.apply(this, options)) || !isNew) return;
-      if (before && !hears(before, 'blur', () => blur.call(before))) say(before, 'blur', 'focusout');
+      if (hears(this, 'focus', () => focus.apply(this, options)) || before === this || focused() !== this) return;
+      if (before) say(before, 'blur', 'focusout');
       say(this, 'focus', 'focusin');
     };
   }

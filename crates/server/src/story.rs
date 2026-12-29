@@ -36,7 +36,9 @@ impl Reason {
     /// The same for the same reason, however long it was waited for.
     pub fn essence(&self) -> (Option<String>, String, Option<String>) {
         let times = Regex::new(r"\d+(\.\d+)?\s?m?s\b").expect("is a regular expression");
-        (self.title.clone(), times.replace_all(&self.error, ""), self.similar.first().cloned())
+        // The rest of the error of a step says what was there instead, which may differ.
+        let error = if self.step.is_some() { self.error.lines().next().unwrap_or_default() } else { &self.error };
+        (self.title.clone(), times.replace_all(error, ""), self.similar.first().cloned())
     }
 }
 
@@ -88,7 +90,9 @@ impl Try {
             Some((at + 1, blamed, error))
         });
         let blamed = blamed.last();
-        let error = blamed.map(|(.., error)| error).or_else(|| self.errors.first().map(|problem| problem.message.as_str()));
+        // A step has the first line of its error only.
+        let whole = self.errors.iter().find(|problem| blamed.is_none_or(|(.., error)| problem.message.contains(error)));
+        let error = whole.map(|problem| problem.message.as_str()).or(blamed.map(|(.., error)| error));
         let (picture, text) = match &self.shows {
             Some(Shown::File(name)) => (Some(name.clone()), None),
             Some(Shown::Text(text)) => (None, Some(cut(text))),
@@ -251,8 +255,9 @@ mod tests {
         events.extend(step("a", 1, 0, "outer", Some("inner failed")));
         events.extend(step("a", 2, 1, "inner", Some("inner failed")));
         events.extend(step("a", 3, 0, "caught", Some("never mind")));
-        events.push(ended("a", "failed", Some("Error: inner failed")));
+        events.push(ended("a", "failed", Some("Error: inner failed\nReceived: 4")));
         let reason = story(events).reasons().remove(0);
+        assert_eq!(reason.error, "Error: inner failed\nReceived: 4");
         assert_eq!((reason.step, reason.title.as_deref()), (Some(1), Some("inner")));
     }
 

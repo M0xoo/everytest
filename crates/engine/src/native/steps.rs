@@ -574,6 +574,7 @@ mod tests {
             () = test.apart("slow".into(), LIMIT, std::future::pending()) => unreachable!(),
         };
         assert_eq!(stop.message(), "Fixture \"slow\" timeout of 200ms exceeded during setup.");
+        test.take_out_of_time();
         assert_eq!(test.over().await.message(), "Test timeout of 400ms exceeded.");
     }
 }

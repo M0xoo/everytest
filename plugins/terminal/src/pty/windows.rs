@@ -50,7 +50,7 @@ use windows::{
     core::{PCWSTR, PWSTR},
 };
 
-use super::{Line, Size, describe};
+use super::{Echo, Line, Size, describe};
 
 pub const SHELL: &str = "cmd.exe";
 
@@ -222,6 +222,11 @@ impl Pty {
             }
         }
         Ok(())
+    }
+
+    /// Windows does not say whether the program shows what is typed, so the screen has to.
+    pub fn echo(&self) -> Echo {
+        Echo::Program
     }
 
     pub fn resize(&self, size: Size) -> io::Result<()> {

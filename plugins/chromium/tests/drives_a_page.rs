@@ -601,6 +601,32 @@ fn keys_wait_until_the_page_heard_where_the_caret_is() {
     }
 }
 
+/// Editors put the caret behind what was typed once they have drawn it, also when a key has moved it by then.
+#[test]
+fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let script = "const box = document.querySelector('div'); box.oninput = () => requestAnimationFrame(() => { \
+                  getSelection().selectAllChildren(box); getSelection().collapseToEnd(); })";
+    let editor = json!([{ "kind": "css", "value": "div" }]);
+    let (x, home) = (json!({ "key": "x" }), json!({ "key": "Home" }));
+    for (typing, text, moving) in [
+        ("press", &x, "press"),
+        ("press", &x, "key_down"),
+        ("key_down", &x, "press"),
+        ("insert_text", &json!({ "text": "x" }), "press"),
+        ("fill", &json!({ "target": editor, "text": "x" }), "press"),
+    ] {
+        plugin.call(session, "goto", page(&format!("<div contenteditable>one</div><script>{script}</script>"))).unwrap();
+        plugin.call(session, "focus", json!({ "target": editor })).unwrap();
+        plugin.call(session, typing, text.clone()).unwrap();
+        plugin.call(session, moving, home.clone()).unwrap();
+        let caret =
+            "() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(getSelection().anchorOffset))))";
+        assert_eq!(plugin.evaluate(session, caret), 0, "{typing}, then {moving}");
+    }
+}
+
 #[test]
 fn sessions_with_an_owner_share_no_clipboard_with_others() {
     const COPY: &str = "(text) => { document.body.innerHTML = `<textarea>${text}</textarea>`; \

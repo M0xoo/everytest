@@ -310,11 +310,11 @@ impl Cdp {
             }
         } else if let Some(method) = incoming.method {
             let event = Event { session: incoming.session_id.unwrap_or_default(), method, params: incoming.params };
-            if event.session.is_empty() {
+            if let Some(events) = routes.sessions.get(&event.session) {
+                let _ = events.send(Heard::Event(event));
+            } else if event.session.is_empty() {
                 routes.notice(event);
                 self.dismiss(routes);
-            } else if let Some(events) = routes.sessions.get(&event.session) {
-                let _ = events.send(Heard::Event(event));
             }
         }
     }
@@ -333,7 +333,7 @@ impl Cdp {
         self.routes.lock().unwrap().closed
     }
 
-    /// Receives the events of one attached target.
+    /// Receives the events of one attached target, or of a connection without targets if `session` is empty.
     pub fn subscribe(&self, session: &str) -> Line {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.routes.lock().unwrap().sessions.insert(session.to_owned(), sender);
@@ -420,10 +420,12 @@ impl Cdp {
     /// and awaited together.
     pub fn send(&self, session: Option<&str>, method: &str, params: impl Serialize) -> Pending {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let bytes = match serde_json::to_vec(&Outgoing { id, method, params, session_id: session }) {
-            Ok(bytes) => bytes,
-            Err(error) => return Pending::Failed(PluginError::internal(error)),
-        };
+        let bytes =
+            match serde_json::to_vec(&Outgoing { id, method, params, session_id: session.filter(|session| !session.is_empty()) })
+            {
+                Ok(bytes) => bytes,
+                Err(error) => return Pending::Failed(PluginError::internal(error)),
+            };
         let (sender, receiver) = oneshot::channel();
         let mut routes = self.routes.lock().unwrap();
         if routes.closed || self.writer.send(bytes).is_err() {

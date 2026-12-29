@@ -16,6 +16,17 @@ pub struct Size {
     pub rows: u16,
 }
 
+/// Who shows what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, expect(dead_code, reason = "Windows does not say what the program asked for"))]
+pub enum Echo {
+    Terminal,
+    /// The program, if it wants to: it gets every key as it is pressed.
+    Program,
+    /// Lines are edited but do not show, as when a password is asked for.
+    Nobody,
+}
+
 /// A command as a test writes it.
 pub enum Line {
     /// For the shell of the system.

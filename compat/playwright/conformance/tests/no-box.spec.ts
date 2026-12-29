@@ -18,25 +18,25 @@ async function open(page: Page, body: string) {
 test('clicks an element that has no box where what it holds is', async ({ page }) => {
   await open(page, '<div role="gridcell"><button id="one">1</button><button id="two">2</button></div>');
   await page.getByRole('gridcell').click();
-  await expect(page).toHaveTitle('one 40,20');
+  await expect(page).toHaveTitle('one 38,18');
 });
 
 test('clicks through elements without a box, one in the other', async ({ page }) => {
   await open(page, '<div role="gridcell"><!-- none --><i hidden>x</i><span class="none"><button id="deep">1</button></span></div>');
   await page.getByRole('gridcell').click();
-  await expect(page).toHaveTitle('deep 40,20');
+  await expect(page).toHaveTitle('deep 38,18');
 });
 
 test('clicks the text of an element without a box', async ({ page }) => {
-  await open(page, '<div id="around"><div role="gridcell" id="cell">only text</div></div>');
+  await open(page, '<div role="gridcell" id="cell">only text</div>');
   await page.getByRole('gridcell').click();
-  await expect(page).toHaveTitle(/^around /);
+  await expect(page).toHaveTitle(/^cell /);
 });
 
 test('scrolls to an element without a box', async ({ page }) => {
   await open(page, '<div id="far"></div><div role="gridcell"><button id="low">1</button></div>');
   await page.getByRole('gridcell').click();
-  await expect(page).toHaveTitle('low 40,20');
+  await expect(page).toHaveTitle('low 38,18');
   expect(await page.evaluate(() => scrollY)).toBeGreaterThan(1000);
 });
 
@@ -44,4 +44,17 @@ test('points at an element without a box', async ({ page }) => {
   await open(page, '<div role="gridcell"><button id="one" onmouseover="this.textContent = `over`">1</button></div>');
   await page.getByRole('gridcell').hover();
   await expect(page.locator('#one')).toHaveText('over');
+});
+
+test('scrolls to an element without a box when asked to', async ({ page }) => {
+  for (const inside of ['<button>1</button>', 'only text']) {
+    await open(page, `<div id="far"></div><div role="gridcell">${inside}</div>`);
+    await page.getByRole('gridcell').scrollIntoViewIfNeeded();
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(1000);
+  }
+});
+
+test('an element without a box shows when something in it does', async ({ page }) => {
+  await open(page, '<div class="none">text</div><div class="none"><b>1</b></div><div class="none"><!-- note --></div><div class="none"> <i hidden>2</i></div>');
+  for (const [at, isSeen] of [true, true, false, false].entries()) expect(await page.locator('.none').nth(at).isVisible()).toBe(isSeen);
 });

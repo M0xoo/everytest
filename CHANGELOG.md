@@ -28,6 +28,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
   jobs of GitHub Actions and GitLab need none.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
+- The end of a run says why tests were skipped, each reason once with the number of its tests.
 - `everytest profile` also says what would make a run faster, with the line, the evidence and about how much it saves.
 - `everytest profile` says what the time of a run went on, compares two runs, and writes a trace for Perfetto. Plugins can say it
   about their actions.

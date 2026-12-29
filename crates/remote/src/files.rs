@@ -48,9 +48,10 @@ fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
 pub fn list(root: &Path) -> Result<Listing> {
     let mut paths = Vec::new();
     let mut secrets = Vec::new();
+    let mut kinds = HashMap::new();
     if root.ancestors().any(|folder| folder.join(".git").exists()) {
         // Without Git nobody knows what it ignores, and that may be a secret.
-        collect(root, "", &mut paths, &mut secrets).map_err(|error| {
+        collect(root, "", &mut paths, &mut secrets, &mut kinds).map_err(|error| {
             Error::Setup(format!(
                 "nothing was sent, as Git does not say which files of {} it ignores:\n\n    {error}",
                 root.display()
@@ -71,26 +72,47 @@ pub fn list(root: &Path) -> Result<Listing> {
         let context = format!("cannot read {path} on this computer, so nothing was sent");
         entry(root, path).map_err(|source| Error::Io { context, source }).transpose()
     };
-    let entries = paths.into_iter().filter_map(read).collect::<Result<_>>()?;
+    let mut entries = paths.into_iter().filter_map(read).collect::<Result<Vec<_>>>()?;
+    for entry in entries.iter_mut().filter(|entry| entry.kind == Kind::File) {
+        entry.kind = kinds.get(&entry.path).copied().unwrap_or(Kind::File);
+    }
     Ok(Listing { entries, secrets, unnamed })
 }
 
-/// Lists a repository and those inside of it.
-fn collect(root: &Path, folder: &str, paths: &mut Vec<String>, secrets: &mut Vec<String>) -> io::Result<()> {
+/// Lists a repository and those inside of it. `kinds` gets what Git knows of a file and the disk does not say, as on Windows.
+fn collect(
+    root: &Path,
+    folder: &str,
+    paths: &mut Vec<String>,
+    secrets: &mut Vec<String>,
+    kinds: &mut HashMap<String, Kind>,
+) -> io::Result<()> {
     let here = root.join(folder);
-    let known = git(&here, &["ls-files", "-z", "--cached"])?;
+    let staged = git(&here, &["ls-files", "-z", "--stage"])?;
+    let is_off = |setting| git(&here, &["config", "--type=bool", setting]).is_ok_and(|value| value.trim() == "false");
+    let (programs, links) = (is_off("core.fileMode"), is_off("core.symlinks"));
+    let mut known = Vec::new();
+    for (about, name) in staged.split('\0').filter_map(|line| line.split_once('\t')) {
+        let path = format!("{folder}{name}");
+        if programs && about.starts_with("100755") {
+            kinds.insert(path.clone(), Kind::Program);
+        } else if links && about.starts_with("120000") {
+            kinds.insert(path.clone(), Kind::Link);
+        }
+        known.push(path);
+    }
     let new = git(&here, &["ls-files", "-z", "--others", "--exclude-standard"])?;
     let named =
         |text: &str| text.split('\0').filter(|name| !name.is_empty()).map(|name| format!("{folder}{name}")).collect::<Vec<_>>();
     let (hidden, new): (Vec<_>, Vec<_>) = named(&new).into_iter().partition(|path| is_secret(path));
     secrets.extend(hidden);
-    for path in named(&known).into_iter().chain(new) {
+    for path in known.into_iter().chain(new) {
         let full = root.join(&path);
         if full.is_dir() && !full.is_symlink() {
             // Git names another repository, and not what is in it.
             if full.join(".git").exists() {
                 let inner = format!("{}/", path.trim_end_matches('/'));
-                collect(root, &inner, paths, secrets)?;
+                collect(root, &inner, paths, secrets, kinds)?;
             }
         } else {
             paths.push(path);

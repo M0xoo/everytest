@@ -5,7 +5,7 @@ description: Set up EveryTest and use it to run, write and fix tests for web pag
 
 # EveryTest
 
-Runs Playwright suites without changes to the tests, and starts Node only for files that still need it. Tests terminal programs and phone apps too, with locators and checks like those for pages.
+Runs Playwright test files, and starts Node only for files that still need it. Tests terminal programs and phone apps too, with locators and checks like those for pages.
 
 ## Set up
 

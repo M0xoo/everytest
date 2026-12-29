@@ -3,7 +3,7 @@
     {
       "id": "web", "picture": "page", "name": "Web pages", "program": "everytest-chromium", "fixture": "page", "guide": "web", "tags": ["browser", "chromium", "playwright", "chrome"],
       "summary": "Pages in Chromium, with the API of Playwright.",
-      "about": "Drives Chromium with the test API you know from Playwright. Suites that import @playwright/test run as they are.",
+      "about": "Drives Chromium with the test API you know from Playwright. Test files that import @playwright/test run too.",
       "needs": "macOS or Linux, with Chromium, Chrome or Edge",
       "example": ["import { test, expect } from 'everytest';", "", "test('places an order', async ({ page }) => {", "  await page.goto('/cart');", "  await page.getByRole('button', { name: 'Place order' }).click();", "  await expect(page.getByText('Order placed')).toBeVisible();", "});"],
       "options": { "list": [["baseURL", "What addresses like <code>/cart</code> begin with"], ["isolate", "<code>false</code> lets tests share a browser context that is reset in between"], ["video, screenshot, trace", "What to keep of a run, as in Playwright"]] },

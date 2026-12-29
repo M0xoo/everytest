@@ -6,7 +6,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 
 ### Added
 
-- Playwright suites run as they are. Their TypeScript is translated and runs in Rust; files that cannot be translated yet run in
+- Playwright test files run too. Their TypeScript is translated and runs in Rust; files that cannot be translated yet run in
   Node, and the run says why.
 - Tests of web pages in Chromium, with frames, network routes, web sockets, workers, downloads, screenshots, videos and traces.
 - Tests of command line programs in a terminal, full-screen ones too.

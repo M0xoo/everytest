@@ -84,7 +84,7 @@ cd your-project
 everytest check
 ```
 
-EveryTest reads your `playwright.config.ts` and runs the tests as they are. See [Playwright suites](/docs/playwright/).
+EveryTest reads your `playwright.config.ts` and runs its tests. See [Playwright suites](/docs/playwright/) for what works and what does not yet.
 
 ## What you can ask for
 

@@ -32,7 +32,7 @@ export default defineConfig({
 
 ## Videos, pictures and traces
 
-`video`, `screenshot` and `trace` in `use` leave files with the names and types that Playwright gives them, in `test-results`. The browser encodes videos itself, so there is nothing else to install. A `trace.zip` opens in the trace viewer of Playwright.
+`video`, `screenshot` and `trace` in `use` leave files with the names and types that Playwright gives them, in `test-results`. The browser encodes videos itself, so there is nothing else to install.
 
 ```ts
 use: { video: 'retain-on-failure', trace: 'on-first-retry' }

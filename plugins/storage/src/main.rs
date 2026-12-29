@@ -134,7 +134,7 @@ impl Plugin for Storage {
             }
             "keys" => to_json(&client.keys(bucket, prefix(&usage)?).await?),
             "address" => to_json(address.as_str()),
-            VIEW => to_json(&View { title: "Storage".into(), lines: listed(&client.keys(bucket, "").await?) }),
+            VIEW => to_json(&View { title: "Storage".into(), lines: listed(&client.keys(bucket, "").await?), ..View::default() }),
             matcher => {
                 expect(&session.space, matcher, &usage).await?;
                 to_json(&())

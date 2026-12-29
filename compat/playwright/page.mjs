@@ -336,11 +336,11 @@ export class Page extends Emitter(Finders(Object)) {
   _find(parts, title) {
     return new Locator(this, parts, title);
   }
-  async _call(action, params, timeout) {
+  async _call(action, params, timeout, around) {
     const { test } = current;
     if (this.#preparing) await this.#preparing;
     if (test) test.lastCall = { page: this, target: undefined };
-    return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) }).catch((error) => {
+    return this.#context._request('call', action, { ...params, page: this.#id, timeout: timeLeft(timeout) }, around).catch((error) => {
       if (test) test.lastCall = { page: this, target: params?.target };
       throw error;
     });
@@ -369,19 +369,27 @@ export class Page extends Emitter(Finders(Object)) {
 
   goto(url, { waitUntil, timeout = this._defaults.navigation } = {}) {
     const address = resolveUrl(url, this.#context.options.baseURL);
-    return apiCall(`page.goto('${url}')`, async () => {
-      await this._call('goto', { url: address, until: waitUntil }, timeout);
-      return null;
-    });
+    return this.#navigate(`page.goto('${url}')`, 'goto', { url: address, until: waitUntil }, timeout);
   }
   reload({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return apiCall('page.reload()', () => this._call('reload', { until: waitUntil }, timeout));
+    return this.#navigate('page.reload()', 'reload', { until: waitUntil }, timeout);
   }
   goBack({ timeout = this._defaults.navigation } = {}) {
-    return apiCall('page.goBack()', () => this._call('traverse', { delta: -1 }, timeout));
+    return this.#navigate('page.goBack()', 'traverse', { delta: -1 }, timeout);
   }
   goForward({ timeout = this._defaults.navigation } = {}) {
-    return apiCall('page.goForward()', () => this._call('traverse', { delta: 1 }, timeout));
+    return this.#navigate('page.goForward()', 'traverse', { delta: 1 }, timeout);
+  }
+  /** Answers with the response that brought the document, or null if nothing was asked of a server. */
+  #navigate(title, action, params, timeout) {
+    return apiCall(title, () => {
+      this._expect('response');
+      return this._call(action, params, timeout, async (navigate) => {
+        this.#traffic.forgetDocument();
+        await navigate();
+        return this.#traffic.document();
+      });
+    });
   }
   waitForLoadState(until = 'load', { timeout = this._defaults.navigation } = {}) {
     return apiCall(`page.waitForLoadState('${until}')`, () => this._call('wait_for_load', { until }, timeout));
@@ -609,8 +617,9 @@ export class BrowserContext extends Emitter(Object) {
     return this._api;
   }
 
-  _request(method, action, params) {
-    const send = () => current.connection.request(PLUGIN, method, { session: this.#session, action, params });
+  /** `around` is given what sends the request, and its answer is the one that is kept. */
+  _request(method, action, params, around = (send) => send()) {
+    const send = () => around(() => current.connection.request(PLUGIN, method, { session: this.#session, action, params }));
     if (!current.journal) return send();
     const { timeout, page: id = 0, ...asked } = params ?? {};
     const call = (name, input) =>

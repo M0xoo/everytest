@@ -66,10 +66,11 @@ export async function apiCall(title, run) {
   }
 }
 
-/** Makes missing members fail loudly, so an unported test never passes by accident. */
-export function strictApi(object, name) {
+/** Makes missing members fail loudly, so an unported test never passes by accident. `onUse` hears of every use. */
+export function strictApi(object, name, onUse) {
   return new Proxy(object, {
     get(target, property) {
+      if (typeof property === 'string' && property !== 'then') onUse?.();
       if (property in target || typeof property === 'symbol' || property === 'then' || property === 'toJSON') {
         const value = target[property];
         return typeof value === 'function' ? value.bind(target) : value;

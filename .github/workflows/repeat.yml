@@ -11,8 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: quiet, commit: 5e46bbf57b607f980ef3379a116401ceb8313a64 }
-          - { name: trips, commit: 1e1bfcf55ac57795ee98b04ac3fbce5fc884e202 }
+          - { name: idle, commit: caaad6f39b1150d132a903937dbb17f18a84ebf0 }
           - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
     name: build ${{ matrix.name }}
     steps:
@@ -42,9 +41,9 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "trips,quiet,moved", round: 1 }
-          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "moved,trips,quiet", round: 2 }
-          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "quiet,moved,trips", round: 3 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "idle,moved", round: 1 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "moved,idle", round: 2 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "idle,moved", round: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,4 +93,27 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
-      - run: node trial/rounds.mjs trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright moved=built/moved/everytest quiet=built/quiet/everytest trips=built/trips/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: node trial/rounds.mjs trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright moved=built/moved/everytest idle=built/idle/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 675bdeb8a339a74d68a8464cd46c7c676269d5b1
+          fetch-depth: 2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          echo "##### with it, 20 times"
+          for i in $(seq 20); do cargo test -q --locked -p everytest-chromium --test drives_a_page a_click_ 2>&1 | grep -E 'panicked|test result' || true; done
+          echo "##### with it, all"
+          cargo test --locked -p everytest-chromium --test drives_a_page 2>&1 | grep -E 'FAILED|panicked|test result' || true
+          git checkout -q HEAD~1 -- plugins/chromium/src/injected.js
+          echo "##### without it, 5 times"
+          for i in $(seq 5); do cargo test -q --locked -p everytest-chromium --test drives_a_page a_click_ 2>&1 | grep -E 'panicked|test result' || true; done

@@ -183,6 +183,31 @@ test('whoever came first goes first, and an account that waits for itself holds 
   expect((await usage(rosa, 'rosa')).of).toBeUndefined();
 });
 
+test('a run gets its machine at once, however often its command asks', async ({ limited, person, request }) => {
+  const server = await limited('machines: 1');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa');
+  let before = await Run.begin(server, key, 'first');
+  await before.is('running');
+  for (const name of ['a', 'b', 'c']) {
+    const next = await Run.begin(server, key, name);
+    let state = 'waiting';
+    let seen = 0;
+    const asking = Array.from({ length: 8 }, async () => {
+      while (state === 'waiting') state = (await next.state()).state;
+      seen ||= Date.now();
+    });
+    await next.is('waiting', 'all machines are busy');
+    const free = Date.now();
+    await before.finish();
+    await Promise.all(asking);
+    expect(state).toBe('running');
+    // The server looks by itself once a second.
+    expect(seen - free).toBeLessThan(900);
+    before = next;
+  }
+});
+
 test('the budget is never passed, and whoever looks after the server hears at 80 and at 100 %', async ({ limited, person, request }) => {
   const told: string[] = [];
   const listener = createServer(async (request, response) => {

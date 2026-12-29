@@ -24,7 +24,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when
   the connection breaks. `everytest attach` picks a run up again.
 - `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a
-  service of your own.
+  service of your own. With a key, `everytest check` sends its run there while it goes on.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - The end of a run says why tests were skipped, each reason once with the number of its tests.

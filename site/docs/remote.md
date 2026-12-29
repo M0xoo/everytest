@@ -23,7 +23,7 @@ All of EveryTest runs on that machine, with its browsers, terminals and servers.
 
 Without a file, give an address: `everytest check --on ssh://me@build-box:2222`.
 
-`linux`, `mac` and `windows` say what the machine is. In a group with several of them, tests go to `linux`; give a Mac a group of its own. **A Windows machine does not work yet**: setting EveryTest up there fails. You can leave `machines` out if the `connection` says enough.
+`linux`, `mac` and `windows` say what the machine is. In a group with several of them, tests go to `linux`; give a Mac a group of its own. You can leave `machines` out if the `connection` says enough.
 
 ## What the machine needs
 

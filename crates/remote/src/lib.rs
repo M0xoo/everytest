@@ -10,6 +10,7 @@ mod paths;
 pub mod plugin;
 mod programs;
 mod stream;
+mod together;
 mod trust;
 mod wire;
 

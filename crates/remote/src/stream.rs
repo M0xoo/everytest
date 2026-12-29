@@ -22,6 +22,7 @@ use crate::{
     client::{Attempt, Trouble},
     machines::{Connection, Machine},
     plugin::{Event, Plugin},
+    together::Together,
 };
 
 /// How much is on its way inside of this process.
@@ -61,7 +62,7 @@ pub struct Stream {
 
 /// Ends the program when it is dropped.
 pub enum Ends {
-    Process { process: Child },
+    Process { process: Box<Child>, _together: Together },
     Session { plugin: Arc<Plugin>, session: SessionId },
 }
 
@@ -77,7 +78,7 @@ impl Ends {
 impl Drop for Ends {
     fn drop(&mut self) {
         match self {
-            Self::Process { process } => end(process),
+            Self::Process { process, .. } => end(process),
             Self::Session { plugin, session } => plugin.tell(Method::Close, *session),
         }
     }
@@ -125,6 +126,7 @@ fn through_command(way: &str, command: &str) -> Result<Stream> {
     apart(&mut shell);
     let failed = |source| Error::Io { context: format!("cannot run `{way}`"), source };
     let mut process = shell.spawn().map_err(failed)?;
+    let together = Together::with(&process).map_err(failed)?;
     let (Some(input), Some(output), Some(errors)) = (process.stdin.take(), process.stdout.take(), process.stderr.take()) else {
         return Err(Error::Setup(format!("`{way}` has no stdin or stdout")));
     };
@@ -136,7 +138,12 @@ fn through_command(way: &str, command: &str) -> Result<Stream> {
             listener.add(&line);
         }
     });
-    Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { process } })
+    Ok(Stream {
+        reader: Box::new(output),
+        writer: Box::new(input),
+        told,
+        ends: Ends::Process { process: Box::new(process), _together: together },
+    })
 }
 
 /// Keeps Ctrl-C from a program that connects: the terminal would tell it as well, and the machine has yet to hear of it.
@@ -210,5 +217,22 @@ async fn pass_on(mut leaves: DuplexStream, plugin: Arc<Plugin>, session: Session
         if plugin.ask(Method::Call, Some(session), Some(WRITE), &data).await.is_err() {
             break;
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn what_a_command_started_ends_with_it() {
+        let Stream { mut reader, writer, ends, .. } = through_command("ping -n 60 127.0.0.1 &rem", "").unwrap();
+        reader.read_u8().await.unwrap();
+        drop((writer, ends));
+        timeout(Duration::from_secs(10), reader.read_to_end(&mut Vec::new())).await.expect("ping lives on").unwrap();
     }
 }

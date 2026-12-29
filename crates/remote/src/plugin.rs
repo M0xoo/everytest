@@ -29,6 +29,7 @@ use tokio::{
 use crate::{
     hash,
     stream::{apart, end},
+    together::Together,
 };
 
 /// How long a plugin may take to say what it is.
@@ -51,6 +52,7 @@ pub struct Plugin {
     next: AtomicU64,
     /// Ends with this.
     process: Mutex<Child>,
+    _together: Together,
 }
 
 /// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`. A folder has a program
@@ -110,6 +112,7 @@ impl Plugin {
         command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
         apart(&mut command);
         let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
+        let together = Together::with(&process).map_err(|error| failed(format!("does not start: {error}")))?;
         let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
@@ -135,6 +138,7 @@ impl Plugin {
             waiting,
             next: AtomicU64::new(1),
             process: Mutex::new(process),
+            _together: together,
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;

@@ -748,6 +748,7 @@ dependencies = [
  "sha2",
  "tar",
  "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]

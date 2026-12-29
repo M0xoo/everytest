@@ -1,16 +1,17 @@
 //! What has to be there before the tests: steps that set up the project, and what runs beside it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read},
     net::TcpListener,
     path::{Path, PathBuf},
     process::Stdio,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -18,13 +19,15 @@ use tokio::{
 };
 
 use crate::{
-    Error, Result, cache,
+    Error, Result,
     output::Console,
-    web_server::{Group, WebServer, shell},
+    web_server::{Tied, WebServer, shell},
 };
 
-/// How many setups of a folder are remembered.
-const REMEMBERED: usize = 100;
+/// Where a project notes what was set up. It is in the project, so that both are gone together.
+const NOTES: &str = ".everytest/setup";
+/// The note that names the files a setup made.
+const MADE: &str = "made";
 /// How much of what a failed step printed is shown.
 const SHOWN: usize = 40;
 /// How long the output of a step that ended may still take to arrive.
@@ -34,6 +37,8 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 pub struct Ground {
     /// Where the commands run.
     pub folder: PathBuf,
+    /// The folder of the whole project, if that is another one.
+    pub root: Option<PathBuf>,
     pub steps: Vec<Step>,
     pub servers: Vec<Server>,
     /// Variables that all of it and the tests see. Like the commands, they can have `{app.port}` and `{app.url}`.
@@ -95,44 +100,51 @@ impl Ground {
 
     /// Does the steps whose files have changed.
     pub(crate) async fn set_up(&self, env: &HashMap<String, String>, console: &Console) -> Result<()> {
-        let began = SystemTime::now();
-        let done = self.do_steps(env, console).await;
-        if !self.steps.is_empty()
-            && let Some(file) = times_file(&self.folder)
-        {
-            let mut times = setups(&self.folder);
-            times.push((began, SystemTime::now()));
-            let last = times.len().saturating_sub(REMEMBERED);
-            let _ = file.parent().map(fs::create_dir_all);
-            let _ = serde_json::to_vec(&times[last..]).map(|text| fs::write(file, text));
+        let mut before = None;
+        let done = self.do_steps(env, console, &mut before).await;
+        if let Some(before) = before {
+            let root = self.root();
+            let made = files(root).into_iter().filter(|file| !before.contains(file)).chain(made(root));
+            let made: HashSet<_> = made.filter_map(|file| Some(file.strip_prefix(root).ok()?.to_str()?.to_owned())).collect();
+            self.write(MADE, &json!(made).to_string())?;
         }
         done
     }
 
-    async fn do_steps(&self, env: &HashMap<String, String>, console: &Console) -> Result<()> {
+    /// `before` gets the files that were there before the first step that is done.
+    async fn do_steps(
+        &self,
+        env: &HashMap<String, String>,
+        console: &Console,
+        before: &mut Option<HashSet<PathBuf>>,
+    ) -> Result<()> {
         // What a step makes can be what the next one starts from, so a change goes on to those after it.
-        let mut before = String::new();
+        let mut start = String::new();
         for step in &self.steps {
             let Some(files) = &step.when else {
+                before.get_or_insert_with(|| files(self.root()));
                 self.take(step, env, console).await?;
                 continue;
             };
-            let state = self.state(step, files, &before)?;
+            let state = self.state(step, files, &start)?;
             let mark = self.mark(step);
-            if mark.as_ref().and_then(|mark| fs::read_to_string(mark).ok()).as_ref() != Some(&state) {
+            let note = self.root().join(NOTES).join(&mark);
+            if fs::read_to_string(&note).ok().as_ref() != Some(&state) {
+                before.get_or_insert_with(|| self::files(self.root()));
                 // Half of it may be done when it fails.
-                if let Some(mark) = &mark {
-                    let _ = fs::remove_file(mark);
-                }
+                let _ = fs::remove_file(&note);
                 self.take(step, env, console).await?;
-                if let Some(mark) = &mark {
-                    let written = mark.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(mark, &state));
-                    written.map_err(Error::io(format!("cannot write {}", mark.display())))?;
-                }
+                self.write(&mark, &state)?;
             }
-            before = state;
+            start = state;
         }
         Ok(())
+    }
+
+    /// What the files say that a step waits for. When it is another, the steps have to be done again.
+    pub(crate) fn basis(&self) -> Vec<Option<String>> {
+        let state = |step: &Step| step.when.as_ref().map(|files| self.state(step, files, "").ok());
+        self.steps.iter().filter_map(state).collect()
     }
 
     async fn take(&self, step: &Step, env: &HashMap<String, String>, console: &Console) -> Result<()> {
@@ -143,7 +155,7 @@ impl Ground {
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut process = command.spawn().map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         // Whoever stops the run stops this too, with all it started.
-        let group = Group::of(&process);
+        let group = Tied::to(&process).map_err(Error::io(format!("cannot run `{}`", step.run)))?;
         let (output, errors) = (process.stdout.take(), process.stderr.take());
         let (mut said, mut complained) = (Vec::new(), Vec::new());
         let status = {
@@ -192,9 +204,20 @@ impl Ground {
         Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    /// Where the state is kept that a step was last done for.
-    fn mark(&self, step: &Step) -> Option<PathBuf> {
-        note(&self.folder, &step.run)
+    /// The name of the note about the state that a step was last done for.
+    fn mark(&self, step: &Step) -> String {
+        let place = format!("{} {}", self.folder.display(), step.run);
+        Sha256::digest(place.as_bytes()).iter().take(12).map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn root(&self) -> &Path {
+        self.root.as_deref().unwrap_or(&self.folder)
+    }
+
+    fn write(&self, note: &str, text: &str) -> Result<()> {
+        let file = self.root().join(NOTES).join(note);
+        let written = file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, text));
+        written.map_err(Error::io(format!("cannot write {}", file.display())))
     }
 
     pub(crate) fn web_servers(&self, env: &HashMap<String, String>) -> Vec<WebServer> {
@@ -202,22 +225,26 @@ impl Ground {
     }
 }
 
-/// A file for what is known about a folder. One that was deleted and made again is another one.
-fn note(folder: &Path, about: &str) -> Option<PathBuf> {
-    let made = fs::metadata(folder).and_then(|about| about.created()).unwrap_or(SystemTime::UNIX_EPOCH);
-    let place = format!("{} {made:?} {about}", folder.display());
-    let name: String = Sha256::digest(place.as_bytes()).iter().take(12).map(|byte| format!("{byte:02x}")).collect();
-    Some(cache()?.join("setup").join(name))
+/// Files that a setup made under `root`, and what is noted there about it. They are no work of a test.
+pub fn made(root: &Path) -> HashSet<PathBuf> {
+    let notes = root.join(NOTES);
+    let made = fs::read(notes.join(MADE)).ok().and_then(|text| serde_json::from_slice::<HashSet<PathBuf>>(&text).ok());
+    made.into_iter().flatten().map(|path| root.join(path)).chain(files(&notes)).collect()
 }
 
-fn times_file(folder: &Path) -> Option<PathBuf> {
-    note(folder, "").map(|file| file.with_extension("times"))
-}
-
-/// When the setup of `folder` began and ended, each time. What was made then is no work of a test.
-pub fn setups(folder: &Path) -> Vec<(SystemTime, SystemTime)> {
-    let text = times_file(folder).and_then(|file| fs::read(file).ok());
-    text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+/// All files under `root`, without those of packages and of Git.
+fn files(root: &Path) -> HashSet<PathBuf> {
+    let (mut found, mut folders) = (HashSet::new(), vec![root.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for item in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if !item.file_type().is_ok_and(|kind| kind.is_dir()) {
+                found.insert(item.path());
+            } else if item.file_name() != "node_modules" && item.file_name() != ".git" {
+                folders.push(item.path());
+            }
+        }
+    }
+    found
 }
 
 async fn gather(output: Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>) -> io::Result<()> {
@@ -287,6 +314,29 @@ mod tests {
         fs::write(ground.folder.join("lock"), "2").unwrap();
         ground.set_up(&env(), &console).await.unwrap();
         assert_eq!(done(&ground), "abccabc", "what comes after a changed step starts from another state");
+        fs::remove_dir_all(&ground.folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_project_that_was_moved_is_still_set_up_and_a_new_one_is_not() {
+        let ground = ground("moved", &[("printf a >> done", Some("lock"))]);
+        let console = Console::default();
+        ground.set_up(&env(), &console).await.unwrap();
+        // The folder is a new one, as one that was copied up from a disk that nobody writes to.
+        let copy = ground.folder.with_extension("copy");
+        let copied = shell(&format!("cp -R '{}' '{}'", ground.folder.display(), copy.display())).status().await.unwrap();
+        assert!(copied.success());
+        fs::remove_dir_all(&ground.folder).unwrap();
+        fs::rename(&copy, &ground.folder).unwrap();
+        ground.set_up(&env(), &console).await.unwrap();
+        assert_eq!(done(&ground), "a");
+        assert!(made(&ground.folder).contains(&ground.folder.join("done")));
+        assert!(!made(&ground.folder).contains(&ground.folder.join("lock")));
+        fs::remove_dir_all(&ground.folder).unwrap();
+        fs::create_dir_all(&ground.folder).unwrap();
+        fs::write(ground.folder.join("lock"), "1").unwrap();
+        ground.set_up(&env(), &console).await.unwrap();
+        assert_eq!(done(&ground), "a");
         fs::remove_dir_all(&ground.folder).unwrap();
     }
 

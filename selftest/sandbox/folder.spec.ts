@@ -169,7 +169,33 @@ test('a failed test waits in its folder and carries on there', async ({ shop }) 
   shop.edit('a.spec.ts', "toBe('xx')", 'toMatch(/^x+$/)');
   const second = await shop.check('a.spec.ts');
   expect(second.said).toContain('Carried on');
+  expect(second.said).not.toContain('was changed here and by the tests');
   expect(second.exitCode).toBe(0);
+});
+
+test('a failed test goes on with the app as it was changed', async ({ shop }) => {
+  shop.edit('server.mjs', "if (request.url === '/die')", "if (request.url === '/new') response.statusCode = 404;\n  if (request.url === '/die')");
+  shop.edit('a.spec.ts', '1500));\n', "1500));\n  await request.post(url);\n  await request.get(url + '/new', { failOnStatusCode: true });\n");
+  shop.edit('a.spec.ts', "toBe('x')", 'toMatch(/^x+$/)');
+  expect((await shop.check('a.spec.ts')).exitCode).toBe(1);
+  shop.edit('server.mjs', '404', '200');
+  const { said, exitCode } = await shop.check('a.spec.ts');
+  expect(said).toContain('so `exec node server.mjs` is restarted');
+  expect(said).toContain('Carried on');
+  expect(exitCode).toBe(0);
+  expect(shop.setups()).toBe(1);
+});
+
+test('a failed test does not go on when the setup has to be done again', async ({ shop }) => {
+  shop.edit('a.spec.ts', "toBe('x')", "toBe('y')");
+  expect((await shop.check('a.spec.ts')).exitCode).toBe(1);
+  shop.edit('a.spec.ts', "toBe('y')", "toBe('x')");
+  shop.write({ lock: '2' });
+  const { said, exitCode } = await shop.check('a.spec.ts');
+  expect(said).toContain('the files that the setup depends on have changed');
+  expect(said).not.toContain('Carried on');
+  expect(shop.setups()).toBe(2);
+  expect(exitCode).toBe(0);
 });
 
 test('shows what would run, and starts nothing', async ({ shop }) => {

@@ -10,7 +10,7 @@ import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, now, record, trimStack } from './current.mjs';
 import { KEPT_BACK, walk, wouldTake } from './files.mjs';
-import { FixturePool, areShared, parameterNames, requestDefaults, resolveFixtures } from './fixtures.mjs';
+import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
 import { pack } from './values.mjs';
@@ -290,7 +290,7 @@ class TestRun {
     for (const read of pageErrors) read().length = 0;
     this.running = current.test = new RunningTest(test, this.project, this.file, this.attempt, this.round);
     this.running.errorSources = pageErrors;
-    current.requestDefaults = requestDefaults(this.table);
+    Object.assign(current, defaultsOf(this.table));
   }
 
   #tableFor(layers) {
@@ -403,12 +403,11 @@ class TestRun {
     this.#begin(test);
     this.#annotate(test);
     let timer;
-    let ahead = false;
     const journal = new Journal({
       kept,
       loadedAt: before.loadedAt,
       saved,
-      stored: resume.stored,
+      stored: before.stored,
       goLive: async () => {
         this.#chance.forgetRest();
         for (const [page, url] of addresses) page.restore(url);
@@ -416,17 +415,18 @@ class TestRun {
         await resume.page?.reload(resume.stored);
       },
     });
+    journal.target = target;
     journal.onSuccess = (position) => {
       if (position < target) return;
-      ahead = true;
+      journal.ahead = true;
       clearTimeout(timer);
     };
     this.#chance.rewind();
     await this.runBody(journal);
     clearTimeout(timer);
-    if (ahead) await this.examine();
+    if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !ahead) return 'it stops at the same step';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step fails now';
     return undefined;
   }
 
@@ -482,15 +482,15 @@ async function runHook(hook, project, suites) {
   const table = resolveFixtures(hook.layers, project.use, suites.flatMap((suite) => suite.uses));
   const info = { project, config: current.config, workerIndex: current.workerIndex, parallelIndex: current.parallelIndex, setTimeout() {}, annotations: [] };
   const own = current.test;
-  const defaults = current.requestDefaults;
-  current.requestDefaults = requestDefaults(table);
+  const { requestDefaults, contextDefaults } = current;
+  Object.assign(current, defaultsOf(table));
   const pool = new FixturePool('hook', workerPool);
   let errors;
   try {
     await record(hook.title, 'hook', async () => hook.body(await pool.values(parameterNames(hook.body), table, info), own?.info ?? info));
   } finally {
     errors = await pool.tearDown();
-    current.requestDefaults = defaults;
+    Object.assign(current, { requestDefaults, contextDefaults });
   }
   if (errors.length) throw errors[0];
 }
@@ -577,7 +577,7 @@ function around(path, body) {
 async function findChanges({ run, index }) {
   const changed = [...loaded].filter(([path, source]) => !existsSync(path) || readFileSync(path, 'utf8') !== source).map(([path]) => path);
   const other = changed.find((path) => path !== run.file);
-  if (other) return { problem: `${relative(process.cwd(), other)} changed too` };
+  if (other) return { problem: `${relative(process.cwd(), other)} changed` };
   if (!changed.length) return { test: run.test, testChanged: false };
 
   const before = around(run.file, run.test.body);
@@ -585,7 +585,7 @@ async function findChanges({ run, index }) {
   const all = [...testsIn(root)];
   const test = all[index % all.length];
   // Hooks, fixtures and helpers have already run as they were.
-  if (!test || before !== around(run.file, test.body)) return { problem: 'more than the test itself changed' };
+  if (!test || before !== around(run.file, test.body)) return { problem: `${relative(process.cwd(), run.file)} changed outside of this test` };
   return { test, testChanged: true };
 }
 
@@ -595,13 +595,15 @@ async function carryOn() {
   if (problem) return { problem };
   const saved = run.saving(testChanged);
   if (saved < current.keepAfter) return { problem: 'that is as quick as carrying on' };
+  const { stoppedAt } = run.journal;
+  const repeated = testChanged ? null : Math.max(0, stoppedAt - (run.journal.resumeAt(false)?.keep ?? stoppedAt));
   const failure = await run.carryOn(test, testChanged, saved);
-  if (failure) return { problem: failure };
+  if (failure) return { problem: failure, repeated, stuck: failure === 'it stopped at the same step again' && run.journal.isStuck };
   const { result } = run;
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;
   run.pause();
-  return { result: { index, kept, ...result }, saved };
+  return { result: { index, kept, ...result }, saved, repeated };
 }
 
 // --- the engine's side ---
@@ -632,7 +634,7 @@ const HANDLERS = {
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, ...(await carryOn()) } });
+    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, stuck: false, repeated: null, ...(await carryOn()) } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {

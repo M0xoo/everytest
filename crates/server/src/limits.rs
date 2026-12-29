@@ -1,0 +1,296 @@
+//! How much an account may run in a month, and how much all of them together may cost.
+//!
+//! What a run may use at most is set aside before it begins, in the same write that begins it. So two runs cannot both take the
+//! last minutes, and the budget is never passed. What it did not use is there again when it has ended.
+
+use std::collections::BTreeMap;
+
+use everytest_protocol::machines::Offer;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::api::By;
+
+const DAY: u64 = 24 * 60 * 60;
+/// How old an account at a service has to be before it counts, in seconds.
+const OLD: u64 = 30 * DAY;
+/// How long it is known what was used, in seconds.
+const KNOWN_FOR: u64 = 400 * DAY;
+const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// What `server.yml` says.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
+pub struct Limits {
+    /// For each account in a month.
+    pub minutes: Option<u32>,
+    /// The same for somebody whose accounts at all services are new.
+    pub start_minutes: Option<u32>,
+    /// How many runs of an account go on at once.
+    pub runs: Option<usize>,
+    /// How many machines are on at once, for all accounts.
+    pub machines: Option<usize>,
+    /// How many minutes one run may take.
+    pub longest: u32,
+    /// For all accounts in a month, in dollars.
+    pub budget: Option<f64>,
+    /// Gets a message when most of the budget is used, and when all is.
+    pub tell: Option<Url>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { minutes: None, start_minutes: None, runs: None, machines: None, longest: 60, budget: None, tell: None }
+    }
+}
+
+impl Limits {
+    /// How many minutes an account has, whose maker has or has not an account somewhere that is old enough.
+    pub fn of(&self, is_proven: bool) -> Option<u32> {
+        if is_proven { self.minutes } else { self.start_minutes.or(self.minutes) }
+    }
+}
+
+/// Whether an account at a service that was made at `since` is old enough.
+pub fn is_old(since: Option<u64>, now: u64) -> bool {
+    since.is_some_and(|since| since + OLD <= now)
+}
+
+/// A calendar month, by the clock of UTC.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Month {
+    year: u64,
+    /// From 1 on.
+    month: u64,
+}
+
+impl Month {
+    /// The month that has this second since 1970.
+    pub fn at(seconds: u64) -> Self {
+        // Counted from a 1 March, so that the day a leap year has more is the last one.
+        let days = seconds / DAY + 719_468;
+        let era = days / 146_097;
+        let day = days % 146_097;
+        let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+        let day = day - (365 * year + year / 4 - year / 100);
+        let month = (5 * day + 2) / 153;
+        let (year, month) = (era * 400 + year, if month < 10 { month + 3 } else { month - 9 });
+        Self { year: if month <= 2 { year + 1 } else { year }, month }
+    }
+
+    pub fn next(self) -> Self {
+        if self.month == 12 { Self { year: self.year + 1, month: 1 } } else { Self { month: self.month + 1, ..self } }
+    }
+
+    pub fn before(self) -> Self {
+        if self.month == 1 { Self { year: self.year - 1, month: 12 } } else { Self { month: self.month - 1, ..self } }
+    }
+
+    /// Its first second since 1970.
+    pub fn begins(self) -> u64 {
+        let year = if self.month <= 2 { self.year - 1 } else { self.year };
+        let month = if self.month > 2 { self.month - 3 } else { self.month + 9 };
+        let day = (153 * month + 2) / 5;
+        let of_era = year % 400;
+        (year / 400 * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + day - 719_468) * DAY
+    }
+
+    pub fn name(self) -> &'static str {
+        MONTHS[usize::try_from(self.month - 1).unwrap_or_default()]
+    }
+
+    pub fn key(self) -> String {
+        format!("{:04}-{:02}", self.year, self.month)
+    }
+
+    /// When nobody needs to know any more what was used in it.
+    pub fn forgotten(self) -> u64 {
+        self.begins() + KNOWN_FOR
+    }
+}
+
+/// What an account used in a month.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Used {
+    pub minutes: u32,
+    pub parts: Vec<Part>,
+    /// What is set aside for the runs that go on.
+    pub held: BTreeMap<String, Part>,
+}
+
+/// The minutes of one who ran something in one project.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Part {
+    /// The key it was done with.
+    pub key: Option<String>,
+    pub by: By,
+    pub project: String,
+    pub minutes: u32,
+}
+
+impl Used {
+    /// Gives back what was set aside for a run, and counts what it used.
+    pub fn end(&mut self, run: &str, minutes: u32, is_known: bool) {
+        let Some(held) = self.held.remove(run) else { return };
+        self.minutes += minutes;
+        if !is_known || minutes == 0 {
+            return;
+        }
+        let is_same = |part: &&mut Part| {
+            part.key == held.key && part.project == held.project && part.by.kind == held.by.kind && part.by.name == held.by.name
+        };
+        match self.parts.iter_mut().find(is_same) {
+            Some(part) => part.minutes += minutes,
+            None => self.parts.push(Part { minutes, ..held }),
+        }
+    }
+
+    /// How many minutes the parts have that `is_meant` picks: those used, and those set aside.
+    pub fn sum(&self, is_meant: impl Fn(&Part) -> bool) -> (u32, u32) {
+        let sum = |parts: &mut dyn Iterator<Item = &Part>| parts.filter(|part| is_meant(part)).map(|part| part.minutes).sum();
+        (sum(&mut self.parts.iter()), sum(&mut self.held.values()))
+    }
+}
+
+/// What all accounts together cost in a month, in millionths of a dollar.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Spent {
+    pub cost: u64,
+    /// Of how much of the budget somebody was told already, in percent.
+    pub told: u8,
+    pub going: BTreeMap<String, Going>,
+}
+
+/// A run that has a machine.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Going {
+    /// Where its account keeps what it used.
+    pub used: String,
+    /// In milliseconds since 1970.
+    pub since: u64,
+    /// How many it may take.
+    pub minutes: u32,
+    /// The most that it can cost.
+    pub most: u64,
+}
+
+impl Spent {
+    /// What is set aside for the runs that go on.
+    pub fn held(&self) -> u64 {
+        self.going.values().map(|going| going.most).sum()
+    }
+
+    /// How much of the budget is used that nobody was told of yet, in percent.
+    pub fn news(&self, budget: Option<f64>, is_over: bool) -> Option<u8> {
+        let budget = millionths(budget?);
+        let level = match self.cost {
+            cost if is_over || cost >= budget => 100,
+            cost if cost * 100 >= budget * 80 => 80,
+            _ => return None,
+        };
+        (level > self.told).then_some(level)
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn millionths(dollars: f64) -> u64 {
+    (dollars.max(0.0) * 1e6).ceil() as u64
+}
+
+/// The most that a machine costs that is on for so long.
+pub fn most(offer: &Offer, minutes: u32) -> u64 {
+    millionths(offer.start) + millionths(offer.minute) * u64::from(minutes)
+}
+
+/// How many minutes something took. One that has begun counts.
+pub fn minutes(since: u64, until: u64) -> u32 {
+    u32::try_from(until.saturating_sub(since).div_ceil(60_000)).unwrap_or(u32::MAX).max(1)
+}
+
+/// What there is to say to a run that wants something of which only so much is there.
+#[derive(Debug, PartialEq)]
+pub enum Left {
+    /// This much, which may be less than it asked for.
+    Some(u32),
+    /// Nothing now, but runs that go on may leave something.
+    Later,
+    Nothing,
+}
+
+/// What is left of `limit` for a run that would take `wanted`.
+pub fn left(limit: Option<u32>, (used, held): (u32, u32), wanted: u32) -> Left {
+    let Some(limit) = limit else { return Left::Some(wanted) };
+    match limit.saturating_sub(used) {
+        0 => Left::Nothing,
+        rest if rest <= held => Left::Later,
+        rest => Left::Some(wanted.min(rest - held)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Kind;
+
+    #[test]
+    fn knows_the_months() {
+        for (seconds, key, name) in [
+            (0, "1970-01", "January"),
+            (951_782_399, "2000-02", "February"),
+            (951_868_800, "2000-03", "March"),
+            (1_798_761_599, "2026-12", "December"),
+            (1_798_761_600, "2027-01", "January"),
+        ] {
+            let month = Month::at(seconds);
+            assert_eq!((month.key().as_str(), month.name()), (key, name), "{seconds}");
+        }
+        let mut month = Month::at(0);
+        for _ in 0..12 * 200 {
+            let next = month.next();
+            assert_eq!((Month::at(next.begins()), Month::at(next.begins() - 1), next.before()), (next, month, month));
+            month = next;
+        }
+    }
+
+    #[test]
+    fn a_run_gets_what_no_other_has() {
+        assert_eq!(left(None, (900, 90), 10), Left::Some(10));
+        assert_eq!(left(Some(200), (100, 10), 10), Left::Some(10));
+        assert_eq!(left(Some(200), (185, 10), 10), Left::Some(5));
+        assert_eq!(left(Some(200), (190, 10), 10), Left::Later);
+        assert_eq!(left(Some(200), (200, 0), 10), Left::Nothing);
+        // The limit fell while something was going on.
+        assert_eq!(left(Some(50), (45, 10), 10), Left::Later);
+        assert_eq!(left(Some(50), (120, 10), 10), Left::Nothing);
+    }
+
+    #[test]
+    fn a_minute_that_began_counts() {
+        assert_eq!([0, 1, 60_000, 60_001].map(|took| minutes(5, 5 + took)), [1, 1, 1, 2]);
+    }
+
+    #[test]
+    fn counts_what_a_run_used_once() {
+        let by = By { name: "Rosa".into(), kind: Kind::Person };
+        let part = Part { key: Some("k".into()), by, project: "shop".into(), minutes: 10 };
+        let mut used = Used::default();
+        for run in ["a", "b", "c"] {
+            used.held.insert(run.into(), part.clone());
+        }
+        used.end("a", 3, true);
+        used.end("a", 3, true);
+        used.end("b", 2, false);
+        assert_eq!((used.minutes, used.parts.len(), used.sum(|part| part.project == "shop")), (5, 1, (3, 10)));
+    }
+
+    #[test]
+    fn tells_of_the_budget_once() {
+        let news = |cost, told, is_over| Spent { cost, told, going: BTreeMap::new() }.news(Some(10.0), is_over);
+        assert_eq!(news(7_999_999, 0, false), None);
+        assert_eq!(news(8_000_000, 0, false), Some(80));
+        assert_eq!(news(9_000_000, 80, false), None);
+        assert_eq!(news(9_000_000, 80, true), Some(100));
+        assert_eq!(news(10_000_000, 100, true), None);
+    }
+}

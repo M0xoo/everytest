@@ -226,9 +226,13 @@
 
   function textOf(element) {
     if (element instanceof HTMLInputElement && ['submit', 'button', 'reset'].includes(element.type)) return element.value;
-    if (!element.shadowRoot) return element.textContent;
-    return [...element.shadowRoot.childNodes, ...element.childNodes]
-      .map((node) => (node.nodeType === Node.TEXT_NODE ? node.data : node.nodeType === Node.ELEMENT_NODE ? textOf(node) : ''))
+    const isPlain = !element.firstElementChild || !element.querySelector('script, style, noscript, head');
+    if (!element.shadowRoot && isPlain) return element.textContent;
+    return [...(element.shadowRoot?.childNodes ?? []), ...element.childNodes]
+      .map((node) => {
+        if (node.nodeType === Node.TEXT_NODE) return node.data;
+        return node.nodeType === Node.ELEMENT_NODE && !SILENT.has(node.nodeName) ? textOf(node) : '';
+      })
       .join('');
   }
 
@@ -404,11 +408,18 @@
     return normalize(referenced(element, 'aria-errormessage').map((part) => part.textContent).join(' '));
   }
 
+  /** What an element adds to a name that it is one of the labels of. */
+  function ownNameOf(element, naming) {
+    const label = normalize(element.getAttribute('aria-label'));
+    if (label || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.nodeName)) return label;
+    return normalize(contentName(element, element, naming)) || normalize(element.title);
+  }
+
   function nameOf(element, nested = false, owner = element, naming = undefined) {
     if (nested ? element === owner : NAMELESS.has(roleOf(element))) return '';
     if (!nested) {
       const labelled = referenced(element, 'aria-labelledby');
-      if (labelled.length) return normalize(labelled.map((label) => (label === element ? normalize(element.getAttribute('aria-label')) : partOf(label, element, naming))).join(' '));
+      if (labelled.length) return normalize(labelled.map((label) => (label === element ? ownNameOf(element, naming) : partOf(label, element, naming))).join(' '));
     }
     const label = normalize(element.getAttribute('aria-label'));
     if (label) return label;
@@ -438,10 +449,18 @@
 
   // --- element state ---
 
+  const boxesOf = (drawn) => [...drawn.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
+
+  function rangeOf(text) {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    return range;
+  }
+
   function isVisible(element) {
     if (!element.isConnected) return false;
     const style = getComputedStyle(element);
-    if (style.display === 'contents') return [...element.childNodes].some((node) => (node.nodeType === Node.ELEMENT_NODE ? isVisible(node) : normalize(node.data)));
+    if (style.display === 'contents') return [...element.childNodes].some((node) => (node.nodeType === Node.ELEMENT_NODE ? isVisible(node) : node.nodeType === Node.TEXT_NODE && boxesOf(rangeOf(node)).length > 0));
     if (style.visibility !== 'visible' || !element.checkVisibility()) return false;
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0;
@@ -595,17 +614,26 @@
 
   const WAKE_EVENTS = ['input', 'change', 'focusin', 'focusout', 'transitionend', 'animationend', 'load', 'scroll', 'hashchange', 'popstate'];
 
+  const NOTHING_MATCHES = 'no element matches';
+  /** What the last attempt ran into: the kind of phase, and what was in the way. */
+  let hindrance = [];
+
   /** Resolves with the first value `attempt` returns as `{ value }`. Until then it returns why not. */
   function until(attempt, timeout, isWatched) {
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
+      /** What was waited for, and since when. */
+      const waits = [];
+      let looked = 0;
+      let woken = 0;
       let isOver = false;
       const check = () => {
         queued = false;
         // What the attempt did itself, like the events it sent, queued one more.
         if (isOver) return;
         let result;
+        hindrance = ['condition'];
         try {
           result = attempt();
         } catch (error) {
@@ -615,13 +643,22 @@
         if (typeof result === 'object') {
           stop();
           const value = result.value ?? null;
-          return resolve(isWatched && (reason !== undefined || isTreeFresh) ? { fresh: value } : { ok: value });
+          const found = isWatched && (reason !== undefined || isTreeFresh) ? { fresh: value } : { ok: value };
+          // What no event announced came about at some time since we last looked.
+          if (waits.length) found.waits = [...waits, ['notice', null, woken || looked]];
+          return resolve(found);
         }
         reason = result;
+        woken = 0;
+        looked = performance.now();
+        const [kind, detail = null] = reason === NOTHING_MATCHES ? ['find'] : hindrance;
+        const last = waits.at(-1);
+        if (last?.[0] !== kind || last[1] !== detail) waits.push([kind, detail, looked]);
       };
       const wake = () => {
         if (queued) return;
         queued = true;
+        woken = performance.now();
         queueMicrotask(check);
       };
       const observer = new MutationObserver(wake);
@@ -630,7 +667,7 @@
       const timer = setTimeout(() => {
         check();
         stop();
-        resolve({ timeout: reason });
+        resolve({ timeout: reason, waits });
       }, timeout);
       const stop = () => {
         isOver = true;
@@ -691,10 +728,22 @@
 
   // --- pointer actions ---
 
+  /** Where elements with a running animation were when we last looked. */
+  const places = new WeakMap();
+
   /** An element still being moved by an animation would be missed. */
   function isMoving(element) {
     for (let node = element; node; node = parentOf(node)) {
-      if (node.getAnimations().some((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime))) return true;
+      const running = node.getAnimations().find((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime));
+      if (!running) continue;
+      const { x, y, width, height } = element.getBoundingClientRect();
+      const place = `${x} ${y} ${width} ${height}`;
+      const hasMoved = place !== (places.get(element) ?? place);
+      places.set(element, place);
+      const name = running.transitionProperty ?? running.animationName ?? 'an animation';
+      // Only an element that changes its place keeps us waiting. For any other we wait to be sure.
+      hindrance = hasMoved ? ['still', name] : ['notice', name];
+      return true;
     }
     return false;
   }
@@ -719,23 +768,51 @@
     return hit?.closest('label')?.control === element || isDrawnBy(hit, element);
   }
 
+  /** With `display: contents` an element has no box of its own: the first thing inside that has one, an element or the range of a text. */
+  function drawnOf(element) {
+    if (element.getClientRects().length || getComputedStyle(element).display !== 'contents') return element;
+    const assigned = element.nodeName === 'SLOT' ? element.assignedNodes() : [];
+    for (const node of assigned.length ? assigned : (element.shadowRoot ?? element).childNodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) continue;
+      const drawn = node.nodeType === Node.TEXT_NODE ? rangeOf(node) : drawnOf(node);
+      if (boxesOf(drawn).length) return drawn;
+    }
+    return element;
+  }
+
+  /** What can be scrolled to in place of `drawn`: a text cannot, what it stands in can. */
+  function holderOf(drawn, element) {
+    let holder = drawn instanceof Range ? parentOf(element) : drawn;
+    while (!holder.getClientRects().length && parentOf(holder)) holder = parentOf(holder);
+    return holder;
+  }
+
   function reachablePoint(element, position) {
+    const drawn = drawnOf(element);
     const center = () => {
       if (position) {
         const box = element.getBoundingClientRect();
         return { x: box.left + element.clientLeft + position.x, y: box.top + element.clientTop + position.y };
       }
-      const boxes = [...element.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
-      const box = boxes[0] ?? element.getBoundingClientRect();
+      const box = boxesOf(drawn)[0] ?? drawn.getBoundingClientRect();
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     };
     let point = center();
     const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
-    if (outside || !accepts(element, hitTest(point))) {
-      element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    if (!outside && accepts(element, hitTest(point))) return point;
+    // What covers it may stay where it is on the screen, so each place on the screen is tried, as Playwright does.
+    for (const place of [...(outside ? ['center'] : []), 'end', 'center', 'start', 'center']) {
+      holderOf(drawn, element).scrollIntoView({ block: place, inline: place, behavior: 'instant' });
       point = center();
+      if (accepts(element, hitTest(point))) break;
     }
     return point;
+  }
+
+  /** An element without its texts and values, which a test may have typed. */
+  function nameless(element) {
+    const classes = [...element.classList].map((name) => `.${name}`).join('');
+    return `${element.localName}${element.id && `#${element.id}`}${classes}`.slice(0, 80);
   }
 
   function aimAt({ target, position, force, enabled }) {
@@ -745,11 +822,14 @@
       if (!isVisible(element)) throw new Invalid(`${describe(element)} is not visible`);
       return { element, point: reachablePoint(element, position) };
     }
+    hindrance = ['visible'];
     if (!isVisible(element)) return `${describe(element)} is not visible`;
+    hindrance = ['enabled'];
     if (enabled && isDisabled(element)) return `${describe(element)} is disabled`;
     if (isMoving(element)) return `${describe(element)} is still moving`;
     const point = reachablePoint(element, position);
     const hit = hitTest(point);
+    hindrance = ['covered', hit && nameless(hit)];
     if (!accepts(element, hit)) return `${describe(element)} is covered by ${hit ? describe(hit) : 'nothing (outside the viewport)'}`;
     return { element, point };
   }
@@ -875,6 +955,8 @@
       return { pass: received !== null && textEquals(expected, settings)(received), received };
     })(elements);
   };
+  const onTextOrShown = (extra) => (elements, check) =>
+    onText(check.options?.useInnerText ? (element) => element.innerText ?? '' : (element) => textOf(element), extra)(elements, check);
   const onOne = (test) => (elements, check) => {
     if (elements.length > 1) throw new Invalid(`strict mode violation: resolved to ${elements.length} elements\n${elements.slice(0, 5).map((e, i) => `  ${i + 1}) ${describe(e)}`).join('\n')}`);
     if (!elements.length) return { pass: false, received: '<no element>', missing: true };
@@ -907,7 +989,7 @@
       return { pass: ratio > 0 && ratio >= (options.ratio ?? 0), received: `viewport ratio ${ratio.toFixed(2)}` };
     }),
     toBeVisible: (elements, check) => (elements.length || !check.options?.inverted ? state(isVisible, 'visible', 'hidden')(elements, check) : { pass: true, received: '<no element>' }),
-    toContainText: onText((e) => textOf(e), { contain: true }),
+    toContainText: onTextOrShown({ contain: true }),
     toContainClass: (elements, { expected }) => {
       const has = (element, wanted) => normalize(wanted).split(' ').every((name) => element.classList.contains(name));
       if (!Array.isArray(expected)) return onOne((e) => ({ pass: has(e, expected), received: e.className }))(elements);
@@ -926,7 +1008,7 @@
     toHaveCSS: (elements, check) => onText((e) => getComputedStyle(e).getPropertyValue(check.name))(elements, check),
     toHaveId: onText((e) => e.id, { raw: true }),
     toHaveRole: onOne((element, { expected }) => ({ pass: roleOf(element) === expected, received: roleOf(element) })),
-    toHaveText: onText((e) => textOf(e)),
+    toHaveText: onTextOrShown(),
     toHaveValue: onText((e) => controlOf(e).value ?? null, { raw: true }),
     toHaveValues: onOne((element, { expected }) => {
       const select = controlOf(element);
@@ -1429,8 +1511,10 @@
       const found = await until(attempt, timeout);
       // Many apps only listen to what they show once it is drawn.
       if (!('ok' in found) || (attempts === 1 && !isTreeFresh)) return found;
+      const before = [...(found.waits ?? []), ['notice', 'drawing', performance.now()]];
       await new Promise(whenDrawn);
-      return until(attempt, Math.max(end - performance.now(), 0));
+      const again = await until(attempt, Math.max(end - performance.now(), 0));
+      return { ...again, waits: [...before, ...(again.waits ?? [])] };
     },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */
@@ -1471,7 +1555,7 @@
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
         if (isMoving(element)) return `${describe(element)} is still moving`;
-        element.scrollIntoViewIfNeeded(true);
+        holderOf(drawnOf(element), element).scrollIntoViewIfNeeded(true);
         return { value: null };
       }, timeout),
 
@@ -1726,7 +1810,10 @@
     query: (target) => (target ? query(target) : []),
     run: async (name, argument, timeout) => {
       try {
-        return await FUNCTIONS[name](argument, timeout);
+        const { waits, ...outcome } = await FUNCTIONS[name](argument, timeout);
+        if (!waits?.length) return outcome;
+        const now = performance.now();
+        return { waited: [waits.map(([kind, detail, since]) => [kind, detail, now - since]), outcome] };
       } catch (error) {
         if (error instanceof Invalid) return { invalid: error.message };
         throw error;

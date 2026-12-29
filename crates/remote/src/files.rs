@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 use everytest_engine::{Error, Result, is_script};
@@ -19,8 +19,6 @@ use crate::{
 
 /// Folders that are never a part of a project.
 const NEVER: &[&str] = &[".git", "node_modules"];
-
-const CLOCK: Duration = Duration::from_millis(20);
 
 /// What is sent, and what is not.
 pub struct Listing {
@@ -64,7 +62,7 @@ pub fn list(root: &Path) -> Result<Listing> {
         secrets.extend(paths.extract_if(.., |path| is_secret(path)));
     }
     // What EveryTest keeps for itself, each computer has its own.
-    paths.retain(|path| !path.split('/').any(|name| name == ".everytest"));
+    paths.retain(|path| !is_own(path));
     paths.sort_unstable();
     paths.dedup();
     let unnamed = paths.extract_if(.., |path| path.contains(char::REPLACEMENT_CHARACTER)).collect();
@@ -236,6 +234,11 @@ fn set_program(_file: &Path, _is_program: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether EveryTest keeps this for itself.
+fn is_own(path: &str) -> bool {
+    path.split('/').any(|name| name == ".everytest")
+}
+
 /// Deletes what was sent before and is no longer there, and answers which of `entries` are missing or different.
 pub fn compare(root: &Path, before: &[Entry], entries: &[Entry]) -> io::Result<Vec<usize>> {
     fs::create_dir_all(root)?;
@@ -254,17 +257,9 @@ pub fn compare(root: &Path, before: &[Entry], entries: &[Entry]) -> io::Result<V
     Ok(entries.iter().enumerate().filter(|(_, wanted)| differs(wanted)).map(|(index, _)| index).collect())
 }
 
-/// What a run left: files written since it began that are not as they were sent. Those that were made during one of the
-/// `setups`, which all began and ended at some time, stay there.
-pub fn left(
-    root: &Path,
-    sent: &[Entry],
-    since: SystemTime,
-    leaves: &[PathBuf],
-    setups: &[(SystemTime, SystemTime)],
-) -> Vec<Found> {
-    // The clock of a file system can be a few ms behind.
-    let is_of_setup = |time: SystemTime| setups.iter().any(|(began, ended)| *began - CLOCK <= time && time <= *ended);
+/// What a run left: files written since it began that are not as they were sent. Those that a setup
+/// `made` stay there.
+pub fn left(root: &Path, sent: &[Entry], since: SystemTime, leaves: &[PathBuf], made: &HashSet<PathBuf>) -> Vec<Found> {
     let sent: HashMap<&str, &Entry> = sent.iter().map(|entry| (entry.path.as_str(), entry)).collect();
     let found = walk(root, Some(since)).into_iter().filter_map(|path| {
         let now = entry(root, path).ok().flatten().filter(|entry| entry.kind != Kind::Link)?;
@@ -277,7 +272,7 @@ pub fn left(
             Left::Report
         } else if leaves.iter().any(|folder| full.starts_with(folder)) {
             Left::Artifact
-        } else if was.is_none() && fs::metadata(&full).and_then(|about| about.created()).is_ok_and(is_of_setup) {
+        } else if is_own(&now.path) || was.is_none() && made.contains(&full) {
             return None;
         } else {
             Left::Changed

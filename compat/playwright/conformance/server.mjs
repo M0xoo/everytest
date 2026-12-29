@@ -66,6 +66,13 @@ const api = async (request, response, url) => {
     case '/api/referer': return answer(200, { 'content-type': 'text/html' }, request.headers.referer ?? 'none');
     case '/api/broken': return answer(500, {}, 'the database is on fire');
     case '/api/slow': return undefined;
+    case '/api/late': return setTimeout(answer, 700, 200, {}, 'late');
+    case '/api/events': return response.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: x\n\n');
+    case '/api/passes.js': {
+      const script = `oninstall = () => skipWaiting(); onactivate = (event) => event.waitUntil(clients.claim()); onfetch = (event) => event.respondWith(fetch(event.request));`;
+      return answer(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }, script);
+    }
+    case '/api/service.js': return answer(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }, '/* nothing */');
     default: return answer(404, {});
   }
 };

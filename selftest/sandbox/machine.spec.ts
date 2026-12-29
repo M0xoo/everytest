@@ -120,8 +120,22 @@ test('a plugin that only connects is no sandbox', async ({ shop }) => {
   expect(shop.setups()).toBe(0);
 });
 
-test('is not left out when the tests go to another machine', async ({ shop }) => {
+test('a plugin of the project starts no sandbox on another machine', async ({ shop }) => {
   const { said, exitCode } = await shop.check('--on', 'ssh://box');
-  expect(said).toContain('everytest.yml asks for the sandbox `./rooms.mjs`, which EveryTest cannot start on another machine yet');
+  expect(said).toContain('asks for the sandbox `./rooms.mjs`, which is a file on this computer');
+  expect(said).toContain('can start one on ssh://box');
   expect(exitCode).toBe(1);
+});
+
+test('says why there can be no sandbox on another machine, and runs nothing instead', async ({ shop, project }) => {
+  const command = 'echo the box is on holiday >&2; exit 1; :';
+  shop.edit('everytest.yml', './rooms.mjs', 'vm');
+  shop.write({ 'machines.yml': `box:\n  connection: { command: "${command}" }\n` });
+  project.write({ 'config/everytest/agreed.json': JSON.stringify({ checksums: [createHash('sha256').update(command).digest('hex')] }) });
+  const { said, exitCode } = await shop.check('--on', 'box');
+  expect(said).toContain('cannot run tests in the sandbox `vm`');
+  expect(said.split('the box is on holiday')).toHaveLength(2);
+  expect(said).toContain('Without `machine` there, they run on box itself');
+  expect(exitCode).toBe(1);
+  expect(shop.setups()).toBe(0);
 });

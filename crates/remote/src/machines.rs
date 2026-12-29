@@ -23,6 +23,13 @@ pub enum Connection {
     },
     /// This computer. Programs there see only these variables.
     Here(HashMap<String, String>),
+    /// A sandbox that a plugin starts on another machine, which `file` names.
+    Afar {
+        plugin: String,
+        options: Map<String, Value>,
+        on: Box<Machine>,
+        file: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

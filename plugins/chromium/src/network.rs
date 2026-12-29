@@ -3,39 +3,11 @@
 use std::collections::BTreeSet;
 
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
+use everytest_web::params::{Credentials, Decision, Topic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cdp::Event, page::Page, settings::Credentials};
-
-/// Kinds of events a test can ask for. Each costs messages, so none is on from the start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Topic {
-    Network,
-    Sockets,
-    Console,
-    Dialog,
-    FileChooser,
-    Lifecycle,
-}
-
-/// How a held request goes on.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Decision {
-    Continue {
-        #[serde(flatten)]
-        changes: serde_json::Map<String, Value>,
-    },
-    Fulfill {
-        #[serde(flatten)]
-        answer: serde_json::Map<String, Value>,
-    },
-    Abort {
-        reason: String,
-    },
-}
+use crate::{cdp::Event, page::Page};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +15,7 @@ struct Request {
     url: String,
     method: String,
     headers: Value,
-    post_data: Option<String>,
+    post_data: Option<Json>,
     #[serde(default)]
     post_data_entries: Vec<PostData>,
     #[serde(default)]
@@ -59,9 +31,11 @@ impl Request {
     /// Bodies are pieces of base64, or plain text when they are small.
     fn describe(self) -> Value {
         let pieces: Vec<_> = self.post_data_entries.into_iter().filter_map(|piece| piece.bytes).collect();
+        // Files can hold halves of characters, which are no text here.
+        let text = self.post_data.and_then(|text| from_json::<String>(Some(&*text)).ok());
         json!({
             "url": self.url, "method": self.method, "headers": self.headers, "has_body": self.has_post_data,
-            "body": pieces, "text": self.post_data,
+            "body": pieces, "text": text,
         })
     }
 }
@@ -236,6 +210,20 @@ pub fn translate(event: &Event, topics: &BTreeSet<Topic>) -> Option<(&'static st
     }
 }
 
+/// The command that ends a held request which cannot be told to the test: nobody else would answer it.
+pub fn refuse(event: &Event) -> Option<(&'static str, Value)> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Held {
+        request_id: String,
+    }
+    if event.method != "Fetch.requestPaused" {
+        return None;
+    }
+    let Held { request_id } = event.parse().ok()?;
+    Some(("Fetch.failRequest", json!({ "requestId": request_id, "errorReason": "Failed" })))
+}
+
 /// What an event says about a web socket.
 fn over_socket(method: &str, event: &Value) -> Option<Value> {
     let response = &event["response"];
@@ -269,13 +257,10 @@ impl Page {
             return Ok(());
         }
         match topic {
-            // Bodies up to this size come along with the request.
-            Topic::Network | Topic::Sockets => {
-                self.tab.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
-            }
             Topic::FileChooser => {
                 self.tab.send_to_all("Page.setInterceptFileChooserDialog", json!({ "enabled": true })).await.map(drop)
             }
+            Topic::Network | Topic::Sockets => self.tab.follow_requests().await,
             Topic::Console | Topic::Dialog | Topic::Lifecycle => Ok(()),
         }
     }
@@ -292,7 +277,7 @@ impl Page {
     }
 
     pub async fn set_headers(&self, headers: &Value) -> Result<()> {
-        // They only last while the network is watched.
+        // Takes them back at the end.
         self.watch(Topic::Network).await?;
         self.tab.send_to_all("Network.setExtraHTTPHeaders", json!({ "headers": headers })).await.map(drop)
     }
@@ -368,12 +353,32 @@ impl Page {
     pub async fn stop_watching(&self) -> Result<()> {
         let topics = std::mem::take(&mut *self.tab.topics.lock().unwrap());
         self.hold_requests(&[]).await?;
-        if topics.contains(&Topic::Network) || topics.contains(&Topic::Sockets) {
-            self.send("Network.disable", json!({})).await?;
-        }
+        self.tab.leave_requests().await?;
         if topics.contains(&Topic::FileChooser) {
             self.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false })).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cdp::Cdp;
+
+    #[tokio::test]
+    async fn a_held_request_that_cannot_be_read_fails() {
+        let (cdp, mut commands) = Cdp::new();
+        let page = Page::waiting(&cdp, "tab".to_owned(), "session".to_owned());
+        page.tab.let_go();
+        page.tab.gate.lock().unwrap().patterns = vec!["*".to_owned()];
+        while commands.try_recv().is_ok() {}
+
+        let paused =
+            json!({ "sessionId": "session", "method": "Fetch.requestPaused", "params": { "requestId": "1", "request": {} } });
+        cdp.hear(paused.to_string().as_bytes());
+        let command: Value = serde_json::from_slice(&commands.recv().await.unwrap()).unwrap();
+        assert_eq!(command["method"], "Fetch.failRequest");
+        assert_eq!(command["params"]["requestId"], "1");
     }
 }

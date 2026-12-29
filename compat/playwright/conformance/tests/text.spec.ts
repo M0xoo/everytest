@@ -19,6 +19,16 @@ test('a regular expression sees the text as it is', async ({ page }) => {
   await expect(items.first()).toHaveText('one two');
 });
 
+test('scripts, styles and the title are no text', async ({ page }) => {
+  await page.setContent(`<title>sold</title><style>.sold {}</style><div id="shop"><p>Soon</p><script>'sold'</script></div>`);
+  await expect(page.getByText('sold')).toHaveCount(0);
+  await expect(page.locator('div', { hasText: 'sold' })).toHaveCount(0);
+  await expect(page.locator('div:has-text("sold")')).toHaveCount(0);
+  await expect(page.locator('#shop')).toHaveText('Soon');
+  await expect(page.locator('#shop')).not.toContainText('sold');
+  expect(await page.locator('#shop').textContent()).toBe("Soon'sold'");
+});
+
 test('selectors that begin at the element they are asked from', async ({ page }) => {
   await page.setContent('<div id="a"><p>1</p><section><p>2</p></section></div><div id="host"></div>');
   await page.evaluate(() => {
@@ -85,4 +95,20 @@ test('cuts, copies and pastes', async ({ page, context }) => {
   await expect(name).toHaveValue('Ada');
   await name.press('ControlOrMeta+Shift+Z');
   await expect(name).toHaveValue('AdaAda');
+});
+
+test('compares the text that is shown when it is asked to', async ({ page }) => {
+  await page.setContent(`<style>b { text-transform: uppercase }</style>
+    <h1>January<i style="display: none"> 2017</i></h1>
+    <ul><li>one<br>two</li><li><b>three</b><i hidden>four</i></li></ul>`);
+  const shown = { useInnerText: true };
+  await expect(page.locator('h1')).toHaveText('January 2017');
+  await expect(page.locator('h1')).toHaveText('January', shown);
+  await expect(page.locator('h1')).not.toHaveText('January 2017', shown);
+  await expect(page.locator('h1')).not.toContainText('2017', shown);
+  await expect(page.locator('h1')).toHaveText(/^January$/, shown);
+  await expect(page.locator('h1')).toHaveText('january', { useInnerText: true, ignoreCase: true });
+  await expect(page.locator('li')).toHaveText(['one two', 'THREE'], shown);
+  await expect(page.locator('li')).toContainText(['two', 'THREE'], shown);
+  await expect(page.locator('li')).toHaveText(['onetwo', 'threefour']);
 });

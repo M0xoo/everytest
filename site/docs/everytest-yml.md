@@ -20,7 +20,7 @@ sandbox:
   secrets: [STRIPE_TEST_KEY]
 ```
 
-`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project, and files that tests wrote. What `setup` made stays there, and so does what the app wrote: if tests need a fresh database each time, fill it in a step with `when: always`. Your own `node_modules` and what is running already are not touched.
+`everytest check` then copies your project into a folder of its own, sets it up, starts the app, waits until it answers, and runs the tests there. Reports, traces and pictures come back to your project, and files that tests wrote. The record of the run in `.everytest/runs` stays there, so [studio](/docs/studio/) does not show it yet. What `setup` made stays there too, and so does what the app wrote: if tests need a fresh database each time, fill it in a step with `when: always`. Your own `node_modules` and what is running already are not touched.
 
 Tests find the app with the variable you named:
 
@@ -99,7 +99,9 @@ A run that reaches a limit says which one. When `minutes` are over, the run ends
 
 What the setup writes to its disk stays on your computer with it, a key too if a command saves one there. That can be 4 GB for one project with a browser: the disk, and the memory of the machine that is ready to go on. What no run has used for 7 days is removed, and no more than 10 or 20 GB are kept.
 
-`plugin` can also be the path of a plugin of your own, which starts machines in another way. It is [a connection](write-a-connection.md) that also has `sandbox` among its `kinds`.
+With `everytest check --on box`, the machine starts on [that computer](/docs/remote/) instead of yours, and what is kept of the setup stays there. That computer needs `/dev/kvm`, and nothing else.
+
+`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. It is [a connection](write-a-connection.md) that also has `sandbox` among its `kinds`.
 
 ## Write it for a project you do not know
 

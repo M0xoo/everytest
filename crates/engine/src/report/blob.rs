@@ -119,6 +119,7 @@ impl Blob {
             let (kind, text) = match output {
                 Output::Out(text) => ("stdout", text),
                 Output::Err(text) => ("stderr", text),
+                Output::Event(_) => continue,
             };
             self.say("onStdIO", json!({ "testId": id, "resultId": result, "type": kind, "data": text, "isBase64": false }));
         }

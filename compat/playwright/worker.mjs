@@ -1,4 +1,5 @@
 // Runs test files. The engine decides what runs here and when.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
 import { basename, join, relative } from 'node:path';
@@ -79,6 +80,14 @@ function selects({ file }, path) {
   }
 }
 
+const hash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 20);
+
+/** What Playwright calls a test: the same for as long as its file, its titles and its project are. */
+function idOf(project, path, titles, round) {
+  const file = relative(project.testDir, path).replaceAll('\\', '/');
+  return `${hash(file)}-${hash(`[project=${project.name}]${[file, ...titles].join('\x1e')}${round ? ` (repeat:${round})` : ''}`)}`;
+}
+
 function optionPattern(option, text) {
   if (!text) return undefined;
   try {
@@ -122,7 +131,7 @@ async function collectAll({ projects, filters, ...given }) {
         const { key, serial, divisible = false } = companyOf(test, project, index);
         for (let round = 0; round < project.repeatEach; round++) {
           tests.push({
-            project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
+            id: idOf(project, path, titles, round), project: projectIndex, file: path, index: round * count + index, titles, all_tags: titles.join(' ').match(/@\S+/g) ?? [], line: test.line, column: test.column, only: isOnly(test), round,
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,

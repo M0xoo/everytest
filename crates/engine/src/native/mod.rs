@@ -18,6 +18,7 @@ mod exposed;
 mod files;
 mod fixtures;
 mod frames;
+mod glance;
 mod handles;
 mod har;
 mod history;

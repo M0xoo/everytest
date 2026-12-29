@@ -22,6 +22,8 @@ use crate::{
 
 /// How long a page may stay busy once it is loaded.
 const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long a window that was opened may take to get the document it was opened for, before it gets another one.
+const FIRST_DOCUMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Page {
     pub target: String,
@@ -35,6 +37,8 @@ pub struct Page {
     viewport: Mutex<Option<(f64, f64)>>,
     is_touched: AtomicBool,
     has_binding: AtomicBool,
+    /// It was opened by somebody else, who may have it load something.
+    is_opened: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +75,7 @@ impl Page {
     /// A tab that a page opened, which waits for [`Self::begin`].
     pub fn waiting(cdp: &Arc<Cdp>, target: String, session: String) -> Self {
         let tab = Tab::hold(cdp, &target, session);
-        Self::of(target, tab)
+        Self { is_opened: true.into(), ..Self::of(target, tab) }
     }
 
     /// A tab that was there before us.
@@ -101,6 +105,7 @@ impl Page {
             viewport: Mutex::default(),
             is_touched: AtomicBool::default(),
             has_binding: AtomicBool::default(),
+            is_opened: AtomicBool::default(),
         }
     }
 
@@ -278,6 +283,9 @@ impl Page {
             loader_id: Option<String>,
             error_text: Option<String>,
         }
+        if self.is_opened.swap(false, Ordering::Relaxed) {
+            self.let_open(deadline.min(Instant::now() + FIRST_DOCUMENT_TIMEOUT)).await;
+        }
         if until == LoadState::NetworkIdle {
             self.tab.follow_requests().await?;
         }
@@ -313,6 +321,13 @@ impl Page {
         self.wait(deadline, || format!("{url} did not finish loading"), is_there).await?;
         self.start_up(frame, until).await;
         Ok(())
+    }
+
+    /// Lets a window get its first document. Chromium crashes when another one takes its place before that.
+    async fn let_open(&self, deadline: Instant) {
+        // Once the page answers, it is known whether something is on its way.
+        let _ = timeout_at(deadline, self.send("Page.getFrameTree", json!({}))).await;
+        let _ = self.wait(deadline, String::new, |state| !state.main().navigating).await;
     }
 
     /// Lets a page that was loaded run the scripts that bring it to life, which a person would not be ahead of either.

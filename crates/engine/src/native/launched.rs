@@ -101,7 +101,7 @@ impl Browser {
     }
 
     /// A browser that nothing else uses, with the context it has from the start.
-    async fn take(world: &Rc<World>, launch: Fields, mut alone: Json, options: Fields) -> Flow<(Rc<Self>, Rc<Context>)> {
+    pub async fn take(world: &Rc<World>, launch: Fields, mut alone: Json, options: Fields) -> Flow<(Rc<Self>, Rc<Context>)> {
         // It ends with the attempt that has it.
         world.cannot_repeat();
         alone["number"] = next_number().into();

@@ -50,7 +50,7 @@ impl Line {
         self.waiting.borrow_mut().insert(id, sender);
         let params = Some(to_json(params)?);
         let call = Call { id, plugin: plugin.to_owned(), method, session, action: action.map(Into::into), params };
-        self.plugins.call(self.worker, &self.outbox, call);
+        self.plugins.call(self.worker, &self.outbox, call, None);
         answer.await.unwrap_or_else(|_| Err(PluginError::closed("the run is over")))
     }
 

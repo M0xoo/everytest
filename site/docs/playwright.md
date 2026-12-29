@@ -73,6 +73,25 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 
 - **`networkidle`:** it follows Playwright's rule if the word is in the test file or in a file of your project that the test imports. If only an installed package asks for it, after the page began to load, the browser says when the network is quiet. A stream of events then keeps it busy.
 
+### Electron apps
+
+Tests that start an app with `_electron` run as they are:
+
+```ts
+import { _electron as electron, test, expect } from '@playwright/test';
+
+test('adds a task', async () => {
+  const app = await electron.launch({ args: ['app'] });
+  const window = await app.firstWindow();
+  await window.getByLabel('New task').fill('Buy milk');
+  await window.getByRole('button', { name: 'Add' }).click();
+  await expect(window.getByText('Buy milk')).toBeVisible();
+  await app.close();
+});
+```
+
+On a Mac the app's windows stay invisible and do not take the focus. On Linux they are visible: start the tests with `xvfb-run` to keep them off your screen, or if there is none. There is a whole project in [examples/electron](https://github.com/M0xoo/everytest/tree/main/examples/electron).
+
 ### When Node is still used
 
 Some things cannot be translated yet. They still work, if Node 22.15 or newer is installed:

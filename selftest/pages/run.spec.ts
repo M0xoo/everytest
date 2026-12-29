@@ -7,7 +7,7 @@ const tests = page => page.getByRole('navigation', { name: 'Tests' });
 const failed = page => tests(page).locator('a.bad');
 const steps = page => page.getByRole('list', { name: 'Steps' });
 const image = page => page.locator('.shot img');
-const middle = (page, name: string) => page.locator('.middle').getByRole('heading', { name, exact: true });
+const middle = (page, name: string) => page.locator('.middle, .lengths').getByRole('heading', { name, exact: true });
 
 test('every test that failed has a replay', async ({ pages, page }) => {
   await pages.open('/runs/r_214');
@@ -84,7 +84,10 @@ test('tests with the same cause are together, and can be searched', async ({ pag
 test('on a phone the reason is above the screen, and the failures are turned one by one', async ({ pages, page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await pages.open('/runs/r_214');
-  const why = page.getByText('No button is called “Place order”.').last();
+  // What failed is the first thing there, and what is chosen comes into view.
+  await expect(failed(page)).toHaveCount(4);
+  for (const test of await failed(page).all()) await expect(test).toBeInViewport();
+  const why = page.locator('.above').getByText('No button is called “Place order”.').last();
   await expect(why).toBeInViewport();
   await expect(image(page)).toBeVisible();
   expect((await why.boundingBox())!.y).toBeLessThan((await image(page).boundingBox())!.y);
@@ -99,7 +102,7 @@ test('on a phone the reason is above the screen, and the failures are turned one
   await expect(page.locator('.switch summary')).toHaveText('Tinmug / All runs');
   await expect(page.getByRole('link', { name: 'Team' })).toBeHidden();
   await page.locator('.switch summary').click();
-  for (const name of [/^shop-web 4/, 'Projects and keys', 'Machines', 'Team']) await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
+  for (const name of [/^shop-web 4 failed/, 'Projects and keys', 'Machines', 'Team']) await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
 });
 
@@ -115,6 +118,29 @@ test('an agent gets all it needs', async ({ pages, page }) => {
   expect(copied).toContain("✗ page.getByRole('button', { name: 'Place order' }).click()");
   expect(copied).toContain('The closest: button "Pay now"');
   expect(copied).toContain('everytest check checkout.spec.ts:14');
+});
+
+test('the test that is open is marked in the list, also when it is folded', async ({ pages, page }) => {
+  await pages.open(`/runs/r_214?test=${encodeURIComponent('cli.spec.ts#11')}`);
+  await expect(tests(page).getByRole('link', { name: 'lists the mugs' })).toBeInViewport();
+  await expect(tests(page).getByRole('link', { name: 'lists the mugs' })).toHaveAttribute('aria-current', 'true');
+  await tests(page).getByText('9 passed').click();
+  await expect(tests(page).getByRole('link', { name: 'lists the mugs' })).toBeHidden();
+});
+
+test('on a phone a link to a test shows that test', async ({ pages, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pages.open(`/runs/r_214?test=${encodeURIComponent('cli.spec.ts#11')}`);
+  await expect(headline(page)).toHaveText('lists the mugs');
+  await expect(headline(page)).toBeInViewport();
+});
+
+test('on a phone every test of a run that passed can be seen', async ({ pages, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pages.open('/runs/r_213');
+  await expect(page.locator('.lengths li')).toHaveCount(14);
+  await page.locator('.lengths li').last().scrollIntoViewIfNeeded();
+  await expect(page.locator('.lengths li').last()).toBeInViewport();
 });
 
 test('no test of a run that was stopped still runs', async ({ pages, page }) => {
@@ -145,8 +171,8 @@ test('the requests are beside the steps', async ({ pages, page }) => {
   // It stays open for the next test.
   await tests(page).getByRole('link', { name: 'places an order' }).click();
   await expect(page.locator('.requests li')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Console' }).click();
-  await expect(page.getByText('No errors in the page.')).toBeVisible();
+  // Nothing is offered that has nothing in it.
+  await expect(page.locator('.tabs button')).toHaveText(['Steps', /Network/]);
 });
 
 test('the address keeps the test that is open', async ({ pages, page }) => {
@@ -177,7 +203,9 @@ test('tests that were skipped or have no steps say so', async ({ pages, page }) 
   await expect(middle(page, 'Skipped')).toBeVisible();
   await tests(page).getByText('9 passed').click();
   await tests(page).getByRole('link', { name: 'rounds a price' }).click();
-  await expect(page.getByText('This test has no steps.')).toBeVisible();
+  await expect(middle(page, 'Passed')).toBeVisible();
+  await expect(page.getByText(/This test has no steps\./)).toBeVisible();
+  await expect(page.locator('.tabs')).toHaveCount(0);
   await expect(page.getByRole('slider')).toHaveCount(0);
 });
 
@@ -185,6 +213,9 @@ test('a run in which all pass says so, and lists its tests', async ({ pages, pag
   await pages.open('/runs/r_213');
   await expect(middle(page, 'All 14 tests passed')).toBeVisible();
   await expect(tests(page).getByRole('link')).toHaveCount(14);
+  await expect(page.locator('.lengths li')).toHaveCount(14);
+  const took = await page.locator('.lengths i').evaluateAll((bars: HTMLElement[]) => bars.map(bar => Number(bar.style.getPropertyValue('--share'))));
+  expect(took).toEqual([...took].sort((a, b) => b - a));
   await tests(page).getByRole('link', { name: 'adds a mug' }).click();
   await expect(headline(page)).toHaveText('adds a mug');
 });
@@ -204,6 +235,8 @@ test('shows when each test ran, a line for each worker', async ({ pages, page })
 test('goes on by itself, also when the connection breaks', async ({ pages, page }) => {
   await pages.open('/runs/r_215');
   await expect(page.locator('.sum')).toContainText('10 of 14 done');
+  await expect(page.locator('.so-far')).toHaveText(/^\d+m \d+s so far$/);
+  await expect(tests(page).getByText('3 waiting')).toBeVisible();
   // The test that runs now is open, as far as it is.
   await expect(headline(page)).toHaveText('switches to French');
   await expect(steps(page).locator('.dot')).toHaveCount(1);

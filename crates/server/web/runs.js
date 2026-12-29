@@ -18,7 +18,9 @@ function state(run) {
 
 /** What a run is called: what its commit says, unless there is more to say about the run. */
 export function called(run) {
-  const why = run.why ? `: ${run.why}` : '';
+  // Only what it is about: the page of the run says all of it.
+  const said = run.why && (/ minutes this month/.test(run.why) ? 'monthly limit reached' : run.why.split(/\. /)[0]);
+  const why = said ? `: ${said}` : '';
   if (run.state === 'refused') return `Not started${why}`;
   if (run.state === 'stopped') return `Stopped${why}`;
   if (run.state === 'waiting') return `Waits${why || ' for a machine'}`;
@@ -29,8 +31,8 @@ export function called(run) {
 
 function numbers({ state, tests, done, failed, skipped = 0 }) {
   const passed = done - failed - skipped;
-  if (state === 'running') return [failed > 0 && h('b', {}, `${failed} failed`), h('span', {}, tests ? `${done} of ${tests}` : 'starts')];
-  if (!done) return h('span', {}, 'none');
+  if (state === 'running') return [failed > 0 && h('b', {}, `${failed} failed`), h('span', {}, tests ? `${done} of ${tests} tests` : 'starts')];
+  if (!done) return h('span', {}, 'no tests');
   return [failed > 0 && h('b', {}, `${failed} failed`), passed > 0 && h('span', {}, `${passed} passed`), skipped > 0 && h('span', {}, `${skipped} skipped`)];
 }
 
@@ -47,7 +49,7 @@ function first(account, project, projects) {
   const title = 'No runs yet';
   if (account.role === 'viewer') return middle('dash', title, h('p', {}, `A member of ${account.name} sends the first one.`));
   const sends = key => command(`EVERYTEST_SERVER=${location.origin} EVERYTEST_KEY=${key} everytest check`);
-  const way = h('div', { class: 'way' }, sends('everytest_key_…'));
+  const way = h('div', { class: 'way' });
   const wrong = h('p', { class: 'wrong', role: 'alert' });
   const known = project === undefined ? projects : [{ id: project }];
   const form = h('form', { onsubmit: async event => {
@@ -59,17 +61,22 @@ function first(account, project, projects) {
     try {
       if (!known.length) await ask(`/accounts/${account.id}/projects`, { method: 'POST', body: { id } });
       const { key } = await ask(`/accounts/${account.id}/keys`, { method: 'POST', body: { name: 'first run', project: id } });
-      way.replaceChildren(sends(key));
-      form.replaceWith(h('p', { tabindex: -1 }, 'The key is in the command, and is shown only now. The run appears here by itself.'));
-      $('.way + p').focus();
+      way.replaceChildren(
+        h('p', {}, 'Install it, if this computer does not have it yet:'), command('curl -fsSL https://everytest.dev/install.sh | sh'),
+        h('p', {}, 'Then run this in the folder with your tests:'), h('div', { class: 'sends' }, sends(key)),
+        h('p', { class: 'last', tabindex: -1 }, 'The key is in the command, and is shown only now. The run appears here by itself.'));
+      form.remove();
+      asks.remove();
+      $('.last', way).focus();
     } catch (error) {
       wrong.textContent = error.message;
       button.disabled = false;
     }
   } },
-  h('label', {}, 'Project ', known.length ? h('select', { name: 'project' }, known.map(({ id }) => h('option', {}, id))) : h('input', { name: 'project', size: 16, ...NAME })),
+  h('label', {}, 'Project ', known.length ? h('select', { name: 'project' }, known.map(({ id }) => h('option', {}, id))) : h('input', { name: 'project', size: 16, placeholder: 'shop-web', ...NAME })),
   h('button', { class: 'button' }, 'Make its key'));
-  return middle('dash', title, h('p', {}, 'Run this in the folder with your tests:'), way, form, wrong);
+  const asks = h('p', {}, known.length ? 'A key lets your tests send their runs to a project.' : 'Name the project that your tests are of. Its key lets them send their runs.');
+  return middle('dash', title, asks, form, wrong, way);
 }
 
 export async function runs(server, me, account, projects) {
@@ -152,7 +159,7 @@ export async function runs(server, me, account, projects) {
     for (const { run, item } of known.values()) $('time', item).textContent = when(run.started);
   };
   setInterval(() => look().catch(() => {}), LOOKS);
-  if (!newest.length) return show(title, left, panel(heading, first(account, project, projects)));
+  if (!newest.length) return show(title, left, panel(h('h1', { class: 'again' }, title), first(account, project, projects)));
 
   earlier.hidden = !more;
   add(newest);

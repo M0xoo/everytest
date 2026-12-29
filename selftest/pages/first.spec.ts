@@ -2,21 +2,23 @@
 import { looksGood, SCHEMES, SIZES } from './looks';
 import { expect, makeProject, makeTeam, test, title } from './people';
 
-const command = page => page.locator('.way code');
+const command = page => page.locator('.sends code');
 const none = page => page.getByRole('heading', { name: 'No runs yet' });
 
 test('has the one command that sends a run, and makes the key for it', async ({ visit, server }) => {
   const page = await visit('first-ada', '/');
   await expect(none(page)).toBeVisible();
-  await expect(command(page)).toHaveText(`EVERYTEST_SERVER=${server.address} EVERYTEST_KEY=everytest_key_… everytest check`);
+  // No command to copy before it works.
+  await expect(page.locator('.command')).toHaveCount(0);
   await page.getByRole('textbox').fill('shop-web');
   await page.getByRole('button', { name: 'Make its key' }).click();
   await expect(command(page)).toHaveText(/^EVERYTEST_SERVER=\S+ EVERYTEST_KEY=everytest_key_[\w-]+ everytest check$/);
+  await expect(page.locator('.way')).toContainText('curl -fsSL https://everytest.dev/install.sh | sh');
   await expect(page.getByText('The key is in the command, and is shown only now.')).toBeFocused();
 
   // The key is gone, the project is not.
   await page.reload();
-  await expect(command(page)).toContainText('everytest_key_…');
+  await expect(command(page)).toHaveCount(0);
   await expect(page.getByRole('combobox').locator('option')).toHaveText(['shop-web']);
   await page.getByRole('link', { name: 'Projects and keys' }).click();
   await expect(title(page)).toHaveText('1 project, 1 key');
@@ -52,6 +54,10 @@ for (const [width, height] of SIZES) {
       const page = await visit(`first-${colorScheme}-${width}`, '/', { viewport: { width, height }, colorScheme });
       await expect(none(page)).toBeVisible();
       await looksGood(page, 'first');
+      await page.getByRole('textbox').fill('shop-web');
+      await page.getByRole('button', { name: 'Make its key' }).click();
+      await expect(command(page)).toBeVisible();
+      await looksGood(page, 'first-made');
     });
   }
 }

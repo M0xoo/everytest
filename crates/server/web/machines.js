@@ -15,8 +15,8 @@ export async function machines(server, me, account, projects) {
     }),
     'Runs take': size(stored),
   });
-  show('Machines', side(me, account, projects, 'machines'), panel(h('h1', {}, 'Machines'), h('div', { class: 'body' },
+  show('Machines', side(me, account, projects, 'machines'), panel(h('h1', { class: 'again' }, 'Machines'), h('div', { class: 'body' },
     h('dl', { class: 'facts' }, facts.map(([name, said]) => [h('dt', {}, name), h('dd', {}, said)])),
-    by.length > 0 && [h('h2', {}, 'Who used them'), h('ul', { class: 'table' }, by.map(({ name, projects }) =>
+    by.length > 0 && [h('h2', {}, 'Who used them'), h('ul', { class: 'table used' }, by.map(({ name, projects }) =>
       h('li', {}, h('p', {}, h('b', {}, name)), h('span', { class: 'rest-of' }, Object.entries(projects).map(([project, minutes]) => `${project} ${count(minutes, 'minute')}`).join(', ')))))])));
 }

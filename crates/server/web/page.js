@@ -81,7 +81,8 @@ export async function copy(text, done = 'Copied') {
 }
 
 export const command = text =>
-  h('div', { class: 'command' }, h('code', {}, text),
+  // It breaks between its words only, and what is longer than a line can be scrolled.
+  h('div', { class: 'command' }, h('code', {}, text.split(' ').flatMap((word, at) => [at > 0 && ' ', h('span', {}, word)])),
     h('button', { 'aria-label': `Copy: ${text}`, onclick: () => copy(text) }, icon('copy'), h('span', {}, 'Copy')));
 
 /** Does what a button is for. Until that is done the button cannot be pressed again; what goes wrong is said. */
@@ -145,7 +146,7 @@ const MANY = 8;
 /** Links to the runs of each project. `here` is the one that is open, or `''` for all of them. */
 export function projectLinks(account, projects, here) {
   const link = (name, project, failing) => h('a', { href: runsOf(account, project), 'aria-current': here === (project ?? '') && 'page' },
-    h('span', {}, name), failing > 0 && h('b', { title: `${count(failing, 'test')} ${failing === 1 ? 'fails' : 'fail'} in the newest runs of its branches` }, icon('cross'), failing));
+    h('span', {}, name), failing > 0 && h('b', { title: `${count(failing, 'test')} ${failing === 1 ? 'fails' : 'fail'} in the newest runs of its branches` }, `${failing} failed`));
   const all = projects.map(({ id, failing }) => link(id, id, failing));
   const find = projects.length >= MANY && h('label', { class: 'find' }, icon('find'), h('input', { type: 'search', placeholder: 'Find a project', 'aria-label': 'Find a project', oninput: event => {
     for (const [at, { id }] of projects.entries()) all[at].hidden = !id.includes(event.target.value.trim().toLowerCase());
@@ -205,7 +206,7 @@ const SHORT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' 
 /** When something was, as short as a table wants it. */
 export function when(time, now = Date.now()) {
   const minutes = Math.floor((now - time) / 60e3);
-  if (minutes < 60) return minutes < 1 ? 'now' : `${minutes} min`;
+  if (minutes < 60) return minutes < 1 ? 'now' : `${minutes} min ago`;
   const said = day(time, now);
   return said === 'today' ? hour(time) : said === 'yesterday' ? 'Yesterday' : SHORT.format(time);
 }
@@ -222,4 +223,6 @@ export function long(ms) {
 export const sentence = said => `${said[0].toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? '' : '.'}`;
 
 export const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
+/** On a phone everything is below each other. */
+export const PHONE = matchMedia('(max-width: 700px)');
 export const picture = (run, file) => `/v1/runs/${encodeURIComponent(run)}/pictures/${encodeURIComponent(file)}`;

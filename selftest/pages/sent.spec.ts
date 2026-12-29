@@ -31,7 +31,7 @@ test('the command of the first page sends a run, and every test that failed has 
   const page = await visit('sent-ada', '/');
   await page.getByRole('textbox').fill('shop-web');
   await page.getByRole('button', { name: 'Make its key' }).click();
-  const command = page.locator('.way code');
+  const command = page.locator('.sends code');
   await expect(command).toHaveText(/EVERYTEST_KEY=everytest_key_[\w-]+ /);
 
   // As somebody pastes it.
@@ -54,7 +54,7 @@ test('the command of the first page sends a run, and every test that failed has 
   const said: string[] = [];
   for (let at = 0; at < 3; at++) {
     await failed.nth(at).click();
-    await expect(title(page)).toHaveText((await failed.nth(at).textContent())!);
+    await expect(title(page)).toHaveText((await failed.nth(at).locator('.name').textContent())!);
     await expect(page.locator('.steps .bad')).toHaveCount(1);
     await expect.poll(() => page.locator('.shot img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     said.push((await page.locator('.why p').textContent())!.replace(/ shop\.spec\.ts:\d+$/, ''));

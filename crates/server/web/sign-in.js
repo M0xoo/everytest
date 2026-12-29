@@ -30,6 +30,6 @@ export async function signIn() {
     others.length > 0 && others.map(way => link(way, 'button', `Go on with ${way.name}`)),
     h('p', { class: 'soft note' },
       minutes && (minutes.start === minutes.proven || !ways.length ? `You get ${minutes.proven} minutes a month. `
-        : `You get ${minutes.proven} minutes a month if your account at ${ways.map(way => way.name).join(' or ')} is at least 30 days old. Otherwise you start with ${minutes.start}. `),
-      'We ask only for your public profile and e-mail address, never for your code.'));
+        : `You get ${minutes.proven} minutes a month, or ${minutes.start} while your account there is younger than 30 days. `),
+      'We read your profile and e-mail address, never your code.'));
 }

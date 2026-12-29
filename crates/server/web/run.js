@@ -1,5 +1,5 @@
 // A run, while it goes on and afterwards. It opens on the first test that failed.
-import { $, $$, ask, command, count, date, h, hour, icon, long, middle, runsOf, sentence, show, when } from './page.js';
+import { $, $$, ask, command, count, date, h, hour, icon, long, middle, PHONE, runsOf, sentence, show, when } from './page.js';
 import { cause, follow, name, place, reason, Recording } from './recording.js';
 import { replay, ticks } from './replay.js';
 import { called } from './runs.js';
@@ -27,6 +27,9 @@ export async function run(server, me, id) {
   /** Makes the tests that still run longer, up to now. */
   let grow;
 
+  /** The test that the list has shown last. */
+  let seen;
+
   const drawn = {};
   /** Draws a part again if what it is made of is not the same any more, so nothing moves under a hand without a reason. */
   function part(into, key, made, make) {
@@ -52,6 +55,7 @@ export async function run(server, me, id) {
     chosen = test.id;
     isTimes = false;
     turn({ test: test.id });
+    if (PHONE.matches) bar.scrollIntoView({ block: 'start' });
   };
 
   /** A link that changes this page instead of loading it again. */
@@ -60,8 +64,9 @@ export async function run(server, me, id) {
     event.preventDefault();
     does();
   } }, parts);
-  const item = test => link({ test: test.id }, { 'data-test': test.id, class: isBad(test) && 'bad', title: `${name(test)}, ${place(test)}` }, () => pick(test),
-    test.status === 'running' && isOn() ? h('i', { class: 'dot' }) : icon(isBad(test) ? 'cross' : test.status === 'passed' ? 'tick' : 'dash'), h('span', {}, test.titles.at(-1)));
+  const item = (test, says) => link({ test: test.id }, { 'data-test': test.id, class: isBad(test) && 'bad', title: `${name(test)}, ${place(test)}` }, () => pick(test),
+    test.status === 'running' && isOn() ? h('i', { class: 'dot' }) : icon(isBad(test) ? 'cross' : test.status === 'passed' ? 'tick' : test.status === 'waiting' ? 'clock' : 'dash'),
+    h('span', {}, h('span', { class: 'name' }, test.titles.at(-1)), says && h('small', {}, says)));
 
   const summary = h('div', { class: 'sum' });
   const tests = h('nav', { class: 'tests', 'aria-label': 'Tests' });
@@ -90,7 +95,6 @@ export async function run(server, me, id) {
     const passed = done.filter(test => test.status === 'passed').length;
     const skipped = done.filter(test => test.status === 'skipped').length;
     const total = recording.tests.size;
-    const age = when(about.started);
     const { project = '', pull } = recording.about;
     const [host, owner, repository] = project.split('/');
     const commit = about.commit?.slice(0, 7);
@@ -100,33 +104,40 @@ export async function run(server, me, id) {
       h('p', {}, failed.length > 0 && h('b', { class: 'red' }, `${failed.length} failed`), about.state === 'running' ? h('span', {}, total ? `${done.length} of ${total} done` : 'Starts') : [passed > 0 && h('span', {}, `${passed} passed`), skipped > 0 && h('span', {}, `${skipped} skipped`)]),
       called(about) !== `Run ${about.number}` && h('p', { class: 'message', title: called(about) }, called(about)),
       h('ul', { class: 'about' }, about.branch && h('li', { title: about.branch }, about.branch), commit && h('li', {}, home ? away(home, commit) : commit), h('li', {}, about.by.name),
-        about.duration !== undefined && h('li', {}, long(about.duration)), h('li', { title: `${date(about.started)}, ${hour(about.started)}` }, age.endsWith('min') ? `${age} ago` : age),
+        about.duration !== undefined && h('li', {}, long(about.duration)), about.state === 'running' && h('li', { class: 'so-far', title: `Since ${hour(about.started)}` }, soFar()), about.state !== 'running' && h('li', { title: `${date(about.started)}, ${hour(about.started)}` }, when(about.started)),
         /^https:\/\//.test(pull) && h('li', {}, away(pull, `Pull request ${pull.split('/').at(-1)}`))),
     ];
   }
 
+  /** The tests that failed by their cause, those with the same one first. */
+  const causes = () => [...Map.groupBy(recording.failed, cause)].sort(([, a], [, b]) => (b.length > 1) - (a.length > 1));
+  const soFar = () => `${long(Math.max(0, Math.floor((Date.now() - about.started) / 1000) * 1000)).replace(/\.\d+s/, 's')} so far`;
+
   function listed() {
-    const fold = (of, isOpen, said, some, given) => h('details', { 'data-of': of, 'data-is': isOpen && 'open', open: folds.get(of) ?? isOpen, ...given }, h('summary', { onclick: event => { if (!find.value) folds.set(of, !event.currentTarget.parentElement.open); } }, said), some.map(item));
+    const fold = (of, isOpen, said, some, given) => h('details', { 'data-of': of, 'data-is': isOpen && 'open', open: folds.get(of) ?? isOpen, ...given }, h('summary', { onclick: event => { if (!find.value) folds.set(of, !event.currentTarget.parentElement.open); } }, said), some.map(test => item(test)));
     const of = (state, isOpen) => {
       const some = recording.done.filter(test => test.status === state);
       return some.length > 0 && fold(state, isOpen, `${some.length} ${state}`, some);
     };
-    const isGreen = !isOn() && !recording.failed.length;
-    const causes = [...Map.groupBy(recording.failed, cause)].map(([of, some]) => {
-      if (some.length === 1) return item(some[0]);
+    // On a phone the page beside this list has them.
+    const isGreen = !isOn() && !recording.failed.length && !(PHONE.matches && about.state === 'passed');
+    const groups = causes();
+    const failed = groups.map(([of, some], at) => {
       const said = failure(reason(some[0].tries.at(-1)));
+      if (some.length === 1) return [groups[at - 1]?.[1].length > 1 && h('p', { class: 'others' }, 'Other failures'), item(some[0], said)];
       return fold(of, some.length <= MANY, [h('span', {}, said), h('small', {}, count(some.length, 'test'))], some, { class: 'cause', title: said });
     });
     finder.hidden = recording.tests.size <= MANY;
-    return [causes, all().filter(test => test.status === 'running').map(item), of('passed', isGreen), of('skipped')];
+    const waiting = isOn() ? all().filter(test => test.status === 'waiting') : [];
+    return [failed, all().filter(test => test.status === 'running').map(test => item(test)), waiting.length > 0 && fold('waiting', false, `${waiting.length} waiting`, waiting), of('passed', isGreen), of('skipped')];
   }
 
   /** Those that failed, in the order that they stand in. */
-  const listedFailed = () => [...Map.groupBy(recording.failed, cause).values()].flat();
+  const listedFailed = () => causes().flatMap(([, some]) => some);
 
   function top() {
     if (isTimes) return h('h1', {}, 'Tests over time');
-    if (!picked) return h('h1', {}, `Run ${about.number}`);
+    if (!picked) return h('h1', { class: 'again' }, `Run ${about.number}`);
     const held = about.held?.find(held => held.test === picked.id && held.until > Date.now());
     const at = held && reason(now()).step;
     const from = at ? `step ${at}` : 'where it stopped';
@@ -138,7 +149,7 @@ export async function run(server, me, id) {
     const index = some.indexOf(picked);
     const go = (by, said, drawn) => h('button', { class: 'turn', 'aria-label': said, disabled: !some[index + by], onclick: () => pick(some[index + by]) }, icon(drawn));
     return [h('span', { class: 'file' }, place(picked)), h('span', { class: 'slash', 'aria-hidden': 'true' }, '/'), h('h1', { title: name(picked) }, picked.titles.at(-1)),
-      index >= 0 && h('div', { class: 'turns' }, h('span', {}, `${index + 1} of ${some.length}${isBad(picked) ? ' failed' : ''}`), go(-1, 'The test before', 'left'), go(1, 'The next test', 'right')), !isBad(picked) && h('span', {}, SAID[picked.status]),
+      index >= 0 && h('div', { class: 'turns' }, h('span', {}, `${index + 1} of ${some.length}${isBad(picked) ? ' failed' : ''}`), go(-1, 'The test before', 'left'), go(1, 'The next test', 'right')), !isBad(picked) && h('span', { class: 'how' }, SAID[picked.status]),
       held && h('div', { class: 'tools' }, h('span', {}, `The machine waits until ${hour(held.until)}`), h('button', { class: 'button', onclick: () => dialog.showModal() }, `Carry on from ${from}`)), dialog];
   }
 
@@ -148,13 +159,26 @@ export async function run(server, me, id) {
     const total = recording.tests.size || about.tests;
     if (!isRead && about.tests > 0 && !isOn() && about.state !== 'refused') return null;
     if (about.state === 'waiting') return middle('clock', 'Waits for a machine', why);
-    if (about.state === 'refused') return middle('warn', 'Not started', why, h('p', {}, 'Run it on your own computer:'), command('everytest check'));
+    if (about.state === 'refused') return middle('warn', 'Not started', why, h('p', {}, h('a', { href: `/${account.id}/machines` }, 'What is used, and what one run gets')), h('p', {}, 'Run it on your own computer:'), command('everytest check'));
     if (about.state === 'running') return middle('dot', total ? 'Running' : 'Starts');
     if (about.state === 'stopped') return middle('warn', 'Stopped', why ?? h('p', {}, 'It ended before all of its tests did.'), total > 0 && h('p', {}, `${recording.done.length} of ${count(total, 'test')} ran.`));
     if (recording.problem) return middle('cross', about.state === 'failed' ? 'Failed' : 'No test ran', h('p', {}, recording.problem));
     if (!total) return middle('warn', 'No test ran', h('p', {}, 'Look at which files and names the command was given.'));
-    if (about.state === 'passed') return middle('tick', total === 1 ? 'The one test passed' : `All ${total} tests passed`, h('p', {}, `In ${long(about.duration ?? recording.length)}.`));
+    if (about.state === 'passed') return lengths(total);
     return middle('cross', 'Failed');
+  }
+
+  /** Each test of a run in which all is well, the longest first. */
+  function lengths(total) {
+    const passed = recording.done.filter(test => test.status === 'passed');
+    const skipped = total - passed.length;
+    const took = test => test.tries.at(-1)?.duration ?? 0;
+    const most = Math.max(1, ...passed.map(took));
+    return h('div', { class: 'flat lengths' },
+      h('h2', {}, icon('tick'), !passed.length ? 'All tests were skipped' : passed.length === 1 ? 'The one test passed' : `All ${passed.length} tests passed`),
+      h('p', { class: 'soft' }, `In ${long(about.duration ?? recording.length)}${skipped > 0 ? `, ${skipped} skipped` : ''}. The longest first:`),
+      h('ol', {}, passed.sort((a, b) => took(b) - took(a)).map(test => h('li', {}, link({ test: test.id }, { title: name(test) }, () => pick(test),
+        h('span', {}, test.titles.at(-1)), h('small', {}, place(test)), h('i', { style: { '--share': took(test) / most } }), h('em', {}, long(took(test))))))));
   }
 
   function one() {
@@ -207,18 +231,34 @@ export async function run(server, me, id) {
     const follows = isOn() ? (picked?.status === 'running' ? picked : running ?? picked) : undefined;
     picked = isTimes ? undefined : recording.tests.get(chosen) ?? listedFailed()[0] ?? follows;
     const { done, failed, problem } = recording;
-    const state = [about, done.length, failed.length, all().filter(test => test.status === 'running').map(test => test.id), problem];
-    part(summary, 'summary', state, facts);
+    const state = [about, done.length, failed.length, all().filter(test => test.status === 'running').map(test => test.id), problem, all().length];
+    part(summary, 'summary', [state, recording.about], facts);
     part(tests, 'tests', state, listed);
     if (find.value) sift();
     for (const link of $$('a', tests)) {
       if (link.dataset.test === picked?.id) link.setAttribute('aria-current', 'true');
       else link.removeAttribute('aria-current');
     }
+    let isTurned = false;
+    // The test that is open can always be seen in the list.
+    if (picked?.id !== seen) {
+      seen = picked?.id;
+      const link = seen && $('[aria-current]', tests);
+      // Many with one cause stay folded until somebody chooses one of them.
+      const fold = link && chosen && link.closest('details');
+      if (fold) {
+        folds.set(fold.dataset.of, true);
+        fold.open = true;
+      }
+      if (PHONE.matches) isTurned = Boolean(link && chosen);
+      else link?.scrollIntoView({ block: 'nearest' });
+    }
     part(last, 'last', isTimes, () => [link({ [TIMES]: '' }, { 'aria-current': isTimes && 'page' }, () => { isTimes = true; turn({ [TIMES]: '' }); }, 'Tests over time'), h('a', { href: runsOf(account, about.project) }, about.project)]);
     part(bar, 'bar', [isTimes, state, picked?.id, picked?.status], top);
     const live = picked?.status === 'running' && [now().steps.map(step => step.duration), now().frames.length];
     part(body, 'body', isTimes ? [TIMES, recording.length, recording.tries, state] : picked ? [picked.id, picked.status, picked.tries.length, live, about.why, problem] : [state, recording.length, isRead], one);
+    // On a phone the list is above what it opens.
+    if (isTurned) bar.scrollIntoView({ block: 'start' });
     document.title = `${isTimes ? 'Tests over time' : picked ? picked.titles.at(-1) : `Run ${about.number}`} · EveryTest`;
   }
 
@@ -238,7 +278,11 @@ export async function run(server, me, id) {
   });
   draw();
   if (about.state === 'refused') return;
-  setInterval(() => grow?.(), 250);
+  setInterval(() => {
+    grow?.();
+    const far = $('.so-far', summary);
+    if (far && far.textContent !== soFar()) far.textContent = soFar();
+  }, 250);
 
   // A run that waits has nothing to tell yet, and one that was stopped ends without a word.
   let later;

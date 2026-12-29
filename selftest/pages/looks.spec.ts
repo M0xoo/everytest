@@ -9,7 +9,7 @@ const PAGES = {
   times: '/runs/r_214?times', machines: '/acme/machines', gone: '/nobody',
 };
 /** Something that is there once a page is whole. */
-const WHOLE = { runs: '.runs li', failed: '.shot img', live: '.shot img', passed: '.tests a', nothing: '.middle', refused: '.middle', stopped: '.tests', terminal: '.terminal', 'phone-test': '.shot img', 'no-steps': '.beside', skipped: '.middle', times: '.lane', machines: '.facts' };
+const WHOLE = { runs: '.runs li', failed: '.shot img', live: '.shot img', passed: '.lengths li', nothing: '.middle', refused: '.middle', stopped: '.tests', terminal: '.terminal', 'phone-test': '.shot img', 'no-steps': '.middle', skipped: '.middle', times: '.lane', machines: '.facts' };
 
 for (const [width, height] of SIZES) {
   for (const colorScheme of SCHEMES) {

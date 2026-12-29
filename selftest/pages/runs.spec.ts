@@ -8,9 +8,9 @@ test('a row says how a run went, on which commit, and when', async ({ pages, pag
   await pages.open('/acme');
   await expect(title(page)).toHaveText('All runs');
   await expect(rows(page)).toHaveCount(4);
-  await expect(rows(page).nth(0)).toContainText('Not started: acme has used 200 of 200 minutes this month.');
+  await expect(rows(page).nth(0)).toContainText('Not started: monthly limit reached');
   await expect(rows(page).nth(1)).toContainText(/Say what the button does\s+shop-web\s+#215 · a41c9e2.*10 of 14.*fix-agent/);
-  await expect(rows(page).nth(2)).toContainText(/checkout-words.*4 failed.*9 passed.*1 skipped.*Mara.*22\.0s.*9 min/);
+  await expect(rows(page).nth(2)).toContainText(/checkout-words.*4 failed.*9 passed.*1 skipped.*Mara.*22\.0s.*9 min ago/);
   await expect(rows(page).nth(2).getByRole('img', { name: 'Failed' })).toBeVisible();
   // Nobody said what this one is about.
   await expect(rows(page).nth(3)).toContainText('Run 213');
@@ -55,7 +55,7 @@ test('finds runs by their words, and those that failed', async ({ pages, page })
 test('each project has its runs, and says how many tests fail', async ({ pages, page }) => {
   await pages.open('/acme');
   const projects = page.getByRole('navigation', { name: 'Projects' });
-  await expect(projects.getByRole('link', { name: 'shop-web' })).toContainText('4');
+  await expect(projects.getByRole('link', { name: 'shop-web' })).toContainText('4 failed');
   await expect(projects.getByTitle('4 tests fail in the newest runs of its branches')).toBeVisible();
   await projects.getByRole('link', { name: 'shop-web' }).click();
   await expect(title(page)).toHaveText('shop-web');

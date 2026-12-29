@@ -1,5 +1,5 @@
 // One test again: the screen, its steps, and one line of time below.
-import { $$, copy, h, icon, long, picture } from './page.js';
+import { $$, copy, h, icon, long, middle, PHONE, picture } from './page.js';
 import { forAgent, reason, steps } from './recording.js';
 import { failure, plain } from './words.js';
 
@@ -10,7 +10,7 @@ const LONGEST = 10_000;
 export function ticks(length) {
   const step = [1, 2, 5].flatMap((_, at, all) => [0, 1, 2, 3, 4, 5, 6].map(power => all[at] * 10 ** power)).sort((a, b) => a - b).find(step => length / step <= 8) ?? length;
   const marks = Array.from({ length: Math.ceil(length / step) }, (_, at) => at * step);
-  return h('div', { class: 'ticks', 'aria-hidden': 'true' }, marks.map(mark => h('span', { class: mark / length > .9 && 'late', style: { left: `${(mark / length) * 100}%` } }, length < 1000 ? `${mark}ms` : `${mark / 1000}s`)));
+  return h('div', { class: 'ticks', 'aria-hidden': 'true' }, marks.filter(mark => mark / length <= .94).map(mark => h('span', { style: { left: `${(mark / length) * 100}%` } }, length < 1000 ? `${mark}ms` : `${mark / 1000}s`)));
 }
 
 const source = (run, frame) => (frame.file ? picture(run, frame.file) : `data:image/png;base64,${frame.picture}`);
@@ -35,9 +35,6 @@ const isLost = ({ status, error }) => Boolean(error) || status >= 400;
 const request = ({ url, method, status, error, duration }) =>
   h('li', { class: isLost({ status, error }) && 'bad', title: url }, h('b', {}, status ?? 'none'), h('code', {}, method === 'GET' ? path(url) : `${method} ${path(url)}`, error && h('small', {}, error)), h('em', {}, long(duration)));
 
-/** There the reason stands above the screen, for nobody to look for it below. */
-const PHONE = matchMedia('(max-width: 700px)');
-
 /** What is open beside the screen stays so for the next test. */
 let open = 'Steps';
 
@@ -47,6 +44,7 @@ export function replay(run, test, one, goesOn) {
   const all = steps(one);
   const failed = isBad ? all.findLast(step => step.blamed) : undefined;
   const { frames } = one;
+  if (!all.length && !frames.length && !isBad && !goesOn) return { parts: [middle('tick', 'Passed', h('p', {}, `In ${long(one.duration)}. This test has no steps.`))], stop() {}, key() {} };
   const length = Math.max(1, one.duration, ...all.map(step => step.start + (step.duration ?? 0)), ...(goesOn ? frames.map(frame => frame.at) : []));
   // Often only the last screen is kept. It says nothing about the steps before.
   const isLastOnly = !goesOn && frames.length === 1 && isPicture(frames[0]) && all.length > 1;
@@ -62,13 +60,13 @@ export function replay(run, test, one, goesOn) {
   };
   const share = time => `${(time / length) * 100}%`;
 
-  const RECORD = h('code', {}, 'everytest check --record pictures');
+  const RECORD = h('code', { class: 'whole-word' }, 'everytest check --record pictures');
   const image = h('img', { alt: '' });
   const box = h('i', { hidden: true });
   const shot = h('div', { class: 'shot' }, image, box);
   const text = h('pre', { class: 'terminal', tabindex: 0 });
   const early = h('p', { class: 'soft' }, 'Only the last screen was kept. ', RECORD, ' keeps those of all steps.');
-  const screen = h('div', { class: 'screen' }, frames.length ? [shot, text, early]
+  const screen = h('div', { class: frames.length ? 'screen' : 'no-screen' }, frames.length ? [shot, text, early]
     : h('p', { class: 'soft' }, isBad || goesOn ? 'This test showed no screen.' : ['No screens are kept of tests that pass. ', RECORD, ' keeps them.']));
 
   const reasons = isBad && why(test, one, failed);
@@ -91,13 +89,13 @@ export function replay(run, test, one, goesOn) {
   }
   settle();
   PHONE.addEventListener('change', settle);
-  const none = said => h('p', { class: 'none' }, said);
   const pageErrors = one.pageErrors ?? [];
-  const tabs = {
-    Steps: [0, 0, all.length || isBad ? list : none('This test has no steps.')],
-    Network: [one.requests.length, one.requests.filter(isLost).length, one.requests.length ? h('ul', { class: 'requests' }, one.requests.map(request)) : none('The pages asked for nothing.')],
-    Console: [pageErrors.length, pageErrors.length, pageErrors.length ? h('ul', { class: 'errors' }, pageErrors.map(error => h('li', {}, h('pre', {}, error)))) : none('No errors in the page.')],
-  };
+  // Only those that have something in them.
+  const tabs = Object.fromEntries(Object.entries({
+    Steps: [0, 0, all.length || isBad ? list : h('p', { class: 'none' }, 'This test has no steps.')],
+    Network: [one.requests.length, one.requests.filter(isLost).length, h('ul', { class: 'requests' }, one.requests.map(request))],
+    Console: [pageErrors.length, pageErrors.length, h('ul', { class: 'errors' }, pageErrors.map(error => h('li', {}, h('pre', {}, error))))],
+  }).filter(([name, [number]]) => name === 'Steps' || number > 0));
   const beside = h('div', { class: 'beside' }, h('div', { class: 'tabs', role: 'group', 'aria-label': 'About this test' }, Object.entries(tabs).map(([name, [number, lost]]) =>
     h('button', { 'data-tab': name, onclick: () => turn(name) }, name, number > 0 && h('small', { class: lost > 0 && 'red' }, ` ${name === 'Network' && lost ? `${number}, ${lost} failed` : number}`)))), Object.values(tabs).map(([, , content]) => content));
   function turn(name) {
@@ -105,7 +103,10 @@ export function replay(run, test, one, goesOn) {
     for (const [other, [, , content]] of Object.entries(tabs)) content.hidden = other !== name;
     for (const button of $$('.tabs button', beside)) button.setAttribute('aria-pressed', String(button.dataset.tab === name));
   }
-  turn(open);
+  // What is open stays so for the next test that has it.
+  const wanted = open;
+  turn(tabs[wanted] ? wanted : 'Steps');
+  open = wanted;
 
   const time = h('input', { type: 'range', min: 0, max: length, step: 'any', 'aria-label': `Time in the replay of ${test.titles.at(-1)}` });
   const track = h('div', { class: 'track' }, all.map(step =>
@@ -174,8 +175,8 @@ export function replay(run, test, one, goesOn) {
   go(length, failed);
 
   return {
-    parts: [above, h('div', { class: 'stage' }, screen, beside),
-      (all.length > 0 || frames.length > 0) && !goesOn && h('div', { class: 'time' }, h('div', { class: 'player' }, frames.length > 1 && play, clock), h('div', {}, ticks(length), track))],
+    parts: [above, h('div', { class: frames.length ? 'stage' : 'stage bare' }, screen, beside),
+      (all.length > 1 || frames.length > 1) && !goesOn && h('div', { class: 'time' }, h('div', { class: 'player' }, frames.length > 1 && play, clock), h('div', {}, ticks(length), track))],
     stop() {
       stop();
       PHONE.removeEventListener('change', settle);

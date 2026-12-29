@@ -188,6 +188,8 @@ test('only the key of its project gets onto the machine of a run', async ({ clou
 });
 
 test('a run goes on when the computer that began it is gone', async ({ cloud, shop, person, request, terminal }) => {
+  // Its machine is only given back once nothing is heard for a minute.
+  test.setTimeout(150_000);
   const rosa = await enter(cloud, person, request, 'rosa');
   shop.write({ 'a.spec.ts': WAITS });
   const checking = shop.check(await keyFor(rosa, 'shop'));

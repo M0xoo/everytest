@@ -166,6 +166,13 @@ for (const runtime of ['', 'node']) {
       expect(second.exitCode).toBe(0);
     });
 
+    test('a test that looks at what its page came with is not kept', async ({ shop }) => {
+      shop.edit('a.spec.ts', "await page.goto('/');", "expect((await page.goto('/'))!.status()).toBe(200);");
+      const { said, log } = await shop.run();
+      expect(said).not.toContain('carries on');
+      expect(log).toEqual(WHOLE_RUN);
+    });
+
     test('a test that listens to its page is not kept', async ({ shop }) => {
       shop.edit('a.spec.ts', "  await page.goto('/');", "  page.on('console', () => {});\n  await page.goto('/');");
       const { said, log } = await shop.run();

@@ -1,5 +1,6 @@
 // Trial only: where the time of the Android suite goes.
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const binary = resolve(process.argv[2]), cwd = 'bench/suites/android/everytest';
@@ -28,17 +29,15 @@ for (let round = 0; round < 12; round++) for (const [name, command] of Object.en
 }
 for (const [name, all] of Object.entries(seen)) console.log(`${name.padEnd(24)} ${middle(all).toFixed(0)} ms (${Math.min(...all).toFixed(0)}-${Math.max(...all).toFixed(0)})`);
 
-const print = (steps, depth) => { for (const step of steps ?? []) { console.log(`${'  '.repeat(depth)}${(step.duration ?? 0).toFixed(0).padStart(6)} ms ${step.title}`); print(step.steps, depth + 1); } };
-const each = (suite, tell) => { for (const spec of suite.specs ?? []) tell(spec); for (const inner of suite.suites ?? []) each(inner, tell); };
+const print = (steps, depth) => { for (const step of steps) { console.log(`${'  '.repeat(depth)}${step.start.toFixed(0).padStart(6)} ${step.duration.toFixed(0).padStart(6)} ms ${step.title}`); print(step.steps, depth + 1); } };
 for (const mode of ['cold', 'cold', 'warm', 'warm', 'warm']) {
   const began = performance.now();
-  const { stdout, stderr, status } = spawnSync(binary, ['check', ...(mode === 'cold' ? ['--no-session'] : []), '--reporter', 'json'], { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const { stdout, stderr, status } = spawnSync(binary, ['check', ...(mode === 'cold' ? ['--no-session'] : [])], { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 });
   console.log(`\n== ${mode}: ${(performance.now() - began).toFixed(0)} ms in all, exit code ${status}`);
-  if (status) console.log(stderr.slice(-2000));
-  for (const suite of JSON.parse(stdout).suites) each(suite, (spec) => {
-    const [result] = spec.tests[0].results;
-    console.log(`${String(result.duration).padStart(8)} ms ${spec.title}`);
-    print(result.steps, 2);
-  });
+  if (status) console.log((stdout + stderr).slice(-2000));
+  for (const test of JSON.parse(readFileSync(`${cwd}/.everytest/last-run.json`, 'utf8')).tests) {
+    console.log(`${test.duration.toFixed(0).padStart(8)} ms ${test.title}`);
+    print(test.steps, 2);
+  }
 }
 spawnSync(binary, ['stop', '--all'], { env });

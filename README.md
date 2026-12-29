@@ -91,7 +91,7 @@ Then run this project's tests with it, or write a first one if there are none.
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
 | `ios` | [An iPhone or iPad app](site/docs/ios.md), in simulators of its own | A Mac with Xcode |
-| `desktop` | [A Mac or Windows app](site/docs/desktop.md) | A Mac, or Windows |
+| `desktop` | [A Mac, Windows or Linux app](site/docs/desktop.md) | A Mac, Windows, or Linux with Xvfb |
 | `database` | [A SQLite database](site/docs/database.md): fill it, ask it, wait for what an app writes | |
 | your own | [Anything a program can drive](site/docs/write-a-plugin.md) | A plugin |
 
@@ -159,7 +159,7 @@ terminal, the phones, desktop apps and the database are [plugins](plugins) too.
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
 - Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
-- Desktop apps on Linux, and iPhones on Windows.
+- iPhones on Windows.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 
 The [changelog](CHANGELOG.md) has what changed.

@@ -197,8 +197,10 @@ impl Phone {
 
     /// Puts what the test should know about the last start of the app into its trace.
     fn tell_remark(&self) {
-        if let Some(text) = self.device.take_remark() {
-            self.events.emit("note", json!({ "text": text }));
+        if let Some(text) = self.device.take_remark()
+            && let Ok(note) = to_json(&json!({ "text": text }))
+        {
+            self.events.emit("note", note);
         }
     }
 

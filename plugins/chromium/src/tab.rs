@@ -334,7 +334,7 @@ impl Tab {
     }
 
     fn set_up(&self, session: &str) -> Vec<Pending> {
-        let script = json!({ "source": INJECTED, "worldName": WORLD, "runImmediately": true });
+        let script = json!({ "source": INJECTED, "worldName": WORLD, "runImmediately": false });
         // Frames of other sites, and sandboxed ones, get a process of their own. They wait for us before they load, and
         // so do workers.
         let others = json!({

@@ -49,7 +49,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
 
-    @objc private func deleteAll() { notes.isAsking = true }
+    @objc private func deleteAll() { tell("menu Delete All…"); notes.isAsking = true }
 }
 
 final class Window: NSWindow {
@@ -73,6 +73,7 @@ struct NotesView: View {
             Slider(value: $size, in: 8 ... 24, step: 1) { Text("Size") }
             HStack {
                 Button("Add") {
+                    tell("clicked Add")
                     notes.all.append(Note(title: title, isPinned: isPinned))
                     title = ""
                 }
@@ -83,8 +84,8 @@ struct NotesView: View {
             if notes.isAsking {
                 HStack {
                     Text("Delete all notes?")
-                    Button("Delete") { notes.all = []; notes.isAsking = false }
-                    Button("Cancel") { notes.isAsking = false }
+                    Button("Delete") { tell("clicked Delete"); notes.all = []; notes.isAsking = false }
+                    Button("Cancel") { tell("clicked Cancel"); notes.isAsking = false }
                 }
             }
             ScrollView {
@@ -96,5 +97,9 @@ struct NotesView: View {
             }
         }
         .padding()
+        .onChange(of: title) { tell("text of title=\(title)") }
+        .onChange(of: isPinned) { tell("Pinned is \(isPinned)") }
+        .onChange(of: color) { tell("chose \(color)") }
+        .onChange(of: size) { tell("value of size=\(Int(size))") }
     }
 }

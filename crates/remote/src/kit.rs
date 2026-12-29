@@ -1,0 +1,290 @@
+//! For those who write a plugin: an example to start from, and what it has to be able to do.
+
+use std::{
+    cell::RefCell,
+    env, fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use everytest_engine::{Error, Options, Output, Result, cache};
+use everytest_protocol::{
+    ErrorCode, Method,
+    connection::{KIND, Target},
+};
+use serde_json::{Map, Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::{Instant, sleep, timeout},
+};
+
+use crate::{
+    agent::Act,
+    client::{self, Ending},
+    launch::{Agent, launch},
+    machines::{Connection, Machine},
+    plugin::{Plugin, locate},
+    stream::Way,
+};
+const EXAMPLE: &str = include_str!("connection.mjs");
+
+/// How long anything small may take.
+const SOON: Duration = Duration::from_secs(10);
+/// Lines the run of the last check prints, and after which of them its connection breaks.
+const LINES: usize = 30;
+const BREAKS: [usize; 3] = [3, 10, 20];
+
+/// Writes a plugin that works, for someone to change.
+pub fn create(kind: &str, file: &Path) -> Result<()> {
+    if kind != KIND {
+        return Err(Error::Setup(format!("there is no example of \"{kind}\" yet, only of \"{KIND}\"")));
+    }
+    let file = if file.extension().is_some() { file.to_owned() } else { file.with_extension("mjs") };
+    if file.exists() {
+        return Err(Error::Setup(format!("{} is there already", file.display())));
+    }
+    let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let written =
+        file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, EXAMPLE.replace("NAME", &name)));
+    written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
+    let shown = if file.is_absolute() || file.starts_with(".") { file.clone() } else { Path::new(".").join(&file) };
+    let shown = shown.display();
+    println!(
+        "  {shown} is a connection to this very computer. Change `connect` in it, and see whether it still does all it has to:\n"
+    );
+    println!("    everytest plugin check {shown} host=build-box\n\n  Then name it in machines.yml:\n");
+    println!("    {name}:\n      connection: {{ plugin: {shown}, host: build-box }}");
+    Ok(())
+}
+
+type Checked = std::result::Result<String, String>;
+
+/// Sees whether a connection does all that EveryTest needs, and answers whether it does.
+pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
+    let directory = env::current_dir().unwrap_or_default();
+    let program = locate(name, &directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\"")))?;
+    let options: Map<String, Value> = options.iter().map(|(key, value)| (key.clone(), value.as_str().into())).collect();
+    let plugin = Plugin::start(&program, name).await?;
+    let manifest = &plugin.manifest;
+    println!("  {} {}, version {} of the messages", manifest.name, manifest.version, manifest.protocol);
+    if !manifest.kinds.iter().any(|kind| kind == KIND) {
+        return Err(Error::Setup(format!("its `kinds` do not have \"{KIND}\", and there are no checks for other kinds yet")));
+    }
+    let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
+    let opened = plugin.open(&*target).await;
+    let (session, _events) =
+        opened.map_err(|error| Error::Setup(format!("the plugin {name} does not open a session: {error}")))?;
+    plugin.tell(Method::Close, session);
+    let way = Way::Plugin { plugin: Arc::new(plugin), target };
+    let machine = Machine {
+        name: name.to_owned(),
+        connection: Connection::Plugin { plugin: program.display().to_string(), options },
+        is_windows: false,
+    };
+    let mut passed = true;
+    let mut tell = |what: &str, checked: Checked| {
+        match &checked {
+            Ok(more) if more.is_empty() => println!("  ✓ {what}"),
+            Ok(more) => println!("  ✓ {what} ({more})"),
+            Err(problem) => println!("  ✗ {what}\n      {}", problem.replace('\n', "\n      ")),
+        }
+        passed &= checked.is_ok();
+        checked.is_ok()
+    };
+    tell("refuses an action it does not know", unknown_action(&way).await);
+    if !tell("starts EveryTest on the machine", starts(&way).await) {
+        return Ok(false);
+    }
+    tell("passes on every byte as it is", every_byte(&way).await);
+    tell("passes on a single byte at once", single_bytes(&way).await);
+    tell("keeps two programs apart", two_programs(&way).await);
+    tell("loses nothing when one side is slow", slow(&way).await);
+    tell("goes on while a program never answers, and lets go of it", silent(&way).await);
+    tell("tells the end of a program, after its last byte", the_end(&way).await);
+    tell("ends the program when its session is closed", closes(&way).await);
+    tell("carries on a run after it was killed three times", broken_run(machine).await);
+    Ok(passed)
+}
+
+async fn act(way: &Way, act: Act) -> std::result::Result<Agent, String> {
+    launch(way, "the machine", false, act, &|text| println!("    {text}")).await.map_err(|error| error.to_string())
+}
+
+async fn unknown_action(way: &Way) -> Checked {
+    let Way::Plugin { plugin, target } = way else { return Ok(String::new()) };
+    let (session, _events) = plugin.open(&**target).await.map_err(|error| format!("`open` failed: {error}"))?;
+    let asked = timeout(SOON, plugin.ask(Method::Call, Some(session), Some("fly"), &json!({}))).await;
+    plugin.tell(Method::Close, session);
+    match asked {
+        Ok(Err(error)) if error.code == ErrorCode::Unsupported => Ok(String::new()),
+        Ok(Err(error)) => {
+            Err(format!("the action \"fly\" was answered with the code {:?} and not `unsupported`: {error}", error.code))
+        }
+        Ok(Ok(_)) => Err("the action \"fly\" was answered as if there was one".to_owned()),
+        Err(_) => Err("the action \"fly\" was not answered".to_owned()),
+    }
+}
+
+async fn starts(way: &Way) -> Checked {
+    let began = Instant::now();
+    act(way, Act::Echo).await?;
+    let first = began.elapsed();
+    let began = Instant::now();
+    act(way, Act::Echo).await?;
+    Ok(format!("{} ms, the first time {} ms", began.elapsed().as_millis(), first.as_millis()))
+}
+
+/// Bytes of every value, in an order that shows when some are missing.
+fn sample(length: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    let next = || {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 56) as u8
+    };
+    std::iter::repeat_with(next).take(length).collect()
+}
+
+/// Sends `sent` to a program that sends it back, and says how that failed. `pause` is made after each piece that is read.
+async fn there_and_back(mut agent: Agent, sent: Vec<u8>, pause: Duration) -> std::result::Result<Agent, String> {
+    let mut writer = agent.stream.writer;
+    let expected = sent.clone();
+    let writing = tokio::spawn(async move {
+        let _ = writer.write_all(&sent).await;
+        let _ = writer.flush().await;
+        writer
+    });
+    let mut read = 0;
+    let mut buffer = vec![0; 256 * 1024];
+    while read < expected.len() {
+        let count = timeout(SOON * 3, agent.reader.read(&mut buffer)).await;
+        let count = count.map_err(|_| format!("after {read} of {} bytes nothing more came", expected.len()))?;
+        let count = count.map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Err(format!("it ended after {read} of {} bytes: {}", expected.len(), agent.stream.told.text()));
+        }
+        let wanted = &expected[read..expected.len().min(read + count)];
+        if let Some(at) = buffer[..count].iter().zip(wanted).position(|(got, wanted)| got != wanted) {
+            return Err(format!(
+                "byte {} of {} was {:#04x} and came back as {:#04x}",
+                read + at,
+                expected.len(),
+                wanted[at],
+                buffer[at]
+            ));
+        }
+        if count > wanted.len() {
+            return Err("more came back than was sent".to_owned());
+        }
+        read += count;
+        sleep(pause).await;
+    }
+    agent.stream.writer = writing.await.map_err(|error| error.to_string())?;
+    Ok(agent)
+}
+
+async fn every_byte(way: &Way) -> Checked {
+    let agent = act(way, Act::Echo).await?;
+    let length = 8 << 20;
+    let began = Instant::now();
+    there_and_back(agent, sample(length, 1), Duration::ZERO).await?;
+    let speed = length as f64 / f64::from(1 << 20) / began.elapsed().as_secs_f64();
+    Ok(format!("{speed:.0} MB/s there and back"))
+}
+
+async fn single_bytes(way: &Way) -> Checked {
+    let mut agent = act(way, Act::Echo).await?;
+    let mut times = Vec::new();
+    for byte in 0..20 {
+        let began = Instant::now();
+        agent = there_and_back(agent, vec![byte], Duration::ZERO).await?;
+        times.push(began.elapsed());
+    }
+    times.sort_unstable();
+    Ok(format!("{:.1} ms there and back", times[times.len() / 2].as_secs_f64() * 1000.0))
+}
+
+async fn two_programs(way: &Way) -> Checked {
+    let (first, second) = (act(way, Act::Echo).await?, act(way, Act::Echo).await?);
+    let first = there_and_back(first, sample(1 << 20, 2), Duration::ZERO);
+    let second = there_and_back(second, sample(1 << 20, 3), Duration::ZERO);
+    let (first, second) = tokio::join!(first, second);
+    first?;
+    second?;
+    Ok(String::new())
+}
+
+async fn slow(way: &Way) -> Checked {
+    let agent = act(way, Act::Echo).await?;
+    there_and_back(agent, sample(4 << 20, 4), Duration::from_millis(50)).await?;
+    Ok(String::new())
+}
+
+async fn silent(way: &Way) -> Checked {
+    let mut agent = act(way, Act::Silence).await?;
+    let _ = timeout(Duration::from_millis(500), agent.stream.writer.write_all(b"anyone there?\n")).await;
+    if timeout(Duration::from_secs(1), agent.reader.read_u8()).await.is_ok() {
+        return Err("something came from a program that says nothing".to_owned());
+    }
+    let other = timeout(SOON, async { there_and_back(act(way, Act::Echo).await?, vec![1], Duration::ZERO).await });
+    other.await.map_err(|_| "no other program could be used meanwhile".to_owned())??;
+    if let (Way::Plugin { plugin, .. }, crate::stream::Ends::Session { session, .. }) = (way, &agent.stream.ends) {
+        let closed = timeout(SOON, plugin.ask(Method::Close, Some(*session), None, &())).await;
+        closed.map_err(|_| "`close` was not answered".to_owned())?.map_err(|error| format!("`close` failed: {error}"))?;
+    }
+    Ok(String::new())
+}
+
+async fn the_end(way: &Way) -> Checked {
+    let mut agent = act(way, Act::Leave).await?;
+    let mut said = Vec::new();
+    let read = timeout(SOON, agent.reader.read_to_end(&mut said)).await;
+    let _ = read.map_err(|_| "the program ended, and there was no `ended`".to_owned())?;
+    if said.len() != Act::LAST_WORDS {
+        return Err(format!("the program wrote {} bytes before it ended, and {} came", Act::LAST_WORDS, said.len()));
+    }
+    Ok(String::new())
+}
+
+async fn closes(way: &Way) -> Checked {
+    let first = act(way, Act::Alone).await?;
+    drop(first);
+    let mut second = act(way, Act::Alone).await?;
+    let is_alone = timeout(SOON, second.reader.read_u8()).await;
+    match is_alone {
+        Ok(Ok(b'y')) => Ok(String::new()),
+        Ok(Ok(_)) => Err("5 s after `close`, the program was still running on the machine".to_owned()),
+        _ => Err("the next program said nothing".to_owned()),
+    }
+}
+
+/// Runs a test whose connection breaks several times, and sees that each line comes once.
+async fn broken_run(machine: Machine) -> Checked {
+    let folder = cache().unwrap_or_else(env::temp_dir).join("remote/check");
+    let result = try_broken_run(machine, &folder).await;
+    let _ = fs::remove_dir_all(&folder);
+    result
+}
+
+async fn try_broken_run(machine: Machine, folder: &PathBuf) -> Checked {
+    let test = format!(
+        "import {{ test }} from 'everytest';\ntest('counts', async () => {{\n  for (let line = 1; line <= {LINES}; line++) {{\n    \
+         console.log(`line ${{line}}`);\n    await new Promise(resolve => setTimeout(resolve, 50));\n  }}\n}});\n"
+    );
+    let written = fs::create_dir_all(folder).and_then(|()| fs::write(folder.join("counts.spec.ts"), test));
+    written.map_err(|error| error.to_string())?;
+    let said = RefCell::new(String::new());
+    let show = |output: Output| {
+        if let Output::Out(text) | Output::Err(text) = output {
+            said.borrow_mut().push_str(&text);
+        }
+    };
+    let ending = client::check_breaking(machine, folder, Options::default(), &show, &BREAKS).await;
+    let said = said.into_inner();
+    let lines: Vec<_> = said.lines().filter_map(|line| line.trim().strip_prefix("line ")?.parse::<usize>().ok()).collect();
+    match ending.map_err(|error| error.to_string())? {
+        Ending::Passed if lines.iter().copied().eq(1..=LINES) => Ok(String::new()),
+        Ending::Passed => Err(format!("the test printed the numbers from 1 to {LINES}, and these came: {lines:?}")),
+        _ => Err(format!("the test should pass:\n{said}")),
+    }
+}

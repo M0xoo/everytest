@@ -66,6 +66,8 @@ const api = async (request, response, url) => {
     case '/api/referer': return answer(200, { 'content-type': 'text/html' }, request.headers.referer ?? 'none');
     case '/api/broken': return answer(500, {}, 'the database is on fire');
     case '/api/slow': return undefined;
+    case '/api/late': return setTimeout(answer, 700, 200, {}, 'late');
+    case '/api/events': return response.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: x\n\n');
     default: return answer(404, {});
   }
 };

@@ -2,7 +2,7 @@
 //! loaded, and which of the browser's processes shows it.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -12,7 +12,10 @@ use std::{
 use everytest_plugin_sdk::{Events, Json, Result, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::watch,
+    time::{Duration, Instant, sleep},
+};
 
 use crate::{
     cdp::{Cdp, Event, LET_GO, Line, Pending},
@@ -34,6 +37,8 @@ pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 const WORKER: &str = "worker";
 /// What pages call to reach the test.
 pub const BINDING: &str = "__everytest_call";
+/// How long a document has to be without requests until its network counts as quiet, as in Playwright.
+const QUIET: Duration = Duration::from_millis(500);
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
 const FRAME_GONE: &str = "everytest.frameGone";
 
@@ -84,7 +89,56 @@ pub struct Frame {
     dom_ready: bool,
     loaded: bool,
     idle: bool,
+    traffic: Traffic,
     pub navigating: bool,
+}
+
+/// What a document has asked the network for.
+#[derive(Debug)]
+struct Traffic {
+    /// Requests without an end so far.
+    open: HashSet<String>,
+    /// Since when there are none. Unknown for a document that was there before us.
+    quiet_since: Option<Instant>,
+    is_quiet: bool,
+    /// Nobody followed its requests from the start, so only the browser can tell when they are over.
+    is_unseen: bool,
+}
+
+impl Default for Traffic {
+    fn default() -> Self {
+        Self { open: HashSet::new(), quiet_since: Some(Instant::now()), is_quiet: false, is_unseen: false }
+    }
+}
+
+impl Traffic {
+    fn start(&mut self, request: String) {
+        self.open.insert(request);
+        if !self.is_unseen {
+            (self.quiet_since, self.is_quiet) = (None, false);
+        }
+    }
+
+    /// Whether this was the last one.
+    fn end(&mut self, request: &str) -> bool {
+        let is_last = self.open.remove(request) && self.open.is_empty();
+        if is_last {
+            self.quiet_since = Some(Instant::now());
+        }
+        is_last
+    }
+
+    /// Another document takes over, whose own request is `loader`.
+    fn restart(&mut self, loader: &str, is_followed: bool) {
+        self.open.retain(|request| request == loader);
+        self.quiet_since = self.open.is_empty().then(Instant::now);
+        self.is_quiet = false;
+        self.is_unseen = !is_followed;
+    }
+
+    fn quiet_at(&self) -> Option<Instant> {
+        self.quiet_since.filter(|_| !self.is_quiet && !self.is_unseen).map(|since| since + QUIET)
+    }
 }
 
 impl Frame {
@@ -131,6 +185,8 @@ pub struct State {
     pub is_service: bool,
     pub closed: bool,
     pub crashed: bool,
+    /// Its requests are followed. That costs messages for each of them.
+    is_followed: bool,
     /// Every origin loaded so far, in any frame of our process.
     pub origins: BTreeSet<String>,
     /// Another process has shown a part of the tab.
@@ -159,6 +215,20 @@ impl State {
     /// Whether `id` is a frame, which can show something.
     pub fn has_document(&self, id: &str) -> bool {
         !self.is_service && self.frames.contains_key(id)
+    }
+
+    /// The frame that makes a request: the one with this id, or else the outermost one that `session` or the owner of
+    /// its worker shows.
+    fn frame_of(&self, session: &str, id: Option<&str>) -> Option<String> {
+        if let Some((id, _)) = id.and_then(|id| self.frames.get_key_value(id)) {
+            return Some(id.clone());
+        }
+        if let Some(worker) = self.workers.values().find(|worker| worker.session == session) {
+            return worker.parent.clone();
+        }
+        let is_here = |id: &str| self.frames.get(id).is_some_and(|frame| frame.session == session);
+        let is_outermost = |frame: &Frame| frame.session == session && !frame.parent.as_deref().is_some_and(is_here);
+        self.frames.iter().find(|(_, frame)| is_outermost(frame)).map(|(id, _)| id.clone())
     }
 
     /// The frame or the worker that has a script context.
@@ -197,6 +267,41 @@ impl State {
             removed.extend(self.remove(&child));
         }
         removed
+    }
+
+    /// When the next frame has been without requests for long enough.
+    pub fn quiet_at(&self) -> Option<Instant> {
+        self.frames.values().filter_map(|frame| frame.traffic.quiet_at()).min()
+    }
+
+    /// Notes which frames have been without requests for long enough by now, in the order in which that happened.
+    pub fn pass_time(&mut self) {
+        let now = Instant::now();
+        let quiet = self.frames.iter().filter_map(|(id, frame)| Some((frame.traffic.quiet_at()?, id)));
+        let mut due = quiet.filter(|(at, _)| *at <= now).map(|(at, id)| (at, id.clone())).collect::<Vec<_>>();
+        due.sort();
+        for (_, id) in due {
+            if let Some(frame) = self.frames.get_mut(&id) {
+                frame.traffic.is_quiet = true;
+            }
+            self.weigh_idle();
+        }
+    }
+
+    /// A frame is idle once it and all frames inside it are quiet. Requests that come later change that only once
+    /// something else happens too, as in Playwright.
+    fn weigh_idle(&mut self) {
+        let root = self.root.clone();
+        self.weigh_idle_in(&root);
+    }
+
+    fn weigh_idle_in(&mut self, id: &str) -> bool {
+        // Each of them is weighed, whatever the others say.
+        let inside = !self.children(id).iter().map(|child| self.weigh_idle_in(child)).collect::<Vec<_>>().contains(&false);
+        self.frames.get_mut(id).is_none_or(|frame| {
+            frame.idle = frame.traffic.is_quiet && (inside || frame.traffic.is_unseen);
+            frame.idle
+        })
     }
 
     fn children(&self, id: &str) -> Vec<String> {
@@ -284,6 +389,7 @@ impl Tab {
             let frame = state.frames.entry(id).or_default();
             frame.session.clone_from(&session);
             frame.loader.clone_from(&document.loader_id);
+            frame.traffic.quiet_since = None;
             frame.show(document);
         }
         let (tab, replies) = Self::join_in(cdp, state, session);
@@ -359,6 +465,25 @@ impl Tab {
     pub fn send_to(&self, frame: &str, method: &str, params: impl Serialize) -> Pending {
         let session = self.state.borrow().place(frame).map(|frame| frame.session.clone());
         self.cdp.send(Some(session.as_ref().unwrap_or(&self.session)), method, params)
+    }
+
+    /// Hears of every request from here on.
+    pub async fn follow_requests(&self) -> Result<()> {
+        if self.state.borrow().is_followed {
+            return Ok(());
+        }
+        self.state.send_modify(|state| state.is_followed = true);
+        // Bodies up to this size come along with the request.
+        self.send_to_all("Network.enable", json!({ "maxPostDataSize": 16 << 20 })).await.map(drop)
+    }
+
+    /// That also forgets what requests were to be sent with.
+    pub async fn leave_requests(&self) -> Result<()> {
+        if !self.state.borrow().is_followed {
+            return Ok(());
+        }
+        self.state.send_modify(|state| state.is_followed = false);
+        self.send("Network.disable", json!({})).await.map(drop)
     }
 
     /// Sends a command to every process that shows a part of the tab, now or later. It takes the place of an
@@ -589,6 +714,25 @@ impl Tab {
             navigation_type: String,
         }
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Asked {
+            request_id: String,
+            /// Requests of workers have none.
+            frame_id: Option<String>,
+            #[serde(default)]
+            r#type: String,
+            request: Address,
+        }
+        #[derive(Deserialize)]
+        struct Address {
+            url: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Ended {
+            request_id: String,
+        }
+        #[derive(Deserialize)]
         struct ContextCreated {
             context: Context,
         }
@@ -618,6 +762,7 @@ impl Tab {
             let frame = &state.frames[id];
             if id == state.root { ("url", json!({ "url": frame.url })) } else { ("frame", state.describe_frame(id, frame)) }
         };
+        state.pass_time();
         match event.method.as_str() {
             "Page.frameAttached" => {
                 let Attached { frame_id, parent_frame_id } = event.parse().ok()?;
@@ -663,7 +808,8 @@ impl Tab {
                 if target_info.r#type == WORKER {
                     let Target { target_id: id, url, .. } = target_info;
                     news.push(("worker", json!({ "worker": id, "url": url })));
-                    state.workers.insert(id, Frame { session: session_id, ..Frame::default() });
+                    let owner = state.frame_of(&event.session, None);
+                    state.workers.insert(id, Frame { session: session_id, parent: owner, ..Frame::default() });
                     return Some(());
                 }
                 state.had_foreign_frames = true;
@@ -735,6 +881,7 @@ impl Tab {
             | "Page.frameStoppedLoading"
             | "Page.lifecycleEvent") => {
                 let details: InFrame = event.parse().ok()?;
+                let is_followed = state.is_followed;
                 let frame = state.frames.get_mut(&details.frame_id).filter(|frame| frame.session == event.session)?;
                 let mut milestone = |name| {
                     if details.frame_id == self.root && self.topics.lock().unwrap().contains(&Topic::Lifecycle) {
@@ -757,6 +904,9 @@ impl Tab {
                     "Page.frameStoppedLoading" => frame.navigating = false,
                     _ => match details.name.as_str() {
                         "init" => {
+                            if frame.loader != details.loader_id {
+                                frame.traffic.restart(&details.loader_id, is_followed);
+                            }
                             frame.loader = details.loader_id;
                             (frame.dom_ready, frame.loaded, frame.idle) = (false, false, false);
                         }
@@ -768,10 +918,34 @@ impl Tab {
                             frame.loaded = true;
                             milestone("load");
                         }
-                        "networkIdle" => frame.idle = true,
+                        // Only the browser knows what a document asked for before we came.
+                        "networkIdle"
+                            if frame.traffic.is_unseen
+                                || (frame.traffic.quiet_since.is_none() && frame.traffic.open.is_empty()) =>
+                        {
+                            frame.traffic.is_quiet = true;
+                        }
                         _ => return None,
                     },
                 }
+                if method == "Page.lifecycleEvent" {
+                    state.weigh_idle();
+                }
+            }
+            "Network.requestWillBeSent" => {
+                let Asked { request_id, frame_id, r#type, request } = event.parse().ok()?;
+                // A stream of events has no end, and nobody waits for the icon of a tab.
+                if r#type == "EventSource" || request.url.ends_with("/favicon.ico") || request.url.starts_with("data:") {
+                    return None;
+                }
+                let frame = state.frame_of(&event.session, frame_id.as_deref())?;
+                state.frames.get_mut(&frame)?.traffic.start(request_id);
+                return None;
+            }
+            "Network.loadingFinished" | "Network.loadingFailed" => {
+                let Ended { request_id } = event.parse().ok()?;
+                let is_last = |frame: &mut Frame| frame.traffic.end(&request_id);
+                state.frames.values_mut().any(is_last).then_some(())?;
             }
             _ => return None,
         }

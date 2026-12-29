@@ -327,7 +327,7 @@ impl Desk {
         let desk = Arc::clone(self);
         let next = Arc::clone(&cdp);
         tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(2), page::NAVIGATES.notified()).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), page::LOADED.notified()).await;
             desk.spares.lock().unwrap().stock(&next);
         });
         let prepared = match spare {
@@ -823,7 +823,9 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Goto { url, referrer, until } = from_json(params)?;
             let frame = page.frame(within()?, deadline).await?;
-            to_json(&page.goto(&frame, &url, referrer.as_deref(), until, deadline).await?)
+            let loaded = page.goto(&frame, &url, referrer.as_deref(), until, deadline).await;
+            page::LOADED.notify_waiters();
+            to_json(&loaded?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]

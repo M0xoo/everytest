@@ -534,9 +534,10 @@ enum Body {
 }
 
 impl Launcher {
-    pub fn launch(&self, id: WorkerId, runtime: Runtime) -> Result<Worker> {
+    /// `script`: what Node runs, if it is to run the tests.
+    pub fn launch(&self, id: WorkerId, runtime: Runtime, script: &str) -> Result<Worker> {
         if runtime == Runtime::Node {
-            return self.launch_node(id);
+            return self.launch_node(id, script);
         }
         let (outbox, done) =
             native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.of(id))
@@ -544,10 +545,10 @@ impl Launcher {
         Ok(Worker { outbox, body: Body::Thread(done) })
     }
 
-    fn launch_node(&self, id: WorkerId) -> Result<Worker> {
+    fn launch_node(&self, id: WorkerId, script: &str) -> Result<Worker> {
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
-        let script = runtime::script("worker.mjs")?;
+        let script = runtime::script(script)?;
         let mut process = Command::new(&self.node)
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
             .arg(runtime::script("start.cjs")?)

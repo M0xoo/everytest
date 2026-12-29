@@ -332,7 +332,7 @@ mod tests {
         const ADDRESS: &str = "127.0.0.117";
         let mut command = Command::new("powershell");
         // What `start` adds to the command is a comment there.
-        command.args(["-NoProfile", "-Command", &format!("ping -n 60 {ADDRESS} #")]);
+        command.args(["-NoProfile", "-Command", &format!("ping -n 600 {ADDRESS} #")]);
         let (_cdp, mut process) = super::start(command).unwrap();
         while !is_called(ADDRESS).await {}
         process.kill().await;

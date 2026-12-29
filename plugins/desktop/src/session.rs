@@ -189,6 +189,12 @@ impl Session {
             Some(farewell) => View { title: "The app".into(), lines: vec![farewell], ..View::default() },
             None => view(app, "The app").await?,
         };
+        #[cfg(target_os = "macos")]
+        if app.farewell().is_some() {
+            let calls = app.last_calls().await;
+            seen.lines.extend((!calls.is_empty()).then(|| "Where it crashed:".into()));
+            seen.lines.extend(calls);
+        }
         if !logs.is_empty() {
             seen.lines.push("What it wrote:".into());
             seen.lines.extend(logs[logs.len().saturating_sub(LAST)..].iter().map(|line| format!("  {line}")));

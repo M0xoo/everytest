@@ -6,7 +6,7 @@ mod app;
 #[cfg(target_os = "macos")]
 mod ax;
 #[cfg(target_os = "macos")]
-mod dialog;
+mod crash;
 #[cfg(target_os = "macos")]
 mod keys;
 #[cfg(target_os = "linux")]
@@ -31,9 +31,8 @@ use windows::app;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
-    if let Some(app) = dialog::asked() {
-        dialog::wait_for(&app);
-        return Ok(());
+    if let Some(error) = crash::become_another() {
+        return Err(error);
     }
     #[cfg(target_os = "macos")]
     keys::learn();

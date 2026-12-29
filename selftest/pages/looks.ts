@@ -39,6 +39,30 @@ function crowded() {
   });
 }
 
+/** Text that runs out of what it stands in. What scrolls or is cut on purpose may be longer. */
+function spilled() {
+  const found: string[] = [];
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const text = texts.currentNode;
+    if (!text.textContent!.trim() || !text.parentElement!.checkVisibility({ visibilityProperty: true })) continue;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const right = Math.max(...[...range.getClientRects()].map(line => line.right));
+    for (let around: Element | null = text.parentElement; around; around = around.parentElement) {
+      const { display, overflowX } = getComputedStyle(around);
+      if (display === 'inline' || display === 'contents') continue;
+      // The yellow of a marked word reaches a little further than its line.
+      if (right > around.getBoundingClientRect().right + 3) {
+        found.push(`${text.textContent!.trim().slice(0, 40)} in ${around.tagName.toLowerCase()}.${around.className}`);
+        break;
+      }
+      if (overflowX !== 'visible') break;
+    }
+  }
+  return found;
+}
+
 /** Checks the page that is open, and keeps a picture of it. */
 export async function looksGood(page: any, name: string) {
   const { width } = page.viewportSize();
@@ -46,6 +70,7 @@ export async function looksGood(page: any, name: string) {
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: join(__dirname, `.everytest/pictures/${name}-${width}-${scheme}.png`), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth), `${name} is not wider than the screen`).toBeLessThanOrEqual(width);
+  expect(await page.evaluate(spilled), `the text of ${name} stays in its place`).toEqual([]);
   expect(await page.evaluate(crowded), `the times of ${name} are apart`).toEqual([]);
   expect(await page.evaluate(faint), `${name} can be read`).toEqual([]);
 }

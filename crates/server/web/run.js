@@ -55,6 +55,7 @@ export async function run(server, me, id) {
     if (about.state === 'waiting') return `Run ${about.number} waits for a machine`;
     if (about.state === 'running' && !tests) return `Run ${about.number} starts`;
     if (about.state === 'running') return [`${recording.done.length - failed} of ${tests} pass.`, h('br'), h('span', { class: 'soft' }, failed ? `${failed} failed so far.` : 'None failed so far.')];
+    if (about.state === 'passed' && !tests) return `No test ran in run ${about.number}`;
     if (about.state === 'stopped') return `Run ${about.number} was stopped`;
     if (about.state === 'passed') return tests === 1 ? 'The one test passes' : `All ${tests} tests pass`;
     return `Run ${about.number} failed`;
@@ -70,13 +71,16 @@ export async function run(server, me, id) {
       command(again), h('p', {}, `After ${hour(held.until)} it starts from the first step.`),
       h('form', { method: 'dialog' }, h('button', { class: 'button quiet' }, 'Close')));
     return [
-      h('p', { class: 'crumb' }, account && h('a', { href: `/${account.id}` }, 'To fix'), h('a', { href: location.pathname }, `Run ${about.number}`)),
+      h('p', { class: 'crumb' }, account && (about.state === 'failed' ? h('a', { href: `/${account.id}` }, 'To fix') : h('a', { href: `/${account.id}/runs` }, 'Runs')), h('a', { href: location.pathname }, `Run ${about.number}`)),
       h('h1', {}, headline()),
       h('p', { class: 'facts' }, h('span', {}, about.project), about.branch && h('span', {}, about.branch), picked && isBad(picked) && h('span', {}, name(picked)),
         picked && h('code', {}, place(picked)), h('span', {}, who(about.by), `, ${day(about.started)}, ${hour(about.started)}`)),
       about.why && h('p', { class: 'reason' }, sentence(about.why)),
+      about.state === 'waiting' && h('p', { class: 'reason' }, 'It starts by itself.'),
+      about.state === 'stopped' && !about.why && h('p', { class: 'reason' }, 'It ended before all of its tests did, as when somebody ends the command.'),
+      about.state === 'passed' && !recording.tests.size && !about.tests && h('p', { class: 'reason' }, 'Nothing was tested, so this says nothing about your app. Look at which files and names the command was given.'),
       recording.problem && h('p', { class: 'reason' }, recording.problem),
-      about.state === 'refused' && [h('h2', {}, 'Go on with your own computer'), command('everytest check')],
+      (about.state === 'refused' || about.state === 'stopped') && [h('h2', {}, 'Go on with your own computer'), command('everytest check')],
       h('div', { class: 'row' },
         picked && isBad(picked) && h('button', { class: 'button', onclick: () => copy(forAgent(picked, one()), 'Copied. Paste it to your agent.') }, icon('copy'), 'Copy for agent'),
         held && h('button', { class: 'button quiet', onclick: () => dialog.showModal() }, `Carry on from ${from}`),
@@ -137,7 +141,7 @@ export async function run(server, me, id) {
     if (isOn()) grow = () => place(upTo());
     return h('section', { 'aria-label': 'Timeline' },
       h('div', { class: 'heading' }, h('h2', {}, isOn() ? `Run ${about.number} goes on` : `Run ${about.number} took ${long(length)}`),
-        h('p', {}, picked ? [h('b', {}, name(picked)), ` ${SAID[picked.status]}${picked.tries.length > 1 ? `, try ${picked.tries.length}` : ''}`] : 'Press a test to see it again.')),
+        h('p', {}, picked ? [h('b', {}, name(picked)), ` ${SAID[picked.status]}${picked.tries.length > 1 ? `, try ${picked.tries.length}` : ''}`] : 'Press a test to see its steps.')),
       scale, lanes, fan);
   }
 
@@ -149,7 +153,7 @@ export async function run(server, me, id) {
     if (picked.status === 'running') return h('p', { class: 'soft note' }, 'You can replay this test when it ends.');
     player = replay(id, picked, now);
     return [
-      h('div', { class: 'heading' }, h('h2', {}, `“${picked.titles.at(-1)}” took ${long(now.duration)}`), h('p', {}, 'Drag the line to replay it.')),
+      h('div', { class: 'heading' }, h('h2', {}, `“${picked.titles.at(-1)}” took ${long(now.duration)}`), player.isFilm && h('p', {}, 'Drag the line to replay it.')),
       player.timeline, player.stage,
     ];
   }
@@ -200,7 +204,7 @@ export async function run(server, me, id) {
   }
   const opened = new Set();
   const hints = h('p', { class: 'keys' },
-    h('kbd', {}, 'Space'), ' replay ', h('kbd', {}, '←'), h('kbd', {}, '→'), ' steps ', h('kbd', {}, 'C'), ' copy for your agent');
+    h('kbd', {}, 'Space'), ' replay ', h('kbd', {}, '←'), h('kbd', {}, '→'), ' steps, or tests while one in the bars is chosen ', h('kbd', {}, 'C'), ' copy for your agent');
 
   async function refresh() {
     about = await ask(path);

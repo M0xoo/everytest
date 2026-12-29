@@ -1,5 +1,5 @@
 // What to fix, and the runs of an account.
-import { $, $$, ask, command, copy, day, h, header, hour, icon, long, marked, say, show, who } from './page.js';
+import { $, $$, ask, command, copy, date, day, h, header, hour, icon, long, marked, say, show, who } from './page.js';
 import { failure } from './words.js';
 
 export const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
@@ -42,6 +42,7 @@ function item(fix) {
 function result({ state, tests, done, failed }) {
   if (state === 'running') return h('span', { class: 'result now' }, h('i', { class: 'pulse' }), tests ? `${done} of ${tests}` : 'starts');
   if (state === 'failed') return h('span', { class: 'result bad' }, icon('cross'), failed ? `${failed} ${failed === 1 ? 'fails' : 'fail'}` : 'failed');
+  if (state === 'passed' && !tests) return h('span', { class: 'result' }, 'no test ran');
   if (state === 'passed') return h('span', { class: 'result' }, icon('tick'), `${done} pass`);
   return h('span', { class: 'result' }, { waiting: 'waits', stopped: 'stopped', refused: 'not started' }[state]);
 }
@@ -70,8 +71,11 @@ function days(level) {
 
 function minutes({ used, of }) {
   if (of === undefined) return null;
+  const now = new Date();
+  const renews = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
   return h('section', {}, h('h3', {}, 'This month'), h('p', {}, h('b', {}, used), ` of ${of} minutes used`),
-    h('div', { class: 'bar', role: 'img', 'aria-label': `${used} of ${of} minutes` }, h('i', { style: { width: `${Math.min(100, (used / of) * 100)}%` } })));
+    h('div', { class: 'bar', role: 'img', 'aria-label': `${used} of ${of} minutes` }, h('i', { style: { width: `${Math.min(100, (used / of) * 100)}%` } })),
+    h('p', { class: 'soft' }, `Runs on machines of this server use them. They start again on ${date(renews)}.`));
 }
 
 /** The way to a first run. What is done already has a tick. */

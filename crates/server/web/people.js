@@ -34,8 +34,9 @@ export async function people(server, me, account) {
     };
     const change = event => {
       const to = event.target.value;
-      if (to !== 'viewer' || !keys.length) return doing(() => become(to))(event);
+      if (!isMe && (to !== 'viewer' || !keys.length)) return doing(() => become(to))(event);
       event.target.value = role;
+      if (isMe) return sure(`Become ${a(to)} ${to}?`, 'You are not an owner any more then. Only another owner can make you one again.', `Become ${a(to)} ${to}`, () => become(to), to === 'viewer' ? keys : []);
       sure(`Make ${name} a viewer?`, 'A viewer has no keys.', 'Make a viewer', () => become(to), keys);
     };
     const remove = () => sure(isMe ? `Leave ${account.name}?` : `Remove ${name}?`,
@@ -74,15 +75,28 @@ export async function people(server, me, account) {
       made.hidden = false;
       $('p', made).focus();
       form.reset();
+      hint();
     } catch (error) {
       say(error.message);
     }
     button.disabled = false;
   } },
-  h('p', {}, 'Invite ', h('input', { name: 'who', required: true, maxlength: 200, size: 16, autocomplete: 'off', 'aria-label': 'Who' }), ' from ',
-    h('select', { name: 'how', 'aria-label': 'How they sign in' }, server.signIn.map(({ id, name }) => h('option', { value: id }, name)), h('option', { value: 'mail' }, 'anywhere')),
+  h('p', {}, 'Invite ', h('input', { name: 'who', required: true, maxlength: 200, size: 16, autocomplete: 'off', 'aria-label': 'Who', oninput: event => {
+    // An address belongs to no way to sign in: those know people by their names there.
+    if (event.target.value.includes('@')) form.elements.how.value = 'mail';
+    hint();
+  } }), ' from ',
+    h('select', { name: 'how', 'aria-label': 'How they sign in', onchange: () => hint() }, server.signIn.map(({ id, name }) => h('option', { value: id }, name)), h('option', { value: 'mail' }, 'anywhere')),
     ' as ', choice('member', { name: 'role', 'aria-label': 'What they will be' }), '.'),
   h('button', { class: 'button' }, 'Make the link'));
+
+  const told = h('p', { class: 'soft hint' });
+  /** What belongs into the first field, which depends on the second. */
+  function hint() {
+    const { how } = form.elements;
+    told.textContent = how.value === 'mail' ? 'Their e-mail address. Whoever has the link can join, with any way to sign in.' : `Their user name at ${how.selectedOptions[0].textContent}, not their e-mail address. Only they can join.`;
+  }
+  hint();
 
   function draw({ members: all, invitations }) {
     const owners = all.filter(member => member.role === 'owner');
@@ -93,7 +107,7 @@ export async function people(server, me, account) {
     members.replaceChildren(...all.map(member => person(member, isOwner, owners.length === 1 && owners[0] === member)));
     invited.hidden = last.hidden = !isOwner;
     if (!isOwner) return;
-    invited.replaceChildren(h('h2', {}, 'Invite somebody'), h('ul', { class: 'sentences' }, invitations.map(waits)), form, made);
+    invited.replaceChildren(h('h2', {}, 'Invite somebody'), h('ul', { class: 'sentences' }, invitations.map(waits)), form, told, made);
     last.replaceChildren(h('h2', {}, 'Delete the team'), h('p', { class: 'soft' }, `Everybody loses access to ${account.name}, and its name is free again.`),
       h('button', { class: 'button quiet', onclick: () => sure(`Delete ${account.name}?`, 'This cannot be taken back.', 'Delete the team', async () => {
         await ask(path, { method: 'DELETE' });

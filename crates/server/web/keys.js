@@ -27,8 +27,8 @@ export async function keys(server, me, account) {
     say(said);
   }
 
-  const project = ({ id }, keys) => h('li', {}, h('p', {}, h('b', {}, id)),
-    h('small', {}, h('code', {}, `${account.id}/${id}`)),
+  const project = ({ id, minutes }, keys) => h('li', {}, h('p', {}, h('b', {}, id)),
+    h('small', {}, h('code', {}, `${account.id}/${id}`), minutes !== undefined && ` may use ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} a month`),
     isOwner && h('button', { class: 'link', 'aria-label': `Delete ${id}`, onclick: () => sure(`Delete ${id}?`, 'This cannot be taken back.', 'Delete', async () => {
       await ask(`${path}/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await gone(`${id} is deleted`);
@@ -67,7 +67,7 @@ export async function keys(server, me, account) {
     choice.value = id;
     $('input[name=id]').value = '';
     say(`${id} is made`);
-  }, h('p', {}, 'A new project called ', h('input', { name: 'id', required: true, maxlength: 39, size: 14, pattern: '[a-z0-9]([a-z0-9\\-]*[a-z0-9])?', title: 'Small letters, digits and -', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'The name of the project' }), '.'),
+  }, h('p', {}, 'A new project called ', h('input', { name: 'id', required: true, size: 14, pattern: '[a-z0-9]([a-z0-9\\-]{0,37}[a-z0-9])?', title: 'At most 39 small letters, digits and -, with no - at the start or the end', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'The name of the project' }), '.'),
   h('button', { class: 'button' }, 'Make the project'));
 
   const newKey = h('div', {}, form(async given => {
@@ -98,7 +98,7 @@ export async function keys(server, me, account) {
 
   draw(...await load());
   show('Projects and keys', header(me, account, 'keys'), h('main', { id: 'main', class: 'wide' }, h('section', { class: 'lead' }, title),
-    h('section', { class: 'chapter' }, h('h2', {}, 'Projects'), list, isMember ? newProject : h('p', { class: 'soft' }, 'Members of the team make projects, and keys for them.')),
+    h('section', { class: 'chapter' }, h('h2', {}, 'Projects'), list, isMember ? newProject : h('p', { class: 'soft' }, 'Members of the team make projects, and keys for them.'), isMember && !isOwner && h('p', { class: 'soft hint' }, 'Only an owner can delete a project, or withdraw the keys of others.')),
     isMember && h('section', { class: 'chapter' }, h('h2', {}, 'Keys'), h('p', { class: 'soft intro' }, 'For what cannot sign in, such as a CI system or an agent on a server. A key opens nothing but the runs of its project. It also stops when whoever made it leaves the team.'),
       keyList, first, newKey, made)));
 }

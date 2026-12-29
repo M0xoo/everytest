@@ -1,4 +1,5 @@
 // Projects and keys in the browser, on the real server: what is shown once, what stops, and who may do what.
+import { looksGood } from './looks';
 import { expect, makeKey, makeProject, makeTeam, test, title } from './people';
 
 /** What the server says to whoever has the key. */
@@ -107,4 +108,19 @@ test('members make keys, viewers see projects, and keys stop with whoever made t
   await expect(title(member)).toHaveText('1 project');
   await expect(member.getByText('Members of the team make projects, and keys for them.')).toBeVisible();
   await expect(member.getByRole('button', { name: /Make the/ })).toHaveCount(0);
+});
+
+test('a name of any length stays in its place, and one that is too long says so', async ({ visit }) => {
+  const long = 'donaudampfschifffahrtsgesellschaftsmuet';
+  const page = await visit('keys-dora', '/keys-dora/keys');
+  await page.getByLabel('The name of the project').fill(`${long}z`);
+  await page.getByRole('button', { name: 'Make the project' }).click();
+  expect(await page.getByLabel('The name of the project').evaluate((field: HTMLInputElement) => [field.value.length, field.validity.patternMismatch])).toEqual([40, true]);
+  await makeProject(page, long);
+  await makeKey(page, long);
+  await page.reload();
+  for (const [width, height] of [[1440, 1024], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await looksGood(page, 'long-keys');
+  }
 });

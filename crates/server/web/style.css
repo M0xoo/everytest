@@ -79,7 +79,7 @@ nav a:hover, nav [aria-current] { color: var(--ink); }
 nav [aria-current] { font-weight: 600; }
 nav b { font-weight: 600; margin-left: 6px; }
 .switch { position: relative; margin-left: auto; }
-.switch summary { cursor: pointer; list-style: none; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; }
+.switch summary { cursor: pointer; list-style: none; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; max-width: 240px; }
 .switch summary::-webkit-details-marker { display: none; }
 .switch summary::after { content: ""; display: inline-block; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.6px 1.6px 0; rotate: 45deg; margin-left: 9px; translate: 0 -3px; }
 .switch summary:hover { border-color: var(--ink); }
@@ -102,6 +102,11 @@ nav b { font-weight: 600; margin-left: 6px; }
 .lead p.bad { color: var(--bad); font-weight: 600; }
 .others { border-top: 1px solid var(--line); margin: 32px 0 0; padding-top: 22px; max-width: 620px; }
 .others h2 { font-size: 20px; margin-bottom: 14px; }
+
+/* Names, addresses and errors of others can have words of any length. */
+main, dialog, .switch, .said { overflow-wrap: anywhere; }
+button, .button { overflow-wrap: normal; }
+.hint { margin-top: 12px; }
 
 /* what to fix */
 .new { margin-top: 20px; padding: 12px 16px; border-radius: 8px; background: var(--chosen); }
@@ -193,7 +198,10 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
 .screen img { width: 100%; }
 .screen > p { padding: 24px; }
 .screen i { position: absolute; border: 3px solid #e0a800; border-radius: 7px; background: #ffc40026; box-shadow: 0 0 0 1.5px #17191d; }
-.screen b { position: absolute; background: #17191d; color: #fff; font: 500 14px/1 var(--mono); padding: 8px 10px; border-radius: 5px; white-space: nowrap; }
+.screen b { position: absolute; background: #17191d; color: #fff; font: 500 14px/1 var(--mono); padding: 8px 10px; border-radius: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.screen .early { position: absolute; inset: 0; visibility: hidden; }
+.is-early .early { visibility: visible; }
+.is-early img { visibility: hidden; }
 .terminal { background: #16191b; color: #dfe3e0; padding: 18px 20px; font-size: 13.5px; line-height: 1.5; overflow: auto; max-height: 70vh; }
 .player { display: flex; align-items: center; gap: 14px; padding-top: 14px; }
 .play { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--ink); color: var(--bg); flex: none; }

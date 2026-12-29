@@ -33,6 +33,7 @@ export async function join(server, me, id, secret) {
       } catch (error) {
         if (isOver(error)) return over();
         wrong.textContent = error.message;
+        if (error.status === 403) wrong.append(` You are signed in as ${me.name}. If that is right, ask ${by} for a new link.`);
         other.hidden = error.status !== 403;
       }
     }) }, `Join as ${me.name}`), wrong, other);
@@ -59,7 +60,7 @@ export async function newTeam(server, me, account) {
       button.disabled = false;
     }
   } },
-  h('p', {}, 'The team is called ', h('input', { name: 'id', required: true, maxlength: 39, size: 14, pattern: '[a-z0-9]([a-z0-9\\-]*[a-z0-9])?', title: 'Small letters, digits and -', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'The name of the team' }), '. You are its owner.'),
+  h('p', {}, 'The team is called ', h('input', { name: 'id', required: true, size: 14, pattern: '[a-z0-9]([a-z0-9\\-]{0,37}[a-z0-9])?', title: 'At most 39 small letters, digits and -, with no - at the start or the end', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'The name of the team' }), '. You are its owner.'),
   h('button', { class: 'button' }, 'Make the team'));
   main('Make a team', h('p', {}, 'Its people share projects and see each other’s runs. One person can make one team.'), form, wrong);
 }

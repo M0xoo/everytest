@@ -47,9 +47,14 @@ test('invites somebody, who joins with the link once', async ({ visit }) => {
   const link = await invite(owner, 'page-ben', 'viewer');
   await expect(title(owner)).toHaveText('1 person, 1 invited');
 
+  await expect(owner.getByText('Their user name at The stand-in')).toBeVisible();
+  await owner.getByLabel('Who', { exact: true }).fill('ben@example.com');
+  await expect(owner.getByLabel('How they sign in')).toHaveValue('mail');
+  await expect(owner.getByText('Their e-mail address.')).toBeVisible();
+
   const wrong = await visit('page-eve', path(link));
   await wrong.getByRole('button', { name: 'Join as page-eve' }).click();
-  await expect(wrong.getByRole('alert')).toContainText('this invitation is for page-ben');
+  await expect(wrong.getByRole('alert')).toContainText(/this invitation is for page-ben.* You are signed in as page-eve\. If that is right, ask page-ines for a new link\./);
   await expect(wrong.getByRole('button', { name: 'Sign in as somebody else' })).toBeVisible();
 
   const guest = await visit('page-ben', path(link));
@@ -62,6 +67,10 @@ test('invites somebody, who joins with the link once', async ({ visit }) => {
   // Who is no owner changes nobody.
   await expect(guest.getByRole('heading', { name: 'Invite somebody' })).toBeHidden();
   await expect(guest.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+
+  // In a browser that knows nothing yet, the team comes before an account of one's own with nothing in it.
+  const first = await visit('page-ben', '/');
+  await expect(first.locator('.switch summary')).toHaveText('page-party');
 
   await wrong.reload();
   await expect(title(wrong)).toHaveText('This invitation is over');
@@ -99,6 +108,11 @@ test('changes a role, takes somebody out, and deletes the team', async ({ visit,
   await guest.reload();
   await expect(guest.getByText('You are an owner of page-crew.')).toBeVisible();
 
+  // What somebody cannot take back alone is asked first.
+  await owner.getByLabel('What page-joan is').selectOption('member');
+  await expect(owner.getByRole('dialog')).toContainText('Only another owner can make you one again.');
+  await owner.getByRole('dialog').getByRole('button', { name: 'No' }).click();
+  await expect(owner.getByLabel('What page-joan is')).toHaveValue('owner');
   await owner.getByRole('button', { name: 'Remove page-theo' }).click();
   await owner.getByRole('dialog').getByRole('button', { name: 'No' }).click();
   await expect(title(owner)).toHaveText('2 people');

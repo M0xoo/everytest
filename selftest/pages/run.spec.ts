@@ -1,4 +1,5 @@
 // A run: its timeline, a replay of its tests, and what changes while it goes on.
+import { looksGood } from './looks';
 import { expect, test } from './shop';
 
 const headline = page => page.getByRole('heading', { level: 1 });
@@ -104,6 +105,59 @@ test('goes on by itself when no answer lasts longer than what there is to tell',
   await pages.live('end');
   await expect(headline(page)).toHaveText('All 12 tests pass');
   await expect(page.locator('.lane button')).toHaveCount(12);
+});
+
+test('a run in which no test ran does not look like one that passed', async ({ pages, page }) => {
+  const isEmpty = { tests: 0, done: 0 };
+  await page.route(/\/v1\/runs\/r_213(\/events.*)?$/, async route => {
+    if (route.request().url().includes('/events')) return route.fulfill({ body: '' });
+    await route.fulfill({ json: { ...(await (await route.fetch()).json()), ...isEmpty } });
+  });
+  await page.route(/accounts\/acme\/runs\?/, async route => {
+    const { runs, more } = await (await route.fetch()).json();
+    await route.fulfill({ json: { runs: runs.map(run => (run.id === 'r_213' ? { ...run, ...isEmpty } : run)), more } });
+  });
+  await pages.open('/acme/runs');
+  const row = page.getByRole('link', { name: /213\s*no test ran/ });
+  await expect(row.locator('.result svg')).toHaveCount(0);
+  await row.click();
+  await expect(headline(page)).toHaveText('No test ran in run 213');
+  await expect(page.getByText('this says nothing about your app')).toBeVisible();
+});
+
+/** Leaves only the last screen of each test, or none. */
+async function keep(page, many: number) {
+  await page.route('**/runs/*/events*', async route => {
+    const lines = (await (await route.fetch()).text()).split('\n');
+    const last = new Map(lines.map((line, at) => [line.includes('"event":"screen"') ? JSON.parse(line).test : '', at]));
+    await route.fulfill({ body: lines.filter((line, at) => !line.includes('"event":"screen"') || (many && last.get(JSON.parse(line).test) === at)).join('\n') });
+  });
+}
+
+test('the last screen is not shown for the steps before it', async ({ pages, page }) => {
+  await keep(page, 1);
+  await pages.open('/runs/r_214');
+  await expect(page.locator('.screen img')).toBeVisible();
+  await expect(page.locator('.reel')).toHaveCount(0);
+  const note = page.getByText('Only the last screen was kept.');
+  await expect(note).toBeHidden();
+  await page.getByRole('list', { name: 'Steps' }).getByRole('button').first().click();
+  await expect(note).toBeVisible();
+  await expect(page.locator('.screen img')).toBeHidden();
+  await looksGood(page, 'last-screen');
+  await page.keyboard.press('Space');
+  await page.locator('.steps .bad button').click();
+  await expect(note).toBeHidden();
+  await expect(page.locator('.screen img')).toBeVisible();
+});
+
+test('a test that passed and has no screens offers no replay', async ({ pages, page }) => {
+  await keep(page, 0);
+  await pages.open('/runs/r_213');
+  await page.locator('.lane button').first().click();
+  await expect(page.getByText('No screens are kept of tests that pass.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Play the replay' })).toHaveCount(0);
+  await expect(page.getByText('Drag the line to replay it.')).toHaveCount(0);
 });
 
 test('a run whose tests are not known yet starts', async ({ pages, page }) => {

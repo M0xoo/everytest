@@ -15,7 +15,11 @@ async function open() {
   const [first, ...rest] = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   if (first === 'sign-in' && !rest.length) return signIn();
   const [server, me] = await Promise.all([ask(''), ask('/me')]);
-  const own = me.accounts.find(account => account.id === localStorage.getItem(LAST)) ?? me.accounts.find(account => account.own) ?? me.accounts[0];
+  const known = me.accounts.find(account => account.id === localStorage.getItem(LAST));
+  let own = known ?? me.accounts.find(account => account.own) ?? me.accounts[0];
+  // Whoever comes for the first time and is in a team sees the team, unless their own account is in use.
+  const team = me.accounts.find(account => !account.own);
+  if (first === undefined && !known && team && !(await ask(`/accounts/${own.id}/runs?limit=1`)).runs.length) own = team;
   if (first === 'runs' && rest.length === 1) return run(server, me, rest[0]);
   if (first === 'join' && rest.length === 2) return join(server, me, ...rest);
   if (first === 'new-team' && !rest.length) return newTeam(server, me, own);

@@ -21,10 +21,10 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    api::{Claim, Leaving, Me, SIGNED_IN, Token, Way},
+    api::{Claim, Leaving, SIGNED_IN, Token, Way},
     http::Refused,
     secret::{hash, random},
-    store::{Found, Opened, Store, new, removed},
+    store::{Found, Opened, Store, changed, new, removed},
 };
 
 /// How long somebody may take to sign in, in seconds.
@@ -46,6 +46,10 @@ pub struct Accounts {
     pub ways: BTreeMap<String, (Way, Opened)>,
     /// How others reach this server.
     pub address: Url,
+    /// What `--on` calls it.
+    pub on: String,
+    /// For how many days.
+    pub keep_runs: u32,
 }
 
 /// A browser that is at the service now.
@@ -79,10 +83,22 @@ struct Grant {
     challenge: String,
 }
 
+/// Somebody who signed in at least once.
 #[derive(Serialize, Deserialize)]
-struct Account {
-    name: String,
-    since: u64,
+pub struct Somebody {
+    pub name: String,
+    pub since: u64,
+    /// The team they made.
+    pub made: Option<String>,
+    pub ways: Vec<Connected>,
+}
+
+/// A way to sign in that somebody used.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Connected {
+    pub way: String,
+    /// What they are called there.
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,7 +144,7 @@ impl Accounts {
     }
 
     /// The page at a path of this server. Whatever would leave it becomes the first page.
-    fn page(&self, path: &str) -> Url {
+    pub fn page(&self, path: &str) -> Url {
         let page = self.address.join(path).ok().filter(|page| path.starts_with('/') && page.origin() == self.address.origin());
         page.unwrap_or_else(|| self.address.clone())
     }
@@ -195,17 +211,34 @@ impl Accounts {
     async fn person(&self, way: &str, person: Person) -> Result<String, Refused> {
         let key = format!("login/{way}/{}", person.id);
         loop {
+            let connected = Connected { way: way.to_owned(), name: person.name.clone() };
             if let Some(login) = self.store.read::<Login>(key.clone()).await? {
+                self.renamed(&login.value.person, connected).await?;
                 return Ok(login.value.person);
             }
             let id = random()?;
-            let account = Account { name: person.name.clone(), since: now() };
+            let somebody = Somebody { name: person.name.clone(), since: now(), made: None, ways: vec![connected] };
             let login = Login { person: id.clone() };
-            // It fails if the same person signs in twice at the same moment, and then the other one has made it.
-            if self.store.write(vec![new(key.clone(), &login, None), new(format!("person/{id}"), &account, None)]).await? {
+            let mut changes = vec![new(key.clone(), &login, None), new(format!("person/{id}"), &somebody, None)];
+            changes.extend(self.own_account(&id, &person.name).await?);
+            // It fails if the same person signs in twice at the same moment, or if somebody else got the name of the account.
+            if self.store.write(changes).await? {
                 return Ok(id);
             }
         }
+    }
+
+    /// Remembers what somebody is called now where they signed in. If something else is faster, the next time is early enough.
+    async fn renamed(&self, person: &str, now: Connected) -> Result<(), Refused> {
+        let key = format!("person/{person}");
+        if let Some(Found { value: mut somebody, version }) = self.store.read::<Somebody>(key.clone()).await?
+            && !somebody.ways.contains(&now)
+        {
+            somebody.ways.retain(|known| known.way != now.way);
+            somebody.ways.push(now);
+            self.store.write(vec![changed(key, version, &somebody)]).await?;
+        }
+        Ok(())
     }
 
     pub async fn claim(&self, claim: &Claim) -> Result<Token, Refused> {
@@ -215,20 +248,19 @@ impl Accounts {
         if hash(&claim.secret) != grant.challenge {
             return Err(refused());
         }
-        let account = self.store.read::<Account>(format!("person/{}", grant.person)).await?.ok_or_else(refused)?;
+        let somebody = self.store.read::<Somebody>(format!("person/{}", grant.person)).await?.ok_or_else(refused)?;
         let token = format!("{TOKEN}{}", random()?);
         if !self.store.write(vec![removed(key, version), signed_in(&token, grant.person)]).await? {
             return Err(refused());
         }
-        Ok(Token { token, name: account.value.name })
+        Ok(Token { token, name: somebody.value.name })
     }
 
-    /// Whose token it is.
-    pub async fn who(&self, token: &str) -> Result<Me, Refused> {
+    /// The id of the person whose token it is.
+    pub async fn who(&self, token: &str) -> Result<String, Refused> {
         let refused = || Refused::unauthorized("you are not signed in here. Run `everytest login`");
         let login = self.store.read::<Login>(format!("token/{}", hash(token))).await?.ok_or_else(refused)?;
-        let account = self.store.read::<Account>(format!("person/{}", login.value.person)).await?.ok_or_else(refused)?;
-        Ok(Me { id: login.value.person, name: account.value.name })
+        Ok(login.value.person)
     }
 
     /// Ends a token. One that is not there has ended already.

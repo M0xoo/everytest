@@ -19,6 +19,7 @@ everytest-protocol = { path = "crates/protocol" }
 everytest-plugin-sdk = { path = "crates/plugin-sdk" }
 everytest-remote = { path = "crates/remote" }
 everytest-server = { path = "crates/server" }
+everytest-web = { path = "crates/web" }
 everytest-webdriver = { path = "crates/webdriver" }
 base64 = "0.23"
 brotli = "9"
@@ -51,6 +52,9 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "time", "fs"] }
 unicode-width = "0.2"
 url = "2"
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 windows = { version = "0.62", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -71,6 +75,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

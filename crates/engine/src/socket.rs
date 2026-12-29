@@ -4,12 +4,20 @@
 mod system {
     use std::{fs, io, path::Path};
 
-    use tokio::net::{UnixListener, UnixStream};
+    use tokio::{
+        io::AsyncReadExt,
+        net::{UnixListener, UnixStream},
+    };
 
     pub struct Listener(UnixListener);
 
     pub async fn connect(address: &Path) -> io::Result<UnixStream> {
         UnixStream::connect(address).await
+    }
+
+    /// Waits until the session at the other end hangs up, which it does when all it kept is gone.
+    pub async fn ended(mut stream: UnixStream) {
+        let _ = stream.read(&mut [0]).await;
     }
 
     impl Listener {
@@ -26,11 +34,25 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use std::{ffi::OsString, fs, io, path::Path, time::Duration};
+    use std::{
+        ffi::OsString,
+        fs, io,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        path::Path,
+        time::Duration,
+    };
 
     use tokio::{
         net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions},
+        task::spawn_blocking,
         time::sleep,
+    };
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{
+            Pipes::GetNamedPipeServerProcessId,
+            Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        },
     };
 
     /// All parts of the pipe are taken for a moment.
@@ -56,6 +78,22 @@ mod system {
         }
     }
 
+    /// Waits until the process at the other end is gone, for at most 10 s. It hangs up a moment earlier, when Windows
+    /// still lets nobody delete the folder it is in.
+    pub async fn ended(stream: NamedPipeClient) {
+        let mut id = 0;
+        // SAFETY: the pipe is open, and `id` outlives the call.
+        if unsafe { GetNamedPipeServerProcessId(HANDLE(stream.as_raw_handle()), &raw mut id) }.is_err() {
+            return;
+        }
+        // SAFETY: only asks for a handle.
+        let Ok(process) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }) else { return };
+        // SAFETY: the handle is new, and nobody else has it.
+        let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+        // SAFETY: the handle is open until the closure ends.
+        let _ = spawn_blocking(move || unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 10_000) }).await;
+    }
+
     impl Listener {
         pub fn bind(address: &Path) -> io::Result<Self> {
             let name = name(address);
@@ -72,4 +110,4 @@ mod system {
     }
 }
 
-pub use system::{Listener, connect};
+pub use system::{Listener, connect, ended};

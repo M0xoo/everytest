@@ -248,8 +248,7 @@ pub async fn stop(directory: Option<&Path>) -> Result<Stopped> {
         let mut reader = BufReader::new(stream);
         let Ok(Some(answer)) = read_frame::<Stopping, _>(&mut reader, &mut String::new()).await else { continue };
         if answer.is_ending {
-            // It hangs up when it is gone.
-            let _ = timeout(Duration::from_secs(10), reader.read(&mut [0])).await;
+            let _ = timeout(Duration::from_secs(10), socket::ended(reader.into_inner())).await;
             stopped.ended.push(answer.directory);
         } else {
             stopped.left.push(answer.directory);
@@ -370,8 +369,6 @@ async fn answer(
             turn.halted.notify_waiters();
             let _taken = timeout(Duration::from_secs(8), turn.taken.lock()).await;
             end(engine).await;
-            // Only the end of this process hangs up. Until then Windows lets nobody delete its folder.
-            std::mem::forget((reader, writer));
             return false;
         }
         Ok(None) | Err(_) => return true,

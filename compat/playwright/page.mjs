@@ -256,6 +256,9 @@ class CDPSession extends Emitter(Object) {
   }
 }
 
+/** Events of a page that its context tells, too. */
+const SHARED = ['console', 'dialog', 'request', 'requestfailed', 'requestfinished', 'response'];
+
 export class Page extends Emitter(Finders(Object)) {
   _name = 'page';
   #topics = new Set();
@@ -302,8 +305,9 @@ export class Page extends Emitter(Finders(Object)) {
     this.#prepare(this.#ask('watch', { topic }));
   }
   _tell(event, value) {
-    const heard = this._emit(event, value);
-    return this.#context._emit(event, value) || heard;
+    if (!SHARED.includes(event)) return this._emit(event, value);
+    const told = event === 'console' ? [this, this.#context] : [this.#context, this];
+    return told.map((one) => one._emit(event, value)).includes(true);
   }
   /** What the plugin tells about this page. */
   _hear(event, data) {

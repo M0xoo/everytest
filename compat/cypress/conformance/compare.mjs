@@ -1,6 +1,6 @@
 // Runs this suite with Cypress and with EveryTest, and prints every test that ends or sees something differently.
 // usage: node compare.mjs <everytest binary>   (with Cypress installed here)
-// What is different and has a reason is in known.json: for all versions, or by version.
+// What is different and has a reason is in known.json: for all versions, or by version, or only sometimes.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -230,7 +230,7 @@ for (const [name, texts] of differs) {
   unexpected++;
   console.log(`${name}\n    ${texts.join('\n    ')}`);
 }
-const gone = Object.keys(listed).filter((name) => !differs.has(name));
+const gone = Object.keys(listed).filter((name) => !differs.has(name) && !listed[name].sometimes);
 for (const name of gone) console.log(`${name}: is listed as different, but is the same now`);
 const total = theirs.tests.size;
 const same = [...theirs.tests.keys()].filter((name) => !differs.has(name)).length;

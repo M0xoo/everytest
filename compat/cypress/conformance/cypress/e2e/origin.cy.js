@@ -97,6 +97,8 @@ describe('what goes in and out', () => {
     cy.origin(OTHER, { args: { there: address() } }, ({ there }) => {
       Cypress.config('defaultCommandTimeout', 1234);
       cy.viewport(500, 300);
+      // The page that is left is told, if it still has the time.
+      cy.wait(150);
       cy.visit(there);
     });
     cy.visit(address()).then(() => note('timeout', Cypress.config('defaultCommandTimeout')));

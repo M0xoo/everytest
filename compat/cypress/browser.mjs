@@ -424,9 +424,9 @@ export class Tab {
   /** What the application shows, for the report of a failure. `missing` is a selector that found nothing. */
   async view(missing) {
     const look = (selector) =>
-      this.#call('look', { target: [{ kind: 'css', value: 'iframe[name="everytest-page"]' }, { kind: 'frame' }, { kind: 'css', value: selector }], timeout: 1000 }).catch(() => null);
+      this.#call('look', { target: [{ kind: 'css', value: 'iframe[name="everytest-page"]' }, { kind: 'frame' }, { kind: 'css', value: selector }], timeout: 1000 });
     // jQuery knows selectors that the browser does not.
-    const view = (missing && (await look(missing))) || (await look('html'));
+    const view = (missing && (await look(missing).catch(() => null))) || (await look('html').catch(({ message }) => void console.error(`EveryTest could not look at the page: ${message}`)));
     return view?.url === 'about:blank' ? null : view;
   }
 

@@ -183,7 +183,10 @@ impl WebServer {
             if self.reuse {
                 return Ok(None);
             }
-            return Err(Error::Setup(format!("{address} is already in use; stop that server or set reuseExistingServer")));
+            return Err(Error::Setup(format!(
+                "{address} is already in use. If a failed test still waits there with its server, `everytest stop --all` ends it. \
+                 If not, stop that server or set reuseExistingServer"
+            )));
         }
         let mut process = shell(&self.command)
             .current_dir(&self.cwd)

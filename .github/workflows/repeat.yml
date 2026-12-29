@@ -11,10 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: before, commit: 5487b2754f9dfd4398bde8430e32d5091fbdaf9f }
-          - { name: sw, commit: eee2ee9b0e27b1101c026ecb6359cfaeb16b4820 }
-          - { name: fixed, commit: 0421c72939a34a60a4e90b945a6c28718a8657d0 }
-          - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
+          - { name: before, commit: 044c93f27bf92ac1f8ea72606052fde2c7a4d7b3 }
+          - { name: binary, commit: 868bc31437b63dd855f180342f1aa6c6516d62cb }
+          - { name: listeners, commit: 3955480b0573cf60d3db3b53558c0ccea997cde3 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: 27f457e7ff00af9f7d26862f1b45794189dc07b2
+          ref: 3955480b0573cf60d3db3b53558c0ccea997cde3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -59,73 +58,25 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: |
-          SPECS="tests/binary-bodies.spec.ts"
+          curl -fsSL -o tests/binary-bodies.spec.ts https://raw.githubusercontent.com/M0xoo/everytest/868bc31437b63dd855f180342f1aa6c6516d62cb/compat/playwright/conformance/tests/binary-bodies.spec.ts
           ARGS="--retries=0 --workers=2 --reporter=list"
-          echo "##### Playwright"; npx playwright test $SPECS $ARGS || true
-          for build in before fixed; do for runtime in native node; do
-            echo "##### $build $runtime"
-            EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check $SPECS $ARGS || true
+          echo "##### bodies Playwright"; npx playwright test tests/binary-bodies.spec.ts $ARGS || true
+          for build in before binary; do for runtime in native node; do
+            echo "##### bodies $build $runtime"
+            EVERYTEST_RUNTIME=$runtime ../../../built/$build/everytest check tests/binary-bodies.spec.ts $ARGS || true
           done; done
-        working-directory: compat/playwright/conformance
-  sockets:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: 5487b2754f9dfd4398bde8430e32d5091fbdaf9f
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: trial
-          path: ours
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: |
-          for round in $(seq 1 20); do for build in before sw; do
-            echo "##### round $round $build"
-            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session --retries=0 --reporter=list 2>&1 | grep -E '✗|passed|failed|Received|What happened' || true
-          done; done
-          for build in before sw; do
-            echo "##### alone $build"
-            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session socket-events -g 'went wrong' --repeat-each=200 --retries=0 --reporter=list 2>&1 | grep -vE '✓' | head -60 || true
+          cd features
+          echo "##### busy Playwright"; ../node_modules/.bin/playwright test socket-events -g 'went wrong' --repeat-each=10 $ARGS || true
+          for build in before listeners; do
+            echo "##### busy $build"
+            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session socket-events -g 'busy' --repeat-each=20 $ARGS || true
           done
-        working-directory: compat/playwright/conformance/features
-  actual:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { what: "new-budget.test.ts", build: fixed }
-          - { what: "accounts.test.ts multitab.test.ts transactions.mobile.test.ts -g 'filled splits|hands it to|deleting one of its splits' --repeat-each=10", build: fixed }
-          - { what: "accounts.test.ts multitab.test.ts transactions.mobile.test.ts -g 'filled splits|hands it to|deleting one of its splits' --repeat-each=10", build: moved }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: trial
-          path: ours
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-      - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json built/${{ matrix.build }}/everytest "$WHAT"
-        env:
-          WHAT: ${{ matrix.what }}
+          for round in 1 2 3; do for build in before listeners; do
+            echo "##### refused $build"
+            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session socket-events -g 'tells what went wrong$' --repeat-each=300 --retries=0 --workers=4 --reporter=list 2>&1 | tail -1
+          done; done
+          for build in before listeners; do
+            echo "##### all features $build"
+            EVERYTEST_RUNTIME=native ../../../../built/$build/everytest check --no-session --retries=0 --reporter=list 2>&1 | grep -E '✗|passed' || true
+          done
+        working-directory: compat/playwright/conformance

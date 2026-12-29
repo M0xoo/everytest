@@ -23,7 +23,8 @@
     "speed",
     "profile",
     "remote",
-    "server"
+    "server",
+    "teams"
   ] },
   { "title": "For agents", "pages": [
     "skill",

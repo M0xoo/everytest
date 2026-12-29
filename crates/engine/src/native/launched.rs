@@ -2,9 +2,12 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -28,6 +31,8 @@ use super::{
 pub struct Browser {
     /// How the test wants it started; without that it is the one of the project.
     launch: Option<Fields>,
+    /// Tells it from others that are started the same way.
+    start: Option<u64>,
     /// What tells the plugin that the whole browser is for the test alone, and which one it is.
     alone: Option<Json>,
     /// Which ones of the projects run.
@@ -75,6 +80,25 @@ fn next_number() -> u64 {
     TAKEN.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Browsers that tests started and that others use too when they want the same.
+#[derive(Default)]
+struct Starts {
+    all: u64,
+    /// The last one that runs. Those on their way are not to be had: they would be quicker than one that the test starts.
+    ready: Option<u64>,
+}
+
+static STARTS: LazyLock<Mutex<HashMap<String, Starts>>> = LazyLock::new(Mutex::default);
+
+impl Starts {
+    fn take(&mut self) -> u64 {
+        self.ready.unwrap_or_else(|| {
+            self.all += 1;
+            self.all
+        })
+    }
+}
+
 impl Browser {
     /// An option of the project, or what the test said instead.
     pub fn option(&self, world: &World, name: &str) -> Value {
@@ -92,9 +116,14 @@ impl Browser {
     /// What the plugin has to know about it, if it is not the usual one.
     pub fn config(&self, world: &World) -> Flow<Option<Json>> {
         let launch = settings::launch(|name| self.option(world, name))?;
-        let Some(alone) = &self.alone else { return Ok(launch) };
+        if self.alone.is_none() && self.start.is_none() {
+            return Ok(launch);
+        }
         let mut launch = launch.unwrap_or_else(|| json!({}));
-        for (name, value) in alone.as_object().into_iter().flatten() {
+        if let Some(start) = self.start {
+            launch["start"] = start.into();
+        }
+        for (name, value) in self.alone.as_ref().and_then(Json::as_object).into_iter().flatten() {
             launch[name] = value.clone();
         }
         Ok(Some(launch))
@@ -288,13 +317,17 @@ impl Host for BrowserType {
 
 /// Starts a browser with its first context, which nobody has asked for yet.
 async fn launch(world: &World, given: Fields) -> Flow<Rc<Browser>> {
-    let browser = Browser { launch: Some(given), ..Browser::default() };
+    let mut browser = Browser { launch: Some(given), ..Browser::default() };
     let config = browser.config(world)?;
     if config != settings::launch(|name| world.option(name))? {
-        let forecast = json!({ "sessions": 1, "at_once": 1, "config": { "launch": config } });
+        let name = json!(config).to_string();
+        let start = STARTS.lock().unwrap().entry(name.clone()).or_default().take();
+        browser.start = Some(start);
+        let forecast = json!({ "sessions": 1, "at_once": 1, "config": { "launch": browser.config(world)? } });
         let work = world.line.request(PLUGIN, Method::Prepare, None, None, &forecast);
         let started = perform(world, || format!("launch {forecast}"), false, None, work).await;
         started.unwrap_or_else(|_| Err(diverged())).map_err(|error| failed("browserType.launch", &error))?;
+        STARTS.lock().unwrap().entry(name).or_default().ready = Some(start);
     }
     Ok(Rc::new(browser))
 }
@@ -494,3 +527,16 @@ pub const METHODS: &[&str] = &[
     "addLocatorHandler",
     "removeLocatorHandler",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_browsers_that_run_are_shared() {
+        let mut starts = Starts::default();
+        assert_eq!((starts.take(), starts.take()), (1, 2));
+        starts.ready = Some(1);
+        assert_eq!((starts.take(), starts.take()), (1, 1));
+    }
+}

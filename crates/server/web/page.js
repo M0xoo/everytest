@@ -179,5 +179,9 @@ export function long(ms) {
   const seconds = Math.round(ms / 1000);
   return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
+
+/** What the server says of a run, as a sentence of its own. */
+export const sentence = said => `${said[0].toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? '' : '.'}`;
+
 /** A sentence with a marker over what stands in “…”. */
 export const marked = sentence => sentence.split(/(“[^”]*”)/).filter(Boolean).map(part => (part.startsWith('“') ? h('mark', {}, part) : part));

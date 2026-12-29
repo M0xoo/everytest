@@ -1,5 +1,5 @@
 // A run, while it goes on and afterwards: what went when, and any test of it again.
-import { $, $$, ask, command, copy, day, h, header, hour, icon, long, marked, show, who } from './page.js';
+import { $, $$, ask, command, copy, day, h, header, hour, icon, long, marked, sentence, show, who } from './page.js';
 import { count } from './fixes.js';
 import { follow, forAgent, name, place, reason, Recording } from './recording.js';
 import { replay, ticks } from './replay.js';
@@ -73,7 +73,7 @@ export async function run(server, me, id) {
       h('h1', {}, headline()),
       h('p', { class: 'facts' }, h('span', {}, about.project), about.branch && h('span', {}, about.branch), picked && isBad(picked) && h('span', {}, name(picked)),
         picked && h('code', {}, place(picked)), h('span', {}, who(about.by), `, ${day(about.started)}, ${hour(about.started)}`)),
-      about.why && h('p', { class: 'reason' }, about.why),
+      about.why && h('p', { class: 'reason' }, sentence(about.why)),
       recording.problem && h('p', { class: 'reason' }, recording.problem),
       about.state === 'refused' && [h('h2', {}, 'Go on with your own computer'), command('everytest check')],
       h('div', { class: 'row' },
@@ -226,6 +226,7 @@ export async function run(server, me, id) {
     await new Promise(done => setTimeout(done, 3000));
     await refresh().catch(() => {});
   }
+  if (about.state === 'refused') return;
   await follow(`/v1${path}/events`, recording, heard);
   await refresh().catch(() => {});
   while (isOn()) {

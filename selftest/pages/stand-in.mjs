@@ -103,7 +103,7 @@ function recorded(id, tests, isWhole = true) {
 const good = TESTS.map(test => ({ ...test, ends: test.ends === 'terminal' ? 'terminal' : 'passed' }));
 const run = (number, given) => ({ id: `r_${number}`, number, project: 'shop-web', branch: 'checkout-words', commit: 'a41c9e2', by: mara, account: 'acme', tests: TESTS.length, done: TESTS.length, failed: 0, state: 'passed', ...given });
 const RUNS = new Map([
-  run(216, { started: now - 1 * MINUTE, state: 'refused', done: 0, by: ci, why: 'The 200 minutes of this month are used. They start again on 1 January. No test failed because of this.' }),
+  run(216, { started: now - 1 * MINUTE, state: 'refused', done: 0, by: ci, why: 'acme has used 200 of 200 minutes this month. They start again on 1 January. Until then, run it on your own computer, or on a machine of yours with --on' }),
   run(215, { started: now - 2 * MINUTE, state: 'running', done: 8, by: agent }),
   run(214, { started: now - 9 * MINUTE, duration: 22_000, state: 'failed', failed: 4, held: [{ test: TESTS[0].id, until: now + 15 * MINUTE }] }),
   run(213, { started: now - 40 * MINUTE, duration: 11_000, branch: 'main', by: ci }),

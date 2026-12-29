@@ -32,6 +32,6 @@ export async function signIn() {
       last && h('p', { class: 'soft' }, 'You used it last time on this computer.'),
       others.length > 0 && h('section', { class: 'others' }, h('h2', {}, 'Another way'), h('div', { class: 'row' }, others.map(way => link(way, 'button quiet', way.name)))),
       h('p', { class: 'soft note' },
-        minutes && `You get ${minutes.proven} minutes a month with your company’s sign-on, or with a GitHub or GitLab account that is 30 days old. Otherwise you start with ${minutes.start}. `,
+        minutes && (minutes.start === minutes.proven ? `You get ${minutes.proven} minutes a month. ` : `You get ${minutes.proven} minutes a month with your company’s sign-on, or with a GitHub or GitLab account that is 30 days old. Otherwise you start with ${minutes.start}. `),
         'We ask only for your public profile and e-mail address, never for your code.')));
 }

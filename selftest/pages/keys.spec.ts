@@ -32,6 +32,17 @@ test('a key is shown once, says when it was used, and stops when it is withdrawn
   expect(await status(request, server.address, key)).toBe(401);
 });
 
+test('a key with a limit says how much of it is used', async ({ visit }) => {
+  const page = await visit('keys-omar', '/keys-omar/keys');
+  await makeProject(page, 'shop-web');
+  await page.evaluate(async () => {
+    const key = { name: 'fix-agent', project: 'shop-web', minutes: 50 };
+    await fetch('/v1/accounts/keys-omar/keys', { method: 'POST', body: JSON.stringify(key) });
+  });
+  await page.reload();
+  await expect(page.getByText(/^Never used\. Made by keys-omar, .*\. 0 of 50 minutes used this month\.$/)).toBeVisible();
+});
+
 test('a key works until the end of the day that is chosen', async ({ visit }) => {
   const page = await visit('keys-lena', '/keys-lena/keys');
   await makeProject(page, 'shop-web');

@@ -34,9 +34,9 @@ export async function keys(server, me, account) {
       await gone(`${id} is deleted`);
     }, keys.filter(key => key.project === id)) }, 'Delete'));
 
-  const key = ({ id, name, project, by, made, ends, last }) => h('li', {},
+  const key = ({ id, name, project, by, made, ends, last, minutes, used }) => h('li', {},
     h('p', {}, h('b', {}, name), ' may test ', h('b', {}, project), '. It stops working on ', h('b', {}, date(ends)), '.'),
-    h('small', {}, `${last === undefined ? 'Never used' : `Last used ${day(last)}, ${hour(last)}`}. Made by ${by}, ${date(made)}.`),
+    h('small', {}, `${last === undefined ? 'Never used' : `Last used ${day(last)}, ${hour(last)}`}. Made by ${by}, ${date(made)}.${minutes === undefined ? '' : ` ${used} of ${minutes} minutes used this month.`}`),
     // Members end their own keys. If another person has the same name, the server still refuses it.
     (isOwner || by === me.name) && h('button', { class: 'link', 'aria-label': `Withdraw ${name}`, onclick: () => sure(`Withdraw ${name}?`, 'It stops working at once, wherever it is used.', 'Withdraw', async () => {
       await ask(`${path}/keys/${encodeURIComponent(id)}`, { method: 'DELETE' });

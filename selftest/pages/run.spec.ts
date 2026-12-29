@@ -95,6 +95,22 @@ test('goes on by itself, also when the connection breaks', async ({ pages, page 
 test('a run that did not start says why, and how to go on', async ({ pages, page }) => {
   await pages.open('/runs/r_216');
   await expect(headline(page)).toHaveText('Run 216 did not start');
-  await expect(page.getByText('No test failed because of this.')).toBeVisible();
+  await expect(page.getByText(/^Acme has used 200 of 200 minutes this month\. .* with --on\.$/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Copy: everytest check' })).toBeVisible();
+});
+
+test('a run that waits says for what, and then that it did not start', async ({ pages, page }) => {
+  let state = 'waiting';
+  const why = { waiting: 'acme has 2 going on already, which is as many as it may have at once', refused: 'there are no machines today' };
+  await page.route('**/v1/runs/r_216', async route => {
+    const answer = await route.fetch();
+    await route.fulfill({ json: { ...(await answer.json()), state, why: why[state] } });
+  });
+  await pages.open('/runs/r_216');
+  await expect(headline(page)).toHaveText('Run 216 waits for a machine');
+  await expect(page.getByText('Acme has 2 going on already, which is as many as it may have at once.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copy: everytest check' })).toHaveCount(0);
+  state = 'refused';
+  await expect(headline(page)).toHaveText('Run 216 did not start');
+  await expect(page.getByText('There are no machines today.')).toBeVisible();
 });

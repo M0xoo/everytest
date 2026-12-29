@@ -22,6 +22,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -45,14 +46,22 @@ public class Effects extends Activity {
     tell(name, state.optInt(name) + 1);
   }
 
-  private void hearPlaces() {
+  /** Listens to all there is, as an app may choose any of them. */
+  private void hearPlaces(TextView shown) {
     if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
-    getSystemService(LocationManager.class).requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, place -> {
-      // Where the phone is before every flow, and again once a tool lets go of it.
-      if (Math.round(place.getLatitude()) == 1) return;
-      List<Double> sides = List.of(place.getLatitude(), place.getLongitude());
-      tell("place", new JSONArray(sides.stream().map(side -> Math.round(side * 10_000) / 10_000.0).toList()));
-    });
+    LocationManager places = getSystemService(LocationManager.class);
+    TreeSet<String> heard = new TreeSet<>();
+    for (String provider : places.getAllProviders()) {
+      places.requestLocationUpdates(provider, 0, 0, place -> {
+        // Where the phone is before every flow, and again once a tool lets go of it.
+        if (Math.round(place.getLatitude()) == 1) return;
+        List<Double> sides = Stream.of(place.getLatitude(), place.getLongitude()).map(side -> Math.round(side * 10_000) / 10_000.0).toList();
+        heard.add(provider);
+        tell("heard from", new JSONArray(heard));
+        tell("place", new JSONArray(sides));
+        shown.setText("Now at " + sides.get(0) + " and " + sides.get(1));
+      });
+    }
   }
 
   private Button button(LinearLayout list, String text) {
@@ -73,7 +82,6 @@ public class Effects extends Activity {
     tell("side", "");
     tell("starts", kept.getInt("starts", 0));
     opened(getIntent());
-    hearPlaces();
 
     LinearLayout list = new LinearLayout(this);
     list.setOrientation(LinearLayout.VERTICAL);
@@ -108,6 +116,7 @@ public class Effects extends Activity {
     Button later = button(list, "Later");
     TextView late = new TextView(this);
     list.addView(late);
+    hearPlaces(late);
     later.setOnClickListener(view -> view.postDelayed(() -> late.setText("Came late"), 6000));
     button(list, "Not now").setEnabled(false);
     CheckBox urgent = new CheckBox(this);

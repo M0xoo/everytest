@@ -275,7 +275,7 @@ for (const runtime of ['native', 'node']) {
     const tests = LIMITS.map(([title, body]) => `test('${title}', async ({ page }) => { test.setTimeout(500); ${body} });`);
     project.write({ 'a.spec.ts': `import { test, expect } from '@playwright/test';\n${tests.join('\n')}` });
     project.env.EVERYTEST_RUNTIME = runtime;
-    const { stdout } = await project.check('--no-session', '--reporter=json');
+    const { stdout } = await project.check('--reporter=json');
     const results = JSON.parse(stdout).suites[0].specs.map((spec) => [spec.title, spec.tests[0].status, spec.tests[0].results[0]]);
     expect(results.map(([title, , { status }]) => [title, status])).toEqual(LIMITS.map(([title, , status]) => [title, status]));
     results.forEach(([, , { errors }], at) => expect(errors[0]?.message.startsWith(LIMITS[at][3])).toBe(LIMITS[at][3] && true));

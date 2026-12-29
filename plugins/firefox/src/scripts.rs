@@ -22,6 +22,8 @@ use crate::{
 const GRACE: Duration = Duration::from_millis(500);
 /// How long to wait before looking again for something in more than one document.
 const PAUSE: Duration = Duration::from_millis(20);
+/// How long to wait in a frame before looking again which one matches: at first, and at most.
+const STAYS: [Duration; 2] = [Duration::from_millis(100), Duration::from_secs(1)];
 /// Finds nothing in any document.
 const NOTHING: &str = r#"[{"kind":"nothing"}]"#;
 /// Stands in for the page's own world where scripts are off.
@@ -92,10 +94,13 @@ impl Page {
         argument: impl Fn(&RawValue) -> A,
         deadline: Instant,
     ) -> Result<(T, String)> {
+        let mut stay = first_stay(target);
         loop {
             let missing = match self.locate(target).await? {
                 Place::Here { frame, target } => {
-                    match self.inject_in(&frame, function, &to_json(&argument(&target))?, deadline).await? {
+                    let argument = to_json(&argument(&target))?;
+                    let look = async |patience| self.inject_for(&frame, function, &argument, patience, deadline).await;
+                    match self.stay(look, deadline, &mut stay).await? {
                         Some(answer) => return Ok((answer, frame)),
                         None => continue,
                     }
@@ -116,6 +121,28 @@ impl Page {
         }
     }
 
+    /// Gives `look` its patience. `None` when the document went away, but also when `look` waited for `stay` in vain:
+    /// another frame may match by now, as in a page that loads the next one behind the one it shows.
+    async fn stay<T>(
+        &self,
+        look: impl AsyncFnOnce(Duration) -> Result<Option<T>>,
+        deadline: Instant,
+        stay: &mut Option<Duration>,
+    ) -> Result<Option<T>> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(patience) = stay.filter(|stay| *stay < left) else { return look(left).await };
+        // Only the function itself gives up early. One that a busy page keeps from running would act later on.
+        match look(patience).await {
+            Err(error) if error.code == ErrorCode::Timeout && Instant::now() < deadline => {
+                *stay = Some((patience * 2).min(STAYS[1]));
+                // What is there at the next look came about just now.
+                self.held().is_fresh = true;
+                Ok(None)
+            }
+            answer => answer,
+        }
+    }
+
     /// `None` when the document went away before it had loaded.
     pub async fn loaded(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<Option<()>> {
         let is_parsed = json!({ "type": "boolean", "value": until == LoadState::DomContentLoaded });
@@ -130,7 +157,19 @@ impl Page {
         argument: &RawValue,
         deadline: Instant,
     ) -> Result<Option<T>> {
-        let arguments = vec![text(function), text(argument.get()), left(deadline)];
+        self.inject_for(frame, function, argument, deadline.saturating_duration_since(Instant::now()), deadline).await
+    }
+
+    /// The function gives up after `patience`, and we no longer listen some time after `deadline`.
+    async fn inject_for<T: DeserializeOwned>(
+        &self,
+        frame: &str,
+        function: &str,
+        argument: &RawValue,
+        patience: Duration,
+        deadline: Instant,
+    ) -> Result<Option<T>> {
+        let arguments = vec![text(function), text(argument.get()), millis(patience)];
         match self.run(World::Injected, frame, RUN, arguments, deadline).await? {
             Some(answer) => self.outcome(&answer).map(Some),
             None => Ok(None),
@@ -186,7 +225,7 @@ impl Page {
                 Ok(Part { kind: "frame", id: None, .. }) => {
                     let owner = to_json(&std::mem::take(&mut rest))?;
                     let scope = Elements { target: Some(&owner), ..Elements::default() };
-                    let found = match self.nodes_in(&frame, &scope, Instant::now()).await {
+                    let found = match self.nodes_in(&frame, &scope, Duration::ZERO, Instant::now()).await {
                         Err(error) if error.code == ErrorCode::Timeout => None,
                         found => found?.and_then(|nodes| nodes.into_iter().next()),
                     };
@@ -355,11 +394,13 @@ impl Page {
             return Ok((scope.frame.map_or_else(|| self.root(), str::to_owned), vec![known]));
         }
         let target = scope.target.unwrap_or(RawValue::NULL);
+        let mut stay = first_stay(target);
         loop {
             let nodes = match self.locate(target).await? {
                 Place::Here { frame, target } => {
                     let scope = Elements { target: Some(&target), ..*scope };
-                    self.nodes_in(&frame, &scope, deadline).await?.map(|nodes| (frame, nodes))
+                    let look = async |patience| self.nodes_in(&frame, &scope, patience, deadline).await;
+                    self.stay(look, deadline, &mut stay).await?.map(|nodes| (frame, nodes))
                 }
                 Place::Missing(_) if scope.all => return Ok((self.root(), Vec::new())),
                 Place::Missing(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
@@ -373,8 +414,14 @@ impl Page {
     }
 
     /// `None` when the document went away meanwhile.
-    async fn nodes_in(&self, frame: &str, scope: &Elements<'_>, deadline: Instant) -> Result<Option<Vec<Node>>> {
-        let arguments = vec![text(to_json(scope)?.get()), left(deadline)];
+    async fn nodes_in(
+        &self,
+        frame: &str,
+        scope: &Elements<'_>,
+        patience: Duration,
+        deadline: Instant,
+    ) -> Result<Option<Vec<Node>>> {
+        let arguments = vec![text(to_json(scope)?.get()), millis(patience)];
         let Some(answer) = self.start(World::Injected, frame, FIND, arguments, false, deadline).await? else { return Ok(None) };
         let answer = answer["value"].as_array().cloned().unwrap_or_default();
         let [outcome, found @ ..] = &answer[..] else { return Ok(None) };
@@ -517,9 +564,17 @@ fn text(value: &str) -> Value {
 
 /// The milliseconds until `deadline`, as an argument.
 fn left(deadline: Instant) -> Value {
-    let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+    millis(deadline.saturating_duration_since(Instant::now()))
+}
+
+fn millis(time: Duration) -> Value {
     // Larger numbers mean nothing to timers.
-    json!({ "type": "number", "value": left.min(u64::from(u32::MAX >> 1)) })
+    json!({ "type": "number", "value": (time.as_millis() as u64).min(u64::from(u32::MAX >> 1)) })
+}
+
+/// How long to wait in the frame that `target` leads to, before looking again. Nothing in the main one, which stays.
+fn first_stay(target: &RawValue) -> Option<Duration> {
+    target.get().contains(r#""kind":"frame""#).then_some(STAYS[0])
 }
 
 /// The handle of a kept object, and what names it in every world if it is an element.

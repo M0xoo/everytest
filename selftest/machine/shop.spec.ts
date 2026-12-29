@@ -1,7 +1,6 @@
 // A shop with a server and a browser, whose tests run in a machine for each run.
-import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { everytest } from '../project';
 import { expect, running, test as base } from './computer';
@@ -80,36 +79,49 @@ test('`everytest sandbox` says that it can start one', async ({ project }) => {
 });
 
 test.describe('on another computer', () => {
-  /** This one with another home, which is all that the command of the connection gives it. */
-  const env = (project: { at(path: string): string }) => ({ CI: null, XDG_CACHE_HOME: project.at('here'), XDG_CONFIG_HOME: project.at('config') });
+  const SSH = join(__dirname, '../remote/machine.sh');
 
+  // It is this one with another home, over an SSH server of its own.
   test.beforeEach(({ project, machines }) => {
-    const command = `env -i HOME=${project.at('far')} PATH=${process.env.PATH} XDG_CACHE_HOME=${machines.cache} sh -c`;
-    project.write({
-      'far/.keep': '',
-      'machines.yml': `box:\n  connection: { command: "${command}" }\n`,
-      'config/everytest/agreed.json': JSON.stringify({ checksums: [createHash('sha256').update(command).digest('hex')] }),
-    });
+    execFileSync(SSH, ['start', project.at('box')]);
+    const [kept, there] = [join(machines.cache, 'everytest/machines'), project.at('box/my home/.cache/everytest')];
+    for (const folder of [kept, there]) mkdirSync(folder, { recursive: true });
+    symlinkSync(kept, join(there, 'machines'));
+    project.write({ 'bin/ssh': `#!/bin/sh\nexec /usr/bin/ssh -F "${project.at('box/ssh_config')}" "$@"\n` });
+    chmodSync(project.at('bin/ssh'), 0o755);
+    Object.assign(project.env, { CI: null, PATH: `${project.at('bin')}:${process.env.PATH}`, XDG_CACHE_HOME: project.at('here') });
+  });
+  test.afterEach(({ project }) => {
+    execFileSync(SSH, ['stop', project.at('box')]);
   });
 
-  test('sets up once there, and brings back what the browser left', async ({ project }) => {
-    const run = () => project.run([everytest, 'check', '--on', 'box', 'shop.spec'], env(project));
-    const first = await run();
-    expect(first.said).toContain('started for this run alone on box');
+  test('sets up once there, and says when the connection is gone', async ({ project, check, machines }) => {
+    const first = await check('--on', 'ssh://box', 'shop.spec');
+    expect(first.said).toContain('started for this run alone on ssh://box');
     expect(first.said).toContain('1 passed');
     expect(first.said).toContain('Set up in');
     expect(JSON.parse(project.read('report.json')).stats.expected).toBe(1);
-    const second = await run();
+    const second = await check('--on', 'ssh://box', 'shop.spec');
     expect(second.said).toContain('1 passed');
     expect(second.said).not.toContain('Setting up');
-    // Here is nothing of it, and there nothing outside of its machine.
+    // Here is nothing of the machine, and there nothing outside of it.
     expect(project.has('here/everytest/machines')).toBe(false);
-    expect(project.has('far/everytest')).toBe(false);
+    expect(project.has('box/my home/everytest')).toBe(false);
+
+    await expect.poll(() => machines.left()).toEqual([]);
+    const third = check('--on', 'ssh://box', 'slow.spec');
+    await expect.poll(() => running('firecracker').length, { timeout: 60_000 }).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    execFileSync('pkill', ['-KILL', '-f', `[s]sh -F ${project.at('box/ssh_config')}`]);
+    const { said, exitCode } = await third;
+    expect(said).toContain('the run did not end, as its sandbox is gone');
+    expect(said).not.toContain('failed');
+    expect(exitCode).toBe(1);
   });
 
   test('nothing stays there when the command gets SIGKILL', async ({ project }) => {
-    const all = Object.entries({ ...process.env, ...project.env, ...env(project) }).filter(([, value]) => value != null);
-    const run = spawn(everytest, ['check', '--on', 'box', 'slow.spec'], { cwd: project.directory, env: Object.fromEntries(all) as any, stdio: 'inherit' });
+    const env = Object.fromEntries(Object.entries({ ...process.env, ...project.env }).filter(([, value]) => value != null));
+    const run = spawn(everytest, ['check', '--on', 'ssh://box', 'slow.spec'], { cwd: project.directory, env: env as any, stdio: 'inherit' });
     await expect.poll(() => running('firecracker').length, { timeout: 300_000 }).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 3000));
     run.kill('SIGKILL');

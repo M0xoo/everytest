@@ -135,7 +135,7 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 |---|---|
 | `minutes` | How many an account has in a calendar month, by the clock of UTC. A minute that has begun counts |
 | `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
-| `runs` | How many runs of an account go on at once. Others wait, in the order in which they came |
+| `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
 | `machines` | How many machines are on at once, for all accounts |
 | `longest` | How many minutes one run may take; 60 if you say nothing |
 | `budget` | What all accounts together may cost in a month, in dollars |
@@ -144,6 +144,10 @@ limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, te
 Whatever you leave out has no limit, except `longest`. A project and a key can have fewer minutes than their account.
 
 What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
+
+A run can have several machines. Each counts for itself, with its own minutes. If a limit never allows as many as the run wants, it gets fewer and says why.
+
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
 
 ## Services to sign in with
 

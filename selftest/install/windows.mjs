@@ -105,6 +105,16 @@ test('takes a version and a folder', () => {
   assert.ok(existsSync(join(path, 'my tools/bin/everytest.exe')));
 });
 
+test('takes the preview unless told otherwise, and says so', () => {
+  const { install } = user();
+  const preview = install().all;
+  assert.match(preview, /\/download\/preview/);
+  assert.match(preview, /^This is a preview\.\r?$/m);
+  const latest = install({ EVERYTEST_VERSION: 'latest' }).all;
+  assert.match(latest, /\/latest\/download/);
+  assert.doesNotMatch(latest, /preview/);
+});
+
 test('a download that was cut changes nothing', () => {
   const { bin, install } = user();
   install();

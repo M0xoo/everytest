@@ -89,7 +89,7 @@ const elsewhereStored = async (change = {}) => {
 };
 
 if (!isBridge) {
-  window.addEventListener('message', ({ data, source }) => {
+  window.addEventListener('message', async ({ data, source }) => {
     const about = data?.everytest;
     if (!about) return;
     const from = [...document.querySelectorAll('iframe')].find((frame) => frame !== page.frame && frame.contentWindow === source);
@@ -100,6 +100,7 @@ if (!isBridge) {
       answers.get(about.id).resolve(about);
       answers.delete(about.id);
     } else if (about.kind === 'go') {
+      await call('visitsElsewhere', { url: about.url });
       page.come();
       page.frame.src = about.url;
     } else if (about.kind === 'size') {

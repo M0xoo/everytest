@@ -116,6 +116,73 @@ describe('what goes in and out', () => {
   });
 });
 
+const SET = ['plain=1; Path=/', 'lax=1; Path=/; SameSite=Lax', 'strict=1; Path=/; SameSite=Strict', 'none=1; Path=/; SameSite=None; Secure', 'hidden=1; Path=/; HttpOnly', 'below=1; Path=/effect', 'usual=1', 'elsewhere=1; Domain=example.com', 'gone=1; Path=/; Max-Age=0']
+  .map((line) => `&header=${encodeURIComponent(`set-cookie: ${line}`)}`).join('');
+const link = (id, url) => `<a id="${id}" href="${url.replaceAll('"', '&quot;')}">${id}</a>`;
+
+describe('cookies of the other origin', () => {
+  rule('gets back each kind of cookie', (test, address) => {
+    cy.visit(address());
+    cy.origin(OTHER, { args: { test, first: address(link('next', address()), '', SET), again: address('', '', '&again') } }, ({ test, first, again }) => {
+      cy.visit(first);
+      cy.get('#next').click();
+      cy.get('#next').should('not.exist');
+      cy.window().then((win) => win.ask(`/effect/asked?for=${test}`));
+      cy.window().then((win) => win.ask(`/effect/asked?for=${test}&without`, { credentials: 'omit' }));
+      cy.visit(again);
+      cy.getCookies().then((all) => all.map(({ name }) => name).sort());
+    }).then((names) => note('names', names));
+  });
+  rule('sends them when a link leads there', (test, address) => {
+    cy.visit(address());
+    cy.origin(OTHER, { args: { first: address('', '', SET) } }, ({ first }) => { cy.visit(first); });
+    cy.visit(address(link('there', address('', OTHER))));
+    cy.get('#there').click();
+    cy.origin(OTHER, () => { cy.location('port').should('eq', '4601'); });
+  });
+  rule('sends them when a form leads there', (test, address) => {
+    cy.visit(address());
+    cy.origin(OTHER, { args: { first: address('', '', SET) } }, ({ first }) => { cy.visit(first); });
+    cy.visit(address(`<form method="post" action="${address('', OTHER)}"><button id="there">there</button></form>`));
+    cy.get('#there').click();
+    cy.origin(OTHER, () => { cy.location('port').should('eq', '4601'); });
+  });
+  rule('reads what a script has set', (test, address) => {
+    cy.visit(address());
+    cy.origin(OTHER, { args: { test, first: address() } }, ({ test, first }) => {
+      cy.visit(first);
+      cy.window().then((win) => {
+        win.document.cookie = 'one=1; path=/';
+        win.document.cookie = 'two=2; path=/; samesite=strict';
+        win.document.cookie = 'three=3; path=/; httponly';
+        win.reach(win.document.cookie.split('; ').filter((one) => !one.startsWith('__cypress')).sort().join('; '));
+        return win.ask(`/effect/asked?for=${test}`);
+      });
+      cy.window().then((win) => {
+        win.document.cookie = 'one=; path=/; max-age=0';
+        return win.ask(`/effect/asked?for=${test}&later`);
+      });
+    });
+  });
+  rule('clears them', (test, address) => {
+    cy.visit(address());
+    cy.origin(OTHER, { args: { first: address('', '', SET), again: address('', '', '&again') } }, ({ first, again }) => {
+      cy.visit(first);
+      cy.clearCookies();
+      cy.visit(again);
+    });
+  });
+  rule('changes a request that carries them', (test, address) => {
+    cy.visit(address());
+    cy.origin(OTHER, { args: { test, first: address('', '', SET) } }, ({ test, first }) => {
+      cy.intercept('/effect/asked*', (request) => { request.headers['x-given'] = 'more'; }).as('asked');
+      cy.visit(first);
+      cy.window().then((win) => win.ask(`/effect/asked?for=${test}`));
+      cy.wait('@asked');
+    });
+  });
+});
+
 describe('requests', () => {
   rule('answers requests of that page', (test, address) => {
     cy.visit(address());

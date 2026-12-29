@@ -41,6 +41,7 @@ const FILES: &[(&str, &str)] = files!["playwright/", "":
 const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "assemble.mjs",
     "browser.mjs",
+    "cookies.mjs",
     "module.mjs",
     "node.mjs",
     "places.mjs",

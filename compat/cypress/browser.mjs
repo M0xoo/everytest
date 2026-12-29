@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { matching } from './assemble.mjs';
+import { Cookies, COOKIES_IN_PAGE } from './cookies.mjs';
 import { fileFor, whyNot } from './node.mjs';
 
 const PLUGIN = 'chromium';
@@ -54,6 +55,10 @@ export class Tab {
   #visit = null;
   #pending = Promise.resolve();
   files = null;
+  #cookies = new Cookies((method, params) => this.send(method, params));
+  /** Headers of requests that wait, when they are not as the browser wrote them. */
+  #headers = new Map();
+  #isAway = false;
   /** Where the application was, by origin. */
   #origins = new Set();
 
@@ -78,13 +83,15 @@ export class Tab {
       tab.send('Page.enable'),
       tab.send('Runtime.enable'),
       tab.send('Runtime.addBinding', { name: '__everytest_send' }),
-      tab.send('Page.addScriptToEvaluateOnNewDocument', { source: BEGIN }),
+      tab.send('Page.addScriptToEvaluateOnNewDocument', { source: BEGIN + COOKIES_IN_PAGE }),
       tab.send('Emulation.setFocusEmulationEnabled', { enabled: true }),
       tab.send('Security.setIgnoreCertificateErrors', { ignore: true }),
       tab.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: config.downloadsFolder }),
       tab.resize(config.viewportWidth, config.viewportHeight),
       config.userAgent && tab.send('Emulation.setUserAgentOverride', { userAgent: config.userAgent }),
-      config.blockHosts && tab.send('Network.enable').then(() => tab.send('Network.setBlockedURLs', { urls: [config.blockHosts].flat().map((host) => `*://${host}/*`) })),
+      // Bodies are read elsewhere, so the browser need not keep them for us.
+      tab.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }),
+      config.blockHosts && tab.send('Network.setBlockedURLs', { urls: [config.blockHosts].flat().map((host) => `*://${host}/*`) }),
       tab.#listen(),
     ]);
     return tab;
@@ -114,6 +121,7 @@ export class Tab {
     this.#assets.set('run', page);
     this.#assets.set('bridge', `<!doctype html><meta charset="utf-8"><body><script src="${OWN}given.js"></script><script src="${OWN}runtime.js"></script>`);
     this.#assets.set('storage', STORAGE);
+    this.#cookies.begin(origin);
     const loaded = this.#loaded;
     const { errorText } = await this.send('Page.navigate', { url: `${origin}${OWN}run` });
     if (errorText) throw new Error(`cannot open a page at ${origin}: ${errorText}`);
@@ -138,11 +146,16 @@ export class Tab {
   }
 
   #event({ method, params }) {
+    this.#cookies.event(method, params);
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {
       const { origin } = new URL(params.frame.url);
       this.#origins.add(origin);
       this.tell({ news: { kind: 'moved', origin } });
+      if (this.#isAway && !this.#cookies.isAway) {
+        this.#isAway = false;
+        this.#pending = this.#pending.then(() => this.#listen());
+      }
     }
     else if (method === 'Page.loadEventFired') {
       this.#arrive();
@@ -157,9 +170,9 @@ export class Tab {
   // --- requests ---
 
   #listen() {
-    const patterns = [{ urlPattern: `*${OWN}*` }, { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }];
-    if (this.#routes.size || this.files) patterns.push({ urlPattern: '*' });
-    else if (this.#visit) patterns.push({ urlPattern: '*', resourceType: 'Document' });
+    const patterns = [{ urlPattern: `*${OWN}*` }, { urlPattern: '*', resourceType: 'Document' }, { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }];
+    if (this.#routes.size || this.files || this.#isAway) patterns.push({ urlPattern: '*' });
+    if (this.#isAway) patterns.push({ urlPattern: '*', requestStage: 'Response' });
     return this.send('Fetch.enable', { patterns });
   }
 
@@ -167,17 +180,30 @@ export class Tab {
     const { requestId, request, resourceType, responseStatusCode, responseErrorReason, responseHeaders } = params;
     const url = new URL(request.url);
     if (responseStatusCode !== undefined || responseErrorReason) {
+      if (!responseErrorReason) await this.#cookies.keep(params);
       if (this.#watched.has(requestId)) return this.#answered(this.#watched.get(requestId), params);
       if (responseErrorReason) return this.send('Fetch.failRequest', { requestId, errorReason: responseErrorReason });
+      if (resourceType !== 'Document') return this.send('Fetch.continueRequest', { requestId });
       return this.send('Fetch.continueResponse', { requestId, responseCode: responseStatusCode, responseHeaders: responseHeaders.filter(({ name }) => !/^(x-frame-options|content-security-policy(-report-only)?)$/i.test(name)) });
     }
     if (url.pathname.startsWith(OWN)) {
       const name = url.pathname.slice(OWN.length);
-      const text = this.#assets.get(name);
-      const type = ['run', 'bridge', 'storage'].includes(name) ? 'text/html' : 'text/javascript';
-      return this.send('Fetch.fulfillRequest', { requestId, responseCode: text === undefined ? 404 : 200, responseHeaders: listed({ 'content-type': `${type}; charset=utf-8` }), body: Buffer.from(text ?? '').toString('base64') });
+      const text = name === 'cookies' ? await this.#cookies.asked(url.searchParams) : this.#assets.get(name);
+      const type = { run: 'text/html', bridge: 'text/html', storage: 'text/html', cookies: 'text/plain' }[name] ?? 'text/javascript';
+      return this.send('Fetch.fulfillRequest', { requestId, responseCode: text === undefined ? 404 : 200, responseHeaders: listed({ 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store' }), body: Buffer.from(text ?? '').toString('base64') });
+    }
+    if (!this.#isAway && this.#cookies.isElsewhere(url) && this.#cookies.isJourney(params)) {
+      this.#isAway = true;
+      await this.#listen();
     }
     const headers = lowered(request.headers);
+    const cookie = await this.#cookies.header(params);
+    // A redirect takes along what we wrote for the request before it.
+    if (cookie !== undefined || 'cookie' in headers) {
+      delete headers.cookie;
+      if (cookie) headers.cookie = cookie;
+      this.#headers.set(requestId, headers);
+    }
     const about = { url: request.url.split('#')[0], method: request.method, headers, resourceType: resourceType.toLowerCase() };
     const asks = headers['access-control-request-method'];
     if (request.method === 'OPTIONS' && asks && [...this.#routes.values()].some(({ matcher }) => matchesRequest(matcher, { ...about, method: asks }))) {
@@ -208,11 +234,13 @@ export class Tab {
     if (this.#visit && resourceType === 'Document') {
       own = { ...this.#visit, ...changes };
       this.#visit = null;
-      this.#pending = this.#pending.then(() => this.#listen());
     }
     const { url, method, headers, text, bytes } = own;
+    const written = this.#headers.get(requestId);
+    this.#headers.delete(requestId);
+    const all = headers ? { ...(request && (written ?? lowered(request.headers))), ...headers } : written;
     const body = bytes ?? (text === undefined ? undefined : Buffer.from(text).toString('base64'));
-    return this.send('Fetch.continueRequest', { requestId, ...more, ...(url && { url }), ...(method && { method }), ...(body !== undefined && { postData: body }), ...(headers && { headers: listed({ ...(request ? lowered(request.headers) : {}), ...headers }) }) });
+    return this.send('Fetch.continueRequest', { requestId, ...more, ...(url && { url }), ...(method && { method }), ...(body !== undefined && { postData: body }), ...(all && { headers: listed(all) }) });
   }
 
   async #answered(contextId, { requestId, responseStatusCode, responseErrorReason, responseHeaders = [] }) {
@@ -251,6 +279,7 @@ export class Tab {
       return this.#pass(id, null, null, changes, wantsResponse ? { interceptResponse: true } : {});
     },
     answer: async ({ id, status, headers, text, bytes, throttleKbps }) => {
+      this.#headers.delete(id);
       this.#watched.delete(id);
       const body = Buffer.from(bytes ?? text ?? '', bytes === undefined ? 'utf8' : 'base64');
       if (throttleKbps) await new Promise((next) => setTimeout(next, (body.length * 8) / throttleKbps));
@@ -263,8 +292,8 @@ export class Tab {
       const isForm = body && typeof body === 'object';
       if (isForm) more['content-type'] ??= 'application/x-www-form-urlencoded';
       this.#visit = { method, headers: more, ...(body && { text: isForm ? new URLSearchParams(body).toString() : String(body) }) };
-      await this.#listen();
     },
+    visitsElsewhere: ({ url }) => this.#cookies.visits(url),
     whyNot: ({ url }) => whyNot(url),
     resize: ({ width, height }) => this.resize(width, height),
     begin: async ({ keeps }) => {
@@ -306,7 +335,7 @@ export class Tab {
       return cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
     },
     write: async (url, lines) => {
-      for (const line of lines) await this.send('Network.setCookies', { cookies: [cookieFrom(line, new URL(url))] }).catch(() => {});
+      for (const line of lines) await this.#cookies.write(line, new URL(url));
     },
   };
 }
@@ -323,18 +352,6 @@ const shownCookie = ({ name, value, path, secure, httpOnly, expires, domain, sam
 const ownCookie = ({ name, value, path, secure, httpOnly, expiry, domain, sameSite, url }) => ({
   name, value, path, secure, httpOnly, ...(expiry !== undefined && { expires: expiry }), ...(domain ? { domain } : { url }), ...(sameSite && sameSite !== 'unspecified' && { sameSite: { no_restriction: 'None', none: 'None', lax: 'Lax', strict: 'Strict' }[String(sameSite).toLowerCase()] }),
 });
-const cookieFrom = (line, url) => {
-  const [first, ...rest] = line.split(';');
-  const at = first.indexOf('=');
-  const more = Object.fromEntries(rest.map((part) => part.trim().split(/=(.*)/s)).map(([name, value]) => [name.toLowerCase(), value ?? '']));
-  const cookie = { name: first.slice(0, at).trim(), value: first.slice(at + 1).trim(), path: more.path || '/', secure: 'secure' in more, httpOnly: 'httponly' in more };
-  if (more.domain) cookie.domain = more.domain.startsWith('.') ? more.domain : `.${more.domain}`;
-  else cookie.url = url.origin;
-  if (more['max-age']) cookie.expires = Date.now() / 1000 + Number(more['max-age']);
-  else if (more.expires) cookie.expires = Date.parse(more.expires) / 1000;
-  if (more.samesite) cookie.sameSite = more.samesite[0].toUpperCase() + more.samesite.slice(1).toLowerCase();
-  return cookie;
-};
 
 /** Keeps a picture where Cypress would, and answers what it tells about it. */
 export const keepPicture = async (tab, { folder, spec, name, titles, clip, blackout = [], overwrite = false, attempt = 0, isFailure = false }) => {

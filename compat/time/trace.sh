@@ -15,7 +15,7 @@ setsid sh -c '
   wait $browser
   : > "$TIME_NAME.done"
 ' "$0.real" "--trace-startup=${TIME_CATEGORIES:-devtools.timeline,disabled-by-default-devtools.timeline,loading,blink.user_timing}" \
-  --trace-startup-duration=0 --trace-startup-format=json "--trace-startup-file=$TIME_NAME.json" "$@" &
+  --trace-startup-duration=0 --trace-startup-format=proto "--trace-startup-file=$TIME_NAME.pftrace" "$@" &
 browser=$!
 exec 3<&- 4>&-
 wait $browser

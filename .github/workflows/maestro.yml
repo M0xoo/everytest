@@ -39,6 +39,8 @@ jobs:
         env:
           SE_AVOID_STATS: "true"
       - run: |
+          curl -fsSLo "$RUNNER_TEMP/traceconv" https://get.perfetto.dev/traceconv
+          for trace in results/*/*.pftrace; do ls -l "$trace"; python3 "$RUNNER_TEMP/traceconv" json "$trace" "${trace%.pftrace}.json" || true; done
           python3 -I - <<'P'
           import collections, glob, json
           for path in sorted(glob.glob("results/*/*.json")):
@@ -51,7 +53,7 @@ jobs:
               print(collections.Counter(e["name"] for e in events).most_common(70))
               print(collections.Counter(str(e.get("args", {}).get("data", {}).get("type")) for e in events if e["name"] == "EventDispatch"))
           P
-          gzip results/*/*.json
+          gzip results/*/*.json results/*/*.pftrace
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

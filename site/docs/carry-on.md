@@ -52,12 +52,7 @@ Some servers only show a change after a restart. If the test still stops at the 
 
 ## When it fails after carrying on
 
-This failure is not proof yet: the test did not run from the start. It can come from what was there before:
-
-- **You changed the test and the app.** The page can still be the old one.
-- **You changed the app.** Steps since the last load are done twice, so there can be two orders instead of one.
-
-Run it from the start before you change anything else:
+A failure of a test that was carried on is not from a run from the start. If it looks wrong, run it from the start before you change anything else:
 
 ```sh
 everytest check checkout.spec.ts:3 --continue never

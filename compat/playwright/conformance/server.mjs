@@ -42,6 +42,7 @@ const PAGES = {
   '/frames': page(`<iframe title="Form" name="form" src="http://localhost:4197/form"></iframe><iframe srcdoc="<b>inner</b>"></iframe>
     <div id="outside" style="padding-top: 900px"><iframe title="Outer" srcdoc="<iframe srcdoc='<i>innermost</i>'></iframe>"></iframe></div>
     <iframe title="Sandboxed" sandbox="allow-scripts" srcdoc="<p>alone</p>"></iframe>`),
+  '/hanging': page('<h1>Hanging</h1><img src="/api/slow">'),
   '/cookie': page('<p id="seen"></p><script>seen.textContent = document.cookie || "none"; document.cookie = "visited=yes"</script>'),
 };
 const api = async (request, response, url) => {
@@ -62,6 +63,7 @@ const api = async (request, response, url) => {
     case '/api/moved': return answer(Number(url.searchParams.get('status')), { location: '/api/echo' });
     case '/api/loop': return answer(302, { location: '/api/loop' });
     case '/api/private': return authorization ? answer(200, {}, authorization) : answer(401, { 'www-authenticate': 'Basic realm="x"' });
+    case '/api/referer': return answer(200, { 'content-type': 'text/html' }, request.headers.referer ?? 'none');
     case '/api/broken': return answer(500, {}, 'the database is on fire');
     case '/api/slow': return undefined;
     case '/api/late': return setTimeout(answer, 700, 200, {}, 'late');

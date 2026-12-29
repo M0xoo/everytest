@@ -97,13 +97,16 @@ class Android:
         return {"on the screen": [text for text in texts if not text.endswith(" free")]}
 
     def begin(self):
+        # The home screen is always upright, and gives the next app the side that the phone had before it. So it has to be turned
+        # back while an app is still there.
+        self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+        time.sleep(1)
         self.shell("input keyevent KEYCODE_HOME; am force-stop com.android.settings")
         self.shell(f"pm clear {APP}")
         # As if someone had chosen the app for its links, which a browser gets otherwise.
         self.shell(f"pm set-app-links-user-selection --user 0 --package {APP} true effects.example")
         self.shell("am force-stop com.android.chrome")
         self.shell("cmd uimode night no; cmd connectivity airplane-mode disable")
-        self.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 0")
         # It forgets the last place with this.
         self.shell("cmd location set-location-enabled false; cmd location set-location-enabled true")
         # Android takes no place that is 0, 0.

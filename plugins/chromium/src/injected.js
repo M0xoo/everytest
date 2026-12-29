@@ -1596,6 +1596,7 @@
       }, timeout),
 
     idle: () => new Promise((done) => requestIdleCallback(() => done({ ok: null }))),
+    drawn_if_changed: () => (isTreeFresh ? new Promise((done) => whenDrawn(() => done({ ok: null }))) : { ok: null }),
     drawn: () => new Promise((done) => whenDrawn(() => done({ ok: null }))),
 
     /** Text has another size until its font is there, and only drawing it makes a page ask for that font. */

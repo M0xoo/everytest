@@ -56,6 +56,7 @@ pub struct Held {
     pub is_fresh: bool,
     /// Text was typed since then.
     has_typed: bool,
+    is_if_changed: bool,
 }
 
 /// How long a page may take to draw before keys go on without it.
@@ -401,7 +402,9 @@ impl Page {
         {
             let mut held = self.held();
             let is_command = !types || (held.modifiers | modifiers) & !keys::SHIFT != 0;
-            held.is_fresh |= held.has_typed && is_command && keys::modifier_bit(key).is_none();
+            let way = std::env::var("EVERYTEST_KEYS").unwrap_or_default();
+            held.is_if_changed = way == "changed";
+            held.is_fresh |= way != "never" && held.has_typed && is_command && keys::modifier_bit(key).is_none();
         }
         self.catch_up().await;
     }
@@ -410,7 +413,13 @@ impl Page {
     pub async fn let_draw(&self) {
         if std::mem::take(&mut self.held().is_fresh) {
             self.held().has_typed = false;
-            let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
+            let _: Result<()> = self
+                .inject(
+                    if std::mem::take(&mut self.held().is_if_changed) { "drawn_if_changed" } else { "drawn" },
+                    &(),
+                    Instant::now() + FRAME_TIMEOUT,
+                )
+                .await;
         }
     }
 

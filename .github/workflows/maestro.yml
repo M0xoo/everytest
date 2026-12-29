@@ -1,80 +1,18 @@
 name: Maestro
 # the same flows with Maestro and with EveryTest, in turns on one machine
+# not to be merged
 on:
   push:
     branches: [measure-ends]
-  workflow_dispatch:
-    inputs:
-      platforms:
-        description: Any of web, android, ios
-        default: web android ios
-      rounds:
-        description: How often each tool runs the flows, after a round that does not count
-        default: "10"
-      only:
-        description: Only flows with this in their name
-        default: ""
 permissions:
   contents: read
 env:
-  ROUNDS: ${{ inputs.rounds || '10' }}
-  ONLY: ${{ inputs.only }}
+  ROUNDS: 10
+  ONLY: ""
   MAESTRO_CLI_NO_ANALYTICS: "1"
 jobs:
-  selftest:
-    name: self-tests, with and without the fixes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
-      NO_COLOR: 1
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: |
-          npm install --ignore-scripts --no-audit --no-fund --no-package-lock
-          npx playwright install --with-deps --only-shell chromium
-        working-directory: compat/playwright/conformance
-      - run: cargo build --release --locked
-      - run: node selftest/run.mjs maestro
-      - name: Take the fixes out
-        run: |
-          python3 - <<'END'
-          from pathlib import Path
-          for path, old, new, times in (
-              ("plugins/web/src/browser.rs", "Math.sign(share) * Math.round(Math.abs(share) * size)", "Math.round(share * size)", 1),
-              ("plugins/web/src/browser.rs", '"count": 1 }', '"count": 2 }', 2),
-              ("plugins/web/src/browser.rs", "Point { x: point.x.floor(), y: point.y.floor() }", "Point { ..*point }", 1),
-              ("plugins/web/src/browser.rs", 'if is_shifted { format!("Shift+{key}") } else { key }', "if is_shifted { key } else { key }", 1),
-              ("plugins/web/src/choose.js", 'list.dispatchEvent(new Event("change", { bubbles: true }));', 'for (const kind of ["input", "change"]) list.dispatchEvent(new Event(kind, { bubbles: true }));', 1),
-              ("crates/engine/src/native/maestro.ts", "await target.tapAt({ ...place, held, times, apart: Math.max(Number(delay), this.platform === \"web\" ? TAPS_APART : 0) }, patience(given));", "for (let tap = 0; tap < times; tap++) { if (tap) await new Promise((done) => setTimeout(done, Math.max(Number(delay), TAPS_APART))); await target.tapAt({ ...place, held }, patience(given)); }", 1),
-              ("crates/engine/src/native/maestro.ts", "const TAPS_APART = 527;", "const TAPS_APART = 0;", 1),
-          ):
-              file = Path(path)
-              text = file.read_text()
-              assert text.count(old) == times, (old, text.count(old))
-              file.write_text(text.replace(old, new))
-          END
-          git diff
-          cargo build --release --locked
-      - name: Without them, exactly their seven tests fail
-        run: |
-          set +e
-          node selftest/run.mjs maestro > "$RUNNER_TEMP/said" 2>&1
-          ended=$?
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/said"
-          test "$ended" -ne 0 || exit 1
-          for name in 'a page goes back as far as it went' 'a page hears of two clicks, and of no double click' 'a place in percent is a whole pixel' \
-              'both taps of two go to the same place' 'two taps are as far apart as with Maestro' 'a page hears of every key, as from a keyboard' 'a page hears once that something was chosen'; do
-            grep -qF "$name" "$RUNNER_TEMP/said" || { echo "passes without its fix: $name"; exit 1; }
-          done
-          grep -qE '(^|[^0-9])7 failed' "$RUNNER_TEMP/said"
-        shell: bash
   web:
-    if: contains(inputs.platforms || 'web', 'web')
+    if: contains(inputs.platforms || 'web android ios', 'web')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -82,6 +20,26 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro"
+      # both drive the Chrome of the machine
+      - run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
+          google-chrome --version
+          python3 compat/maestro/measure.py web --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
+            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
+            --rounds "$ROUNDS" --only "$ONLY" --output web.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          SE_AVOID_STATS: "true"
+      - name: What they do to a page
+        if: always()
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
+          pip install --quiet --break-system-packages pyyaml==6.0.3
+          python3 compat/maestro/effects.py web --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
+            --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          SE_AVOID_STATS: "true"
       - name: How each flow leaves its pages, and in which browser
         if: always()
         run: |
@@ -92,12 +50,14 @@ jobs:
         shell: bash
         env:
           SE_AVOID_STATS: "true"
-      - name: What they do to a page
+      - name: Bugs put in on purpose
         if: always()
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
-          python3 compat/maestro/effects.py web --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
-            --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 compat/maestro/effects.py plant
+          cargo build --release --locked
+          python3 compat/maestro/effects.py web --planted --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
+            --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           SE_AVOID_STATS: "true"
@@ -111,110 +71,3 @@ jobs:
             ends.json
             web
             ~/.maestro/tests
-  android:
-    if: contains(inputs.platforms || 'web', 'android')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 330
-    env:
-      IMAGE: system-images;android-36;google_apis;x86_64
-      ANDROID_AVD_HOME: /home/runner/.android/avd
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked
-      - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro" android
-      - name: Start a virtual device
-        run: |
-          sudo chmod 666 /dev/kvm
-          sudo rm -rf "$ANDROID_HOME/ndk" /usr/share/dotnet
-          mkdir -p "$ANDROID_AVD_HOME"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
-          sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
-          "$ANDROID_HOME/platform-tools/adb" wait-for-device
-          timeout 300 "$ANDROID_HOME/platform-tools/adb" shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
-          sleep 30
-      - run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 compat/maestro/measure.py android --device emulator-5554 --app "$RUNNER_TEMP/maestro/wikipedia.apk" \
-            --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --rounds "$ROUNDS" --only "$ONLY" --output android.json | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: What they do to a phone
-        if: always()
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$JAVA_HOME_17_X64/bin:$PATH"
-          pip install --quiet --break-system-packages pyyaml==6.0.3
-          compat/maestro/effects/app/build.sh "$RUNNER_TEMP/effects.apk"
-          python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: Bugs put in on purpose
-        if: always()
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 compat/maestro/effects.py plant
-          cargo build --release --locked
-          python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" --planted --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
-            --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: maestro-android
-          path: |
-            android.json
-            effects.json
-            android
-            emulator.log
-            ~/.maestro/tests
-  ios:
-    if: contains(inputs.platforms || 'web', 'ios')
-    runs-on: macos-26
-    timeout-minutes: 330
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p everytest -p everytest-ios
-      - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro" ios
-      - run: compat/maestro/effects/ios/build.sh "$RUNNER_TEMP/Effects.app"
-      - run: |
-          export JAVA_HOME="$JAVA_HOME_17_arm64"
-          xcodebuild -version
-          phone=$(xcrun simctl create measured "iPhone 17 Pro")
-          echo "PHONE=$phone" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$phone" -b > /dev/null
-          python3 compat/maestro/measure.py ios --device "$phone" --app "$RUNNER_TEMP/maestro/Wikipedia.app" \
-            --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --rounds "$ROUNDS" --only "$ONLY" --output ios.json | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: What they do to a phone
-        if: always() && env.PHONE
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_arm64"
-          pip3 install --quiet --break-system-packages pyyaml==6.0.3
-          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/Effects.app" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: Bugs put in on purpose
-        if: always() && env.PHONE
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_arm64"
-          python3 compat/maestro/effects.py plant
-          cargo build --release --locked -p everytest -p everytest-ios
-          python3 compat/maestro/effects.py ios --device "$PHONE" --app "$RUNNER_TEMP/Effects.app" --planted \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: maestro-ios
-          path: |
-            ios.json
-            effects.json
-            ios

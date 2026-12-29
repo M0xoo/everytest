@@ -121,7 +121,8 @@ export const test = base.extend<{ project: Project }>({
     const project = new Project(terminal);
     await use(project);
     await project.run([everytest, 'stop', '--all']);
-    remove(project.directory);
+    // Windows may take seconds to clear away a browser that was killed in there.
+    rmSync(project.directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   },
 });
 
@@ -131,11 +132,21 @@ export function unzip(path: string, ...names: string[]) {
   return execFileSync(program, [option, path, ...names]).toString();
 }
 
-/** A port that nothing listens on. */
+/**
+ * A port that nothing listens on, and that no test beside this one gets. One from the system may go to a neighbour as well,
+ * who then answers in the place of a server that is still starting. The system gives none below 32768.
+ */
 export async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as { port: number };
-  await new Promise((resolve) => server.close(resolve));
-  return port;
+  const first = 12_000 + (Number(process.env.TEST_PARALLEL_INDEX ?? 0) % 20) * 1000;
+  while (true) {
+    const port = first + Math.floor(Math.random() * 1000);
+    const server = createServer();
+    const isFree = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (!isFree) continue;
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
 }

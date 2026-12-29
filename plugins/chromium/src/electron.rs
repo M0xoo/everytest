@@ -13,8 +13,8 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{ChildStderr, Command},
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    process::Command,
     sync::watch,
     time::timeout,
 };
@@ -121,13 +121,14 @@ async fn heard(said: &mut watch::Receiver<Said>, what: impl Fn(&Said) -> Option<
     what(&known).cloned().ok_or_else(ended)
 }
 
-async fn listen(errors: ChildStderr, say: watch::Sender<Said>, node: Arc<Mutex<Option<Arc<Cdp>>>>) {
+async fn listen(errors: impl AsyncRead + Unpin, say: watch::Sender<Said>, node: Arc<Mutex<Option<Arc<Cdp>>>>) {
     let mut lines = BufReader::new(errors).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if line.starts_with("Waiting for the debugger to disconnect")
             && let Some(node) = &*node.lock().unwrap()
         {
-            node.hang_up();
+            // It has answered before it says so, and that may not have been read yet.
+            node.say_goodbye();
         }
         say.send_modify(|said| {
             if let Some(address) = line.strip_prefix("Debugger listening on ") {
@@ -209,5 +210,20 @@ impl Main {
 
     async fn run(&self, expression: &str) -> Result<()> {
         self.0.send(Some(NODE), "Runtime.evaluate", json!({ "expression": expression })).await.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_last_answer_of_an_app_that_ends_is_heard() {
+        let (node, _outgoing) = Cdp::new();
+        let answer = node.send(Some(NODE), "Runtime.callFunctionOn", json!({}));
+        let (say, _said) = watch::channel(Said::default());
+        listen(&b"Waiting for the debugger to disconnect...\n"[..], say, Arc::new(Mutex::new(Some(Arc::clone(&node))))).await;
+        node.hear(br#"{"id":1,"result":7}"#);
+        assert_eq!(answer.await.unwrap().get(), "7");
     }
 }

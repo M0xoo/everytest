@@ -50,6 +50,10 @@ const CLICKS: u32 = 1;
 /// The window an event is for, the one below the pointer, and the one there that takes events.
 const WINDOWS: [u32; 3] = [51, 91, 92];
 const ALL_WINDOWS: u32 = 0;
+/// The layer of what is dragged from one place to another.
+const PICTURES_UNDER_POINTER: i64 = 500;
+/// How long an app may take until something is dropped, or has gone back to where it was.
+const DROPS_WITHIN: Duration = Duration::from_secs(3);
 
 /// The keys that write something.
 const WRITING_KEYS: u16 = 51;
@@ -556,25 +560,54 @@ impl Mouse {
         self.send(RIGHT_UP, point, 1);
     }
 
-    /// Along points, each a while after the first. An app that is behind would begin to drag once for every step that
-    /// waits for it, so `keeps_up` waits for the app and answers whether it did.
-    pub fn drag(&self, path: &[(Point, Duration)], keeps_up: impl Fn() -> bool) {
+    /// Along points, each a while after the first. `keeps_up` waits for the app.
+    ///
+    /// What an app hands over with a picture under the pointer, macOS drops at once wherever that is, as no button is
+    /// really held. So such a drag begins over at the end of the way, and nothing on the way gets it.
+    pub fn drag(&self, path: &[(Point, Duration)], keeps_up: impl Fn()) {
         let ([(from, start), ..], [.., (to, _)]) = (path, path) else { return };
         self.wake();
         self.send(LEFT_DOWN, *from, 1);
         let began = Instant::now();
-        let mut is_there = true;
         for (point, at) in &path[1..] {
             thread::sleep(at.saturating_sub(*start).saturating_sub(began.elapsed()));
             self.send(LEFT_DRAGGED, *point, 1);
-            is_there = is_there && keeps_up();
+            keeps_up();
+            if self.hands_over() {
+                self.wait_for_drop();
+                if point != to {
+                    self.send(LEFT_DRAGGED, *to, 1);
+                    keeps_up();
+                    self.wait_for_drop();
+                }
+                break;
+            }
         }
         self.send(LEFT_UP, *to, 1);
+    }
+
+    fn hands_over(&self) -> bool {
+        windows_of(self.pid, PICTURES_UNDER_POINTER).iter().any(|(_, is_shown)| *is_shown)
+    }
+
+    fn wait_for_drop(&self) {
+        let end = Instant::now() + DROPS_WITHIN;
+        while self.hands_over() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
 /// The numbers that the system has for the windows of an app, the frontmost first.
 pub fn window_numbers(pid: i32) -> Vec<i64> {
+    let mut windows = windows_of(pid, 0);
+    // An app also has windows that are never shown.
+    windows.sort_by_key(|(_, is_shown)| !is_shown);
+    windows.into_iter().map(|(number, _)| number).collect()
+}
+
+/// The numbers of the windows of an app in one layer, and whether they are on the screen.
+fn windows_of(pid: i32, layer: i64) -> Vec<(i64, bool)> {
     // SAFETY: answers a new list of dictionaries that is ours to release.
     let list = unsafe {
         let list = CGWindowListCopyWindowInfo(ALL_WINDOWS, 0);
@@ -587,10 +620,10 @@ pub fn window_numbers(pid: i32) -> Vec<i64> {
         window.find(CFString::from_static_string(name)).and_then(|value| value.downcast::<CFNumber>()?.to_i64())
     };
     let is_ours = |window: &CFDictionary<CFString, CFType>| {
-        number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(0)
+        number(window, "kCGWindowOwnerPID") == Some(pid.into()) && number(window, "kCGWindowLayer") == Some(layer)
     };
-    let mut windows: Vec<_> = list.iter().filter(|window| is_ours(window)).collect();
-    // An app also has windows that are never shown.
-    windows.sort_by_key(|window| !window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen")));
-    windows.iter().filter_map(|window| number(window, "kCGWindowNumber")).collect()
+    let is_shown =
+        |window: &CFDictionary<CFString, CFType>| window.contains_key(&CFString::from_static_string("kCGWindowIsOnscreen"));
+    let windows = list.iter().filter(|window| is_ours(window));
+    windows.filter_map(|window| Some((number(&window, "kCGWindowNumber")?, is_shown(&window)))).collect()
 }

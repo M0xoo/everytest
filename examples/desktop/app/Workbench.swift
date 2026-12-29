@@ -47,7 +47,10 @@ final class Workbench: NSObject, NSApplicationDelegate {
         let (table, tree) = (shelf.view(), folders.view())
         let source = Card(text: "Card")
         let targets = ["Tray", "Bin"].map { Tray(name: $0, say: shelf.say) }
-        targets.forEach { $0.widthAnchor.constraint(equalToConstant: 236).isActive = true }
+        for target in targets {
+            target.widthAnchor.constraint(equalToConstant: 236).isActive = true
+            target.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        }
         let target = NSStackView(views: targets)
         let sizes: [(NSView, CGFloat)] = [(table, 110), (tree, 90), (web, 170), (source, 30), (target, 40)]
         sizes.forEach { $0.0.heightAnchor.constraint(equalToConstant: $0.1).isActive = true }

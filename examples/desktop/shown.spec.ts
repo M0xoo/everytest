@@ -33,3 +33,13 @@ test('drags to one place and then to another', async ({ desktop }) => {
     await expect(desktop.getByTestId('status')).toHaveText(said);
   }
 });
+
+test('drags over a text to choose it', async ({ desktop }) => {
+  const field = desktop.getByPlaceholder('Copy from here');
+  await field.fill('Hammer');
+  const { left, right, top, bottom } = await field.area();
+  const y = (top + bottom) / 2;
+  await desktop.drag({ from: { x: right - 0.005, y }, to: { x: left + 0.002, y }, duration: 300 });
+  await desktop.type('Saw');
+  await expect(field).toHaveValue('Saw');
+});

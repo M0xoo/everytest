@@ -16,6 +16,7 @@ use super::{
     launched::{Browser, Holder},
 };
 use crate::{
+    output::Console,
     plugins::Plugins,
     worker::{Call, Outbox, WorkerId},
 };
@@ -25,6 +26,7 @@ type Answer = Result<Option<Json>, PluginError>;
 pub struct Line {
     pub plugins: Arc<Plugins>,
     pub worker: WorkerId,
+    pub console: Console,
     /// Where answers and events arrive, for whoever reads them to hand them to [`Line::answer`] and [`Line::tell`].
     pub outbox: Outbox,
     pub next: Cell<u64>,
@@ -50,7 +52,7 @@ impl Line {
         self.waiting.borrow_mut().insert(id, sender);
         let params = Some(to_json(params)?);
         let call = Call { id, plugin: plugin.to_owned(), method, session, action: action.map(Into::into), params };
-        self.plugins.call(self.worker, &self.outbox, call, None);
+        self.plugins.call(self.worker, &self.outbox, call, &self.console);
         answer.await.unwrap_or_else(|_| Err(PluginError::closed("the run is over")))
     }
 

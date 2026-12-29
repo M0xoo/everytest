@@ -247,6 +247,7 @@ pub fn launch(
         let line = Line {
             plugins: Arc::clone(&plugins),
             worker: id,
+            console: console.clone(),
             outbox: own,
             next: Cell::default(),
             waiting: RefCell::default(),

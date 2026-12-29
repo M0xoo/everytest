@@ -30,7 +30,7 @@ use crate::{
 /// Who gets the answer to a request.
 enum Caller {
     Engine,
-    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Typing>, console: Option<Console> },
+    Worker { worker: WorkerId, outbox: Outbox, id: u64, method: Method, typing: Option<Typing>, console: Console },
 }
 
 /// What a worker in Node says about a call that types. Ours take care of that themselves.
@@ -83,7 +83,7 @@ impl Typing {
 struct Owner {
     worker: WorkerId,
     outbox: Outbox,
-    console: Option<Console>,
+    console: Console,
 }
 
 #[derive(Default)]
@@ -142,7 +142,7 @@ impl Plugins {
         }
     }
 
-    pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call, console: Option<&Console>) {
+    pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call, console: &Console) {
         match self.get(&call.plugin) {
             Ok(plugin) => plugin.send(call, worker, outbox, console),
             Err(error) => reply(outbox, call.id, Err(error)),
@@ -205,8 +205,8 @@ impl Plugin {
         Ok(plugin)
     }
 
-    fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: Option<&Console>) {
-        let typing = console.and_then(|console| Typing::of(&call, console));
+    fn send(&self, call: Call, worker: WorkerId, outbox: &Outbox, console: &Console) {
+        let typing = Typing::of(&call, console);
         let mut routes = self.routes.lock().unwrap();
         if let Some(failure) = &routes.failure {
             return reply(outbox, call.id, Err(failure.clone()));
@@ -216,14 +216,8 @@ impl Plugin {
         {
             routes.sessions.remove(&session);
         }
-        let caller = Caller::Worker {
-            worker,
-            outbox: outbox.clone(),
-            id: call.id,
-            method: call.method,
-            typing,
-            console: console.cloned(),
-        };
+        let caller =
+            Caller::Worker { worker, outbox: outbox.clone(), id: call.id, method: call.method, typing, console: console.clone() };
         self.request(&mut routes, caller, call.method, call.session, call.action, call.params);
     }
 
@@ -300,8 +294,8 @@ impl Plugin {
             && let Some(owner) = routes.sessions.get(&session)
         {
             if event == TYPING_INTO {
-                if let (Some(console), Ok(into)) = (&owner.console, from_json::<Destination>(message.data.as_deref())) {
-                    console.mask().found(&into.text, into.is_secret);
+                if let Ok(into) = from_json::<Destination>(message.data.as_deref()) {
+                    owner.console.mask().found(&into.text, into.is_secret);
                 }
                 return;
             }

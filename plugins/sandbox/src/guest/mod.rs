@@ -11,16 +11,19 @@ use std::{
     mem::{size_of, zeroed},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::chroot, process::CommandExt},
+        unix::{
+            fs::{MetadataExt, chroot},
+            process::CommandExt,
+        },
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     ptr::null,
     sync::{Mutex, PoisonError},
     thread,
 };
 
-use crate::talk::{DISK_MADE, DOOR, ENDED, FREEZE, LAYERS, MAKE_DISK, OUTPUT, PROCESSES, RUN, SAID};
+use crate::talk::{DISK_MADE, DOOR, ENDED, FREEZE, LAYERS, MAKE_DISK, OUTPUT, PROCESSES, READ_ALL, RUN, SAID};
 
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// In this order, as each needs the one before.
@@ -165,8 +168,38 @@ fn answer(mut host: Host, own: &File) -> io::Result<()> {
             let frozen = check(unsafe { libc::ioctl(own.as_raw_fd(), FREEZE_DISK as _, 0) });
             send(&Mutex::new(host), ENDED, &frozen.map_or(1, |_| 0i32).to_le_bytes())
         }
+        READ_ALL => {
+            read_all()?;
+            send(&Mutex::new(host), ENDED, &0i32.to_le_bytes())
+        }
         _ => Ok(()),
     }
+}
+
+/// Reads all files, those of the user first, until half of the free memory is full of them.
+fn read_all() -> io::Result<()> {
+    // SAFETY: all zeros are valid, and the kernel writes only to what is passed.
+    let mut about: libc::sysinfo = unsafe { zeroed() };
+    // SAFETY: as above.
+    check(unsafe { libc::sysinfo(&raw mut about) })?;
+    let mut left = about.freeram * u64::from(about.mem_unit) / 2;
+    let disk = fs::metadata("/")?.dev();
+    let mut folders = vec![PathBuf::from("/"), PathBuf::from("/root")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let Ok(about) = entry.metadata() else { continue };
+            if about.is_dir() && about.dev() == disk {
+                if entry.path() != Path::new("/root") {
+                    folders.push(entry.path());
+                }
+            } else if about.is_file() && about.len() <= left {
+                left -= about.len();
+                // One that cannot be read is read later, or never.
+                let _ = File::open(entry.path()).and_then(|mut file| io::copy(&mut file, &mut io::sink()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_line(mut host: Host, line: &str) -> io::Result<()> {

@@ -35,7 +35,7 @@ use crate::{
     kept::{self, ABOUT, remove_unused, use_now},
     network::{Network, OnLimit},
     options::Options,
-    talk::{DISK_MADE, DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, PROCESSES, RUN, ended, next_piece, send_piece},
+    talk::{DISK_MADE, DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, PROCESSES, READ_ALL, RUN, ended, next_piece, send_piece},
 };
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -354,6 +354,10 @@ impl Machine {
         let base = base(machines, &|_| {}).await?;
         let layers: Vec<_> = self.layers.iter().cloned().chain([layer]).collect();
         let next = Self::start(machines, &base, self.size, layers.clone(), self.network.clone()).await?;
+        // Files that are in its memory need not be read from the disk in the machines that go on from here.
+        if Running(next.tell(READ_ALL, "").await?).finish().await? != 0 {
+            return Err(next.silent("the files of the machine cannot be read"));
+        }
         next.ask("PATCH", "/vm", json!({ "state": "Paused" })).await?;
         let into =
             json!({ "snapshot_type": "Diff", "snapshot_path": draft.join("state"), "mem_file_path": draft.join("memory") });

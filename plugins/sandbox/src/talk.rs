@@ -16,6 +16,8 @@ pub const MOST: usize = u16::MAX as usize;
 // the shell, and further pieces are its input, of which an empty one is the end.
 pub const RUN: u8 = b'r';
 pub const FREEZE: u8 = b'f';
+/// Reads its files, so that they are in its memory.
+pub const READ_ALL: u8 = b'a';
 
 // How each piece from the machine begins.
 pub const OUTPUT: u8 = b'o';

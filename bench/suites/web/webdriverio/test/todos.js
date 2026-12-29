@@ -2,9 +2,8 @@ import { $, $$, browser, expect } from '@wdio/globals';
 
 // A new session for every test takes longer; the app keeps all it knows in the storage and in the address.
 export async function open() {
-  await browser.url('/');
+  await browser.url('/empty');
   await browser.execute(() => localStorage.clear());
-  await browser.url('about:blank');
   await browser.url('/');
 }
 

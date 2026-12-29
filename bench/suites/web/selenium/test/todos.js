@@ -15,8 +15,8 @@ export function useTodos() {
   });
   // A new browser for every test takes longer; the app keeps all it knows in the storage and in the address.
   beforeEach(async () => {
+    await driver.get('http://127.0.0.1:4199/empty');
     await driver.executeScript('localStorage.clear()');
-    await driver.get('about:blank');
     await driver.get('http://127.0.0.1:4199/');
   });
   after(() => driver.quit());

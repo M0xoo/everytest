@@ -34,6 +34,8 @@ createServer(async (request, response) => {
     appendFileSync(join(process.env.EFFECTS, 'log'), `${searchParams.get('page')} [${todos.join(', ')}]\n`);
     return response.writeHead(204).end();
   }
+  // Here the storage can be emptied while no app is open that stores its todos once more.
+  if (pathname === '/empty') return response.writeHead(200, { 'content-type': 'text/html' }).end();
   const path = normalize(pathname);
   const file = path === '/' ? '/index.html' : path;
   // Looking takes time, so it is only done in runs that do not count.

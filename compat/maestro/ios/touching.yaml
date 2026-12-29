@@ -11,7 +11,7 @@ appId: com.apple.Preferences
     text: "Accessibility"
     retryTapIfNoChange: true
     waitToSettleTimeoutMs: 500
-- assertVisible: "VoiceOver.*"
+- assertVisible: "Display & Text Size"
 - longPressOn:
     point: "50%,1%"
 - doubleTapOn:

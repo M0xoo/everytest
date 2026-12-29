@@ -38,6 +38,11 @@
   reads: [answers]
   proves: [launchApp.permissions]
   commands: [launchApp: {permissions: {all: deny, camera: allow}}]
+- name: allowed-at-start
+  platforms: [ios]
+  reads: [answers, may be found]
+  proves: [launchApp.permissions]
+  commands: [launchApp: {permissions: {all: allow}}]
 # Maestro knows no `deny` for the location of an iPhone.
 - name: allowed
   platforms: [ios]

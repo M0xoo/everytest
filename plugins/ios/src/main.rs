@@ -213,11 +213,7 @@ impl Phone {
         if wanted["clear"] == true {
             self.device.clear(bundle).await?;
         }
-        // The system ends an app whose permissions change. One that goes on has had them since it started.
-        let goes_on = wanted["stop"] == false && wanted["permissions"] == json!({ "all": "allow" }) && self.runs(bundle).await?;
-        if !goes_on {
-            self.allow(bundle, &wanted["permissions"]).await;
-        }
+        permissions::set(&self.device.udid, bundle, &wanted["permissions"]).await?;
         let arguments = wanted["arguments"].as_object().into_iter().flatten().flat_map(|(name, value)| {
             let is_named = value.is_boolean() || name.starts_with('-');
             let value = value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned);
@@ -227,31 +223,6 @@ impl Phone {
         *running = None;
         *running = Some(self.device.launch(bundle, wanted["stop"] != false, &arguments.collect::<Vec<_>>()).await?);
         Ok(())
-    }
-
-    async fn runs(&self, bundle: &str) -> Result<bool> {
-        let running = simctl::run(&["spawn", &self.device.udid, "launchctl", "list"]).await?;
-        Ok(String::from_utf8_lossy(&running).contains(&format!("UIKitApplication:{bundle}[")))
-    }
-
-    /// Gives an app permissions, or takes them away: `{ all: 'allow', camera: 'deny' }`.
-    async fn allow(&self, bundle: &str, wanted: &Value) {
-        for (permission, state) in wanted.as_object().into_iter().flatten() {
-            let service = match permission.as_str() {
-                "medialibrary" => "media-library",
-                other => other,
-            };
-            let (action, service) = match state.as_str() {
-                Some("deny" | "never") => ("revoke", service),
-                Some("unset") => ("reset", service),
-                Some("inuse") => ("grant", "location"),
-                Some("always") => ("grant", "location-always"),
-                Some("limited") => ("grant", "photos-add"),
-                _ => ("grant", service),
-            };
-            // There are some that the simulator has no switch for.
-            let _ = simctl::run(&["privacy", &self.device.udid, action, service, bundle]).await;
-        }
     }
 
     /// Why the app is gone, if it crashed.
@@ -314,7 +285,7 @@ impl Phone {
             "stop" => self.stop().await,
             "clearData" => self.device.clear(text()?).await?,
             "clearKeychain" => drop(simctl::run(&["keychain", udid, "reset"]).await?),
-            "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await,
+            "allow" => permissions::set(&self.device.udid, text()?, usage.args.get(1).unwrap_or(&Value::Null)).await?,
             // Whether to open it is up to the test then.
             "openUrl" if usage.args.get(1).is_some_and(|given| given["asks"] == true) => {
                 simctl::run(&["openurl", udid, text()?]).await?;

@@ -107,6 +107,16 @@ test('writes', async () => {
   expect(stderr).toContain('mine.txt was changed here and by the tests; yours was kept');
 });
 
+test('sees a variable that was set there after the last run', async ({ office }) => {
+  office.write({ 'tests/sums.spec.ts': `import { test } from 'everytest';\ntest('looks', () => console.log('it is ' + process.env.OFFICE_COLOUR));\n` });
+  expect((await office.run(AFAR)).stdout).toContain('it is undefined');
+  // Which of them counts depends on the shell of the user.
+  const profiles = ['.zprofile', '.bash_profile', '.profile'].map(name => `~/${name}`);
+  await office.there(`for file in ${profiles.join(' ')}; do echo "export OFFICE_COLOUR=green" >> $file; done`);
+  expect((await office.run(AFAR)).stdout).toContain('it is green');
+  await office.there(`for file in ${profiles.join(' ')}; do sed "/OFFICE_COLOUR/d" $file > ~/kept; mv ~/kept $file; done`);
+});
+
 test('says what is wrong in a test file', async ({ office }) => {
   office.write({ 'tests/broken.spec.ts': `import { test } from 'everytest';\ntest('broken', () => {\n  const = 1;\n});\n` });
   const here = await office.run(['check', '--no-session']);

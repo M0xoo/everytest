@@ -130,7 +130,12 @@ async fn ask(address: &Path, options: &Options, show: impl Fn(Output)) -> Answer
 /// Runs in the session of `directory` without waiting for the end. What happens is written to `log`, a line for each
 /// [`Reply`]. `Ok(false)` when another run is using the session, or it
 /// is about to end.
-pub async fn run_afar(directory: &Path, options: Options, log: PathBuf) -> Result<bool> {
+pub async fn run_afar(directory: &Path, mut options: Options, log: PathBuf) -> Result<bool> {
+    // Tests see this computer as it is now, as the session may be older, and of the other one what it chose to tell.
+    let told = std::mem::take(&mut options.env);
+    options.env =
+        env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
+    options.env.extend(told);
     ensure(directory, true).await?;
     let gone = || Error::Setup("the background session did not start".into());
     let mut stream = socket::connect(&address(directory)?).await.map_err(|_| gone())?;
@@ -411,7 +416,7 @@ async fn answer(
 
 /// Runs for another computer, which reads the log for as long as it is connected.
 async fn answer_afar(
-    mut options: Options,
+    options: Options,
     log: &Path,
     mut writer: impl AsyncWrite + Unpin,
     engine: &Mutex<Engine>,
@@ -430,11 +435,6 @@ async fn answer_afar(
     };
     let _ = write_frame(&mut writer, &Reply::Started {}).await;
     drop(writer);
-    // Tests see this computer, and of the other one what it chose to tell.
-    let told = std::mem::take(&mut options.env);
-    options.env =
-        env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
-    options.env.extend(told);
     let mut engine = engine.lock().await;
     let (sender, mut output) = mpsc::unbounded_channel();
     let write = tokio::spawn(async move {

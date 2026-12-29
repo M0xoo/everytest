@@ -40,7 +40,7 @@ jobs:
               timeout 900 node compare.mjs "$EVERYTEST" || failed=1
               node -e '
                 const { tests } = JSON.parse(require("fs").readFileSync(".everytest/last-run.json", "utf8"));
-                for (const test of tests) if (test.verdict !== "passed") console.log(test.verdict, JSON.stringify(test).slice(0, 900));
+                for (const test of tests) if (test.verdict !== "passed") console.log(test.verdict, JSON.stringify(test).slice(0, 2500));
               '
               test -z "$failed"
     env:
@@ -58,3 +58,12 @@ jobs:
           name: programs
       - run: tar -xzf programs.tar.gz
       - run: ${{ matrix.run }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-${{ strategy.job-index }}
+          path: |
+            compat/playwright/conformance/test-results/**/*.png
+            compat/playwright/conformance/tests/*-snapshots
+          if-no-files-found: ignore
+          retention-days: 3

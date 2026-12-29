@@ -22,7 +22,8 @@ use tokio::{
 use crate::{
     Error, Filter, Result,
     door::{self, Door},
-    native,
+    event::Area,
+    native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
     runtime,
@@ -421,6 +422,14 @@ pub struct PageView {
     pub outline: Vec<String>,
     /// The line of `outline` that matters most.
     pub focus: Option<usize>,
+    /// Where the elements of `outline` are, for those who watch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<Area>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub similar_areas: Vec<Option<Area>>,
+    /// The size of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// One entry of a test's timeline.
@@ -474,6 +483,8 @@ pub struct Launcher {
     pub plugins: Arc<Plugins>,
     pub inbox: Inbox,
     pub console: Console,
+    /// The Node to start.
+    pub node: String,
 }
 
 /// What runs the tests of a worker.
@@ -515,8 +526,9 @@ impl Launcher {
         let name = format!("everytest-{}-{id}.sock", std::process::id());
         let mut door = Door::open(&name).map_err(Error::io(format!("cannot listen on {name}")))?;
         let script = runtime::script("worker.mjs")?;
-        let mut process = Command::new("node")
+        let mut process = Command::new(&self.node)
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
+            .arg(runtime::script("start.cjs")?)
             .arg(script)
             .arg(door.place())
             .env(runtime::EXECUTABLE, env::current_exe().unwrap_or_default())
@@ -526,7 +538,7 @@ impl Launcher {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(Error::io("cannot start node; EveryTest needs Node.js 22.15 or newer to run Playwright tests"))?;
+            .map_err(|_| Error::Setup(node::complaint(&self.node)))?;
 
         let mut printing = JoinSet::new();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {

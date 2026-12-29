@@ -26,6 +26,13 @@ test('pictures have the size of what they show', async ({ page }) => {
   expect([photo[0], photo[1]]).toEqual([0xff, 0xd8]);
 });
 
+test('leaves the background out only when told to', async ({ page }) => {
+  await page.setContent('<h1>Tea</h1>');
+  const white = await page.screenshot();
+  for (const fullPage of [false, true]) expect((await page.screenshot({ omitBackground: true, fullPage })).equals(white)).toBe(false);
+  expect((await page.screenshot()).equals(white)).toBe(true);
+});
+
 test('the box of an element in a frame is where it is in the window', async ({ page }) => {
   await page.setContent('<body style="margin: 0"><iframe srcdoc="<body style=margin:0><b style=position:absolute;left:5px;top:7px;width:9px;height:11px></b>" style="border: 0; position: absolute; left: 50px; top: 60px"></iframe>');
   const inside = page.frameLocator('iframe').locator('b');

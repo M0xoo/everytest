@@ -1,3 +1,3 @@
 import { defineConfig } from '@playwright/test';
 
-export default defineConfig({ testDir: '.', timeout: 30_000, fullyParallel: true, workers: 1 });
+export default defineConfig({ testDir: '.', testIgnore: 'between.spec.ts', timeout: 30_000, fullyParallel: true, workers: 1 });

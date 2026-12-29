@@ -29,7 +29,7 @@ use crate::{
 
 const PRELUDE: &str = include_str!("electron.js");
 /// Node speaks to whoever connects, without sessions.
-const NODE: &str = "";
+pub const NODE: &str = "";
 /// How many of its last lines an app is quoted with when it does not start.
 const QUOTED: usize = 8;
 /// How long Node may take to pause before it is let go once more.

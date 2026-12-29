@@ -218,7 +218,7 @@ jobs:
         working-directory: selftest/install
       # There is no plugin for terminals on Windows yet, which the others are tried with.
       - if: runner.os == 'Windows'
-        run: node --test selftest/install/windows.test.mjs
+        run: node --test selftest/install/windows.mjs
       - name: On Alpine, with musl and without curl
         if: runner.os == 'Linux'
         run: |

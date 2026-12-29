@@ -1,4 +1,4 @@
-// install.ps1 and the npm package on Windows, from what target/dist has: `node --test selftest/install/windows.test.mjs`.
+// install.ps1 and the npm package on Windows, from what target/dist has: `node --test selftest/install/windows.mjs`.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';

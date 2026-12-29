@@ -21,9 +21,9 @@ for (const what of wanted) {
   console.log(`\n##### Playwright: ${what}`);
   // The pause is EveryTest's alone, and Playwright has run these without it.
   if (process.env.EVERYTEST_TRIAL_PAUSE !== '1') run(`playwright test ${what} ${args}`, folder);
-  for (const runtime of ['']) {
-    console.log(`\n##### EveryTest ${runtime || 'as it chooses'}: ${what}`);
+  for (const one of binary.split(',')) {
+    console.log(`\n##### EveryTest ${one}: ${what}`);
     run('fuser -k 3001/tcp; sleep 1', folder);
-    run(`${resolve(binary)} check --no-session ${what} ${args}`, folder, runtime && { EVERYTEST_RUNTIME: runtime });
+    run(`${resolve(`built/${one}/everytest`)} check --no-session ${what} ${args}`, folder);
   }
 }

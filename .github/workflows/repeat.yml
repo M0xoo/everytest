@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: fixed, commit: 0421c72939a34a60a4e90b945a6c28718a8657d0 }
+          - { name: quiet, commit: d03b9e002b724d6b68ca6ff0670ade1821de5782 }
           - { name: moved, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
     name: build ${{ matrix.name }}
     steps:
@@ -35,13 +35,14 @@ jobs:
   actual:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { what: "--config probe/playwright.config.ts --repeat-each=20", build: fixed, alone: 0 }
-          - { what: "--config probe/playwright.config.ts --repeat-each=20", build: moved, alone: 0 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "moved,quiet", round: 1 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "quiet,moved", round: 2 }
+          - { what: "--config probe/playwright.config.ts --repeat-each=15", builds: "moved,quiet", round: 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,7 +57,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-      - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json built/${{ matrix.build }}/everytest "$WHAT"
+      - run: mv ours/trial . && node trial/look.mjs trial/projects/actual.json ${{ matrix.builds }} "$WHAT"
         env:
           WHAT: ${{ matrix.what }}
-          EVERYTEST_TRIAL_PAUSE: ${{ matrix.alone }}

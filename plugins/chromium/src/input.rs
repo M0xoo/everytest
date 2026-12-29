@@ -170,7 +170,21 @@ impl Page {
             let argument = |target: &RawValue| to_json(&Aimed { target, ..*aimed }).unwrap_or_else(|_| RawValue::NULL.to_owned());
             let (point, frame) = self.inject_at(aimed.target, "aim", argument, deadline).await?;
             match self.outwards(&frame, point, aimed.force).await? {
-                Ok(point) => return Ok((point, frame)),
+                Ok(point) => {
+                    // As many answers of the page, one after another, as Playwright waits for: scrolling, the place, the hit target.
+                    let asks = |method: &str| match method {
+                        "Runtime.evaluate" => self.send(method, json!({ "expression": "0" })),
+                        _ => self.send(method, json!({})),
+                    };
+                    asks("Runtime.evaluate").await?;
+                    let (place, metrics) = (asks("Runtime.evaluate"), asks("Page.getLayoutMetrics"));
+                    place.await?;
+                    metrics.await?;
+                    if !aimed.force {
+                        asks("Runtime.evaluate").await?;
+                    }
+                    return Ok((point, frame));
+                }
                 Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
                 Err(_) => sleep(PAUSE).await,
             }
@@ -469,6 +483,7 @@ impl Page {
             for reply in sent {
                 reply.await?;
             }
+            self.send("Page.enable", json!({})).await?;
             self.settle(&self.root(), deadline).await
         };
         self.unless_closed(done.await).map(drop)

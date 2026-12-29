@@ -32,6 +32,8 @@ const PRELUDE: &str = include_str!("electron.js");
 const NODE: &str = "";
 /// How many of its last lines an app is quoted with when it does not start.
 const QUOTED: usize = 8;
+/// How long Node may take to pause before it is let go once more.
+const PAUSE_TIMEOUT: Duration = Duration::from_millis(20);
 
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,7 +162,12 @@ impl Main {
         let sent = ["Debugger.enable", LET_GO].map(|method| node.send(Some(NODE), method, json!({})));
         let gone = || PluginError::closed("the app ended before it could be tested");
         let paused = loop {
-            let event = events.recv().await.ok_or_else(gone)?;
+            let Ok(event) = timeout(PAUSE_TIMEOUT, events.recv()).await else {
+                // Node listens before it waits, and forgets that it was let go in between.
+                drop(node.send(Some(NODE), LET_GO, json!({})));
+                continue;
+            };
+            let event = event.ok_or_else(gone)?;
             if event.method == "Debugger.paused" {
                 break event.parse::<Paused>()?;
             }

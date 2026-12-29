@@ -6,7 +6,7 @@ pub use platform::{Door, Reader, Writer};
 
 /// Where Node finds the door of that name.
 fn place(name: &str) -> PathBuf {
-    if cfg!(windows) { format!(r"\\.\pipe\{name}").into() } else { std::env::temp_dir().join(name) }
+    if cfg!(windows) { format!(r"\\.\pipe\{name}").into() } else { crate::runtime::socket(name) }
 }
 
 #[cfg(unix)]

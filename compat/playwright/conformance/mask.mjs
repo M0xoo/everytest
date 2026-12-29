@@ -68,7 +68,7 @@ test('is cut off', async ({ page }) => {
   await page.getByLabel('Name').focus();
   await page.keyboard.type('Grace\\t' + SHOP_CUT, { delay: 400 });
 });
-test('refuses ' + SHOP_PASSWORD, ({}, info) => writeFileSync(info.outputPath('note.txt'), ''));
+test('refuses ' + SHOP_PASSWORD, ({}, info) => writeFileSync(info.outputPath('note.txt'), info.snapshotPath?.() ?? ''));
 test.afterAll(async ({ browser }) => {
   const page = await browser.newPage();
   await page.goto('http://127.0.0.1:4481/');

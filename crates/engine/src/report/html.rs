@@ -139,8 +139,9 @@ fn tried(run: &Run, files: &mut Files) -> io::Result<Value> {
     if !result.page_errors.is_empty() {
         views.push(json!({ "title": "Errors in the page", "lines": result.page_errors }));
     }
-    let said = result.said.iter().map(|output| match output {
-        Output::Out(text) | Output::Err(text) => text.as_str(),
+    let said = result.said.iter().filter_map(|output| match output {
+        Output::Out(text) | Output::Err(text) => Some(text.as_str()),
+        Output::Event(_) => None,
     });
     let status = match run.status() {
         "timedOut" => "failed",

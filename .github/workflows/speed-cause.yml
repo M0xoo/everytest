@@ -1,56 +1,20 @@
-name: What slows epic-stack
+name: When a port is ready
 on:
   push:
-    branches: [speed-cause]
+    branches: [port-trial]
 permissions:
   contents: read
 jobs:
-  build:
+  epic-stack:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy:
-      matrix:
-        include:
-          - { name: main, commit: dbd8679050a70fa0635acd2f44a7dd5a656cab51 }
-          - { name: shares-without47, commit: a0b4ebe7f49187d6f8a1d7ea8a36ba02ae66760b }
-          - { name: train, commit: a1b26f82beb490d0c78d359748d834c9d40e6781 }
-          - { name: shares, commit: f392627d564ea2ae0fa7f97745b835f85e697c95 }
-          - { name: speed, commit: f023f1be2547ba417408c964364ad499f6d3c922 }
-    name: build ${{ matrix.name }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ matrix.commit }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: |
-          cargo build --release --locked
-          mkdir -p built/$NAME
-          find target/release -maxdepth 1 -type f -name 'everytest*' -perm -u+x -exec cp {} built/$NAME/ \;
-          tar -cf built-$NAME.tar built
-        env:
-          NAME: ${{ matrix.name }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: built-${{ matrix.name }}
-          path: built-${{ matrix.name }}.tar
-          retention-days: 3
-  epic-stack:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: trial
           path: ours
-      - run: cp ours/trial/repeat.mjs . && rm -rf ours
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: built-*
-          merge-multiple: true
-      - run: for file in built-*.tar; do tar -xf "$file"; done
+      - run: cp ours/trial/port.mjs . && rm -rf ours
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
@@ -62,11 +26,4 @@ jobs:
           npx prisma migrate deploy
           npx prisma generate --sql
           npm run build
-          npx playwright install chromium
-      - run: node repeat.mjs project . 3 1 playwright=playwright main=built/main/everytest train=built/train/everytest shares=built/shares/everytest shares-without47=built/shares-without47/everytest speed=built/speed/everytest | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: epic-stack
-          path: results
-          retention-days: 14
+      - run: node port.mjs project

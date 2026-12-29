@@ -14,11 +14,9 @@ export function shows(name) {
   return features[name] || asked.includes(name);
 }
 
-/** Keeps what is between {{if feature}} and {{end}} if the feature is shown, {{if !feature}} if it is not, and puts in the pictures. */
+/** Puts in the pictures. */
 export function fill(html) {
-  return html
-    .replace(/\{\{if (!?)([\w-]+)\}\}([^]*?)\{\{end\}\}/g, (_, not, name, inner) => (shows(name) === !not ? inner : ''))
-    .replace(/\{\{shot ([\w-]+) "([^"]+)"\}\}/g, (_, name, alt) => ['light', 'dark'].map((theme) => shot(name, theme, alt)).join(''));
+  return html.replace(/\{\{shot ([\w-]+) "([^"]+)"\}\}/g, (_, name, alt) => ['light', 'dark'].map((theme) => shot(name, theme, alt)).join(''));
 }
 
 function shot(name, theme, alt) {

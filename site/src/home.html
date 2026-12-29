@@ -65,10 +65,9 @@ Nothing on the page matches. The closest:
 The page then: http://127.0.0.1:4391/cart "Tinmug"
   heading "Your cart"
   text "Enamel mug"
-  button "Place order"</pre><div class="txt"><h2>Failures show what was there instead</h2><p>You see the closest match, every step so far and the page as text. An agent can read that without a screenshot.</p><p>Every plugin can show what there was to see, yours too.</p>{{if studio}}<p>After your fix, the next run <a href="{{root}}docs/carry-on/">carries on from that step</a>.</p>{{end}}</div></div></section>
+  button "Place order"</pre><div class="txt"><h2>Failures show what was there instead</h2><p>You see the closest match, every step so far and the page as text. An agent can read that without a screenshot.</p><p>Every plugin can show what there was to see, yours too.</p></div></div></section>
 
-{{if !studio}}<section><div class="wrap split"><div class="txt"><h2>Fix it, then carry on from that step</h2><p>Run one test. If it fails late, it waits where it stopped, with its page and servers open. Run it again and it goes on from there.</p><p>Once it passes, the whole test runs once from the start to make sure.</p></div>
-<div class="legs"><div><p>Step 6 fails</p><div><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span class="stop">6</span><span class="rest">7</span><span class="rest">8</span></div></div><div><p>After your fix, only the rest runs</p><div><span class="kept">1</span><span class="kept">2</span><span class="kept">3</span><span class="kept">4</span><span class="kept">5</span><span class="go">6</span><span class="go">7</span><span class="go">8</span></div></div></div></div></section>{{end}}
+<section id="carry-on"><div class="wrap head"><h2>Fix it, then carry on from that step</h2><p>Run one test. If it fails late, it waits there with its page and servers open, and the next run <a href="{{root}}docs/carry-on/">goes on from that step</a>.</p></div></section>
 
 {{look}}
 </main>

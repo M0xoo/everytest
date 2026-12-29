@@ -282,8 +282,8 @@ impl Worker {
         grep_invert: Option<&str>,
     ) -> Result<Collected, Refusal> {
         let config = self.config();
-        let pattern = |text: Option<&str>| Patterns::from_text(text);
-        let (grep, grep_invert) = (pattern(grep)?, pattern(grep_invert)?);
+        let grep = Patterns::from_option("--grep", grep)?;
+        let grep_invert = Patterns::from_option("--grep-invert", grep_invert)?;
         let mut left: Vec<LeftOver> = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
         let mut chosen = Vec::new();
@@ -369,7 +369,7 @@ impl Worker {
         chosen.retain(|(test, _)| !left.iter().any(|left| left.file == test.file));
         let has_only = chosen.iter().any(|(_, is_chosen)| *is_chosen);
         let tests = chosen.into_iter().filter(|(_, is_chosen)| *is_chosen || !has_only).map(|(test, _)| test).collect();
-        Ok(Collected { tests, errors, has_only, left })
+        Ok(Collected { tests, errors, has_only, left, declared: HashMap::new() })
     }
 
     /// Whether a test asks for something this worker cannot give it.

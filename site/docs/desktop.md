@@ -1,6 +1,6 @@
 ---
 title: Mac apps
-description: Test a desktop app in the background, while you go on working.
+description: Test a desktop app by the names of its buttons, fields and menus.
 short: Mac
 ---
 
@@ -19,7 +19,7 @@ test('writes a note', async ({ desktop }) => {
 });
 ```
 
-Apps stay in the background: nobody loses the mouse, the keyboard or the front window, and tests can use many apps at once.
+EveryTest starts your app hidden, and uses it through what it tells assistive technology.
 
 ## Menus and shortcuts
 

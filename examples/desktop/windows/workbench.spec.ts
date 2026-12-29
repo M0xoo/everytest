@@ -31,10 +31,11 @@ test('opens the menu of one row of many', async ({ desktop }) => {
 
 test('checks a box in one row of many', async ({ desktop }) => {
   await desktop.getByRole('tab', { name: 'Tools' }).click();
-  await desktop.getByRole('checkbox', { name: 'Tool 3', exact: true }).click();
+  await desktop.getByRole('option', { name: 'Tool 3', exact: true }).click();
+  await desktop.press('Space');
   await expect(desktop.getByTestId('status')).toHaveText('Packed Tool 3');
-  await expect(desktop.getByRole('checkbox', { name: 'Tool 3', exact: true })).toBeChecked();
-  await expect(desktop.getByRole('checkbox', { name: 'Tool 2', exact: true })).not.toBeChecked();
+  await expect(desktop.getByRole('option', { name: 'Tool 3', exact: true })).toBeChecked();
+  await expect(desktop.getByRole('option', { name: 'Tool 2', exact: true })).not.toBeChecked();
 });
 
 test('renames one row of many', async ({ desktop }) => {

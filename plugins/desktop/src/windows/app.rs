@@ -560,6 +560,8 @@ fn click(nodes: &[Node], openers: &[Node], point: Point, focus: &impl Fn(&Node) 
             "button" | "menuitem" if !is_window && window.is_from_forms() && window.is_inside(point) => {
                 window.click_inside(point, 1).is_ok()
             }
+            // A name that can be changed, not yet a field: the click is for its row.
+            "textbox" if window.is_kind("SYSLISTVIEW32") => false,
             "textbox" | "searchbox" | "spinbutton" | "slider" => return Some((!focus(node)).then(|| node.clone())),
             "combobox" => node.open(!node.is_open()),
             "option" | "row" | "treeitem" | "tab" | "radio" => {

@@ -13,6 +13,7 @@
   --bad: light-dark(#b8322a, #ff8d82);
   --on-bad: light-dark(#fff, #17191d);
   --rail: light-dark(#dfe2e6, #343940);
+  --chosen: color-mix(in srgb, var(--rail) 55%, var(--bg));
   --yellow: #ffc400;
   --mono: "Geist Mono", ui-monospace, monospace;
 }
@@ -87,7 +88,8 @@ nav b { font-weight: 600; margin-left: 6px; }
 .switch a:hover, .switch button:hover { background: var(--bg); }
 .switch a b { display: block; font-weight: 600; }
 .switch small { color: var(--soft); font-size: 14px; }
-.switch [aria-current] { box-shadow: inset 3px 0 0 var(--yellow); }
+.switch a[aria-current] { position: relative; padding-right: 40px; background: var(--chosen); }
+.switch a .icon { position: absolute; right: 12px; top: calc(50% - 8px); }
 
 .who { white-space: nowrap; }
 .who .icon { margin-right: 6px; }
@@ -102,7 +104,7 @@ nav b { font-weight: 600; margin-left: 6px; }
 .others h2 { font-size: 20px; margin-bottom: 14px; }
 
 /* what to fix */
-.new { margin-top: 20px; padding: 4px 0 4px 20px; border-left: 4px solid var(--yellow); }
+.new { margin-top: 20px; padding: 12px 16px; border-radius: 8px; background: var(--chosen); }
 .items { border-top: 2px solid var(--ink); }
 .item { display: grid; grid-template-columns: 240px 1fr auto; gap: 36px; padding: 32px 0; border-bottom: 1px solid var(--line); align-items: start; }
 .item h2 { font-size: 32px; line-height: 1.2; letter-spacing: -.025em; max-width: 24ch; font-weight: 500; overflow-wrap: anywhere; }
@@ -203,7 +205,7 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
 .steps em { font-style: normal; color: var(--soft); font-size: 14px; }
 .steps button:hover b { text-decoration: underline; }
 .steps [aria-current] b { font-weight: 650; }
-.steps li:has([aria-current]) { box-shadow: -14px 0 0 var(--bg), -18px 0 0 var(--yellow); }
+.steps li:has([aria-current]) { margin: 0 -14px; padding: 0 14px; border-radius: 8px; background: var(--chosen); }
 .steps .bad .number, .steps .bad em { color: var(--bad); }
 .steps .bad b { font-weight: 650; }
 .why { padding: 0 0 18px 44px; }
@@ -220,7 +222,7 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
 .file ul { padding-bottom: 12px; }
 .file li { display: flex; gap: 10px; padding: 4px 0 4px 4px; align-items: baseline; color: var(--soft); font-size: 15px; }
 .file em { margin-left: auto; font-style: normal; white-space: nowrap; }
-.agent { white-space: pre-wrap; font-size: 13.5px; line-height: 1.6; border-left: 4px solid var(--yellow); padding: 4px 0 4px 24px; overflow-wrap: anywhere; }
+.agent { white-space: pre-wrap; font-size: 13.5px; line-height: 1.6; border: 1px solid var(--line); border-radius: 8px; background: var(--lift); padding: 18px 20px; overflow-wrap: anywhere; }
 
 @media (max-width: 900px) {
   .wide { width: calc(100% - 32px); }
@@ -249,7 +251,7 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
   .heading h2 { font-size: 21px; }
   .screen b { font-size: 11px; padding: 6px 7px; }
   .screen i { border-width: 2px; }
-  .steps li:has([aria-current]) { box-shadow: -8px 0 0 var(--bg), -12px 0 0 var(--yellow); }
+  .steps li:has([aria-current]) { margin: 0 -10px; padding: 0 10px; }
 }
 /* a team */
 input:not([type=range]), select { font: inherit; letter-spacing: inherit; background: var(--bg); border: 0; border-bottom: 2px solid var(--ink); padding: 2px 8px; font-weight: 600; max-width: 100%; border-radius: 0; }

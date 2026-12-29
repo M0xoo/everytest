@@ -16,5 +16,19 @@ for (const [width, height] of SIZES) {
         await looksGood(page, name);
       }
     });
+
+    test(`what opens on a page fits ${width} pixels, ${colorScheme}`, async ({ pages, page }) => {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      await pages.open('/acme');
+      await expect(page.locator('.item')).toHaveCount(3);
+      await page.locator('.switch summary').click();
+      await expect(page.locator('.switch [aria-current]')).toBeVisible();
+      await looksGood(page, 'menu');
+      await page.locator('.switch summary').click();
+      await page.route('**/runs?limit=1', route => route.fulfill({ json: { runs: [{ id: 'r_217', state: 'running' }], more: true } }));
+      await expect(page.getByText('There is something new.')).toBeVisible({ timeout: 15_000 });
+      await looksGood(page, 'new');
+    });
   }
 }

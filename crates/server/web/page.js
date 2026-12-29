@@ -132,7 +132,7 @@ export function header(me, account, here, fixes) {
   const other = ({ id, name, own, people, used, of }) =>
     h('a', { href: `/${id}`, 'aria-current': id === account?.id && 'true' },
       h('b', {}, name),
-      h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${used} of ${of} minutes`].filter(Boolean).join(', ')));
+      h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${used} of ${of} minutes`].filter(Boolean).join(', ')), id === account?.id && icon('tick'));
   const menu = h('details', { class: 'switch' },
     h('summary', { 'aria-label': `Your account and teams. Now: ${account?.name ?? me.name}` }, account?.name ?? me.name),
     h('div', {}, me.accounts.map(other),

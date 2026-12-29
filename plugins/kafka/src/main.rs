@@ -1,6 +1,7 @@
 //! What an app sends through Kafka: sending messages, and waiting until the app has sent one.
 
 mod broker;
+mod client;
 
 use std::time::Duration;
 

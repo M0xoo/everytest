@@ -174,7 +174,7 @@ fn said(report: &Report, runs: &[Run], settings: &Settings) -> Vec<Element> {
             match output {
                 Output::Out(text) => out += text,
                 Output::Err(text) => err += text,
-                Output::Event(_) => {}
+                Output::Event(_) | Output::Kept(_) => {}
             }
         }
         for path in run.result.attachments.iter().filter_map(|attachment| attachment["path"].as_str()) {

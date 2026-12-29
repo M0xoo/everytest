@@ -10,8 +10,8 @@ use std::{
 };
 
 use everytest_protocol::{
-    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, PluginError, Request, SessionId, Typed, from_json, read_frame,
-    to_json, write_frame,
+    Forecast, Hello, Json, Message, Method, PROTOCOL_VERSION, Phase, PluginError, Request, SessionId, Typed, from_json,
+    read_frame, to_json, write_frame,
 };
 use serde::Deserialize;
 use tokio::{
@@ -144,7 +144,7 @@ impl Plugins {
     pub fn call(&self, worker: WorkerId, outbox: &Outbox, call: Call, console: Option<&Console>) {
         match self.get(&call.plugin) {
             Ok(plugin) => plugin.send(call, worker, outbox, console),
-            Err(error) => reply(outbox, call.id, Err(error)),
+            Err(error) => reply(outbox, call.id, Err(error), Vec::new()),
         }
     }
 
@@ -209,7 +209,7 @@ impl Plugin {
         let typing = console.and_then(|console| Typing::of(&call, console));
         let mut routes = self.routes.lock().unwrap();
         if let Some(failure) = &routes.failure {
-            return reply(outbox, call.id, Err(failure.clone()));
+            return reply(outbox, call.id, Err(failure.clone()), Vec::new());
         }
         if call.method == Method::Close
             && let Some(session) = call.session
@@ -253,7 +253,7 @@ impl Plugin {
         let mut routes = self.routes.lock().unwrap();
         for (_, caller) in routes.callers.drain() {
             if let Caller::Worker { outbox, id, .. } = caller {
-                reply(&outbox, id, Err(error.clone()));
+                reply(&outbox, id, Err(error.clone()), Vec::new());
             }
         }
         routes.failure.get_or_insert(error);
@@ -278,7 +278,7 @@ impl Plugin {
                     {
                         routes.sessions.insert(session, Owner { worker, outbox: outbox.clone() });
                     }
-                    reply(&outbox, id, outcome);
+                    reply(&outbox, id, outcome, message.phases);
                 }
                 Some(Caller::Engine) => {
                     // The only answer the engine needs is a refused handshake.
@@ -319,12 +319,12 @@ fn signal(_: ExitStatus) -> Option<i32> {
     None
 }
 
-fn reply(outbox: &Outbox, id: u64, outcome: Result<Option<Json>, PluginError>) {
+fn reply(outbox: &Outbox, id: u64, outcome: Result<Option<Json>, PluginError>, phases: Vec<Phase>) {
     let (result, error) = match outcome {
         Ok(result) => (result, None),
         Err(error) => (None, Some(error)),
     };
-    let _ = outbox.send(ToWorker::Reply { id, result, error });
+    let _ = outbox.send(ToWorker::Reply { id, result, error, phases });
 }
 
 async fn write(input: ChildStdin, mut outgoing: mpsc::UnboundedReceiver<Request>) {

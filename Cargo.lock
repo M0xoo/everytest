@@ -768,10 +768,12 @@ dependencies = [
  "everytest-engine",
  "everytest-protocol",
  "everytest-remote",
+ "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "regress",
  "reqwest",
  "serde",
  "serde_json",
@@ -794,6 +796,7 @@ dependencies = [
 name = "everytest-store"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "everytest-plugin-sdk",
  "rusqlite",
  "serde_json",

@@ -820,7 +820,11 @@ impl Plugin for Chromium {
             return Ok(());
         }
         let disposal = session.context.of(json!({}));
-        drop(session.cdp.send(None, "Target.disposeBrowserContext", disposal));
+        let cdp = Arc::clone(&session.cdp);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), page::LOADED.notified()).await;
+            drop(cdp.send(None, "Target.disposeBrowserContext", disposal));
+        });
         Ok(())
     }
 
@@ -860,7 +864,9 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             let Goto { url, referrer, until } = from_json(params)?;
             let frame = page.frame(within()?, deadline).await?;
-            to_json(&page.goto(&frame, &url, referrer.as_deref(), until, deadline).await?)
+            let loaded = page.goto(&frame, &url, referrer.as_deref(), until, deadline).await;
+            page::LOADED.notify_waiters();
+            to_json(&loaded?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]

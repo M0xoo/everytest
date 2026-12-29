@@ -20,6 +20,7 @@ use crate::{
     tab::{BINDING, LoadState, Reporter, State, Tab},
 };
 
+pub static LOADED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// How long a page may stay busy once it is loaded.
 const START_UP_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long a window that was opened may take to get the document it was opened for, before it gets another one.

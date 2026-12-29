@@ -355,7 +355,7 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
         console.began(&kept.test.id, 0, true, crew.place(kept.worker).1);
         crew.send(kept.worker, ToWorker::CarryOn {});
         let attempt = crew
-            .expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(attempt) } else { None })
+            .expect(kept.worker, |message| if let FromWorker::CarriedOn(attempt) = message { Some(*attempt) } else { None })
             .await;
         match &attempt {
             // The worker knows the changed test by now, so next it takes the app for what changed.

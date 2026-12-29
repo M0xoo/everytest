@@ -70,7 +70,7 @@ pub enum FromWorker {
         failed: bool,
         kept: bool,
     },
-    CarriedOn(CarriedOn),
+    CarriedOn(Box<CarriedOn>),
     GlobalDone {
         env: HashMap<String, String>,
     },

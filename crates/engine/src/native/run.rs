@@ -459,7 +459,7 @@ impl Worker {
                 send(FromWorker::End(Box::new(attempt.result(turn.index, true))));
                 send(FromWorker::Done { remaining: Vec::new(), failed: true, kept: true });
                 while let Some(ToWorker::CarryOn {}) = jobs.recv().await {
-                    send(FromWorker::CarriedOn(attempt.carry_on(turn.index).await));
+                    send(FromWorker::CarriedOn(Box::new(attempt.carry_on(turn.index).await)));
                 }
                 // Whoever kept it is done with it.
                 attempt.finish(&project).await;

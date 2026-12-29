@@ -265,8 +265,10 @@ fn says_why_a_browser_does_not_start() {
 }
 
 /// A whole browser takes far longer to open a page than the one that is only for tests, which had another name before.
+#[cfg(unix)]
 #[test]
 fn prefers_the_browser_without_a_window() {
+    use std::os::unix::fs::PermissionsExt;
     for name in ["chrome-headless-shell", "headless_shell"] {
         let builds = std::env::temp_dir().join(format!("everytest-builds-{}-{name}", std::process::id()));
         for (build, program) in [("chromium_headless_shell-1/chrome-linux", name), ("chromium-1/chrome-linux", "chrome")] {

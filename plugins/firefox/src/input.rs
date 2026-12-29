@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use everytest_plugin_sdk::{PluginError, Result, Typed, to_json};
+use everytest_plugin_sdk::{PluginError, Result, Typed, phases, to_json};
 use everytest_web::{
     keys::{self, Key, modifier_bits, unknown_key, wanted_modifiers},
     params::{Aim, Aimed, Button, ClickOptions, Drag, Point},
@@ -137,7 +137,7 @@ impl Page {
             match self.outwards(&frame, point, aimed.force).await? {
                 Ok(point) => return Ok((point, frame)),
                 Err(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Err(_) => sleep(PAUSE).await,
+                Err(_) => phases::spend(phases::COVERED, sleep(PAUSE)).await,
             }
         }
     }
@@ -282,13 +282,12 @@ impl Page {
         self.let_draw().await;
     }
 
-    /// Editors put the caret behind what was typed once they have drawn it, so a key that types nothing itself comes after that.
+    /// Editors put the caret behind what was typed once they have drawn it, so a key that moves the caret comes after that.
     async fn catch_up_for(&self, key: &str, modifiers: u8) {
-        let types = keys::lookup(key, false).is_some_and(|key| key.text.is_some());
         {
             let mut held = self.held();
-            let is_command = !types || (held.modifiers | modifiers) & !keys::SHIFT != 0;
-            held.is_fresh |= held.has_typed && is_command && keys::modifier_bit(key).is_none();
+            let moves_caret = keys::lookup(key, false).is_some_and(|key| moves_caret(held.modifiers | modifiers, &key.code));
+            held.is_fresh |= held.has_typed && moves_caret;
         }
         self.catch_up().await;
     }
@@ -385,6 +384,17 @@ impl Page {
         held.modifiers &= !keys::modifier_bit(&key.key).unwrap_or(0);
         Ok(Step::Key(json!({ "type": "keyUp", "value": value_of(&key).ok_or_else(|| unknown_key(name))? })))
     }
+}
+
+/// Whether the key puts the caret elsewhere in a text or selects some of it, without changing it.
+fn moves_caret(modifiers: u8, code: &str) -> bool {
+    let is_mac = cfg!(target_os = "macos");
+    let command = if is_mac { keys::META } else { keys::CONTROL };
+    code.starts_with("Arrow")
+        || matches!(code, "Home" | "End" | "PageUp" | "PageDown")
+        || modifiers & command != 0 && code == "KeyA"
+        // The lines of a text, as in Emacs.
+        || is_mac && modifiers & keys::CONTROL != 0 && matches!(code, "KeyA" | "KeyB" | "KeyE" | "KeyF" | "KeyN" | "KeyP")
 }
 
 /// The character that stands for a key: its own, or one that WebDriver sets aside for it.

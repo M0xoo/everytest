@@ -9,6 +9,7 @@ use std::{
 };
 
 use everytest_language::Name;
+use everytest_protocol::phase;
 use indexmap::IndexMap;
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
@@ -411,7 +412,9 @@ impl Pool {
                     (Value::object(factory.into_iter().chain(BrowserType::all()).collect()), Ending::None)
                 }
                 Source::Value(function) => {
+                    let shown = of_fixture(&item.name);
                     let work = run(world, &item.name, function, Value::object(needs), info);
+                    let work = steps::spend(world, phase::CODE, Some(&shown), work);
                     let of_worker = || world.project.borrow().as_ref().map(|project| project.timeout);
                     let own = item.timeout.or_else(|| of_worker().filter(|_| item.scope == Scope::Worker));
                     match (&test, own) {
@@ -436,8 +439,9 @@ impl Pool {
                     let _ = release.send(());
                     // A test has a limit of its own for this.
                     let limit = world.project.borrow().as_ref().map(|project| project.timeout);
+                    let shown = of_fixture(&live.definition.name);
                     match limit.filter(|limit| self.life == Life::Worker && !limit.is_zero()) {
-                        None => finished.await.unwrap_or(Ok(())),
+                        None => steps::spend(world, phase::CODE, Some(&shown), finished).await.unwrap_or(Ok(())),
                         Some(limit) => timeout(limit, finished).await.map_or_else(
                             |_| {
                                 let name = &live.definition.name;
@@ -511,6 +515,10 @@ pub fn plugins(table: &Table, names: &[Name]) -> Flow<BTreeSet<Need>> {
         Ok(Need { plugin: plugin.to_string(), config })
     };
     plugins.into_iter().map(need).collect()
+}
+
+fn of_fixture(name: &str) -> String {
+    format!("fixture \"{name}\"")
 }
 
 fn find(table: &Table, name: &str) -> Flow<Rc<Definition>> {

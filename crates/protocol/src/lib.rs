@@ -45,6 +45,17 @@ pub enum Method {
     Unknown,
 }
 
+impl Method {
+    /// What the time of a request goes on if nothing more exact is known.
+    pub fn phase(self) -> &'static str {
+        match self {
+            Self::Hello | Self::Prepare | Self::Open => phase::START,
+            Self::Close | Self::Shutdown => phase::CLOSE,
+            Self::Call | Self::Unknown => phase::UNEXPLAINED,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
@@ -89,6 +100,69 @@ pub struct Message {
     pub session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Json>,
+    /// What the time of the action went on. A plugin that leaves it out works all the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
+}
+
+/// A part of the time that something took, and why. Where two overlap, the one that began later counts, the shorter one if
+/// they began together, and the first of two that are the same.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Phase {
+    /// One of [`phase`].
+    pub kind: String,
+    /// Milliseconds since the plugin was asked.
+    pub at: f64,
+    pub ms: f64,
+    /// What exactly, such as what was in the way. It is shown and kept, so it never has what a test typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// The kinds of [`Phase`], by whose time it is.
+pub mod phase {
+    // The app's: it was not ready.
+    /// It loads a page or a screen.
+    pub const LOAD: &str = "load";
+    /// The element is not there yet.
+    pub const FIND: &str = "find";
+    pub const VISIBLE: &str = "visible";
+    pub const ENABLED: &str = "enabled";
+    /// The element still moves.
+    pub const STILL: &str = "still";
+    /// Something else is in front of the element.
+    pub const COVERED: &str = "covered";
+    /// What a test expects is not so yet.
+    pub const CONDITION: &str = "condition";
+    /// It waits for an answer from a server.
+    pub const REQUEST: &str = "request";
+    /// It reacts to input, or runs a script or a command for the test.
+    pub const HANDLE: &str = "handle";
+
+    // The test's.
+    /// A pause of a fixed length.
+    pub const SLEEP: &str = "sleep";
+    /// Its own code.
+    pub const CODE: &str = "code";
+
+    /// A wait that ran out. It is the test's if the test passed all the same, and nobody's as long as the cause is not known.
+    pub const LIMIT: &str = "limit";
+
+    // Ours.
+    /// Starting a browser, an app, a device or a service.
+    pub const START: &str = "start";
+    /// Closing it again.
+    pub const CLOSE: &str = "close";
+    pub const INPUT: &str = "input";
+    /// Pictures, videos and traces.
+    pub const EVIDENCE: &str = "evidence";
+    /// The app was ready, and this was not seen or trusted yet.
+    pub const NOTICE: &str = "notice";
+    /// Everything else that is known to be ours.
+    pub const ENGINE: &str = "engine";
+
+    /// Nobody can say.
+    pub const UNEXPLAINED: &str = "unexplained";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

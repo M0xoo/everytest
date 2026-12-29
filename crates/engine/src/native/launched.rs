@@ -54,7 +54,7 @@ impl Hold {
         // It ends with the attempt that has it.
         world.cannot_repeat();
         let config = json!({ "whole": true, "launch": launch });
-        let work = world.line.request(kind, Method::Open, None, None, &config);
+        let work = world.line.request(world, kind, Method::Open, None, None, &config);
         let opened = perform(world, || format!("{title} {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         opened
             .and_then(|session| parsed(session.as_ref()))
@@ -69,7 +69,7 @@ impl Hold {
 
     async fn end(&self, world: &World) -> Flow<()> {
         world.line.holders.borrow_mut().remove(&(Name::clone(&self.0), self.1));
-        let closed = world.line.request(&self.0, Method::Close, Some(self.1), None, &Json::Null).await;
+        let closed = world.line.request(world, &self.0, Method::Close, Some(self.1), None, &Json::Null).await;
         closed.map(drop).map_err(|error| failed("closing the browser", &error))
     }
 }
@@ -147,7 +147,7 @@ impl Browser {
             forecast["config"] = json!({ "launch": launch });
         }
         if self.started.borrow_mut().insert(forecast.to_string()) {
-            let work = world.line.request(&self.kind, Method::Prepare, None, None, &forecast);
+            let work = world.line.request(world, &self.kind, Method::Prepare, None, None, &forecast);
             // If it cannot start, opening a context says why.
             let _ = test.apart("browser".into(), Duration::ZERO, work).await;
         }
@@ -351,7 +351,7 @@ async fn launch(world: &World, kind: Name, given: Fields) -> Flow<Rc<Browser>> {
         let start = STARTS.lock().unwrap().entry(name.clone()).or_default().take();
         browser.start = Some(start);
         let forecast = json!({ "sessions": 1, "at_once": 1, "config": { "launch": browser.config(world)? } });
-        let work = world.line.request(&browser.kind, Method::Prepare, None, None, &forecast);
+        let work = world.line.request(world, &browser.kind, Method::Prepare, None, None, &forecast);
         let started = perform(world, || format!("launch {forecast}"), false, None, work).await;
         started.unwrap_or_else(|_| Err(diverged())).map_err(|error| failed("browserType.launch", &error))?;
         STARTS.lock().unwrap().entry(name).or_default().ready = Some(start);
@@ -447,7 +447,7 @@ impl BrowserServer {
         launch["number"] = next_number().into();
         let hold = Hold::open(world, &wanted.kind, "browserType.launchServer", &launch).await?;
         let nothing = json!({});
-        let work = world.line.request(&hold.0, Method::Call, Some(hold.1), Some("endpoint"), &nothing);
+        let work = world.line.request(world, &hold.0, Method::Call, Some(hold.1), Some("endpoint"), &nothing);
         let told = perform(world, || "endpoint".to_owned(), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let Endpoint { address, pid } =
             told.and_then(|told| parsed(told.as_ref())).map_err(|error| failed("browserType.launchServer", &error))?;

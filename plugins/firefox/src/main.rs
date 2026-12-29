@@ -25,10 +25,13 @@ use std::{
 
 use bidi::{Bidi, Newcomer};
 use browser::{Browser, Launch};
-use everytest_plugin_sdk::{Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, serve, to_json};
+use everytest_plugin_sdk::{
+    Action, ActionKind, Events, Forecast, Json, Plugin, PluginError, Result, from_json, phases, serve, to_json,
+};
 use everytest_web::{
     params::{Button, Call, ClickOptions, Decision, Elements, LoadState, Point, Settings, Topic, one},
     picture::Area,
+    whole,
 };
 use page::Page;
 use serde::Deserialize;
@@ -174,6 +177,47 @@ impl Firefox {
             }
         }
     }
+
+    async fn answer(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        let bidi = &session.browser.bidi;
+        match action {
+            "new_page" => {
+                let page = Page::open(bidi, &session.user, false).await?;
+                return to_json(&session.pages.add(page, &session.events));
+            }
+            // Firefox tells nobody what its service workers ask for.
+            "hold_worker_requests" => return to_json(&()),
+            "cookies" | "add_cookie" => return cookies::act(session, action, params).await,
+            _ => {}
+        }
+        let scope: Scope = from_json(params)?;
+        let page = session.page(scope.page)?;
+        let deadline = Instant::now() + Duration::from_millis(scope.timeout);
+        match action {
+            "begin_page" => {
+                #[derive(Deserialize)]
+                struct Begin<'a> {
+                    #[serde(borrow)]
+                    calls: Vec<(&'a str, &'a RawValue)>,
+                }
+                let prepared = async {
+                    for (action, params) in from_borrowed::<Begin>(params)?.calls {
+                        act(&page, action, Some(params), deadline).await?;
+                    }
+                    Ok(())
+                }
+                .await;
+                page.let_load().await?;
+                prepared?;
+                to_json(&page.begin(deadline).await?)
+            }
+            "close_page" => {
+                session.pages.open.lock().unwrap().remove(&scope.page);
+                to_json(&page.close().await?)
+            }
+            _ => act(&page, action, params, deadline).await,
+        }
+    }
 }
 
 /// What every page action carries.
@@ -312,44 +356,7 @@ impl Plugin for Firefox {
     }
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
-        let bidi = &session.browser.bidi;
-        match action {
-            "new_page" => {
-                let page = Page::open(bidi, &session.user, false).await?;
-                return to_json(&session.pages.add(page, &session.events));
-            }
-            // Firefox tells nobody what its service workers ask for.
-            "hold_worker_requests" => return to_json(&()),
-            "cookies" | "add_cookie" => return cookies::act(session, action, params).await,
-            _ => {}
-        }
-        let scope: Scope = from_json(params)?;
-        let page = session.page(scope.page)?;
-        let deadline = Instant::now() + Duration::from_millis(scope.timeout);
-        match action {
-            "begin_page" => {
-                #[derive(Deserialize)]
-                struct Begin<'a> {
-                    #[serde(borrow)]
-                    calls: Vec<(&'a str, &'a RawValue)>,
-                }
-                let prepared = async {
-                    for (action, params) in from_borrowed::<Begin>(params)?.calls {
-                        act(&page, action, Some(params), deadline).await?;
-                    }
-                    Ok(())
-                }
-                .await;
-                page.let_load().await?;
-                prepared?;
-                to_json(&page.begin(deadline).await?)
-            }
-            "close_page" => {
-                session.pages.open.lock().unwrap().remove(&scope.page);
-                to_json(&page.close().await?)
-            }
-            _ => act(&page, action, params, deadline).await,
-        }
+        phases::spend(whole(action), self.answer(session, action, params)).await
     }
 
     async fn close(&self, session: &Session) -> Result<()> {

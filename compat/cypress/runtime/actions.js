@@ -28,6 +28,41 @@ const send = (element, kind, type, init) => {
   return { event, isPrevented: !element.dispatchEvent(event) };
 };
 
+/** A window that does not have the focus gets no events when it moves. Cypress sends them itself then, also when the page moves it. */
+const sayFocus = (win) => {
+  const { document: doc } = win;
+  doc.hasFocus = () => true;
+  const hears = (element, type, act) => {
+    let isHeard = false;
+    const hear = () => {
+      isHeard = true;
+    };
+    element.addEventListener(type, hear, { capture: true });
+    act();
+    element.removeEventListener(type, hear, { capture: true });
+    return isHeard;
+  };
+  const say = (element, type, bubbling) => {
+    element.dispatchEvent(new FocusEvent(type, { view: win }));
+    element.dispatchEvent(new FocusEvent(bubbling, { view: win, bubbles: true }));
+  };
+  const focused = () => (activeOf(doc) === doc.body ? null : activeOf(doc));
+  for (const { prototype } of [win.HTMLElement, win.SVGElement]) {
+    const { focus, blur } = prototype;
+    prototype.blur = function () {
+      const isIt = focused() === this;
+      if (!hears(this, 'blur', () => blur.call(this)) && isIt) say(this, 'blur', 'focusout');
+    };
+    prototype.focus = function (...options) {
+      const before = focused();
+      const isNew = before !== this && isFocusable(this) && !this.matches(':disabled');
+      if (hears(this, 'focus', () => focus.apply(this, options)) || !isNew) return;
+      if (before && !hears(before, 'blur', () => blur.call(before))) say(before, 'blur', 'focusout');
+      say(this, 'focus', 'focusin');
+    };
+  }
+};
+
 const failure = (command, why, force = '`{force: true}`') => `\`cy.${command.name}()\` failed because ${why}\n\nFix this problem, or use ${force} to disable error checking.`;
 /** An element as it is written, without most of what is in it. */
 const shortHtml = (element) => {

@@ -1,15 +1,17 @@
 name: Linux desktop
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [plugins/desktop/**, crates/app-sdk/**, examples/desktop/linux/**, selftest/linux-desktop/**, .github/workflows/linux-desktop.yml]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: linux-desktop-${{ github.ref }}
+  group: linux-desktop-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   linux:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -35,6 +37,7 @@ jobs:
           include-hidden-files: true
           retention-days: 3
   self-tests:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -69,6 +72,7 @@ jobs:
           include-hidden-files: true
           retention-days: 3
   web-view:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

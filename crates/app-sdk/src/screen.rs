@@ -59,6 +59,8 @@ pub struct Element {
     pub is_selected: bool,
     pub is_focused: bool,
     pub is_editable: bool,
+    /// Whether it hides what is typed.
+    pub is_secret: bool,
     pub is_scrollable: bool,
     /// The CSS selectors that fit it, of those the driver was asked about.
     pub css: Vec<String>,

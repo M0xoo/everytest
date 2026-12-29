@@ -11,9 +11,9 @@ appId: com.apple.Preferences
     text: "General"
     below: "Accessibility"
 - assertVisible:
-    text: "Accessibility"
+    text: "Settings"
     childOf:
-      id: ".*collectionView"
+      id: "Settings"
 - assertVisible:
     text: "General"
     enabled: true

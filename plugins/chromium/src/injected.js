@@ -676,6 +676,9 @@
     setTimeout(once, 100); // a page in the background is not drawn
   }
 
+  /** Waits until the page has nothing left to do. One that stays busy is taken as it is. */
+  const idle = () => new Promise((then) => requestIdleCallback(then, { timeout: 200 }));
+
   /** Calls `then` once what the page is like now is on the screen, and has had its effects. */
   function whenDrawn(then) {
     beforeDrawing(() => setTimeout(then));
@@ -1527,8 +1530,16 @@
       if (!('ok' in found)) return found;
       // Many apps only listen to what they show once it is drawn.
       if (attempts > 1 || isTreeFresh) await new Promise(whenDrawn);
-      isFirstLook = false;
-      return until(attempt, Math.max(end - performance.now(), 0));
+      for (;;) {
+        isFirstLook = false;
+        const still = await until(attempt, Math.max(end - performance.now(), 0));
+        if (!('ok' in still)) return still;
+        // What the last key made the page do comes before the next press.
+        await idle();
+        isFirstLook = true;
+        const { value } = attempt();
+        if (value && (wanted.force || (value.x === still.ok.x && value.y === still.ok.y))) return { ok: value };
+      }
     },
 
     /** Notes whether the next mouse move starts a drag and drop that the page allows. */
@@ -1733,7 +1744,7 @@
         return { value: chosen.map((option) => option.value) };
       }, timeout),
 
-    idle: () => new Promise((done) => requestIdleCallback(() => done({ ok: null }))),
+    idle: () => idle().then(() => ({ ok: null })),
     drawn: () => new Promise((done) => whenDrawn(() => done({ ok: null }))),
 
     /** Text has another size until its font is there, and only drawing it makes a page ask for that font. */

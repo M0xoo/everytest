@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -69,7 +69,8 @@ impl Aliases {
         if let Some(known) = self.known.borrow().get(file) {
             return Rc::clone(known);
         }
-        let configs = if file.ends_with("package.json") { vec![of_package(file)] } else { of_typescript(file, 0) };
+        let configs =
+            if file.ends_with("package.json") { vec![of_package(file)] } else { of_typescript(file, &mut HashSet::new(), 0) };
         let configs = Rc::new(configs);
         self.known.borrow_mut().insert(file.to_owned(), Rc::clone(&configs));
         configs
@@ -110,9 +111,10 @@ struct Settings {
     paths: Option<(PathBuf, Map<String, Json>)>,
 }
 
-fn of_typescript(file: &Path, depth: usize) -> Vec<Config> {
+/// `known` are the configs that were referred to before, which are not read again: many may refer to the same.
+fn of_typescript(file: &Path, known: &mut HashSet<PathBuf>, depth: usize) -> Vec<Config> {
     let mut references = Vec::new();
-    let Settings { base, paths } = settings(file, &mut references, depth);
+    let Settings { base, paths } = settings(file, &mut references, known, depth);
     let mut own = Vec::new();
     if let Some((folder, paths)) = paths {
         let from = base.as_ref().unwrap_or(&folder);
@@ -125,7 +127,7 @@ fn of_typescript(file: &Path, depth: usize) -> Vec<Config> {
     [own].into_iter().chain(references).collect()
 }
 
-fn settings(file: &Path, references: &mut Vec<Config>, depth: usize) -> Settings {
+fn settings(file: &Path, references: &mut Vec<Config>, known: &mut HashSet<PathBuf>, depth: usize) -> Settings {
     // Configs may lead in circles.
     const DEEPEST: usize = 10;
     let mut settings = Settings::default();
@@ -140,7 +142,7 @@ fn settings(file: &Path, references: &mut Vec<Config>, depth: usize) -> Settings
         _ => Vec::new(),
     };
     for base in bases.into_iter().filter_map(|base| extended(folder, base)) {
-        let inherited = self::settings(&base, references, depth + 1);
+        let inherited = self::settings(&base, references, known, depth + 1);
         settings.base = inherited.base.or(settings.base);
         settings.paths = inherited.paths.or(settings.paths);
     }
@@ -155,7 +157,9 @@ fn settings(file: &Path, references: &mut Vec<Config>, depth: usize) -> Settings
         let Some(path) = reference.get("path").and_then(Json::as_str) else { continue };
         let path = folder.join(path);
         let path = if path.is_dir() { path.join("tsconfig.json") } else { path };
-        references.extend(of_typescript(&path, depth + 1));
+        if fs::canonicalize(&path).is_ok_and(|path| known.insert(path)) {
+            references.extend(of_typescript(&path, known, 0));
+        }
     }
     settings
 }
@@ -221,7 +225,9 @@ fn plain(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Alias, plain};
+    use std::collections::HashSet;
+
+    use super::{Alias, of_typescript, plain};
 
     #[test]
     fn reads_what_editors_accept() {
@@ -238,5 +244,22 @@ mod tests {
         assert_eq!(alias.find("@/aliases.source"), Some(here.clone()));
         assert_eq!(alias.find("@/aliases"), None);
         assert_eq!(Alias::new("self", vec![here.clone()]).find("self"), Some(here));
+    }
+
+    #[test]
+    fn reads_configs_once_that_many_refer_to() {
+        let folder = std::env::temp_dir().join(format!("everytest-configs-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for at in 0..12 {
+            let others: Vec<_> = (0..12).map(|other| serde_json::json!({ "path": format!("{other}.json") })).collect();
+            let paths = serde_json::json!({ format!("name-{at}"): ["./file.ts"] });
+            let config = serde_json::json!({ "compilerOptions": { "paths": paths }, "references": others });
+            std::fs::write(folder.join(format!("{at}.json")), config.to_string()).unwrap();
+        }
+        let configs = of_typescript(&folder.join("0.json"), &mut HashSet::new(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let names: Vec<_> = configs.iter().flatten().map(|alias| alias.before.as_str()).collect();
+        let once = (0..12).map(|at| format!("name-{at}"));
+        assert_eq!(names, ["name-0".to_owned()].into_iter().chain(once).collect::<Vec<_>>());
     }
 }

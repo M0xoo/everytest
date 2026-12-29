@@ -168,6 +168,13 @@ for (const folder of folders) {
   // Traces keep the paths of the machine.
   const back = files(there.project, there.project, place);
   const left = files(copy, place);
+  // Only what was there before the run: what tests write has to be there too.
+  const wasThere = name => existsSync(join(repository, folder, name));
+  for (const name of [...mine.keys()].filter(name => !left.has(name) && wasThere(name))) {
+    if ((await run('git', ['check-ignore', '-q', name], there.project)).code) continue;
+    console.log(`is not sent, as Git ignores it: ${name}`);
+    left.set(name, mine.get(name));
+  }
   for (const name of mine.keys()) {
     // What tests write next to their results stays there if Git ignores it.
     if (back.has(name) || !left.has(name) || /^(test-results|playwright-report)\//.test(name)) continue;

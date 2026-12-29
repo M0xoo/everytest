@@ -19,6 +19,7 @@ mod worker;
 mod zip;
 
 pub use event::Event;
+pub use native::is_script;
 pub use output::Output;
 pub use run::{Engine, Filter, Options};
 pub use runtime::cache;

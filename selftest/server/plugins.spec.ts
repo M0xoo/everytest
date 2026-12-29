@@ -26,7 +26,7 @@ const test = base.extend<{ run: (...given: string[]) => Promise<{ said: string; 
 });
 
 test('new plugins pass their checks', async ({ run }) => {
-  for (const [kind, ...options] of [['store', 'file=check.json'], ['sign-in', ...PAGE]]) {
+  for (const [kind, ...options] of [['store', 'file=check.json'], ['sign-in', ...PAGE], ['ci', 'key-env=SIGN_IN_KEY']]) {
     expect((await run('plugin', 'new', kind, `${kind}.mjs`)).exitCode).toBe(0);
     const { said, exitCode } = await run('plugin', 'check', `./${kind}.mjs`, ...options);
     expect(said).toContain('✓ says which options it has');
@@ -37,7 +37,7 @@ test('new plugins pass their checks', async ({ run }) => {
 
 test('ours pass the same checks', async ({ run }) => {
   const github = ['service=github', 'client-id=everytest', 'client-secret-env=SIGN_IN_KEY'];
-  for (const [name, ...options] of [['store', 'file=check.db'], ['oauth', ...github]]) {
+  for (const [name, ...options] of [['store', 'file=check.db'], ['oauth', ...github], ['oidc', 'service=github']]) {
     const { said, exitCode } = await run('plugin', 'check', name, ...options);
     expect(said).not.toContain('✗');
     expect(exitCode).toBe(0);
@@ -45,6 +45,7 @@ test('ours pass the same checks', async ({ run }) => {
 });
 
 const FAULTS: [kind: string, what: string, from: string, to: string, says: string][] = [
+  ['ci', 'believes what nobody signed', 'given.length !== expected.length || !timingSafeEqual(given, expected)', 'false', '✗ refuses a token that nobody signed'],
   ['store', 'does a part of the changes', 'some(({ key, version }) => versionOf(key) !== (version ?? null))) return false;', 'every(() => false)) return false;', '✗ does all changes or none'],
   ['store', 'uses a version again', '++all.last', '(versionOf(key) ?? 0) + 1', '✗ never gives a key a version it had before'],
   ['store', 'sorts by UTF-16', '.sort(byBytes)', '.sort()', '✗ lists in the order of the bytes'],
@@ -60,7 +61,7 @@ for (const [kind, what, from, to, says] of FAULTS) {
     const code = readFileSync(join(folder, 'ours.mjs'), 'utf8');
     expect(code).toContain(from);
     writeFileSync(join(folder, 'ours.mjs'), code.replace(from, () => to));
-    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...(kind === 'store' ? ['file=check.json'] : PAGE));
+    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', ...{ store: ['file=check.json'], 'sign-in': PAGE, ci: ['key-env=SIGN_IN_KEY'] }[kind]!);
     expect(said).toContain(says);
     expect(exitCode).toBe(1);
   });

@@ -1,5 +1,6 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
+mod ci;
 mod fixture;
 mod format;
 mod report;
@@ -44,7 +45,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 7] = [fixture::KIND, format::KIND, report::KIND, secrets::KIND, KIND, store::KIND, sign_in::KIND];
+const KINDS: [&str; 8] = [fixture::KIND, format::KIND, report::KIND, secrets::KIND, KIND, store::KIND, sign_in::KIND, ci::KIND];
 
 /// Writes a plugin that works, for someone to change.
 pub fn create(kind: &str, file: &Path) -> Result<()> {
@@ -56,6 +57,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         format::KIND => include_str!("format.mjs"),
         store::KIND => include_str!("store.mjs"),
         sign_in::KIND => include_str!("sign_in.mjs"),
+        ci::KIND => include_str!("ci.mjs"),
         _ => {
             return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
         }
@@ -114,6 +116,15 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         println!("    SIGN_IN_KEY=anything everytest plugin check {shown} page=https://acme.com/sign-in key-env=SIGN_IN_KEY\n");
         println!("  Then name it in server.yml:\n\n    sign-in:");
         println!("      acme: {{ plugin: {shown}, page: https://acme.com/sign-in, key-env: SIGN_IN_KEY }}");
+        return Ok(());
+    }
+    if kind == ci::KIND {
+        println!(
+            "  {shown} knows the jobs of a CI service that signs its tokens with a key. Change `check` in it, and see whether it \
+             still refuses what it has to:\n"
+        );
+        println!("    CI_KEY=anything everytest plugin check {shown} key-env=CI_KEY\n\n  Then name it in server.yml:\n");
+        println!("    ci:\n      acme: {{ plugin: {shown}, key-env: CI_KEY }}");
         return Ok(());
     }
     if kind == report::KIND {
@@ -225,6 +236,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return store::examine(&program, name, &Target { directory, options }).await;
     } else if is(sign_in::KIND) {
         return sign_in::examine(&program, name, &Target { directory, options }).await;
+    } else if is(ci::KIND) {
+        return ci::examine(&program, name, &Target { directory, options }).await;
     } else if manifest.kinds.is_empty() {
         return fixture::examine(&program, name, &directory, &options).await;
     } else if !is(KIND) {

@@ -74,6 +74,7 @@ const PAGES: &[(&str, &str)] = pages![
     "write-a-format",
     "write-a-store",
     "write-a-sign-in",
+    "write-a-ci",
     "protocol",
 ];
 
@@ -169,6 +170,7 @@ struct ReadDocs {
     /// - write-a-format
     /// - write-a-store
     /// - write-a-sign-in
+    /// - write-a-ci
     /// - protocol
     ///
     /// Or the name of an installed plugin: what it can do. `list_plugins` has them all.

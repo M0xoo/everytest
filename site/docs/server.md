@@ -173,4 +173,4 @@ sign-in:
 
 ## Plugins of your own
 
-`store`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. [Write a store](/docs/write-a-store/) and [Write a way to sign in](/docs/write-a-sign-in/) say how. The other two have no page yet: their messages are in [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs). Ours use nothing else.
+`store`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. [Write a store](/docs/write-a-store/), [Write a way to sign in](/docs/write-a-sign-in/) and [Write a way in for CI](/docs/write-a-ci/) say how. The messages of `machines` are in [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs), and can still change. Ours use nothing else.

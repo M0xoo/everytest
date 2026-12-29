@@ -16,7 +16,8 @@ A plugin is a program of its own, in any language, that reads and writes lines o
 | A way to reach another machine | `connection: { plugin: ./tools/tunnel.mjs }` in `machines.yml` | [Write a connection](/docs/write-a-connection/) |
 | Where a server keeps what it knows | `store: { plugin: ./tools/our-store.mjs }` in `server.yml` | [Write a store](/docs/write-a-store/) |
 | How people sign in to a server | `sign-in: { acme: { plugin: ./tools/our-sign-in.mjs } }` in `server.yml` | [Write a way to sign in](/docs/write-a-sign-in/) |
-| Machines a server starts for runs, and CI jobs it knows without a key | `machines` and `ci` in `server.yml` | [Their messages](/docs/server/), without an example or checks yet |
+| Which CI jobs a server knows without a key | `ci: { acme: { plugin: ./tools/our-ci.mjs } }` in `server.yml` | [Write a way in for CI](/docs/write-a-ci/) |
+| Machines a server starts for runs | `machines` in `server.yml` | [Its messages](/docs/server/) can still change, so there is no example yet |
 
 Each one has an example to start from, and checks that tell you what is missing:
 
@@ -25,7 +26,7 @@ everytest plugin new fixture tools/mail.mjs
 everytest plugin check ./tools/mail.mjs
 ```
 
-Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `store` or `sign-in` for the others.
+Instead of `fixture`, write `format`, `report`, `secrets`, `connection`, `store`, `sign-in` or `ci` for the others.
 
 ## What is the same for all of them
 
@@ -47,6 +48,12 @@ export default defineConfig({
 ```
 
 This works with `terminal`, `android`, `ios`, `desktop`, `database`, `chromium` and the report `html`. Each run says which of them your program stands in for.
+
+### Another browser
+
+The browser is a plugin too, called `chromium`, and tests use it through `page`. The least work is to keep ours and stand in between: start `everytest-chromium`, which is next to `everytest`, pass on each line in both directions, and change only what you want.
+
+A browser of your own needs many more actions than any other plugin. An agent gets the whole list from [`read_docs`](/docs/mcp/) with the page `chromium`, and what most of them get is in [`params.rs`](https://github.com/M0xoo/everytest/blob/main/crates/web/src/params.rs). Answer those you do not have with the code `unsupported`: the step that asked for it fails. There is no example or check for a whole browser yet.
 
 ## What a plugin cannot do
 

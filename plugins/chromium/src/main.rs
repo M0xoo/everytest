@@ -560,6 +560,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("hold_requests", "Send a `route` event for requests matching `patterns`, and hold them until decided"),
     ("decide_request", "Continue, fulfill or abort the held request `id`"),
     ("response_body", "The body of the answer to the request `id`"),
+    ("hear_out", "Wait until every event of the network so far is sent"),
     ("answer_dialog", "Accept or dismiss the open dialog"),
     ("title", "The document title"),
     ("content", "The document's HTML"),
@@ -1133,6 +1134,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             page.response_body(&from_json::<Answered>(params)?.id).await
         }
+        "hear_out" => to_json(&page.hear_out().await),
         "answer_dialog" => {
             #[derive(Deserialize)]
             struct Answer {

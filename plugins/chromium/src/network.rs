@@ -357,6 +357,11 @@ impl Page {
         }
     }
 
+    /// Waits until everything that the browser said about requests is told.
+    pub async fn hear_out(&self) {
+        let _ = self.tab.state.subscribe().wait_for(|state| !state.is_behind || state.closed).await;
+    }
+
     /// The base64 encoded body of an answer.
     pub async fn response_body(&self, id: &str) -> Result<Json> {
         #[derive(Serialize, Deserialize)]

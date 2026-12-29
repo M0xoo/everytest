@@ -666,6 +666,12 @@ impl Context {
     }
 
     pub async fn close(&self, world: &Rc<World>) -> Flow<()> {
+        if !self.recorders.borrow().is_empty() {
+            for page in self.open_pages() {
+                // A plugin without it tells everything at once.
+                let _ = page.tell_plugin(world, "hear_out", json!({})).await;
+            }
+        }
         let recorders = self.recorders.take();
         for recorder in recorders {
             recorder.finish(world, self).await?;

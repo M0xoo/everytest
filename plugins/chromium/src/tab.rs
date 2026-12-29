@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
+    mem,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -143,6 +144,8 @@ pub struct State {
     pub drag: Option<Json>,
     /// Where the dialog that is open came from.
     pub dialog: Option<String>,
+    /// Something that the browser said about a request waits for its turn.
+    pub is_behind: bool,
 }
 
 impl State {
@@ -436,6 +439,8 @@ impl Tab {
             for event in next {
                 self.notice(&event);
             }
+            let is_behind = order.deadline().is_some();
+            self.state.send_if_modified(|state| mem::replace(&mut state.is_behind, is_behind) != is_behind);
         }
         self.state.send_modify(|state| state.closed = true);
         self.report("page_gone", &());

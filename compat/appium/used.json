@@ -49,7 +49,7 @@
   {"call": "logs", "uses": [0, 0, 0, 0, 0, 6, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 8, 0, 0, 0, 0, 0, 0, 0], "proof": []},
   {"call": "push file", "uses": [0, 0, 1, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[push_file]"]},
   {"call": "mobile: swipeGesture", "only": "Android", "uses": [1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[swipeGesture]"]},
-  {"call": "network", "uses": [21, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0], "proof": []},
+  {"call": "network", "uses": [21, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[setConnectivity off]", "test_effect[setConnectivity on]", "test_effect[setConnectivity, one of them]", "test_effect[setConnectivity in the air]", "test_effect[set_network_connection off]", "test_effect[set_network_connection in the air]", "test_effect[set_network_connection on]", "test_reads_the_network"]},
   {"call": "start activity", "only": "Android", "uses": [0, 0, 0, 0, 0, 10, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_effect[startActivity]"]},
   {"call": "pull file", "uses": [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0], "proof": ["test_files"]},
   {"call": "mobile: scroll", "uses": [0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0], "proof": ["test_effect[scroll]"]},

@@ -397,6 +397,8 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         "pressKey" => (&["keycode", "metastate", "isLongPress"], &[]),
         "type" => (&["text"], &[]),
         "setGeolocation" => (&["latitude", "longitude"], &[]),
+        "setConnectivity" => (&["wifi", "data", "airplaneMode"], &[]),
+        "getConnectivity" => (&["services"], &[]),
         "scroll" => (&["strategy", "selector", "maxSwipes"], &[]),
         "pullFile" => (&["remotePath", "path"], &[]),
         "pushFile" => (&["remotePath", "path"], &["payload", "data"]),
@@ -937,6 +939,20 @@ impl Session {
                 let place = json!({ "latitude": needed(arguments, "latitude")?, "longitude": needed(arguments, "longitude")? });
                 self.act("setLocation", place).await?;
             }
+            "setConnectivity" => self.connect(arguments).await?,
+            "getConnectivity" => {
+                let mut state = self.connectivity().await?;
+                let wanted: Vec<_> = match &arguments["services"] {
+                    Value::Null => return Ok(state.into()),
+                    Value::Array(names) => names.iter().collect(),
+                    name => vec![name],
+                };
+                if let Some(other) = wanted.iter().find(|name| !name.as_str().is_some_and(|name| state.contains_key(name))) {
+                    return Err(Failure::argument(format!("there is no service {other}, only wifi, data and airplaneMode")));
+                }
+                state.retain(|name, _| wanted.iter().any(|wanted| *wanted == name));
+                return Ok(state.into());
+            }
             "scroll" => {
                 let (using, value) = (text(arguments, "strategy")?, text(arguments, "selector")?);
                 // Back to the start first, as UiScrollable does.
@@ -1018,6 +1034,49 @@ impl Session {
 
     async fn is_keyboard_shown(&self) -> Result<bool> {
         Ok(self.run("dumpsys input_method | grep -c mInputShown=true").await?.0.trim() != "0")
+    }
+
+    async fn connectivity(&self) -> Result<Map<String, Value>> {
+        let said = self.shell("for name in wifi_on mobile_data airplane_mode_on; do settings get global $name; done").await?;
+        // Wi-Fi is 2 when it is on in airplane mode, and 3 when that has turned it off.
+        let is_on: Vec<_> = said.lines().map(|value| matches!(value.trim(), "1" | "2")).collect();
+        Ok(["wifi", "data", "airplaneMode"].into_iter().map(str::to_owned).zip(is_on.into_iter().map(Value::Bool)).collect())
+    }
+
+    /// Turns on and off what is named, and waits until the device says so too.
+    async fn connect(&mut self, wanted: &Value) -> Result<()> {
+        let mut left = Map::new();
+        // Airplane mode comes first, as it changes the others.
+        for (name, command) in [("airplaneMode", "cmd connectivity airplane-mode"), ("wifi", "svc wifi"), ("data", "svc data")] {
+            let on = match &wanted[name] {
+                Value::Null => continue,
+                value => value.as_bool().ok_or_else(|| Failure::argument(format!("`{name}` has to be true or false")))?,
+            };
+            self.shell(&format!("{command} {}", if on { "enable" } else { "disable" })).await?;
+            left.insert(name.to_owned(), on.into());
+        }
+        if left.is_empty() {
+            return Err(Failure::argument("one of `wifi`, `data` and `airplaneMode` is needed"));
+        }
+        let end = Instant::now() + Duration::from_secs(10);
+        while let Some((name, on)) = {
+            let state = self.connectivity().await?;
+            left.iter().find(|(name, on)| state.get(*name) != Some(on))
+        } {
+            if Instant::now() >= end {
+                return Err(Failure::unknown(format!("`{name}` did not become {on} within 10 seconds")));
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        self.did();
+        Ok(())
+    }
+
+    /// The same as one number, which is what older clients ask for.
+    async fn connection(&self) -> Result<Value> {
+        let state = self.connectivity().await?;
+        let bit = |name: &str, bit: u8| if state[name] == true { bit } else { 0 };
+        Ok(if state["airplaneMode"] == true { 1 } else { bit("wifi", 2) + bit("data", 4) }.into())
     }
 
     /// The buttons and the texts of the dialogs of the system.
@@ -1112,6 +1171,15 @@ impl Session {
             ("POST", ["appium", "app", "background"]) => "backgroundApp",
             ("POST", ["location"]) => {
                 return self.execute("setGeolocation", &body["location"]).await;
+            }
+            ("GET", ["network_connection"]) => return self.connection().await,
+            ("POST", ["network_connection"]) => {
+                let kind = &body["parameters"]["type"];
+                let kind = kind.as_u64().or_else(|| kind.as_str()?.parse().ok()).filter(|kind| matches!(kind, 0 | 1 | 2 | 4 | 6));
+                let kind = kind.ok_or_else(|| Failure::argument("the `type` of a connection is 0, 1, 2, 4 or 6"))?;
+                let wanted = json!({ "airplaneMode": kind & 1 != 0, "wifi": kind & 2 != 0, "data": kind & 4 != 0 });
+                self.connect(&wanted).await?;
+                return self.connection().await;
             }
             _ => return Err(unknown(&format!("{method} /{}", path.join("/")))),
         };
@@ -1397,6 +1465,7 @@ mod tests {
     fn refuses_parameters_that_it_would_pass_over() {
         assert!(check("startActivity", &json!({ "intent": "a/.B", "stop": false, "user": null })).is_ok());
         assert!(check("startActivity", &json!({ "intent": "a/.B", "extras": [["s", "a", "b"]] })).is_err());
+        assert!(check("setConnectivity", &json!({ "wifi": false, "bluetooth": false })).is_err());
         assert!(check("swipeGesture", &json!({ "elementId": "a", "direction": "up", "force": 500 })).is_err());
     }
 

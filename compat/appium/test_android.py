@@ -471,6 +471,12 @@ def test_a_command_that_is_not_there(driver, tell):
     tell(error=type(raised.value).__name__)
 
 
+def test_reads_the_network(driver, tell):
+    for name, state in {"off": {"wifi": False, "data": False}, "on": {"wifi": True, "data": True}}.items():
+        driver.execute_script("mobile: setConnectivity", state)
+        tell(**{name: [driver.network_connection, driver.execute_script("mobile: getConnectivity", {}), driver.execute_script("mobile: getConnectivity", {"services": ["wifi"]})]})
+
+
 # --- these have to fail ---
 
 

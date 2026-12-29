@@ -38,7 +38,11 @@ echo "kept $(run-as {SHOP} cat shared_prefs/Main.xml 2> /dev/null | grep -oE 'va
 echo "installed $(pm path {SHOP} > /dev/null 2>&1 && echo yes)"
 echo "camera $(dumpsys package {SHOP} | grep -m 1 -oE 'permission.CAMERA: granted=[a-z]+')"
 echo "file $(sha1sum {FILE} 2> /dev/null)"
+echo "network $(for name in wifi_on mobile_data airplane_mode_on; do settings get global $name; done | tr '\\n' ' ')"
 """
+
+
+ONLINE = "cmd connectivity airplane-mode disable; svc wifi enable; svc data enable"
 
 
 class Outside:
@@ -70,6 +74,7 @@ class Outside:
     def fresh(self):
         """The app as it is at its second start, on a device as it was."""
         adb("shell", f"input keyevent 224; wm dismiss-keyguard; cmd statusbar collapse; rm -f {FILE}; settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+        adb("shell", ONLINE)
         if not adb("shell", f"pm path {SHOP}").strip():
             adb("install", "-r", APP)
         adb("shell", f"am force-stop {SHOP}; pm clear {SHOP}; pm revoke {SHOP} android.permission.CAMERA; pm grant {SHOP} android.permission.ACCESS_FINE_LOCATION")

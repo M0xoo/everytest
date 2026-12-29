@@ -11,7 +11,7 @@ from selenium.webdriver.remote.command import Command
 from selenium.webdriver.support import expected_conditions as expected
 from selenium.webdriver.support.ui import WebDriverWait
 
-from conftest import APP, FILE, SHOP, adb, doing
+from conftest import APP, FILE, ONLINE, SHOP, adb, doing
 
 
 def by_id(driver, name):
@@ -94,6 +94,16 @@ def removed(driver):
     adb("uninstall", SHOP)
 
 
+def online(driver):
+    adb("shell", ONLINE)
+    time.sleep(2)
+
+
+def offline(driver):
+    adb("shell", "svc wifi disable; svc data disable")
+    time.sleep(2)
+
+
 def asleep(driver):
     adb("shell", "input keyevent 223")
     time.sleep(1)
@@ -151,6 +161,13 @@ COMMANDS = {
     "open_notifications": (nothing, lambda driver: driver.open_notifications()),
     "lock": (nothing, lambda driver: driver.lock()),
     "unlock": (asleep, lambda driver: driver.unlock()),
+    "setConnectivity off": (online, mobile("setConnectivity", wifi=False, data=False)),
+    "setConnectivity on": (offline, mobile("setConnectivity", wifi=True, data=True)),
+    "setConnectivity, one of them": (online, mobile("setConnectivity", data=False)),
+    "setConnectivity in the air": (online, mobile("setConnectivity", airplaneMode=True)),
+    "set_network_connection off": (online, lambda driver: driver.set_network_connection(0)),
+    "set_network_connection in the air": (online, lambda driver: driver.set_network_connection(1)),
+    "set_network_connection on": (offline, lambda driver: driver.set_network_connection(6)),
     "shell": (nothing, mobile("shell", command="echo", args=["Milk", ">", FILE])),
 }
 

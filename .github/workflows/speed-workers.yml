@@ -37,5 +37,6 @@ jobs:
           echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
           tar -xzf hurl.tar.gz; mv "$name/bin/hurl" hurl-program
       - run: sudo apt-get install -qy strace > /dev/null; lscpu | grep -E 'Model name|Thread|Core|^CPU\(s\)'
-      - run: node bench/trial/spread.mjs all/everytest ahead/everytest hurl-program quick-server | tee -a "$GITHUB_STEP_SUMMARY"
+      - timeout-minutes: 15
+        run: node bench/trial/spread.mjs all/everytest ahead/everytest hurl-program quick-server | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

@@ -4,7 +4,7 @@ permissions: { contents: read }
 concurrency: { group: electron-window-trial, cancel-in-progress: true }
 jobs:
   often:
-    strategy: { fail-fast: false, matrix: { system: [macos-15], part: [often] } }
+    strategy: { fail-fast: false, matrix: { system: [ubuntu-24.04, macos-15], part: [often] } }
     runs-on: ${{ matrix.system }}
     timeout-minutes: 90
     steps:

@@ -22,6 +22,7 @@ use tokio::{
 use crate::{
     Error, Filter, Result,
     door::{self, Door},
+    event::Area,
     native,
     output::{Console, Output},
     plugins::{Need, Plugins},
@@ -421,6 +422,14 @@ pub struct PageView {
     pub outline: Vec<String>,
     /// The line of `outline` that matters most.
     pub focus: Option<usize>,
+    /// Where the elements of `outline` are, for those who watch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<Option<Area>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub similar_areas: Vec<Option<Area>>,
+    /// The size of the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
 }
 
 /// One entry of a test's timeline.

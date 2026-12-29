@@ -1,6 +1,7 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
 mod door;
+mod event;
 pub mod for_node;
 mod native;
 mod output;
@@ -16,6 +17,7 @@ mod web_server;
 mod worker;
 mod zip;
 
+pub use event::Event;
 pub use output::Output;
 pub use run::{Engine, Filter, KEEP_AFTER, Options};
 pub use runtime::cache;

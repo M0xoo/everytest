@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::{
     Error, Result,
+    event::{Event, Problem},
     output::{Console, Output},
     worker::{Config, Failure, LoadError, PageView, Project, Status, Step, SubjectView, Test, TestResult},
 };
@@ -83,6 +84,22 @@ impl Run {
             Status::Passed => "passed",
             Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
+        }
+    }
+
+    pub fn event(&self, test: &Test) -> Event {
+        let problem = |error: &Failure| Problem {
+            message: error.message.clone(),
+            file: error.location.as_ref().map(|at| at.file.clone()),
+            line: error.location.as_ref().map(|at| at.line),
+        };
+        Event::Ended {
+            test: test.id.clone(),
+            status: self.status().to_owned(),
+            duration: self.result.duration,
+            kept: self.result.kept,
+            errors: self.errors().iter().map(problem).collect(),
+            page_errors: self.result.page_errors.clone(),
         }
     }
 

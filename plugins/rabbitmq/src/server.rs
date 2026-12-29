@@ -48,6 +48,7 @@ struct Host {
     alive: Connection,
     count: AtomicUsize,
     open: Mutex<BTreeSet<String>>,
+    traces: AsyncMutex<()>,
 }
 
 /// The API of the management plugin.
@@ -230,14 +231,25 @@ impl Host {
     }
 
     fn new(server: Option<Server>, address: Url, management: Management, name: String, alive: Connection) -> Self {
-        Self { server, address, management, name, alive, count: AtomicUsize::new(0), open: Mutex::default() }
+        Self {
+            server,
+            address,
+            management,
+            name,
+            alive,
+            count: AtomicUsize::new(0),
+            open: Mutex::default(),
+            traces: AsyncMutex::default(),
+        }
     }
 
     async fn space(self: &Arc<Self>) -> Result<Space> {
         let name = format!("{}_{}", self.name, self.count.fetch_add(1, Ordering::Relaxed));
         self.open.lock().unwrap().insert(name.clone());
-        let about = json!({ "tracing": true, "description": now().as_secs().to_string() });
-        self.management.ask(Method::PUT, &["vhosts", &name], Some(about)).await?;
+        let mut about = json!({ "description": now().as_secs().to_string() });
+        self.management.ask(Method::PUT, &["vhosts", &name], Some(about.clone())).await?;
+        about["tracing"] = true.into();
+        self.trace(&name, &about).await?;
         let (user, _) = user_of(&self.address);
         let all = json!({ "configure": ".*", "write": ".*", "read": ".*" });
         self.management.ask(Method::PUT, &["permissions", &name, &user], Some(all)).await?;
@@ -248,6 +260,19 @@ impl Host {
         let listens = listen(&address, &name, Arc::clone(&seen), tell).await?;
         let changes = Changes::new(Some(told), false);
         Ok(Space { host: Arc::clone(self), name, address, changes, seen, listens: Mutex::new(Some(listens)) })
+    }
+
+    /// Has the server send copies of the messages in a virtual host. RabbitMQ forgets one of two asked for at once,
+    /// and another run may ask too.
+    async fn trace(&self, name: &str, about: &Value) -> Result<()> {
+        let _one = self.traces.lock().await;
+        loop {
+            self.management.ask(Method::PUT, &["vhosts", name], Some(about.clone())).await?;
+            let host = self.management.ask(Method::GET, &["vhosts", name], None).await?;
+            if host.is_some_and(|host| host["tracing"] == true) {
+                return Ok(());
+            }
+        }
     }
 
     async fn stop(&self) {

@@ -193,9 +193,11 @@ async fn boot(adb: &Adb, avd: &str, process: &mut Child) -> Result<()> {
         {
             // It is busy for a while after it says so. Older ones do not know the command.
             let _ = timeout(SETTLES_WITHIN, adb.run("am wait-for-broadcast-idle")).await;
+            let version = adb.shell("getprop ro.build.version.sdk").await.unwrap_or_default();
+            let is_built_anew = version.trim().parse::<u32>().is_ok_and(|version| version >= 33);
             let _ = timeout(SETTLES_WITHIN, async {
                 let events = "logcat -b events -d -v brief -s wm_create_activity configuration_changed input_focus";
-                while !adb.shell(events).await.is_ok_and(|said| is_set_up(&said))
+                while is_built_anew && !adb.shell(events).await.is_ok_and(|said| is_set_up(&said))
                     || !adb.shell("dumpsys input").await.is_ok_and(|said| takes_touches(&said))
                 {
                     sleep(Duration::from_millis(100)).await;
@@ -212,7 +214,8 @@ async fn boot(adb: &Adb, avd: &str, process: &mut Child) -> Result<()> {
 }
 
 /// Whether the home screen is there to stay, by what the event log says. At its first start an emulator has an app that chooses
-/// how to navigate, and Android builds everything anew that is on the screen for it, some seconds later.
+/// how to navigate, and Android builds everything anew that is on the screen for it, some seconds later. From
+/// Android 13 on: before that nothing changes with it.
 fn is_set_up(events: &str) -> bool {
     let Some((_, after)) = events.split_once("com.android.sdksetup/") else { return true };
     let mut lines = after.lines();

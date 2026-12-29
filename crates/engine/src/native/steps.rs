@@ -345,11 +345,13 @@ impl RunningTest {
     }
 
     /// Does `work`, and notices when the test's time ends while it waits. One that is late without having waited is not
-    /// out of time, as in Playwright.
-    pub async fn watch<T>(&self, work: impl Future<Output = T>) -> T {
+    /// out of time, as in Playwright, and neither is one that `is_looping`.
+    pub async fn watch<T>(&self, work: impl Future<Output = T>, is_looping: &Cell<bool>) -> T {
+        // One that was given up in a loop left it set.
+        is_looping.set(false);
         let mut work = pin!(work);
         poll_fn(|context| {
-            if self.deadline().is_some_and(|deadline| deadline <= Instant::now()) {
+            if !is_looping.get() && self.deadline().is_some_and(|deadline| deadline <= Instant::now()) {
                 self.time_is_up();
             }
             work.as_mut().poll(context)

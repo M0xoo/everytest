@@ -791,7 +791,7 @@ impl Attempt<'_> {
     async fn guard(&self, work: impl Future<Output = Flow<()>>) -> Flow<()> {
         tokio::select! {
             biased;
-            outcome = self.running.watch(work) => outcome,
+            outcome = self.running.watch(work, &self.world().is_looping) => outcome,
             reason = self.running.over() => Err(reason),
         }
     }

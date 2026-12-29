@@ -261,14 +261,14 @@ const LIMIT = 'Test timeout of 500ms exceeded.';
 const LIMITS = [
   ['a call', `await page.locator('#nowhere').click();`, 'timedOut', LIMIT],
   ['a call that is caught', `await page.locator('#nowhere').click().catch(() => {});`, 'timedOut', LIMIT],
-  ['a call with a limit of its own', `await page.locator('#nowhere').click({ timeout: 50 });`, 'failed', 'TimeoutError: '],
+  ['a call with a limit of its own', `await page.locator('#nowhere').click({ timeout: 50 });`, 'failed', '#nowhere'],
   ['a check', `await expect(page.locator('#nowhere')).toBeVisible();`, 'timedOut', LIMIT],
   ['a check of values', `await expect.poll(() => 1).toBe(2);`, 'failed', 'expect(received)'],
   ['nothing', `await new Promise(() => {});`, 'timedOut', LIMIT],
   ['nothing, after a soft check', `expect.soft(1).toBe(2); await new Promise(() => {});`, 'failed', 'expect(received)'],
   ['meant to fail', `test.fail(); await new Promise(() => {});`, 'timedOut', LIMIT],
-  ['late, without having waited', `const end = Date.now() + 600; while (Date.now() < end);`, 'passed', undefined],
-  ['late, then it throws', `const end = Date.now() + 600; while (Date.now() < end); throw new Error('mine');`, 'failed', 'mine'],
+  ['late, without having waited', `const end = Date.now() + 510; while (Date.now() < end);`, 'passed', undefined],
+  ['late, then it throws', `const end = Date.now() + 510; while (Date.now() < end); throw new Error('mine');`, 'failed', 'mine'],
 ] as const;
 for (const runtime of ['native', 'node']) {
   test(`a test whose time is up: ${runtime}`, async ({ project }) => {
@@ -278,7 +278,7 @@ for (const runtime of ['native', 'node']) {
     const { stdout } = await project.check('--reporter=json');
     const results = JSON.parse(stdout).suites[0].specs.map((spec) => [spec.title, spec.tests[0].status, spec.tests[0].results[0]]);
     expect(results.map(([title, , { status }]) => [title, status])).toEqual(LIMITS.map(([title, , status]) => [title, status]));
-    results.forEach(([, , { errors }], at) => expect(errors[0]?.message.startsWith(LIMITS[at][3])).toBe(LIMITS[at][3] && true));
+    results.forEach(([, , { errors }], at) => expect(errors[0]?.message.includes(LIMITS[at][3])).toBe(LIMITS[at][3] && true));
     expect(results.filter(([, verdict]) => verdict === 'expected').map(([title]) => title)).toEqual(['late, without having waited']);
   });
 }

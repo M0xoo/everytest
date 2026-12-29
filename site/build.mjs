@@ -105,7 +105,7 @@ ${reference}</main><div class="wrap">{{footer}}</div>` });
   page('index.html', { title: 'EveryTest: one test framework for web, terminal, Android and iPhone', description: 'Web pages, terminal programs, Android and iPhone apps, tested the same way. Add anything else with a plugin.', kind: 'home', script: '<script type="module" src="{{root}}home.js"></script>', body: fold(read('src/home.html')) });
   write('search.json', JSON.stringify(index));
   for (const file of readdirSync(join(here, 'src')).filter(name => /\.(css|ico|jpg|png|svg)$/.test(name))) cpSync(join(here, 'src', file), join(out, file));
-  cpSync(join(here, '../install.sh'), join(out, 'install.sh'));
+  for (const file of ['install.ps1', 'install.sh']) cpSync(join(here, '..', file), join(out, file));
   cpSync(join(here, 'plugins'), join(out, 'plugins'), { recursive: true, filter: file => !file.endsWith('.json') });
   await build({ entryPoints: ['home', 'site', 'catalog', 'picture'].map(name => join(here, 'src', `${name}.js`)), outdir: out, bundle: true, minify: true, format: 'esm', splitting: true, logLevel: 'warning' });
   console.log(`${pages.length} docs pages, ${catalog.plugins.length} plugins`);

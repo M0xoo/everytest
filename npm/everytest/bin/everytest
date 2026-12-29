@@ -1,21 +1,17 @@
-#!/bin/sh
-':' //; at=${0%/*}; [ ! "$0" -ef "$at/../everytest/bin/everytest" ] || at=$at/../everytest/bin
-':' //; if [ -e /System/Library ]; then os=darwin; else os=linux; fi; found=
-':' //; for of in "$at/../node_modules" "$at/../.."; do for cpu in arm64 x64; do [ ! -x "$of/everytest-$os-$cpu/bin/everytest" ] || { found=$found$cpu; program=$of/everytest-$os-$cpu/bin/everytest; }; done; [ -z "$found" ] || break; done
-':' //; case $found in arm64 | x64) exec "$program" "$@" ;; *) exec node "$0" "$@" ;; esac
-// The lines above are a shell script, and text without a meaning to JavaScript. They find the program without starting Node,
-// or anything else, which would take longer than many a test. The rest is for when it is not in the usual place, or not alone.
+#!/usr/bin/env node
+// Starts the program for this system. It is JavaScript because npm can start nothing else on every system.
 const { spawnSync } = require('node:child_process');
 const { constants } = require('node:os');
 
 const { platform, arch } = process;
-// An Apple processor runs programs for Intel's too.
-const names = [`${platform}-${arch}`, ...(platform === 'darwin' ? ['darwin-arm64', 'darwin-x64'] : [])];
+// ARM processors run programs for Intel's too, on a Mac and on Windows.
+const names = [`${platform}-${arch}`, ...(platform === 'linux' ? [] : [`${platform}-arm64`, `${platform}-x64`])];
+const file = platform === 'win32' ? 'everytest.exe' : 'everytest';
 
 function find() {
   for (const name of names) {
     try {
-      return require.resolve(`everytest-${name}/bin/everytest`);
+      return require.resolve(`everytest-${name}/bin/${file}`);
     } catch {}
   }
 }

@@ -24,4 +24,4 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - A background session that makes the next run start faster, and `isolate: false` for tests that share a browser context.
 - The command line options of `playwright test`, and the reports `list`, `line`, `dot`, `github`, `json` and `junit`.
 - An MCP server and a skill for coding agents.
-- An installer for macOS and Linux, and a package for npm with types for editors.
+- An installer for macOS, Linux and Windows, and a package for npm with types for editors.

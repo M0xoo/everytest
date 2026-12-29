@@ -31,6 +31,10 @@ createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
     return response.end(JSON.stringify(described()));
   }
+  if (path === '/install.ps1') {
+    response.setHeader('content-type', 'application/octet-stream');
+    return response.end(readFileSync(join(import.meta.dirname, '../..', path)));
+  }
   const cut = path.startsWith('/cut/');
   const file = join(dist, path.startsWith('/everytest/-/') ? 'npm' : '', basename(path));
   const known = /^(\/cut)?\/(latest\/download|download\/v[^/]+|everytest\/-)\/[^/]+$/.test(path) && existsSync(file);

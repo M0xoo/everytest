@@ -1,9 +1,10 @@
 // Turns what the other comparisons in this repository wrote into rows of the board.
-// usage: node bench/read.mjs maestro|project|desktop <file> --run <number> --machine <name> [--commit <hash>] [--date <day>]
+// usage: node bench/read.mjs maestro|project|desktop|services <file> --run <number> --machine <name> [--commit <hash>] [--date <day>]
 //          [--platform mac] [--suite Notes] [--versions 4.1.0,0.0.1] [--how 'one session for all tests']
 //          [--browsers 'chrome 161.0.1.2,chrome 161.0.1.2'] (the rival's, then ours) > rows.json
 //
-// maestro: compat/maestro/measure.py; project: compat/real/run.mjs; desktop: bench/desktop/rounds.py, with the rival's name first
+// maestro: compat/maestro/measure.py; project: compat/real/run.mjs; desktop: bench/desktop/rounds.py, with the rival's name first;
+// services: bench/services/compare.mjs
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { range, rowId } from './board.mjs';
@@ -70,9 +71,18 @@ const readers = {
       total: { tool: range(of(tool)), everytest: range(of('EveryTest')) },
     };
   },
+  *services() {
+    for (const { rival, tests, mode, atOnce, how, versions, commit, seconds, same, effect } of found) {
+      yield {
+        platform: 'database', suite: given.suite, tool: rival, mode, how, count: tests, versions, commit: commit.slice(0, 7), same, effect,
+        atOnce: atOnce.tool === atOnce.everytest ? atOnce.tool : `${atOnce.tool} against ${atOnce.everytest}`,
+        total: { tool: range(seconds.tool), everytest: range(seconds.everytest) },
+      };
+    }
+  },
 };
 
-const results = [...readers[kind]()].map((row) => ({ ...row, ...base, effect: null, app: null }));
+const results = [...readers[kind]()].map((row) => ({ effect: null, app: null, ...row, ...base }));
 // Two ways to run the same flows are two rows.
-for (const row of results) row.id = rowId(row) + (row.how === 'a start for every flow' ? '-each' : '');
+for (const row of results) row.id = rowId(row) + (row.how === 'a start for every flow' ? '-each' : '') + (kind === 'services' ? `-${row.count}` : '');
 console.log(JSON.stringify({ results }, null, 1));

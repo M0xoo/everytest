@@ -904,6 +904,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     let limit = config.max_failures;
     let deadline = (config.global_timeout > 0).then(|| started + Duration::from_millis(config.global_timeout));
     let count = worker_count(config.workers.as_deref())?.min(schedule.width());
+    report.workers = count;
     let known: Known = tests.iter().map(|test| ((test.project, test.file.as_path(), test.index), test)).collect();
 
     let mut plugins: BTreeMap<&Need, usize> = BTreeMap::new();

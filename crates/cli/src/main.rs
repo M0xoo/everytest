@@ -3,14 +3,18 @@ mod mcp;
 
 use std::{
     collections::HashMap,
-    env,
+    env, fs,
     io::IsTerminal,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{
+    Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
+    profile::{Profile, Run, compare, trace},
+    session,
+};
 use everytest_remote as remote;
 use everytest_server as server;
 use flows::FlowArgs;
@@ -72,6 +76,8 @@ enum Command {
     /// Write plugins, and see whether they do what they have to
     #[command(subcommand)]
     Plugin(PluginCommand),
+    /// Say what the time of the last run went on, without running anything again
+    Profile(ProfileArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -129,6 +135,21 @@ enum PluginCommand {
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
     },
+}
+
+#[derive(Args)]
+struct ProfileArgs {
+    /// The file of a run, a copy of `.everytest/last-run.json`; the last run in this folder if nothing is said
+    run: Option<PathBuf>,
+    /// Everything that is known, for programs and agents
+    #[arg(long)]
+    json: bool,
+    /// What became slower or faster since the run in this file
+    #[arg(long, value_name = "FILE")]
+    compare: Option<PathBuf>,
+    /// Write the run as a trace that Perfetto and Chrome open
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["compare", "json"])]
+    trace: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -263,6 +284,7 @@ async fn main() -> ExitCode {
         Command::Check(args) => check(*args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
+        Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
         Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
@@ -314,6 +336,25 @@ async fn stop(all: bool) -> Result<()> {
     for directory in ended {
         println!("    {}", directory.display());
     }
+    Ok(())
+}
+
+fn profile(args: &ProfileArgs) -> Result<()> {
+    let directory = env::current_dir().unwrap_or_default();
+    let run = Run::read(&directory, args.run.as_deref())?;
+    if let Some(file) = &args.trace {
+        let context = format!("cannot write {}", file.display());
+        fs::write(file, trace(&run).to_string()).map_err(|source| Error::Io { context, source })?;
+        println!("  {} is for ui.perfetto.dev or chrome://tracing", file.display());
+        return Ok(());
+    }
+    if let Some(before) = &args.compare {
+        let comparison = compare(&Run::read(&directory, Some(before))?, &run);
+        print!("{}", if args.json { json!(comparison).to_string() + "\n" } else { comparison.to_string() });
+        return Ok(());
+    }
+    let profile = Profile::of(&run);
+    print!("{}", if args.json { json!(profile).to_string() + "\n" } else { profile.to_string() });
     Ok(())
 }
 

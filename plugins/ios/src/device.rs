@@ -41,8 +41,10 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
-/// What every app says in the log when the system hands it a link.
+/// What the log calls a link that the system hands to an app.
 const TAKES_A_LINK: &str = "UIOpenURLAction";
+/// What the app says when it has it. The system says before that it is sending it, long before if the app has to start.
+const RECEIVED: &str = "Received action(s)";
 /// In the first second of an app a switch feels a quicker finger, and does not turn.
 const TURNS_A_SWITCH: Duration = Duration::from_millis(150);
 /// How long a field may take to show what was typed.
@@ -96,7 +98,7 @@ impl Way {
         let said = line["eventMessage"].as_str().unwrap_or_default();
         if let Some(app) = said.strip_prefix(&format!("Opening URL ({url}) with ")) {
             *self = Self::Given(app.to_owned());
-        } else if said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
+        } else if said.contains(RECEIVED) && said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
             *self = Self::Arrived;
         }
     }
@@ -606,7 +608,9 @@ mod tests {
     fn follows_a_link_to_the_app() {
         let line = |said: &str| json!({ "eventMessage": said }).to_string();
         let given = line("Opening URL (shopping://list) with org.everytest.shopping");
-        let taken = line("Received action(s) in scene-update: UIOpenURLAction");
+        let sent = line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Sending action(s) in update: UIOpenURLAction");
+        let taken =
+            line("[(FBSceneManager):sceneID:org.everytest.shopping-default] Received action(s) in scene-create: UIOpenURLAction");
         let way = |url: &str, log: &[&str]| {
             let mut way = Way::Unknown;
             log.iter().for_each(|line| way.follow(line, url));
@@ -615,7 +619,8 @@ mod tests {
         let list = "shopping://list";
         assert_eq!(way(list, &["", "Filtering the log data"]), Way::Unknown);
         assert_eq!(way(list, &[&given]), Way::Given("org.everytest.shopping".to_owned()));
-        assert_eq!(way(list, &[&given, &taken]), Way::Arrived);
+        assert_eq!(way(list, &[&given, &sent]), Way::Given("org.everytest.shopping".to_owned()));
+        assert_eq!(way(list, &[&given, &sent, &taken]), Way::Arrived);
         // Those of another link.
         assert_eq!(way(list, &[&taken]), Way::Unknown);
         assert_eq!(way("shopping://other", &[&given, &taken]), Way::Unknown);

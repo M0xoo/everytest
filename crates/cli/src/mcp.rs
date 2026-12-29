@@ -27,7 +27,7 @@ use crate::{run_here, text_environment};
 type Outcome<T> = everytest_engine::Result<T>;
 
 const INSTRUCTIONS: &str = "\
-EveryTest runs Playwright suites unchanged, and tests terminal programs, Android and iPhone apps with the same API.
+EveryTest runs Playwright test files, and tests terminal programs, Android and iPhone apps too.
 
 - To write a test, find out what works with try_steps first: the page, terminal or app stays open from one call to the \
 next, and each answer shows what is there now. Then put the steps that worked into a test file and run it with run_tests.
@@ -56,6 +56,7 @@ const PAGES: &[(&str, &str)] = pages![
     "command-line",
     "failures",
     "carry-on",
+    "studio",
     "reports",
     "speed",
     "remote",
@@ -145,6 +146,7 @@ struct ReadDocs {
     /// - command-line
     /// - failures
     /// - carry-on
+    /// - studio
     /// - reports
     /// - speed
     /// - remote

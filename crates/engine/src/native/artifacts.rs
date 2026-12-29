@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -19,7 +19,7 @@ use tokio::{
 
 use super::{
     World,
-    browser::{Context, Page, argument, options},
+    browser::{Context, Page, argument, options, parsed},
     plugin::Connection,
     scripts::picture_in,
     snapshots,
@@ -478,7 +478,7 @@ impl Filming {
             context: Weak::clone(context),
             page,
             path: self.folder.join(name),
-            began: Instant::now(),
+            began: Cell::new(Instant::now()),
             is_over: Cell::default(),
             ended: Notify::new(),
             saved: OnceCell::new(),
@@ -492,7 +492,8 @@ pub struct Video {
     context: Weak<Context>,
     page: u64,
     path: PathBuf,
-    began: Instant,
+    /// When its first picture was taken, once it is saved.
+    began: Cell<Instant>,
     /// Whether the page is closed.
     is_over: Cell<bool>,
     ended: Notify,
@@ -513,12 +514,18 @@ impl Video {
 
     /// Writes it down, unless that is done.
     pub async fn save(&self, world: &World) -> Result<(), String> {
-        let save = || async {
-            let Some(context) = self.context.upgrade() else { return Err("the browser context is gone".to_owned()) };
-            let asked = json!({ "page": self.page, "path": self.path });
-            context.ask(world, "save_film", &asked).await.map(drop).map_err(|error| error.message)
-        };
+        let save = || self.write(world, json!({ "page": self.page, "path": self.path }));
         self.saved.get_or_init(save).await.clone()
+    }
+
+    async fn write(&self, world: &World, asked: serde_json::Value) -> Result<(), String> {
+        let Some(context) = self.context.upgrade() else { return Err("the browser context is gone".to_owned()) };
+        let began = context.ask(world, "save_film", &asked).await;
+        let began: f64 = began.and_then(|began| parsed(began.as_ref())).map_err(|error| error.message)?;
+        let ago = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() - began;
+        let began = Duration::try_from_secs_f64(ago).ok().and_then(|ago| Instant::now().checked_sub(ago));
+        self.began.set(began.unwrap_or_else(|| self.began.get()));
+        Ok(())
     }
 
     fn place(&self, test: &RunningTest) -> PathBuf {
@@ -526,7 +533,7 @@ impl Video {
     }
 
     fn attach(&self, test: &RunningTest, path: PathBuf) {
-        attach_video(test, "video/webm", &path, self.began);
+        attach_video(test, "video/webm", &path, self.began.get());
         if self.place.set(path).is_ok() {
             test.artifacts.videos.set(test.artifacts.videos.get() + 1);
         }
@@ -537,9 +544,7 @@ impl Video {
         if self.saved.initialized() {
             return self.copy(to).map_err(|error| error.to_string());
         }
-        let Some(context) = self.context.upgrade() else { return Err("the browser context is gone".to_owned()) };
-        let asked = json!({ "page": self.page, "path": to, "stays": true });
-        context.ask(world, "save_film", &asked).await.map(drop).map_err(|error| error.message)
+        self.write(world, json!({ "page": self.page, "path": to, "stays": true })).await
     }
 
     /// Its file, once there is one.

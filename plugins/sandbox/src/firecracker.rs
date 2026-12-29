@@ -51,6 +51,15 @@ const FIRST: &str = "everytest-vm";
 const SHARED: u64 = 8 * 1024;
 const CONSOLE: &str = "console=ttyS0 reboot=k panic=1 quiet";
 
+/// What the kernel of this computer does about a weakness of some processors.
+const TSA: &str = "/sys/devices/system/cpu/vulnerabilities/tsa";
+
+/// What to tell the kernel of a machine, so that it does the same about it as the one of this computer. By itself it also
+/// tries what the processor cannot do without an update, which makes each system call take twice as long.
+fn protection(here: &str) -> &'static str {
+    if ["Vulnerable", "Vulnerable: No microcode"].contains(&here.trim()) { " tsa=off" } else { "" }
+}
+
 /// Why this computer cannot run machines, if it cannot.
 pub fn check() -> Result<()> {
     if env::consts::ARCH != "x86_64" {
@@ -211,6 +220,7 @@ impl Machine {
         let machine = Self::new(machines, Some(base), size, layers, network).await?;
         let words =
             format!("{CONSOLE} root=/dev/vda ro init=/{FIRST} {LAYERS}{} {PROCESSES}{}", machine.layers.len(), size.processes);
+        let words = words + protection(&fs::read_to_string(TSA).unwrap_or_default());
         machine.make_disk("own.ext4", size.disk)?;
         machine.configure(&base.join(kept::KERNEL), None, &words).await?;
         machine.add_disk("shared", &base.join("disk.ext4"), true).await?;
@@ -519,4 +529,17 @@ fn file_of(mut archive: tar::Archive<impl Read>, names: &[&str]) -> io::Result<V
     }
     let missing = |(found, name): (Option<_>, &&str)| found.ok_or_else(|| io::Error::other(format!("there is no {name}")));
     found.into_iter().zip(names).map(missing).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_is_protected_like_its_computer() {
+        assert_eq!(protection("Vulnerable: No microcode\n"), " tsa=off");
+        for here in ["Mitigation: Clear CPU buffers\n", "Not affected\n", ""] {
+            assert_eq!(protection(here), "", "{here}");
+        }
+    }
 }

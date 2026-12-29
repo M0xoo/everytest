@@ -21,6 +21,8 @@ const playwright = programs.map((path) => join(path, 'playwright')).find(existsS
 shell(`'${playwright}' install chromium`, folder);
 const servers = {
   quill: ['npx webpack serve --config test/e2e/__dev_server__/webpack.config.cjs --env port=9001', 'https://127.0.0.1:9001'],
+  // Playwright itself tells a server of the project this address; without it this one lets only ten forms a minute through.
+  'epic-stack': ['PORT=3000 CI=1 PLAYWRIGHT_TEST_BASE_URL=http://localhost:3000 npm run start:mocks', 'http://127.0.0.1:3000'],
   tiptap: ['vp -C demos run start:e2e', 'http://127.0.0.1:4080'],
 };
 const [command, url] = servers[name];
@@ -37,7 +39,7 @@ const STAND_IN = { playwright_without: 'without', everytest_with: 'with', everyt
 Object.assign(VARIANTS, { playwright_without: null, everytest_with: '', everytest_moved: '', light: '', light_with: '' });
 const LIGHT = existsSync(join(process.env.HOME, '.cache/ms-playwright')) && readdirSync(join(process.env.HOME, '.cache/ms-playwright'), { recursive: true }).map((at) => join(process.env.HOME, '.cache/ms-playwright', at)).find((at) => /\/(chrome-headless-shell|headless_shell)$/.test(at));
 console.log(`light browser: ${LIGHT?.split('/').slice(-3).join('/')}\n`);
-const BEFORE = 'owner_spares,batch';
+const BEFORE = 'owner_spares,batch,names';
 Object.assign(VARIANTS, { before: BEFORE, before_with: BEFORE, light: BEFORE, light_all: '', light_all_no_warm_up: 'warm_up' });
 Object.assign(STAND_IN, { before_with: 'with' });
 const started = {};
@@ -53,7 +55,7 @@ const state = () => {
 };
 console.log(`${/model name\s*: (.*)/.exec(text('/proc/cpuinfo'))?.[1]}\n`);
 for (const name of Object.keys(FLAGS)) VARIANTS[name] = '';
-const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1' : '2') => {
+const once = (variant, more = {}, only = files, workers = name === 'tiptap' ? '2' : '1') => {
   const report = join(results, 'report.json');
   rmSync(report, { force: true });
   const off = VARIANTS[variant];
@@ -63,7 +65,7 @@ const once = (variant, more = {}, only = files, workers = name === 'quill' ? '1'
   const program_ = join(results, 'program'), first = state();
   rmSync(program_, { force: true });
   const began = performance.now();
-  const ran = spawnSync(program, [verb, ...only, '--project', recipe.projects[0], '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
+  const ran = spawnSync(program, [verb, ...only, ...(recipe.projects ? ['--project', recipe.projects[0]] : []), '--retries', '0', '--workers', workers, '--reporter', 'json', ...(process.env.GREP ? ['--grep', process.env.GREP] : []), ...(off === null ? [] : ['--no-session'])], {
     cwd: folder, encoding: 'utf8', maxBuffer: 1e9, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, PLAYWRIGHT_JSON_OUTPUT_FILE: report, EVERYTEST_WITHOUT: off ?? '', STAND_IN: STAND_IN[variant] ?? '', STAND_IN_PROGRAM: program_, ...(/^(light|after)/.test(variant) ? { EVERYTEST_CHROMIUM: LIGHT } : {}), STAND_IN_LOG: join(results, `${off === null ? 'playwright' : 'everytest'}.flags.txt`), EVERYTEST_CHROMIUM_FLAGS: FLAGS[variant] ?? '', ...more },
   });
   const whole = performance.now() - began, tests = {};

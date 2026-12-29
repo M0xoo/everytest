@@ -23,7 +23,7 @@ use url::{Url, form_urlencoded};
 
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
-    api::{ABOUT, About, CLOCK, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
+    api::{self, ABOUT, About, CLOCK, JOBS, Leaving, Minutes, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
@@ -32,10 +32,8 @@ use crate::{
     web,
 };
 
-/// How large a request may be.
+/// How large a request may be that has no events and no picture.
 const LARGEST: usize = 64 * 1024;
-/// The same for events of a run and for a picture.
-const LARGEST_PART: usize = 10 << 20;
 /// How long somebody may take to say what they want.
 const PATIENCE: Duration = Duration::from_secs(20);
 const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
@@ -101,7 +99,7 @@ pub async fn serve(config: &Path) -> Result<()> {
             return Err(Error::Setup("`address` has to say how others reach this server, such as https://tests.acme.com".into()));
         }
     };
-    let store = Store::open(config.store, &config.directory).await?;
+    let store = Store::open(config.storage, config.files, &config.directory).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
@@ -385,7 +383,7 @@ async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> std::result::R
 
 /// Events or a picture of a run.
 async fn part(request: Request<Incoming>) -> std::result::Result<Bytes, Refused> {
-    read(request, LARGEST_PART, PATIENCE_FOR_PART).await
+    read(request, api::LARGEST, PATIENCE_FOR_PART).await
 }
 
 async fn read(request: Request<Incoming>, largest: usize, patience: Duration) -> std::result::Result<Bytes, Refused> {

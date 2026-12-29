@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Project } from '../project';
 import { Follower } from './follow.mjs';
-import { type Server, type Somebody, bring, enter, expect, onDisk, test as base } from './team';
+import { type Server, type Somebody, bring, enter, expect, onDisk, serve, test as base } from './team';
 
 const TYPED = 'marked horse 4711';
 /** What such a picture begins with. */
@@ -202,7 +202,7 @@ test('whoever follows a run gets its events as they come', async ({ server, pers
   const key = await keyFor(rosa, rosa.account, 'shop');
   const run = await begin(server, key, 'a1');
   await send(server, key, 'POST', `/runs/${run}/events?from=0`, lines(found('a'), began('a')));
-  const follower = new Follower(`${server.address}/v1/runs/${run}/events?from=1`, rosa.token);
+  const follower = new Follower(`${server.address}/v1/runs/${run}`, 1, rosa.token);
   await expect.poll(() => follower.said()).toEqual({ text: lines(began('a')), ended: false });
   await send(server, key, 'POST', `/runs/${run}/events?from=2`, lines(ended('a')));
   await expect.poll(() => follower.said()).toEqual({ text: lines(began('a'), ended('a')), ended: false });
@@ -251,6 +251,34 @@ test('a run has what its commit says, and how many tests were skipped', async ({
   expect(await about()).toMatchObject({ ...said, state: 'running' });
   await send(server, key, 'POST', `/runs/${run}/events?from=5`, lines(finished(false)));
   expect(await about()).toMatchObject({ ...said, state: 'failed' });
+});
+
+test('events and failures that are too large for an entry are there as they came, and gone with their run', async ({ server, person, request }) => {
+  const rosa = await enter(server, person, request, 'rosa-large');
+  const key = await keyFor(rosa, 'rosa-large', 'shop');
+  const names = Array.from({ length: 300 }, (_, number) => `test ${number}`);
+  const errors = Object.fromEntries(names.map(name => [name, `large-mark ${name} ${'x'.repeat(2000)}`]));
+  const run = await ran(server, key, 'large', errors);
+  const events = await request.get(`${server.address}/v1/runs/${run}/events?from=1`, { headers: { authorization: `Bearer ${rosa.token}` } });
+  expect((await events.text()).split('\n')).toHaveLength(602);
+  const { body } = await rosa.ask('GET', '/accounts/rosa-large/fixes');
+  expect(body.fixes).toHaveLength(300);
+  expect(body.fixes.map((fix: { error: string }) => fix.error).sort()).toEqual(Object.values(errors).sort());
+  expect((await rosa.ask('DELETE', `/runs/${run}`)).status).toBe(200);
+  expect(onDisk(server)).not.toContain('large-mark');
+});
+
+test('files can be somewhere else than all the rest', async ({ shape, person, request }) => {
+  const server = await serve(shape, 'files: { plugin: storage, file: files.sqlite }\n');
+  const rosa = await enter(server, person, request, 'rosa');
+  const key = await keyFor(rosa, 'rosa', 'shop');
+  const run = await begin(server, key, 'a');
+  const picture = Buffer.concat([PNG, Buffer.from('elsewhere-mark')]);
+  expect((await send(server, key, 'PUT', `/runs/${run}/pictures/1.png`, picture)).status).toBe(200);
+  const got = await request.get(`${server.address}/v1/runs/${run}/pictures/1.png`, { headers: { authorization: `Bearer ${rosa.token}` } });
+  expect(await got.body()).toEqual(picture);
+  expect(onDisk(server)).not.toContain('elsewhere-mark');
+  await server.end();
 });
 
 test('only people of the account see its runs, and only owners remove them', async ({ server, person, request }) => {

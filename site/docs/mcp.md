@@ -38,6 +38,7 @@ It works in the folder it is started in. Every tool that runs something also tak
 | `run_tests` | Runs tests and answers with the [failures](/docs/failures/) |
 | `list_tests` | Lists tests with their files and lines |
 | `try_steps` | Does steps in a page, terminal or app that stays open, and shows what is there then |
+| `profile_run` | Says what the time of the last run [went on](/docs/profile/) |
 | `read_docs` | Reads a page of these docs |
 
 ## Try steps before writing a test

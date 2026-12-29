@@ -27,7 +27,7 @@ use tokio::{
 use url::Url;
 
 use crate::{
-    api::{Begun, Heard, JOBS, JobKey, NewJob, NewRun, Refusal},
+    api::{Begun, Heard, JOBS, JobKey, LARGEST, NewJob, NewRun, Refusal},
     client::{Server, chosen, file, read},
 };
 
@@ -305,8 +305,10 @@ impl Sending {
         if self.pictures.contains(&name) {
             return Ok(());
         }
-        // Those of tests that passed may be gone already to make room.
-        if let Ok(bytes) = fs::read(self.folder.join(PICTURES).join(&name)).await {
+        // Those of tests that passed may be gone already to make room. One that is too large is missing there, and the rest is not.
+        if let Ok(bytes) = fs::read(self.folder.join(PICTURES).join(&name)).await
+            && bytes.len() <= LARGEST
+        {
             let path = format!("/v1/runs/{id}/pictures/{name}");
             self.ask::<()>(self.server.request(Method::PUT, &path).body(bytes)).await?;
         }

@@ -139,13 +139,9 @@ impl Plugin {
             ErrorCode::Closed => failed("stopped before it answered `hello`".into()),
             _ => failed(format!("refuses `hello`: {error}")),
         })?;
-        plugin.manifest = from_json(answer.as_deref()).map_err(|error| failed(format!("answers `hello` wrongly: {error}")))?;
-        if plugin.manifest.protocol != PROTOCOL_VERSION {
-            let theirs = plugin.manifest.protocol;
-            return Err(failed(format!(
-                "speaks version {theirs} of the messages, and this EveryTest version {PROTOCOL_VERSION}"
-            )));
-        }
+        let manifest: Manifest =
+            from_json(answer.as_deref()).map_err(|error| failed(format!("answers `hello` wrongly: {error}")))?;
+        plugin.manifest = manifest.understood().map_err(|problem| failed(format!("cannot be used: {problem}")))?;
         Ok(plugin)
     }
 

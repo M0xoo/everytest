@@ -48,9 +48,10 @@
   reads: [side]
   proves: [tapOn.point]
   commands: [launchApp, tapOn: {id: ".*pair", point: "90%,50%"}]
+# `apart` is from one touch to the next, and `between` from the end of the one to the next, in milliseconds.
 - name: tap-twice
   platforms: [android]
-  reads: [touches, doubles, apart]
+  reads: [touches, doubles, apart, between]
   proves: [doubleTapOn]
   commands: [launchApp, assertVisible: Double me, doubleTapOn: Double me]
   on purpose: {Maestro: {touches: 2, doubles: 0}, EveryTest: {touches: 2, doubles: 1}}
@@ -135,6 +136,21 @@
   reads: [scrolled]
   proves: [scrollUntilVisible]
   commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
+# The same without waiting for the app, and in an app that is not ours.
+- {name: scroll-at-once, platforms: [android], reads: [scrolled], proves: [scroll], commands: [launchApp, scroll]}
+- {name: swipe-at-once, platforms: [android], reads: [scrolled], proves: [swipe], commands: [launchApp, swipe: {direction: UP}]}
+- name: scroll-settings
+  app: com.android.settings
+  platforms: [android]
+  reads: [on the screen]
+  proves: [scroll]
+  commands: [launchApp, assertVisible: "Network & internet", scroll]
+- name: scroll-settings-at-once
+  app: com.android.settings
+  platforms: [android]
+  reads: [on the screen]
+  proves: [scroll]
+  commands: [launchApp, scroll]
 - {name: link, platforms: [android, ios], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
 - {name: link, platforms: [web], reads: [link], proves: [openLink], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1&more=2"]}
 # A page only gets to say that it is dark when the browser is not closed at once.

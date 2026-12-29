@@ -6,11 +6,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result,
     connection::Target,
     from_json, serve,
-    store::{Change, Entry, KIND, LIST, List, READ, Read, WRITE, Write},
+    store::{Change, DROP, Drop, Entry, FETCH, Fetch, KEEP, KIND, Keep, LIST, List, READ, Read, WRITE, Write},
     to_json,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -18,8 +19,11 @@ use serde_json::value::RawValue;
 
 const TABLES: &str = "
     PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY, value TEXT NOT NULL, version INTEGER NOT NULL, expires INTEGER) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS expiring ON entries (expires) WHERE expires IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS files (name TEXT PRIMARY KEY, bytes BLOB NOT NULL, expires INTEGER);
+    CREATE INDEX IF NOT EXISTS expiring_files ON files (expires) WHERE expires IS NOT NULL;
     CREATE TABLE IF NOT EXISTS versions (last INTEGER NOT NULL);
     INSERT INTO versions SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM versions);
 ";
@@ -84,6 +88,27 @@ impl Entries {
         writing.commit()?;
         Ok(true)
     }
+
+    fn keep(&self, name: &str, bytes: &[u8], expires: Option<u64>) -> rusqlite::Result<()> {
+        let connection = self.0.lock().unwrap();
+        connection.execute("DELETE FROM files WHERE expires <= ?1", [now()])?;
+        connection
+            .execute("INSERT OR REPLACE INTO files (name, bytes, expires) VALUES (?1, ?2, ?3)", params![name, bytes, expires])?;
+        Ok(())
+    }
+
+    fn fetch(&self, name: &str) -> rusqlite::Result<Option<Vec<u8>>> {
+        let connection = self.0.lock().unwrap();
+        let sql = "SELECT bytes FROM files WHERE name = ?1 AND (expires IS NULL OR expires > ?2)";
+        connection.prepare_cached(sql)?.query_row(params![name, now()], |row| row.get(0)).optional()
+    }
+
+    fn drop(&self, prefix: &str) -> rusqlite::Result<()> {
+        let connection = self.0.lock().unwrap();
+        connection.execute("DELETE FROM files WHERE name >= ?1 AND substr(name, 1, length(?1)) = ?1", [prefix])?;
+        // Until then the file beside the database still has what was removed.
+        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+    }
 }
 
 fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
@@ -124,6 +149,16 @@ impl Plugin for Store {
             READ => to_json(&entries.read(&from_json::<Read>(params)?.key).map_err(told)?),
             LIST => to_json(&entries.list(&from_json(params)?).map_err(told)?),
             WRITE => to_json(&entries.write(&from_json::<Write>(params)?.changes).map_err(told)?),
+            KEEP => {
+                let Keep { name, bytes, expires } = from_json(params)?;
+                let bytes = BASE64_STANDARD.decode(bytes).map_err(|error| PluginError::invalid(format!("{name}: {error}")))?;
+                to_json(&entries.keep(&name, &bytes, expires).map_err(told)?)
+            }
+            FETCH => {
+                let bytes = entries.fetch(&from_json::<Fetch>(params)?.name).map_err(told)?;
+                to_json(&bytes.map(|bytes| BASE64_STANDARD.encode(bytes)))
+            }
+            DROP => to_json(&entries.drop(&from_json::<Drop>(params)?.prefix).map_err(told)?),
             _ => Err(PluginError::unsupported(action)),
         }
     }
@@ -195,5 +230,19 @@ mod tests {
         assert!(entries.read("a").unwrap().is_none());
         assert!(entries.write(&[change("a", None, Some(2))]).unwrap());
         assert_eq!(entries.read("a").unwrap().unwrap().value, json!(2));
+    }
+
+    #[test]
+    fn a_file_is_there_until_it_is_dropped_or_too_old() {
+        let entries = Entries::open(Path::new(":memory:")).unwrap();
+        entries.keep("run/a/1.png", b"old", None).unwrap();
+        entries.keep("run/a/1.png", b"new", None).unwrap();
+        entries.keep("run/ab/1.png", b"other", None).unwrap();
+        entries.keep("run/a/2.png", b"late", Some(1)).unwrap();
+        assert_eq!(entries.fetch("run/a/1.png").unwrap().unwrap(), b"new");
+        assert!(entries.fetch("run/a/2.png").unwrap().is_none());
+        entries.drop("run/a/").unwrap();
+        assert!(entries.fetch("run/a/1.png").unwrap().is_none());
+        assert_eq!(entries.fetch("run/ab/1.png").unwrap().unwrap(), b"other");
     }
 }

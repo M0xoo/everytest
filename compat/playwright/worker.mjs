@@ -9,7 +9,7 @@ import { loaded, toJavaScript } from './loader.mjs';
 import { loadConfig, matchesAny } from './config.mjs';
 import { Connection } from './connection.mjs';
 import { current, now, record, trimStack } from './current.mjs';
-import { walk } from './files.mjs';
+import { KEPT_BACK, walk, wouldTake } from './files.mjs';
 import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
@@ -111,6 +111,12 @@ async function collectAll({ projects, filters, ...given }) {
   const declared = {};
   for (const [projectIndex, project] of config.projects.entries()) {
     if (!projects.includes(projectIndex)) continue;
+    // Those that Git ignores were not sent to where this runs.
+    for (const path of given.keptBack) {
+      const isWanted = wouldTake(project.testDir, project.respectGitIgnore, path) && matchesAny(project.testMatch, path)
+        && !matchesAny(project.testIgnore, path) && (!filters.length || filters.some((filter) => selects(filter, path)));
+      if (isWanted && !existsSync(path) && !errors.some((error) => error.file === path)) errors.push({ file: path, message: KEPT_BACK });
+    }
     for (const path of [...walk(project.testDir, project.respectGitIgnore)].filter((path) => /\.[cm]?[jt]sx?$/.test(path)).sort()) {
       const local = relative(config.root, path);
       if (!matchesAny(project.testMatch, path) || matchesAny(project.testIgnore, path)) continue;
@@ -241,8 +247,16 @@ class RunningTest {
     this.deadline = limit ? this.startedAt + limit : Infinity;
     clearTimeout(this.#timer);
     if (!limit) return;
-    // Calls into the engine give up at the deadline and say why, so let them speak first.
-    this.#timer = setTimeout(() => this.#expire(new Error(`Test timeout of ${this.limit}ms exceeded.`)), Math.max(0, this.deadline - now()) + 100);
+    // Calls into the engine give up at the deadline and say why, so let them speak too.
+    this.#timer = setTimeout(() => {
+      this.checkTime();
+      this.#timer = setTimeout(() => this.#expire(this.outOfTime), 100);
+    }, Math.max(0, this.deadline - now()));
+  }
+
+  /** Notices that the time ended while the test was waiting. One that is late without having waited is not out of time, as in Playwright. */
+  checkTime() {
+    if (now() >= this.deadline) this.outOfTime ??= new Error(`Test timeout of ${this.limit}ms exceeded.`);
   }
 
   /** Stops waiting for the test. */
@@ -254,6 +268,8 @@ class RunningTest {
     clearTimeout(this.#timer);
   }
 }
+
+const isOutOfTime = (error) => String(error?.message).startsWith('Test timeout of ');
 
 class TestRun {
   #chance = new Chance();
@@ -282,14 +298,19 @@ class TestRun {
   }
 
   async #attempt(run) {
+    const problems = [];
     try {
       await Promise.race([run(), this.running.expired]);
-      return true;
     } catch (error) {
-      if (error instanceof Skipped) this.skipped = true;
-      else this.errors.push(error);
-      return false;
+      problems.push(error);
     }
+    const { outOfTime, softErrors } = this.running;
+    this.running.outOfTime = undefined;
+    // After what went wrong before, as the first error says how the test ended.
+    if (outOfTime) (softErrors.length ? softErrors : this.errors).push(outOfTime);
+    if (problems[0] instanceof Skipped) this.skipped = true;
+    else this.errors.push(...problems.filter((problem) => !outOfTime || problem !== outOfTime));
+    return !problems.length && !outOfTime;
   }
 
   async #call(hook, layers = this.layers) {
@@ -382,12 +403,11 @@ class TestRun {
     this.#begin(test);
     this.#annotate(test);
     let timer;
-    let ahead = false;
     const journal = new Journal({
       kept,
       loadedAt: before.loadedAt,
       saved,
-      stored: resume.stored,
+      stored: before.stored,
       goLive: async () => {
         this.#chance.forgetRest();
         for (const [page, url] of addresses) page.restore(url);
@@ -395,17 +415,18 @@ class TestRun {
         await resume.page?.reload(resume.stored);
       },
     });
+    journal.target = target;
     journal.onSuccess = (position) => {
       if (position < target) return;
-      ahead = true;
+      journal.ahead = true;
       clearTimeout(timer);
     };
     this.#chance.rewind();
     await this.runBody(journal);
     clearTimeout(timer);
-    if (ahead) await this.examine();
+    if (journal.ahead) await this.examine();
     if (journal.diverged || journal.isReplaying) return 'the test changed before the step it stopped at';
-    if (this.errors.length && !ahead) return 'it stops at the same step';
+    if (this.errors.length && !journal.ahead) return journal.entries.length > target ? 'it stopped at the same step again' : 'an earlier step fails now';
     return undefined;
   }
 
@@ -442,7 +463,7 @@ class TestRun {
     const failed = errors.length > 0;
     let status = this.skipped && !failed ? 'skipped' : failed ? 'failed' : 'passed';
     if (running.expected === 'failed' && status !== 'skipped') {
-      status = failed ? 'passed' : 'failed';
+      status = failed && !isOutOfTime(errors[0]) ? 'passed' : 'failed';
       if (!failed) errors.push(new Error('Expected to fail, but passed'));
     }
     return { ...this.#describe(errors, status), page_errors: status === 'failed' ? pageErrors : [] };
@@ -555,7 +576,7 @@ function around(path, body) {
 async function findChanges({ run, index }) {
   const changed = [...loaded].filter(([path, source]) => !existsSync(path) || readFileSync(path, 'utf8') !== source).map(([path]) => path);
   const other = changed.find((path) => path !== run.file);
-  if (other) return { problem: `${relative(process.cwd(), other)} changed too` };
+  if (other) return { problem: `${relative(process.cwd(), other)} changed` };
   if (!changed.length) return { test: run.test, testChanged: false };
 
   const before = around(run.file, run.test.body);
@@ -563,7 +584,7 @@ async function findChanges({ run, index }) {
   const all = [...testsIn(root)];
   const test = all[index % all.length];
   // Hooks, fixtures and helpers have already run as they were.
-  if (!test || before !== around(run.file, test.body)) return { problem: 'more than the test itself changed' };
+  if (!test || before !== around(run.file, test.body)) return { problem: `${relative(process.cwd(), run.file)} changed outside of this test` };
   return { test, testChanged: true };
 }
 
@@ -573,13 +594,15 @@ async function carryOn() {
   if (problem) return { problem };
   const saved = run.saving(testChanged);
   if (saved < current.keepAfter) return { problem: 'that is as quick as carrying on' };
+  const { stoppedAt } = run.journal;
+  const repeated = testChanged ? null : Math.max(0, stoppedAt - (run.journal.resumeAt(false)?.keep ?? stoppedAt));
   const failure = await run.carryOn(test, testChanged, saved);
-  if (failure) return { problem: failure };
+  if (failure) return { problem: failure, repeated, stuck: failure === 'it stopped at the same step again' && run.journal.isStuck };
   const { result } = run;
   // One that is still busy, or stopped somewhere odd, cannot be carried on a second time.
   const kept = run.isWorthKeeping;
   run.pause();
-  return { result: { index, kept, ...result }, saved };
+  return { result: { index, kept, ...result }, saved, repeated };
 }
 
 // --- the engine's side ---
@@ -610,7 +633,7 @@ const HANDLERS = {
     current.connection.send({ done: { remaining: outcome.remaining, failed: outcome.failed, kept: outcome.kept ?? false } });
   },
   async carry_on() {
-    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, ...(await carryOn()) } });
+    current.connection.send({ carried_on: { problem: null, result: null, saved: 0, stuck: false, repeated: null, ...(await carryOn()) } });
   },
   async global({ stage }) {
     for (const step of current.config[stage]) {

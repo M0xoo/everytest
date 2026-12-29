@@ -3,10 +3,11 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use everytest_language::Name;
@@ -37,7 +38,7 @@ impl Manifests {
             return Ok(Rc::clone(known));
         }
         let hello = json!(Hello { protocol: PROTOCOL_VERSION });
-        let answer = world.line.request(name, Method::Hello, None, None, &hello).await;
+        let answer = world.line.request(world, name, Method::Hello, None, None, &hello).await;
         let manifest = answer.and_then(|answer| parsed(answer.as_ref()));
         let manifest: Manifest = manifest.map_err(|error| failed(&format!("starting the {name} plugin"), &error))?;
         let manifest = manifest.understood().map_err(|problem| Stop::error(format!("starting the {name} plugin: {problem}")))?;
@@ -52,9 +53,23 @@ pub fn exists(name: &str) -> bool {
     plugins::exists(name)
 }
 
+/// When a file, or the last one in a folder, was written.
+fn newest(path: &Path) -> Option<SystemTime> {
+    let about = fs::metadata(path).ok()?;
+    if !about.is_dir() {
+        return about.modified().ok();
+    }
+    fs::read_dir(path).ok()?.flatten().filter_map(|entry| newest(&entry.path())).max()
+}
+
 /// The option that sets up the fixture of a plugin.
 pub fn option_of(name: &str) -> Name {
     format!("{name}Options").into()
+}
+
+/// The plugin whose fixture `option` sets up.
+pub fn with_option(option: &str) -> Option<&str> {
+    option.strip_suffix("Options")
 }
 
 /// A session of a plugin.
@@ -62,6 +77,8 @@ pub struct Connection {
     name: Name,
     session: SessionId,
     manifest: Rc<Manifest>,
+    /// The option `app`, and when that was built.
+    app: Option<(String, Option<SystemTime>)>,
     /// Sessions the test opened besides the first.
     others: RefCell<Vec<Rc<Connection>>>,
     is_filmed: Cell<bool>,
@@ -83,7 +100,10 @@ impl Connection {
             }
             _ => HashMap::new(),
         };
-        let options = options.to_json().map(|options| everytest_protocol::to_json(&options)).transpose();
+        let options = options.to_json();
+        let app = options.as_ref().and_then(|options| options["app"].as_str());
+        let app = app.map(|app| (app.to_owned(), newest(&world.directory.join(app))));
+        let options = options.map(|options| everytest_protocol::to_json(&options)).transpose();
         let setup = json!(Setup {
             directory: world.directory.clone(),
             env,
@@ -98,7 +118,7 @@ impl Connection {
         };
         extend(LONGEST_OPENING);
         let began = Instant::now();
-        let opened = world.line.request(name, Method::Open, None, None, &setup).await;
+        let opened = world.line.request(world, name, Method::Open, None, None, &setup).await;
         let session = opened.and_then(|session| parsed(session.as_ref()));
         let session = session.map_err(|error| failed(&format!("setting up the \"{name}\" fixture"), &error));
         let connection = session.map(|session| {
@@ -106,6 +126,7 @@ impl Connection {
                 name: Arc::clone(name),
                 session,
                 manifest,
+                app,
                 others: RefCell::default(),
                 is_filmed: Cell::default(),
                 film_began: Cell::new(Instant::now()),
@@ -129,6 +150,12 @@ impl Connection {
         Ok((connection, Value::Host(Rc::new(subject))))
     }
 
+    /// The app it was opened with, if that is still the same build.
+    pub fn same_app(&self, directory: &Path) -> Option<&str> {
+        let (app, built) = self.app.as_ref()?;
+        (built.is_some() && newest(&directory.join(app)) == *built).then_some(app)
+    }
+
     pub async fn close(&self, world: &World) -> Flow<()> {
         let mut outcome = Ok(());
         let others: Vec<_> = self.others.borrow_mut().drain(..).collect();
@@ -140,7 +167,7 @@ impl Connection {
 
     async fn close_session(&self, world: &World) -> Flow<()> {
         let kept = artifacts::before_close_fixture(world, self).await;
-        let closed = world.line.request(&self.name, Method::Close, Some(self.session), None, &json!({})).await;
+        let closed = world.line.request(world, &self.name, Method::Close, Some(self.session), None, &json!({})).await;
         kept.and(closed.map(drop).map_err(|error| failed(&format!("closing the \"{}\" fixture", self.name), &error)))
     }
 
@@ -163,13 +190,13 @@ impl Connection {
             None => (self.action(SCREENSHOT).filter(|_| wants_picture)?, Shown::Picture),
         };
         let usage = json!(Usage { timeout: 1000, ..Usage::default() });
-        let answer = world.line.request(&self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
+        let answer = world.line.request(world, &self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
         parsed(answer.ok()?.as_ref()).ok().map(shown)
     }
 
     async fn request(&self, world: &World, action: &str, args: Vec<serde_json::Value>) -> Result<Option<Json>, PluginError> {
         let usage = Usage { args, ..Usage::default() };
-        world.line.request(&self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
+        world.line.request(world, &self.name, Method::Call, Some(self.session), Some(action), &json!(usage)).await
     }
 
     /// A PNG of it, in base64, if it can be seen.
@@ -274,7 +301,8 @@ impl Subject {
             if let Some(journal) = &*world.journal.borrow() {
                 journal.uses_plugins.set(true);
             }
-            let call = world.line.request(&connection.name, Method::Call, Some(connection.session), Some(&action.name), &usage);
+            let call =
+                world.line.request(world, &connection.name, Method::Call, Some(connection.session), Some(&action.name), &usage);
             let reply = perform(world, || key, action.kind != ActionKind::Act, None, call).await;
             let answer: Option<Json> = reply.unwrap_or_else(|_| Err(diverged())).map_err(|error| {
                 let name = if error.code == everytest_protocol::ErrorCode::Timeout { "TimeoutError" } else { "Error" };

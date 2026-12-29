@@ -57,6 +57,8 @@ pub struct Report<'a> {
     entries: Vec<Entry<'a>>,
     /// How many tests are over.
     done: usize,
+    /// Whether the command that a failure names is all that was asked for.
+    pub is_plain: bool,
     /// Why the run ended before its tests did, as Playwright says it.
     pub stopped: Option<String>,
 }
@@ -66,6 +68,11 @@ struct Entry<'a> {
     runs: Vec<Run>,
     /// Which of its tries did not happen, as a test it builds on had failed.
     left_out: Vec<usize>,
+}
+
+/// Whether a test's first error says that its time was up.
+pub fn is_out_of_time(message: &str) -> bool {
+    message.starts_with("Test timeout of ")
 }
 
 /// A test that ran once.
@@ -83,10 +90,10 @@ impl Run {
         match self.result.status {
             Status::Skipped => "skipped",
             Status::Interrupted => "interrupted",
+            Status::Failed if self.result.errors.first().is_some_and(|error| is_out_of_time(&error.message)) => "timedOut",
             Status::Passed if is_expected_to_fail => "failed",
             Status::Failed if is_expected_to_fail => "passed",
             Status::Passed => "passed",
-            Status::Failed if self.result.errors.iter().any(|error| error.message.contains("Test timeout of ")) => "timedOut",
             Status::Failed => "failed",
         }
     }
@@ -183,7 +190,19 @@ impl<'a> Report<'a> {
         interactive: bool,
     ) -> Self {
         let entries = tests.iter().map(|test| Entry { test, runs: Vec::new(), left_out: Vec::new() }).collect();
-        Self { config, reporters, env, console, color, interactive, began: SystemTime::now(), entries, done: 0, stopped: None }
+        Self {
+            config,
+            reporters,
+            env,
+            console,
+            color,
+            interactive,
+            began: SystemTime::now(),
+            entries,
+            done: 0,
+            is_plain: false,
+            stopped: None,
+        }
     }
 
     /// Adds how a test went. `is_over` says that it is not tried again.
@@ -439,7 +458,12 @@ impl<'a> Report<'a> {
         let on = self.env.get("EVERYTEST_ON").map(|machine| format!("--on {machine} ")).unwrap_or_default();
         let _ = write!(text, "\n    Run it again: everytest check {on}{}:{}", file.display(), test.line);
         if result.kept {
-            text += "\n    It is kept where it stopped: the same command again carries on from there.";
+            text.push_str("\n    It waits where it stopped, for ten minutes");
+            text.push_str(if self.is_plain {
+                ": this command carries on from there."
+            } else {
+                ". To carry on from there, repeat what you ran, with all its options. The command above starts over."
+            });
         }
         text
     }
@@ -494,12 +518,24 @@ impl<'a> Report<'a> {
             tags: &'a [String],
             verdict: Verdict,
             attempts: usize,
+            #[serde(flatten)]
+            place: Option<Place>,
             /// What it printed the last time.
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
             output: &'a [Output],
             #[serde(flatten)]
             result: Option<&'a TestResult>,
         }
+        /// Where and when its last try ran.
+        #[derive(Serialize)]
+        struct Place {
+            worker: usize,
+            /// Milliseconds since the run began.
+            began: u128,
+        }
+        let started = SystemTime::now().checked_sub(elapsed).unwrap_or(SystemTime::UNIX_EPOCH);
+        let place =
+            |run: &Run| Place { worker: run.place.1, began: run.began.duration_since(started).unwrap_or_default().as_millis() };
         let tests = self
             .entries
             .iter()
@@ -509,6 +545,7 @@ impl<'a> Report<'a> {
                 tags: &entry.test.tags,
                 verdict: entry.verdict(),
                 attempts: entry.runs.len(),
+                place: entry.runs.last().map(place),
                 result: entry.result(),
                 output: entry.runs.last().map_or(&[][..], |run| &run.result.said),
             })

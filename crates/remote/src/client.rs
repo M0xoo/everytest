@@ -334,7 +334,7 @@ impl<'s> Run<'s> {
                 trouble => trouble,
             })?;
             if self.seen > 0 {
-                tell(show, format!("  Connected again"));
+                tell(show, "  Connected again".to_owned());
             }
             self.link = Some(link);
         }

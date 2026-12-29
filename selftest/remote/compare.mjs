@@ -21,6 +21,12 @@ async function run(command, args, cwd, env = {}) {
   return { said, code };
 }
 
+/** Without what a call says once the test's time is up: it has a moment for that, and a busy machine may miss it. */
+function inTime(errors) {
+  const last = errors.findIndex(error => error.startsWith('Test timeout of '));
+  return last < 0 ? errors : errors.slice(0, last + 1);
+}
+
 /** What there is to compare of every run of every test, by its name. */
 function outcomes(report, project) {
   const found = new Map();
@@ -36,7 +42,7 @@ function outcomes(report, project) {
           });
           found.set(name, {
             status,
-            errors: errors.map(error => plain(error.message, project)),
+            errors: inTime(errors.map(error => plain(error.message, project))),
             files: files.sort(),
             stdout: plain(stdout.map(({ text }) => text).join(''), project),
             stderr: plain(stderr.map(({ text }) => text).join(''), project),

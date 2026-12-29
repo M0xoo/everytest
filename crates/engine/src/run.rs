@@ -31,6 +31,13 @@ use crate::{
     },
 };
 
+/// Hides the secrets that a run gets.
+fn begin_mask(console: &Console, options: &Options, has_kept: bool) {
+    let mut mask = console.mask();
+    mask.begin(has_kept, &options.env);
+    options.ground.secrets.iter().filter_map(|name| options.env.get(name)).for_each(|value| mask.add(value));
+}
+
 /// A part of a path, and optionally one line in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Filter {
@@ -184,7 +191,7 @@ impl Engine {
         let (secrets, short) = Secrets::new(values);
         console.keep(secrets);
         console.set_watched(options.watch);
-        console.mask().begin(self.kept.is_some(), &options.env);
+        begin_mask(&console, &options, self.kept.is_some());
         if options.watch {
             let directory = &self.crew.launcher.directory;
             let config = options.config.as_ref().map(|config| directory.join(config));
@@ -211,7 +218,7 @@ impl Engine {
             }
             self.crew.let_go(kept).await;
             if !goes_on {
-                self.crew.launcher.console.mask().begin(false, &options.env);
+                begin_mask(&self.crew.launcher.console, &options, false);
             }
         }
         let asked = options.clone();

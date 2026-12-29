@@ -1,0 +1,109 @@
+// What happens to a run when the connection does not last, or is not made at all.
+import { counted, counting, expect, pairs, test, upTo } from './office';
+
+const AFAR = ['check', '--on', 'office'];
+const LINES = 60;
+
+/** Starts a run in a terminal, where it can be watched and interrupted. */
+async function begin({ terminal, office }: { terminal: any; office: any }, given = AFAR) {
+  await terminal.run(['env', '-u', 'CI', ...pairs(office.env), office.everytest, ...given], { cwd: office.project, rows: 200, columns: 160 });
+}
+
+test('goes on while the connection breaks again and again', async ({ terminal, office }) => {
+  office.write({ 'tests/sums.spec.ts': counting(LINES, 100) });
+  await begin({ terminal, office });
+  for (const line of [2, 15, 30, 45]) {
+    await expect(terminal.getByText(`line ${line}`, { exact: true })).toBeVisible();
+    await office.cut();
+  }
+  await expect(terminal).toHaveExitCode(0);
+  const said = await terminal.output();
+  expect(counted(said.replaceAll('\r', ''))).toEqual(upTo(LINES));
+  expect(said).toContain('The run goes on there');
+  expect(said).toContain('1 passed');
+});
+
+test('starts once, whenever the connection breaks before', async ({ office }) => {
+  office.write({ 'tests/sums.spec.ts': counting(5, 50) });
+  await office.run(AFAR);
+  // From the first bytes to the first results.
+  for (const delay of [100, 200, 300, 450, 600, 900]) {
+    const run = office.run(AFAR);
+    await new Promise(resolve => setTimeout(resolve, delay));
+    await office.cut();
+    const { stdout, stderr, exitCode } = await run;
+    if (exitCode !== 0) {
+      // Before the machine was reached there is nothing to go back to.
+      expect(stderr).toContain('cannot reach box');
+      continue;
+    }
+    expect(counted(stdout)).toEqual(upTo(5));
+  }
+});
+
+test('notices a connection that says nothing any more', async ({ terminal, office }) => {
+  office.write({ 'tests/sums.spec.ts': counting(LINES, 100) });
+  await begin({ terminal, office });
+  await expect(terminal.getByText('line 5', { exact: true })).toBeVisible();
+  await office.cut('STOP');
+  await expect(terminal.getByText('nothing came for 15 s')).toBeVisible();
+  await expect(terminal).toHaveExitCode(0);
+  expect(counted((await terminal.output()).replaceAll('\r', ''))).toEqual(upTo(LINES));
+});
+
+test('is picked up after the terminal was closed', async ({ terminal, office }) => {
+  office.write({ 'tests/sums.spec.ts': counting(LINES, 100) });
+  await begin({ terminal, office });
+  await expect(terminal.getByText('line 5', { exact: true })).toBeVisible();
+  await terminal.kill('SIGKILL');
+  await office.cut();
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  const during = await office.run(['attach']);
+  expect(during.exitCode).toBe(0);
+  expect(counted(during.stdout)).toEqual(upTo(LINES));
+  // And once more when it is long over.
+  const after = await office.run(['attach']);
+  expect(counted(after.stdout)).toEqual(upTo(LINES));
+  expect(office.has('.everytest/last-run.json')).toBe(true);
+});
+
+test('stops over there when it is interrupted here', async ({ terminal, office }) => {
+  office.write({ 'tests/sums.spec.ts': counting(300, 100) });
+  await begin({ terminal, office });
+  await expect(terminal.getByText('line 5', { exact: true })).toBeVisible();
+  await terminal.press('Control+c');
+  await expect(terminal).toHaveExitCode(130);
+  const { stderr, exitCode } = await office.run(['attach']);
+  expect(exitCode).toBe(1);
+  expect(stderr).toContain('it was stopped');
+});
+
+test('has nothing to attach to in a new folder', async ({ office }) => {
+  expect((await office.run(['attach'])).stderr).toContain('no run on another machine was started in this folder');
+});
+
+test.describe('without a way in', () => {
+  const cases = {
+    stranger: 'Run `ssh stranger` once and compare the fingerprint',
+    locked: 'accepts none of your SSH keys',
+    nobody: 'Connection refused',
+  };
+  for (const [name, words] of Object.entries(cases)) {
+    test(`says why: ${name}`, async ({ office }) => {
+      test.skip(!!process.env.SELFTEST_SSH_CONFIG, 'only the machine these tests start has such hosts');
+      const { stderr, exitCode } = await office.run(['check', '--on', `ssh://${name}`]);
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain(`cannot reach ${name}`);
+      expect(stderr).toContain(words);
+    });
+  }
+
+  test('says that a machine never answers', async ({ terminal, office }) => {
+    office.write({ 'machines.yml': 'office:\n  connection: { command: "sleep 100; :" }\n' });
+    await begin({ terminal, office });
+    await expect(terminal.getByText('[y/N]')).toBeVisible();
+    await terminal.submit('y');
+    await expect(terminal.getByText('office did not answer within 30 s')).toBeVisible({ timeout: 45_000 });
+    await expect(terminal).toHaveExitCode(1);
+  });
+});

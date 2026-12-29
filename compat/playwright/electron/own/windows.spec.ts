@@ -21,8 +21,17 @@ test('a window that macOS takes away comes back, and one that the app hides stay
     later.show();
     hide.call(later);
     await wait(1500);
-    return { before, after: look() };
+    const after = look();
+    // It is taken away when nobody looks any more before its time is up.
+    const last = new BrowserWindow({ show: false });
+    last.showInactive();
+    const end = Date.now() + 1000;
+    await wait(900);
+    hide.call(last);
+    while (Date.now() < end + 50);
+    await wait(100);
+    return { before, after, last: isVisible.call(last) };
   });
-  expect(seen).toEqual({ before: [true, false, false], after: [true, false, true] });
+  expect(seen).toEqual({ before: [true, false, false], after: [true, false, true], last: true });
   await app.close();
 });

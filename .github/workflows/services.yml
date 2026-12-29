@@ -139,7 +139,7 @@ jobs:
         # both kinds, old and new
         image: ['redis:6.2', 'redis:8-alpine', 'valkey/valkey:9']
     env:
-      SELFTEST_REDIS: redis://:not-to-be-seen@127.0.0.1:6399
+      SELFTEST_REDIS: redis://default:not-to-be-seen@127.0.0.1:6399
       SELFTEST_REDIS_IMAGE: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

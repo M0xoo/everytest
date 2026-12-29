@@ -40,6 +40,7 @@ test('ticks and changes one row among many', async ({ desktop }) => {
   }
   await expect(desktop.getByTestId('packed')).toHaveText('Packed Tool 3, Tool 7');
   await table.getByText('5 g', { exact: true }).click();
+  await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 5');
   await table.getByText('5 g', { exact: true }).click();
   await desktop.type('9 kg');
   await desktop.press('Enter');

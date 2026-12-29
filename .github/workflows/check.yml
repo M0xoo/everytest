@@ -198,6 +198,8 @@ jobs:
         with:
           name: programs
       - run: tar -xzf programs.tar.gz
+      - name: Let the machines of the sandbox use the processor
+        run: sudo chmod 666 /dev/kvm
       - run: node selftest/run.mjs
   # The rule for main asks for this one: green only if all of them are. GitHub takes a job that was
   # skipped for a green one, so this one always runs, and is red for a draft.

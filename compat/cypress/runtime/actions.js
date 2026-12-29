@@ -28,6 +28,40 @@ const send = (element, kind, type, init) => {
   return { event, isPrevented: !element.dispatchEvent(event) };
 };
 
+/** A window that does not have the focus gets no events when it moves. Cypress sends them itself then, also when the page moves it. */
+const sayFocus = (win) => {
+  const { document: doc } = win;
+  doc.hasFocus = () => true;
+  const hears = (element, type, act) => {
+    let isHeard = false;
+    const hear = () => {
+      isHeard = true;
+    };
+    element.addEventListener(type, hear, { capture: true });
+    act();
+    element.removeEventListener(type, hear, { capture: true });
+    return isHeard;
+  };
+  const say = (element, type, bubbling) => {
+    element.dispatchEvent(new FocusEvent(type, { view: win }));
+    element.dispatchEvent(new FocusEvent(bubbling, { view: win, bubbles: true }));
+  };
+  const focused = () => (activeOf(doc) === doc.body ? null : activeOf(doc));
+  for (const { prototype } of [win.HTMLElement, win.SVGElement]) {
+    const { focus, blur } = prototype;
+    prototype.blur = function () {
+      const isIt = focused() === this;
+      if (!hears(this, 'blur', () => blur.call(this)) && isIt) say(this, 'blur', 'focusout');
+    };
+    prototype.focus = function (...options) {
+      const before = focused();
+      if (hears(this, 'focus', () => focus.apply(this, options)) || before === this || focused() !== this) return;
+      if (before) say(before, 'blur', 'focusout');
+      say(this, 'focus', 'focusin');
+    };
+  }
+};
+
 const failure = (command, why, force = '`{force: true}`') => `\`cy.${command.name}()\` failed because ${why}\n\nFix this problem, or use ${force} to disable error checking.`;
 /** An element as it is written, without most of what is in it. */
 const shortHtml = (element) => {
@@ -398,7 +432,7 @@ action('focus', async function (subject, options = {}) {
     if (element.ownerDocument.activeElement !== element && element.getRootNode().activeElement !== element && !['body', 'html'].includes(nameOf(element))) stop(failure(this, 'this element cannot have the focus'));
   }, options.timeout ?? setting('defaultCommandTimeout'));
   await settle();
-}, { subject: ['element', 'window', 'document'] });
+}, { subject: ['element', 'window'] });
 
 action('blur', async function (subject, options = {}) {
   this.limit = Infinity;
@@ -418,7 +452,7 @@ action('blur', async function (subject, options = {}) {
     send(element, 'FocusEvent', 'focusout', { cancelable: false });
   }
   await settle();
-}, { subject: ['element', 'window', 'document'] });
+}, { subject: ['element', 'window'] });
 
 action('submit', async function (subject) {
   this.limit = Infinity;

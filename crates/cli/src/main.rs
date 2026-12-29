@@ -12,6 +12,7 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 use everytest_engine::{Engine, Error, Filter, Options, Output, Result, Shard, for_node, session};
 use everytest_remote as remote;
+use everytest_server as server;
 use flows::FlowArgs;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -22,6 +23,13 @@ use tokio::sync::mpsc;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Args)]
+struct ServerArgs {
+    /// Its address; can be left out if you use only one
+    #[arg(long, value_name = "URL", env = "EVERYTEST_SERVER")]
+    server: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -39,6 +47,25 @@ enum Command {
     },
     /// Show the last run on another machine, and go on with it if it is not over
     Attach,
+    /// Sign in to the server that your team shares, in the browser
+    Login {
+        #[command(flatten)]
+        server: ServerArgs,
+        /// How to sign in, if the server has several ways, such as `github`
+        #[arg(long, value_name = "WAY")]
+        with: Option<String>,
+    },
+    /// Sign out of a server
+    Logout {
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Run a server for a team
+    Server {
+        /// What it uses and where it listens
+        #[arg(default_value = "server.yml")]
+        config: PathBuf,
+    },
     /// Write plugins, and see whether they do what they have to
     #[command(subcommand)]
     Plugin(PluginCommand),
@@ -179,6 +206,10 @@ struct CheckArgs {
     /// Print everything that happens as lines of JSON, with pictures of the screen, for programs that show a run
     #[arg(long)]
     watch: bool,
+    /// Whether to keep the run in `.everytest/runs`, for EveryTest Studio to open later. `pictures` keeps the screen after
+    /// every step too, and not only of a failure, which takes longer. The default is `false` when `CI` is set
+    #[arg(long, value_name = "WHICH", value_parser = ["true", "false", "pictures"])]
+    record: Option<String>,
     #[command(flatten)]
     flows: FlowArgs,
 }
@@ -208,6 +239,9 @@ async fn main() -> ExitCode {
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
+        Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
+        Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
+        Command::Server { config } => server::serve(&config).await.map(|()| true),
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
@@ -343,6 +377,8 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         env: text_environment(),
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
         watch: args.watch,
+        record: args.record.as_ref().map_or_else(|| env::var_os("CI").is_none(), |record| record != "false"),
+        pictures: args.record.as_deref() == Some("pictures"),
     };
     args.flows.apply(&mut options, directory);
     options

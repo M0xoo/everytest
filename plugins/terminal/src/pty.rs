@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     io,
+    mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     path::Path,
     process::{ExitStatus, Stdio},
@@ -23,6 +24,16 @@ impl From<Size> for libc::winsize {
     fn from(size: Size) -> Self {
         Self { ws_row: size.rows, ws_col: size.columns, ws_xpixel: 0, ws_ypixel: 0 }
     }
+}
+
+/// Who shows what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Echo {
+    Terminal,
+    /// The program, if it wants to: it gets every key as it is pressed.
+    Program,
+    /// Lines are edited but do not show, as when a password is asked for.
+    Nobody,
 }
 
 /// Our end of the terminal of a program.
@@ -122,6 +133,23 @@ impl Pty {
             }
         }
         Ok(())
+    }
+
+    /// Who shows what is typed right now.
+    pub fn echo(&self) -> Echo {
+        let mut settings = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: the descriptor is open, the pointer is valid, and what it points to is only read once it is written.
+        let settings = unsafe {
+            if libc::tcgetattr(self.0.as_raw_fd(), settings.as_mut_ptr()) != 0 {
+                return Echo::Terminal;
+            }
+            settings.assume_init()
+        };
+        match settings.c_lflag {
+            flags if flags & libc::ECHO != 0 => Echo::Terminal,
+            flags if flags & libc::ICANON != 0 => Echo::Nobody,
+            _ => Echo::Program,
+        }
     }
 
     pub fn resize(&self, size: Size) -> io::Result<()> {

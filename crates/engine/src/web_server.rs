@@ -1,10 +1,11 @@
 //! The servers a config asks for: started before the tests, stopped after them.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -79,6 +80,8 @@ impl Pattern {
 
 /// The variables that what a server printed gives to the tests.
 type Told = HashMap<String, String>;
+/// The last lines of a server that nobody was shown.
+type Unshown = Arc<Mutex<VecDeque<String>>>;
 /// Whether a text goes to our output or to that for errors.
 type Kind = fn(String) -> Output;
 
@@ -246,12 +249,14 @@ impl WebServer {
         let (ready, mut is_ready) = mpsc::unbounded_channel();
         let name = self.name.as_deref().unwrap_or("WebServer");
         let prefix = if color { format!("\x1b[2m[{name}]\x1b[22m ") } else { format!("[{name}] ") };
+        let unshown = Unshown::default();
         let mut printing = JoinSet::new();
         let waits_for_text = self.out_when_ready.is_some() || self.err_when_ready.is_some();
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             let compile = |pattern: &Option<Pattern>| pattern.as_ref().map(Pattern::compile).transpose();
-            let listen =
-                |kind: fn(String) -> Output, prints: bool| (kind, prints.then(|| console.clone()), prefix.clone(), ready.clone());
+            let listen = |kind: fn(String) -> Output, prints: bool| {
+                (kind, prints.then(|| console.clone()), prefix.clone(), ready.clone(), Arc::clone(&unshown))
+            };
             printing.spawn(follow(out, compile(&self.out_when_ready)?, listen(Output::Out, self.prints_out)));
             printing.spawn(follow(err, compile(&self.err_when_ready)?, listen(Output::Err, self.prints_err)));
         }
@@ -267,9 +272,9 @@ impl WebServer {
             return Ok(Some(running));
         }
         let deadline = Instant::now() + Duration::from_millis(self.timeout);
-        let late = |what: &str| Error::Setup(format!("`{}` {what} within {}ms", self.command, self.timeout));
+        let late = |what: &str| format!("`{}` {what} within {}ms", self.command, self.timeout);
         // Whatever comes first: that it answers, or that it says so.
-        loop {
+        let problem = loop {
             if let Ok(told) = is_ready.try_recv() {
                 running.told = told;
                 return Ok(Some(running));
@@ -280,17 +285,20 @@ impl WebServer {
                 return Ok(Some(running));
             }
             if let Ok(Some(status)) = running.process.try_wait() {
-                return Err(Error::Setup(format!("`{}` stopped before it was ready ({status})", self.command)));
+                break format!("`{}` stopped before it was ready ({status})", self.command);
             }
             if Instant::now() > deadline {
-                return Err(match &self.url {
+                break match &self.url {
                     Some(url) if !self.by_port => late(&format!("did not answer at {url}")),
                     Some(_) => late(&format!("did not listen on {}", address.unwrap_or_default())),
                     None => late("did not print what `wait` looks for"),
-                });
+                };
             }
             sleep(Duration::from_millis(20)).await;
-        }
+        };
+        running.printed().await;
+        let lines: String = unshown.lock().unwrap().iter().map(|line| format!("\n    {line}")).collect();
+        Err(Error::Setup(if lines.is_empty() { problem } else { format!("{problem}. It printed:{lines}") }))
     }
 
     /// Whether the server is there: it listens, and its URL answers with something other than an error.
@@ -323,8 +331,9 @@ impl WebServer {
 async fn follow(
     from: impl AsyncRead + Unpin,
     mut pattern: Option<regress::Regex>,
-    (kind, console, prefix, ready): (Kind, Option<Console>, String, mpsc::UnboundedSender<Told>),
+    (kind, console, prefix, ready, unshown): (Kind, Option<Console>, String, mpsc::UnboundedSender<Told>, Unshown),
 ) {
+    const KEPT: usize = 20;
     // Text without an end of line may be all it says.
     const PAUSE: Duration = Duration::from_millis(50);
     let mut reader = BufReader::new(from);
@@ -347,8 +356,16 @@ async fn follow(
             }
         }
         if read.is_ok() && !line.is_empty() {
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\r', '\n']);
             if let Some(console) = &console {
-                console.told(kind(format!("{prefix}{}\n", String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']))));
+                console.told(kind(format!("{prefix}{text}\n")));
+            } else {
+                let mut unshown = unshown.lock().unwrap();
+                unshown.push_back(text.to_owned());
+                if unshown.len() > KEPT {
+                    unshown.pop_front();
+                }
             }
             line.clear();
         }
@@ -397,15 +414,14 @@ fn address_of(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use std::time::Duration;
 
     #[cfg(unix)]
     use tokio::time::sleep;
 
     #[cfg(unix)]
-    use super::{Ending, Pattern, Shutdown};
-    use super::{WebServer, accepts, address_of, without_colors};
+    use super::{Ending, Shutdown};
+    use super::{Pattern, WebServer, accepts, address_of, without_colors};
     use crate::output::Console;
 
     #[cfg(unix)]
@@ -498,23 +514,47 @@ while True: listener.accept()";
         }
     }
 
-    #[cfg(windows)]
+    /// The server of the next test, which runs this program again.
+    #[test]
+    #[ignore = "it only ends when it is ended"]
+    fn listens() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        println!("port {}", listener.local_addr().unwrap().port());
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
     #[tokio::test]
     async fn ends_what_the_shell_started() {
-        let server = "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47319); $l.Start(); Start-Sleep 60";
+        let program = std::env::current_exe().unwrap();
         let server = WebServer {
-            command: format!("cmd /C powershell -NoProfile -Command \"{server}\""),
+            command: format!("\"{}\" --exact web_server::tests::listens --ignored --nocapture", program.display()),
             cwd: std::env::temp_dir(),
-            url: Some("http://127.0.0.1:47319".to_owned()),
-            by_port: true,
             timeout: 20_000,
             env: std::env::vars().collect(),
+            out_when_ready: Some(Pattern { source: r"port (?<port>\d+)".to_owned(), flags: String::new() }),
             ..WebServer::default()
         };
-        let running = server.start(Console::default(), false).await.unwrap().unwrap();
-        assert!(accepts("127.0.0.1:47319").await);
+        let mut running = server.start(Console::default(), false).await.unwrap().unwrap();
+        let address = format!("127.0.0.1:{}", running.told["PORT"]);
+        assert!(accepts(&address).await);
+        running.address = Some(address.clone());
         running.stop().await;
-        assert!(!accepts("127.0.0.1:47319").await);
+        assert!(!accepts(&address).await);
+    }
+
+    #[tokio::test]
+    async fn says_what_a_server_printed_that_did_not_start() {
+        let server = WebServer {
+            command: "echo no licence&& exit 3".to_owned(),
+            cwd: std::env::temp_dir(),
+            timeout: 20_000,
+            env: std::env::vars().collect(),
+            out_when_ready: Some(Pattern { source: "ready".to_owned(), flags: String::new() }),
+            ..WebServer::default()
+        };
+        let Err(error) = server.start(Console::default(), false).await else { panic!("it started") };
+        let error = error.to_string();
+        assert!(error.contains("stopped before it was ready") && error.ends_with("It printed:\n    no licence"), "{error}");
     }
 
     #[test]

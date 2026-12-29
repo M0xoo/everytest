@@ -81,6 +81,12 @@ pub struct Options {
     /// Whether to tell everything that happens, with pictures.
     #[serde(default)]
     pub watch: bool,
+    /// Whether to keep the same on disk, but of pages and apps only a picture of a failure.
+    #[serde(default)]
+    pub record: bool,
+    /// Keeps a picture after every step as well, which steps wait for.
+    #[serde(default)]
+    pub pictures: bool,
 }
 
 /// Runs tests of one directory, any number of times. Every run gets fresh workers.
@@ -129,6 +135,7 @@ impl Engine {
         let launcher = Launcher {
             directory,
             plugins: Arc::new(Plugins::new()),
+            translated: Arc::default(),
             inbox,
             console: Console::default(),
             node: node::program(None),
@@ -171,23 +178,35 @@ impl Engine {
     pub async fn run(&mut self, options: Options, reader: mpsc::UnboundedSender<Output>) -> Result<bool> {
         let console = self.crew.launcher.console.clone();
         console.connect(Some(reader));
-        console.set_watched(options.watch);
-        if options.watch {
-            let directory = &self.crew.launcher.directory;
-            let config = options.config.as_ref().map(|config| directory.join(config));
-            let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
-            console.begin(event::run(root, &options.env).await);
+        console.mask().begin(self.kept.is_some(), &options.env);
+        let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
+        if !goes_on && let Some(kept) = self.kept.take() {
+            console.leave(&options);
+            self.crew.let_go(kept).await;
+            console.mask().begin(false, &options.env);
         }
+        let directory = &self.crew.launcher.directory;
+        let config = options.config.as_ref().map(|config| directory.join(config));
+        let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
+        console.begin(root, &options, goes_on).await;
+        let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        console.finish(&outcome, self.kept.is_some()).await;
+        console.connect(None);
+        outcome
+    }
+
+    async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
         if let Some(kept) = self.kept.take() {
-            if kept.is_for(&options) && carry_on(&mut self.crew, &kept, &options).await? {
+            if carry_on(&mut self.crew, &kept, &options).await? {
                 self.kept = Some(kept);
-                console.connect(None);
                 return Ok(false);
             }
             self.crew.let_go(kept).await;
         }
+        // Files may have come or gone, and with them where imports lead.
+        self.crew.launcher.translated = Arc::default();
         self.crew.run = Some(Run {
             config: options.config.clone(),
             overrides: options.overrides.clone(),
@@ -201,7 +220,7 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        let passed = match run(&mut self.crew, options).await {
+        match run(&mut self.crew, options).await {
             Ok(Outcome::Kept(kept)) => {
                 self.kept = Some(*kept);
                 Ok(false)
@@ -214,9 +233,7 @@ impl Engine {
                 self.crew.stop().await;
                 Err(error)
             }
-        };
-        console.connect(None);
-        passed
+        }
     }
 
     /// The files and folders the last run left for whoever asked for it.
@@ -724,7 +741,7 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     Ok(tests)
 }
 
-fn worker_count(asked: Option<&str>) -> Result<usize> {
+pub fn worker_count(asked: Option<&str>) -> Result<usize> {
     let processors = available_parallelism().map_or(1, usize::from);
     let Some(asked) = asked else { return Ok((processors / 2).max(1)) };
     let count = match asked.strip_suffix('%') {
@@ -782,7 +799,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
     loop {
         for worker in std::mem::take(&mut idle) {
             let runtime = crew.runtime(worker);
-            let Some(group) = schedule.next(|group| runtime == Some(runtime_for(&for_node, &group.file))) else {
+            let Some(group) = schedule.next(worker, |file| runtime == Some(runtime_for(&for_node, file))) else {
                 idle.push(worker);
                 continue;
             };
@@ -810,7 +827,7 @@ async fn execute(crew: &mut Crew, work: Work<'_>) -> Result<(bool, Option<Worker
         let at_work = busy.len() + idle.len() + starting.len();
         let mut leaving = crew.testing().saturating_sub(at_work);
         for runtime in [Runtime::Node, Runtime::Native] {
-            let waiting = schedule.waiting(|group| runtime_for(&for_node, &group.file) == runtime);
+            let waiting = schedule.waiting(|file| runtime_for(&for_node, file) == runtime);
             let share = (count * waiting).div_ceil(schedule.waiting(|_| true).max(1));
             let on_the_way = starting.iter().filter(|worker| crew.runtime(**worker) == Some(runtime)).count();
             for _ in on_the_way..waiting.min(share) {
@@ -1290,6 +1307,7 @@ impl Crew {
             Err(reasons) => return Ok(Err(reasons)),
         };
         if let Some(run) = &mut self.run {
+            self.launcher.console.mask().read_env(&env);
             run.env = env;
         }
         Ok(Ok(()))

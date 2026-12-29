@@ -60,6 +60,7 @@ const PAGES: &[(&str, &str)] = pages![
     "reports",
     "speed",
     "remote",
+    "server",
     "skill",
     "mcp",
     "write-a-plugin",
@@ -149,6 +150,7 @@ struct ReadDocs {
     /// - reports
     /// - speed
     /// - remote
+    /// - server
     /// - skill
     /// - mcp
     /// - write-a-plugin
@@ -196,6 +198,7 @@ impl Server {
             overrides,
             keep_after: Some(1000),
             env: text_environment(),
+            record: env::var_os("CI").is_none(),
             ..Options::default()
         };
         answer(context, async |show| {

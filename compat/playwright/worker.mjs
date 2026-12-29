@@ -51,6 +51,11 @@ function* testsIn(suite) {
 }
 
 const titlesOf = (test) => [...test.suite.path.map((suite) => suite.title), test.title].filter(Boolean);
+/** What `Mask::read_env` in crates/protocol/src/mask.rs hides, for the names of folders. */
+const NAMES_A_SECRET = /(?:^|_)(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)$|(?:API_KEY|ACCESS_KEY|PRIVATE_KEY)$/i;
+const withoutSecrets = (title) => Object.entries(process.env)
+  .filter(([name, value]) => NAMES_A_SECRET.test(name) && value.length >= 8)
+  .reduce((shown, [, value]) => shown.replaceAll(value, ' '), title);
 const inherited = (test, key) => test.suite.path.findLast((suite) => suite[key] !== undefined)?.[key];
 const isOnly = (test) => test.only || test.suite.path.some((suite) => suite.only);
 
@@ -196,7 +201,7 @@ class RunningTest {
     this.expired.catch(() => {});
     this.setTimeout(this.limit);
     const running = this;
-    const slug = `${basename(file)}-${titlesOf(test).join('-')}`.replace(/[^\w]+/g, '-').slice(0, 100)
+    const slug = withoutSecrets(`${basename(file)}-${titlesOf(test).join('-')}`).replace(/[^\w]+/g, '-').slice(0, 100)
       + [project.name && `-${project.name.replace(/[^\w]+/g, '-')}`, attempt && `-retry${attempt}`, round && `-repeat${round}`].filter(Boolean).join('');
     this.info = {
       title: test.title, titlePath: [relative(project.testDir, file), ...titlesOf(test)], file, line: test.line, column: test.column,

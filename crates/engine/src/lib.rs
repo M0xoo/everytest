@@ -23,7 +23,7 @@ mod zip;
 use everytest_protocol::mask::Mask;
 
 pub use event::Event;
-pub use ground::{Ground, Server, Step, setups};
+pub use ground::{Ground, Server, Step, made};
 pub use native::is_script;
 pub use output::Output;
 pub use run::{Engine, Filter, Options};

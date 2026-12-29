@@ -165,6 +165,7 @@ impl Recipe {
         servers.extend(self.app.as_ref().map(|app| server("app", app)));
         Ok(Ground {
             folder: self.folder.clone(),
+            root: None,
             steps: self.setup.iter().map(step).collect(),
             servers,
             env: self.env.clone(),

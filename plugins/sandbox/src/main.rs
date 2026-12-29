@@ -8,6 +8,7 @@ mod guest;
 #[cfg(any(target_os = "linux", test))]
 mod image;
 #[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod kept;
 #[cfg_attr(not(target_os = "linux"), path = "elsewhere.rs")]
 #[cfg_attr(target_os = "linux", path = "firecracker.rs")]

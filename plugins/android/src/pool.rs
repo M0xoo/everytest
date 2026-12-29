@@ -193,12 +193,46 @@ async fn boot(adb: &Adb, avd: &str, process: &mut Child) -> Result<()> {
         {
             // It is busy for a while after it says so. Older ones do not know the command.
             let _ = timeout(SETTLES_WITHIN, adb.run("am wait-for-broadcast-idle")).await;
+            let version = adb.shell("getprop ro.build.version.sdk").await.unwrap_or_default();
+            let is_built_anew = version.trim().parse::<u32>().is_ok_and(|version| version >= 33);
+            let _ = timeout(SETTLES_WITHIN, async {
+                let events = "logcat -b events -d -v brief -s wm_create_activity configuration_changed input_focus";
+                while is_built_anew && !adb.shell(events).await.is_ok_and(|said| is_set_up(&said))
+                    || !adb.shell("dumpsys input").await.is_ok_and(|said| takes_touches(&said))
+                {
+                    sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
             return Ok(());
         }
         if Instant::now() > end {
             return Err(PluginError::timeout(format!("\"{avd}\" did not start within {} s", BOOT_TIMEOUT.as_secs())));
         }
         sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Whether the home screen is there to stay, by what the event log says. At its first start an emulator has an app that chooses
+/// how to navigate, and Android builds everything anew that is on the screen for it, some seconds later. From
+/// Android 13 on: before that nothing changes with it.
+fn is_set_up(events: &str) -> bool {
+    let Some((_, after)) = events.split_once("com.android.sdksetup/") else { return true };
+    let mut lines = after.lines();
+    // The highest bit of what changed: where resources come from.
+    lines.any(|line| line.contains("configuration_changed") && line.contains(": -"))
+        && lines.any(|line| line.contains("Focus entering") && !line.contains("FallbackHome"))
+}
+
+/// Whether the home screen is where Android sends touches, by what `dumpsys input` says. It is the current app a while before
+/// that, and Android refuses touches until then. Those before Android 10 do not say.
+fn takes_touches(input: &str) -> bool {
+    let mut lines = input.lines().map(str::trim).skip_while(|line| !line.starts_with("FocusedWindows:"));
+    match lines.next() {
+        None => true,
+        // An empty one of the settings app stands in for the home screen at first.
+        Some("FocusedWindows:") => lines.next().is_some_and(|line| line.contains("name='") && !line.contains("FallbackHome")),
+        Some(_) => false,
     }
 }
 
@@ -280,6 +314,39 @@ mod tests {
         }
         pool.stop().await;
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn knows_when_there_is_something_to_touch() {
+        let input = |focused: &str| {
+            format!(
+                "Input Dispatcher State:\n  FocusedApplications:\n    displayId=0, name='ActivityRecord{{e99c180 u0 com.android.launcher3/.Launcher t7}}'\n  FocusedWindows:{focused}\n  FocusRequests:\n    displayId=0, name='edee13c com.android.launcher3/.Launcher' result='NO_WINDOW'\n"
+            )
+        };
+        assert!(!takes_touches(&input(" <none>")));
+        assert!(!takes_touches(&input(
+            "\n    displayId=0, name='812b7a1 com.android.settings/com.android.settings.FallbackHome'"
+        )));
+        assert!(takes_touches(&input("\n    displayId=0, name='edee13c com.android.launcher3/.Launcher'")));
+        assert!(takes_touches("Input Dispatcher State:\n  FocusedWindow: name='edee13c'\n"), "one that does not say");
+    }
+
+    #[test]
+    fn knows_when_the_home_screen_is_there_to_stay() {
+        let setup = "I/wm_create_activity(  611): [0,234128390,6,com.android.sdksetup/.DefaultActivity,android.intent.action.MAIN,NULL,NULL,276824320]\n";
+        let change = "I/configuration_changed(  611): -2147483648\n";
+        let turned = "I/configuration_changed(  611): 536871936\n";
+        let home = "I/input_focus(  611): [Focus entering 35f9909 com.android.launcher3/.QuickstepLauncher (server),reason=Window became focusable]\n";
+        let stand_in = "I/input_focus(  611): [Focus entering e6aac9 com.android.settings/com.android.settings.FallbackHome (server),reason=Window became focusable]\n";
+        let after = |events: &[&str]| is_set_up(&events.concat());
+        assert!(after(&[change, setup, turned, change, home]));
+        assert!(after(&[change, setup, home, change, turned, home]));
+        assert!(!after(&[change, setup]));
+        assert!(!after(&[change, setup, turned, home]), "the first home screen goes again");
+        assert!(!after(&[change, setup, home, change]));
+        assert!(!after(&[change, setup, home, change, stand_in]));
+        assert!(after(&[change, home]), "one that has no such app");
+        assert!(after(&[]));
     }
 
     #[tokio::test]

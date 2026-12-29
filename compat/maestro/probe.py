@@ -86,6 +86,39 @@ def who_turns(options, phone, effect):
         told(phone, "log", asked)
 
 
+TURN_WITH = {
+    "settings": "settings put system accelerometer_rotation 0; settings put system user_rotation {}",
+    "wm": "wm user-rotation lock {}",
+}
+TURNED = "echo $(settings get system user_rotation) $(settings get system accelerometer_rotation) $(dumpsys window displays | grep -o -m1 'mUserRotation=[A-Z_0-9]*') $(dumpsys window displays | grep -o -m1 'mCurrentRotation=[A-Z_0-9]*')"
+
+
+def stays_turned(phone):
+    after = {
+        "nothing": "true",
+        "home": "input keyevent KEYCODE_HOME",
+        "app": f"am start -W -n $(cmd package resolve-activity --brief {effects.APP} | tail -1) > /dev/null",
+        "clear": f"pm clear {effects.APP} > /dev/null",
+        "app again": f"am start -W -n $(cmd package resolve-activity --brief {effects.APP} | tail -1) > /dev/null",
+        "look": "uiautomator dump /sdcard/look.xml > /dev/null",
+    }
+    for at in range(6):
+        for way, turn in list(TURN_WITH.items())[:: 1 if at % 2 else -1]:
+            for first, then in ((1, 0), (0, 2)):
+                phone.shell(turn.format(first))
+                time.sleep(3)
+                print(f"STAYS {way} {at} {first} to {then}: before {phone.shell(TURNED).strip()} | {phone.shell(turn.format(then) + ' 2>&1').strip()}", end="", flush=True)
+                for name, command in after.items():
+                    phone.shell(command)
+                    seen = []
+                    for _ in range(4):
+                        seen.append(phone.shell(TURNED).strip())
+                        time.sleep(0.4)
+                    print(f" | {name}: {' ; '.join(dict.fromkeys(seen))}", end="", flush=True)
+                print(flush=True)
+    print(phone.shell("wm help | grep -i -A6 rotation"), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("part")
@@ -95,7 +128,9 @@ def main():
     options.platform = "android"
     known = {effect["name"]: effect for effect in yaml.safe_load((effects.SOURCE / "effects.yaml").read_text()) if "android" in effect["platforms"]}
     phone = effects.Android(options)
-    if options.part == "places":
+    if options.part == "stays-turned":
+        stays_turned(phone)
+    elif options.part == "places":
         places(phone)
     elif options.part == "who-turns":
         who_turns(options, phone, known["turned"])

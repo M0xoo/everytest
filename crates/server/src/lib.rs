@@ -5,6 +5,7 @@ mod api;
 mod client;
 mod config;
 mod http;
+mod projects;
 mod secret;
 mod store;
 mod teams;

@@ -863,7 +863,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
         "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
         "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
-            if matches!(action, "read" | "select" | "dispatch_event") {
+            if action == "read" {
                 page.let_draw().await;
             }
             let mut asked: serde_json::Map<String, serde_json::Value> = from_json(params)?;

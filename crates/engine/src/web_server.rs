@@ -163,6 +163,14 @@ fn grouped(shell: &Child) -> std::io::Result<Group> {
 fn shell(command: &str) -> Command {
     let mut shell = Command::new("sh");
     shell.args(["-c", command]).process_group(0);
+    // A script that runs us with `&` ignores the signal for all that it starts, and a shell cannot trap it then.
+    // SAFETY: `signal` is async-signal-safe.
+    unsafe {
+        shell.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
     shell
 }
 
@@ -494,6 +502,9 @@ while True: listener.accept()";
     #[cfg(unix)]
     #[tokio::test]
     async fn asks_a_server_to_end_only_if_the_config_says_so() {
+        // As in a script that runs us with `&`.
+        // SAFETY: only changes what this process does with the signal.
+        let before = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
         for (shutdown, said) in [(None, ""), (Some(Shutdown { signal: Ending::Interrupt, timeout: 5000 }), "bye")] {
             let kind = if shutdown.is_some() { "asked" } else { "ended" };
             let file = std::env::temp_dir().join(format!("everytest-{kind}-{}", std::process::id()));
@@ -511,6 +522,8 @@ while True: listener.accept()";
             assert_eq!(std::fs::read_to_string(&file).unwrap(), said);
             std::fs::remove_file(&file).unwrap();
         }
+        // SAFETY: as above.
+        unsafe { libc::signal(libc::SIGINT, before) };
     }
 
     /// The server of the next test, which runs this program again.

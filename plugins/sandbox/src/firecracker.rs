@@ -32,9 +32,9 @@ use crate::{
     files::{FIRECRACKER, KERNEL, MODULES, SYSTEM, cache, hash, write_whole},
     guest,
     image::{Files, package_data, unpack_kernel, unpack_zstd},
-    network::Network,
+    network::{Network, OnLimit},
     options::Options,
-    talk::{DISK_MADE, DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, RUN, ended, next_piece, send_piece},
+    talk::{DISK_MADE, DOOR, FREEZE, LAYERS, MAKE_DISK, OUTSIDE, PROCESSES, RUN, ended, next_piece, send_piece},
 };
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -118,11 +118,13 @@ pub struct Machine {
     network: Arc<Network>,
 }
 
+/// What cannot change while a machine runs, so that one that is kept can only go on with the same.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Size {
     processors: u64,
     memory: u64,
     disk: u64,
+    processes: u64,
 }
 
 impl Drop for Machine {
@@ -133,12 +135,13 @@ impl Drop for Machine {
 }
 
 impl Machine {
-    pub async fn open(options: Options, say: Say<'_>) -> Result<Self> {
+    pub async fn open(options: Options, on_limit: OnLimit, say: Say<'_>) -> Result<Self> {
         check()?;
         let machines = cache().ok_or("there is no home directory to keep machines in")?;
         let base = base(&machines, say).await?;
-        let size = Size { processors: options.processors, memory: options.memory, disk: options.disk };
-        let network = Arc::new(Network::new(options.network, options.may_leave.map(|most| most * 1024 * 1024)));
+        let size =
+            Size { processors: options.processors, memory: options.memory, disk: options.disk, processes: options.processes };
+        let network = Arc::new(Network::new(options.network, options.may_leave * 1024 * 1024, on_limit));
         let Some(name) = options.from else { return Self::start(&machines, &base, size, Vec::new(), network).await };
         let kept = machines.join("kept").join(&name);
         let about = fs::read(kept.join("about.json")).map_err(|_| format!("there is no kept sandbox \"{name}\""))?;
@@ -198,7 +201,8 @@ impl Machine {
 
     async fn start(machines: &Path, base: &Path, size: Size, layers: Vec<PathBuf>, network: Arc<Network>) -> Result<Self> {
         let machine = Self::new(machines, Some(base), size, layers, network).await?;
-        let words = format!("{CONSOLE} root=/dev/vda ro init=/{FIRST} {LAYERS}{}", machine.layers.len());
+        let words =
+            format!("{CONSOLE} root=/dev/vda ro init=/{FIRST} {LAYERS}{} {PROCESSES}{}", machine.layers.len(), size.processes);
         machine.make_disk("own.ext4", size.disk)?;
         machine.configure(&base.join("vmlinux"), None, &words).await?;
         machine.add_disk("shared", &base.join("disk.ext4"), true).await?;
@@ -351,7 +355,9 @@ impl Machine {
         let about = json!({ "base": base, "layers": layers, "size": self.size.about() });
         fs::write(draft.join("about.json"), about.to_string()).map_err(failed)?;
         let _ = fs::remove_dir_all(kept);
-        fs::rename(draft, kept).map_err(failed)
+        fs::rename(draft, kept).map_err(failed)?;
+        remove_unused(machines);
+        Ok(())
     }
 
     /// `problem`, and what the machine said last.
@@ -366,7 +372,7 @@ impl Machine {
 
 impl Size {
     fn about(self) -> Value {
-        json!([self.processors, self.memory, self.disk])
+        json!([self.processors, self.memory, self.disk, self.processes])
     }
 }
 
@@ -415,6 +421,22 @@ fn copy_disk(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Removes the disks that no kept sandbox needs any more. Machines that run have theirs open, so they do not notice.
+fn remove_unused(machines: &Path) {
+    /// Younger ones may be about to be used by a machine that starts, or by a sandbox that is being kept.
+    const AGE: Duration = Duration::from_secs(60 * 60);
+    let items = |name: &str| fs::read_dir(machines.join(name)).into_iter().flatten().flatten().map(|item| item.path());
+    let needed: Vec<_> = items("kept").filter_map(|kept| fs::read_to_string(kept.join("about.json")).ok()).collect();
+    for layer in items("layers") {
+        let name = layer.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let is_old =
+            fs::metadata(&layer).and_then(|about| about.modified()).is_ok_and(|made| made.elapsed().is_ok_and(|age| age > AGE));
+        if is_old && !needed.iter().any(|about| about.contains(&name)) {
+            let _ = fs::remove_file(layer);
+        }
+    }
 }
 
 /// The folder with the kernel, Firecracker and the disk that all machines share, made if this version has none yet.
@@ -469,8 +491,8 @@ async fn base(machines: &Path, say: Say<'_>) -> Result<PathBuf> {
 
 /// The machine makes it itself, so that nobody needs rights or tools here.
 async fn make_shared_disk(machines: &Path, draft: &Path) -> Result<()> {
-    let size = Size { processors: 1, memory: 1024, disk: SHARED };
-    let network = Arc::new(Network::new(crate::network::Reach::Hosts(Vec::new()), None));
+    let size = Size { processors: 1, memory: 1024, disk: SHARED, processes: 4096 };
+    let network = Arc::new(Network::new(crate::network::Reach::Hosts(Vec::new()), 0, Box::new(|| ())));
     let mut machine = Machine::new(machines, Some(draft), size, Vec::new(), network).await?;
     machine.make_disk("disk.ext4", SHARED)?;
     let words = format!("{CONSOLE} rdinit=/{FIRST} {MAKE_DISK}");

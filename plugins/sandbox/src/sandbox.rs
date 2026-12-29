@@ -1,6 +1,9 @@
 //! The plugin: a connection to a machine that is started for it, and that ends with it.
 
-use std::sync::Mutex as Held;
+use std::{
+    sync::{Arc, Mutex as Held},
+    time::Duration,
+};
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result,
@@ -35,7 +38,10 @@ pub struct Session {
     events: Events,
     /// Until the machine is started.
     options: Held<Option<Options>>,
-    machine: Mutex<Option<Machine>>,
+    machine: Arc<Mutex<Option<Machine>>>,
+    /// The limit that ended it, in a sentence.
+    ended_by: Arc<Held<Option<String>>>,
+    clock: Held<Option<JoinHandle<()>>>,
     input: Mutex<Option<WriteHalf<Pipe>>>,
     follows: Held<Option<JoinHandle<()>>>,
 }
@@ -65,7 +71,9 @@ impl Plugin for Sandbox {
         Ok(Session {
             events,
             options: Held::new(Some(options)),
-            machine: Mutex::default(),
+            machine: Arc::default(),
+            ended_by: Arc::default(),
+            clock: Held::default(),
             input: Mutex::default(),
             follows: Held::default(),
         })
@@ -98,8 +106,8 @@ impl Plugin for Sandbox {
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
-        if let Some(follows) = session.follows.lock().unwrap().take() {
-            follows.abort();
+        for task in [&session.follows, &session.clock].into_iter().filter_map(|task| task.lock().unwrap().take()) {
+            task.abort();
         }
         session.input.lock().await.take();
         session.machine.lock().await.take();
@@ -114,28 +122,57 @@ impl Session {
         if let Some(options) = options {
             machine::check().map_err(PluginError::invalid)?;
             let say = |text: String| emit(&self.events, TOLD, &Said { text });
-            *machine = Some(Machine::open(options, &say).await.map_err(PluginError::internal)?);
+            let (minutes, may_leave, events) = (options.minutes, options.may_leave, self.events.clone());
+            let on_limit = Box::new(move || {
+                let text = format!("The sandbox may send no more: it reached its limit of {may_leave} MB (`may-leave`)");
+                emit(&events, TOLD, &Said { text });
+            });
+            *machine = Some(Machine::open(options, on_limit, &say).await.map_err(PluginError::internal)?);
+            let (runs, ended_by) = (self.machine.clone(), self.ended_by.clone());
+            *self.clock.lock().unwrap() = Some(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
+                let why = format!("the sandbox was stopped: it reached its limit of {minutes} minutes (`minutes`)");
+                *ended_by.lock().unwrap() = Some(why);
+                runs.lock().await.take();
+            }));
         }
-        let running = machine.as_ref().ok_or_else(|| PluginError::closed("the sandbox has ended"))?;
+        let running = machine.as_ref().ok_or_else(|| {
+            let why = self.ended_by.lock().unwrap().clone();
+            PluginError::closed(why.unwrap_or_else(|| "the sandbox has ended".to_owned()))
+        })?;
         let pipe = running.run(command).await.map_err(PluginError::internal)?.0;
         let (mut reader, writer) = tokio::io::split(pipe);
         *self.input.lock().await = Some(writer);
-        let events = self.events.clone();
+        let (events, ended_by) = (self.events.clone(), self.ended_by.clone());
         let follows = tokio::spawn(async move {
+            // Said in whole lines, as whoever hears it adds the ends.
+            let mut rest = Vec::new();
             let over = loop {
                 let piece = match next_piece(&mut reader).await {
                     Ok(piece) => piece,
-                    Err(error) => break Ended { code: None, lost: Some(format!("the machine is gone: {error}")) },
+                    Err(error) => {
+                        let why = ended_by.lock().unwrap().clone();
+                        break Ended { code: None, lost: Some(why.unwrap_or_else(|| format!("the machine is gone: {error}"))) };
+                    }
                 };
                 if let Some(code) = ended(&piece) {
                     break Ended { code: Some(code), lost: None };
                 }
                 match piece.split_first() {
                     Some((&OUTPUT, data)) => emit(&events, DATA, &Data { data: data.to_vec() }),
-                    Some((&SAID, text)) => emit(&events, TOLD, &Said { text: String::from_utf8_lossy(text).into_owned() }),
+                    Some((&SAID, text)) => {
+                        rest.extend(text);
+                        if let Some(end) = rest.iter().rposition(|byte| *byte == b'\n') {
+                            let lines: Vec<_> = rest.drain(..=end).collect();
+                            emit(&events, TOLD, &Said { text: String::from_utf8_lossy(&lines[..end]).into_owned() });
+                        }
+                    }
                     _ => {}
                 }
             };
+            if !rest.is_empty() {
+                emit(&events, TOLD, &Said { text: String::from_utf8_lossy(&rest).into_owned() });
+            }
             emit(&events, OVER, &over);
         });
         *self.follows.lock().unwrap() = Some(follows);

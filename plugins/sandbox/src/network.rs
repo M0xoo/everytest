@@ -36,12 +36,16 @@ pub enum Reach {
     Hosts(Vec<String>),
 }
 
+pub type OnLimit = Box<dyn FnOnce() + Send>;
+
 pub struct Network {
     reach: Reach,
     /// The addresses that were given out, for the hosts that are allowed.
     known: Mutex<HashMap<Ipv4Addr, String>>,
-    /// How many bytes may still leave, if there is a limit.
-    left: Option<AtomicU64>,
+    /// How many bytes may still leave.
+    left: AtomicU64,
+    /// Hears once that no more may.
+    on_limit: Mutex<Option<OnLimit>>,
 }
 
 impl Reach {
@@ -95,8 +99,8 @@ fn is_public(address: Ipv4Addr) -> bool {
 }
 
 impl Network {
-    pub fn new(reach: Reach, most: Option<u64>) -> Self {
-        Self { reach, known: Mutex::default(), left: most.map(AtomicU64::new) }
+    pub fn new(reach: Reach, most: u64, on_limit: OnLimit) -> Self {
+        Self { reach, known: Mutex::default(), left: AtomicU64::new(most), on_limit: Mutex::new(Some(on_limit)) }
     }
 
     /// Serves one connection of the machine: a line with the address and the port it wants, answered with `y` or `n`.
@@ -150,8 +154,12 @@ impl Network {
     }
 
     fn spend(&self, count: u64) -> io::Result<()> {
-        let Some(left) = &self.left else { return Ok(()) };
-        let spent = left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(count));
+        let spent = self.left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(count));
+        if spent.is_err()
+            && let Some(tell) = self.on_limit.lock().unwrap().take()
+        {
+            tell();
+        }
         spent.map(drop).map_err(|_| io::Error::other("no more bytes may leave"))
     }
 
@@ -289,7 +297,7 @@ mod tests {
     async fn refuses_this_computer() {
         let decoy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = decoy.local_addr().unwrap().port();
-        let network = Network::new(Reach::Internet, None);
+        let network = Network::new(Reach::Internet, u64::MAX, Box::new(|| ()));
         assert_eq!(ask(&network, format!("127.0.0.1 {port}\n").as_bytes()).await, b"n");
         assert_eq!(ask(&network, b"nonsense\n").await, b"n");
         assert!(timeout(Duration::from_millis(50), decoy.accept()).await.is_err());
@@ -297,14 +305,14 @@ mod tests {
 
     #[tokio::test]
     async fn names_of_this_computer_have_no_address() {
-        let network = Network::new(Reach::Internet, None);
+        let network = Network::new(Reach::Internet, u64::MAX, Box::new(|| ()));
         let answer = ask(&network, &names(&question("localhost", 1))).await;
         assert_eq!((&answer[2..4], answer[5] & 15, answer[9]), ([7, 9].as_slice(), 0, 0));
     }
 
     #[tokio::test]
     async fn a_host_that_is_not_named_is_refused() {
-        let network = Network::new(Reach::Hosts(vec!["example.com".into()]), None);
+        let network = Network::new(Reach::Hosts(vec!["example.com".into()]), u64::MAX, Box::new(|| ()));
         let answer = ask(&network, &names(&question("example.org", 1))).await;
         assert_eq!(answer[5] & 15, 5);
         assert!(!network.is_open(Ipv4Addr::new(1, 1, 1, 1)));
@@ -323,9 +331,11 @@ mod tests {
     }
 
     #[test]
-    fn stops_at_the_limit() {
-        let network = Network::new(Reach::Internet, Some(10));
-        assert!(network.spend(8).is_ok() && network.spend(3).is_err() && network.spend(2).is_ok());
-        assert!(network.spend(1).is_err());
+    fn stops_at_the_limit_and_says_so_once() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let network = Network::new(Reach::Internet, 10, Box::new(move || tell.send(()).unwrap()));
+        assert!(network.spend(8).is_ok() && told.try_recv().is_err());
+        assert!(network.spend(3).is_err() && network.spend(2).is_ok() && network.spend(1).is_err());
+        assert_eq!(told.try_iter().count(), 1);
     }
 }

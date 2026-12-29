@@ -1,4 +1,4 @@
-//! How large a machine is and what it may do.
+//! How large a machine is and what it may do. Nothing is without a limit, also if nobody names one.
 
 use serde_json::{Map, Value};
 
@@ -12,13 +12,17 @@ pub struct Options {
     /// In MB, for what this machine writes.
     pub disk: u64,
     pub network: Reach,
-    /// In MB.
-    pub may_leave: Option<u64>,
+    /// How many programs and threads at once.
+    pub processes: u64,
+    /// How long it may run at most.
+    pub minutes: u64,
+    /// In MB, over the network.
+    pub may_leave: u64,
     /// A machine that was kept.
     pub from: Option<String>,
 }
 
-const NAMES: [&str; 6] = ["processors", "memory", "disk", "network", "may-leave", "from"];
+const NAMES: [&str; 8] = ["processors", "memory", "disk", "processes", "minutes", "network", "may-leave", "from"];
 
 impl Options {
     /// Refuses what it does not know: a limit that nobody holds is worse than none.
@@ -42,7 +46,9 @@ impl Options {
             memory: number("memory", 256, 1024 * 1024)?.unwrap_or(2048),
             disk: number("disk", 256, 1024 * 1024)?.unwrap_or(16 * 1024),
             network: Reach::read(options.get("network"))?,
-            may_leave: number("may-leave", 0, 1024 * 1024)?,
+            processes: number("processes", 64, 1024 * 1024)?.unwrap_or(4096),
+            minutes: number("minutes", 1, 24 * 60)?.unwrap_or(60),
+            may_leave: number("may-leave", 0, 1024 * 1024)?.unwrap_or(1024),
             from: from.map(str::to_owned),
         })
     }
@@ -68,6 +74,7 @@ mod tests {
         let options = read(json!({ "memory": 1024, "network": "off", "from": "a-1" })).unwrap();
         assert_eq!((options.processors, options.memory, options.from.as_deref()), (2, 1024, Some("a-1")));
         assert_eq!(options.network, Reach::Hosts(Vec::new()));
+        assert_eq!((options.disk, options.processes, options.minutes, options.may_leave), (16 * 1024, 4096, 60, 1024));
     }
 
     #[test]

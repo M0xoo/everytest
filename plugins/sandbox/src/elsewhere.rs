@@ -11,7 +11,7 @@ pub fn check() -> Result<(), String> {
 }
 
 impl Machine {
-    pub async fn open(_: Options, _: &(dyn Fn(String) + Sync)) -> Result<Self, String> {
+    pub async fn open(_: Options, _: crate::network::OnLimit, _: &(dyn Fn(String) + Sync)) -> Result<Self, String> {
         check().map(|()| unreachable!())
     }
 

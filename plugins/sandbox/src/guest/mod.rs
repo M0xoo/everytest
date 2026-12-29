@@ -20,7 +20,7 @@ use std::{
     thread,
 };
 
-use crate::talk::{DISK_MADE, DOOR, ENDED, FREEZE, LAYERS, MAKE_DISK, OUTPUT, RUN, SAID};
+use crate::talk::{DISK_MADE, DOOR, ENDED, FREEZE, LAYERS, MAKE_DISK, OUTPUT, PROCESSES, RUN, SAID};
 
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// In this order, as each needs the one before.
@@ -52,6 +52,9 @@ fn start() -> io::Result<Never> {
         stop();
     }
     MODULES.iter().try_for_each(|name| load(name))?;
+    if let Some(most) = words.clone().find_map(|word| word.strip_prefix(PROCESSES)) {
+        fs::write("/proc/sys/kernel/threads-max", most)?;
+    }
     let layers = words.find_map(|word| word.strip_prefix(LAYERS)?.parse().ok()).unwrap_or(0);
     let own = stack(layers)?;
     mount("sys", "/sys", "sysfs", "")?;

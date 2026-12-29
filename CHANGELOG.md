@@ -12,7 +12,9 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Tests of command line programs in a terminal, full-screen ones too.
 - Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name.
 - Tests of iPhone and iPad apps, in simulators.
-- Tests of Mac apps.
+- Tests of Mac apps: several windows, dialogs, menus, tables and web content. With `shown: true` also double
+  clicks, drag and drop and file panels.
+- Tests of Windows apps, on a desktop of their own that nobody sees. On Windows, EveryTest cannot test web pages or terminals yet.
 - Tests of SQLite databases.
 - Maestro's flows run as they are, on Android.
 - `everytest check --on office` runs the tests on another machine, over SSH, a command or a plugin of your own, and goes on when

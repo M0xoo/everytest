@@ -11,6 +11,15 @@ test('types', async ({ page }) => {
   ${step}
 });
 `;
+// More than a terminal keeps for a program that does not read it.
+const typed = (before: string) => `import { expect, test } from 'everytest';
+test('types', async ({ terminal }) => {
+  test.setTimeout(3000);
+  await terminal.run("${before}; echo ready; sleep 60");
+  await expect(terminal.getByText('ready')).toBeVisible();
+  await terminal.type(process.env.GIVEN! + '\\n'.repeat(200_000));
+});
+`;
 const given = ['kept', 'quiet', '4711'].join('-');
 
 for (const runtime of [null, 'node']) {
@@ -55,5 +64,18 @@ for (const runtime of [null, 'node']) {
     const { said } = await project.check();
     expect(said).toContain(".fill('•••') (hidden: the field was not found)");
     expect(said + project.read('.everytest/last-run.json')).not.toContain(given);
+  });
+}
+
+for (const [what, before, isShown] of [['shows', 'true', true], ['hides, where a password goes,', 'stty -echo', false]] as const) {
+  test(`${what} what a program in a terminal does not read`, async ({ project }) => {
+    project.write({ 'a.spec.ts': typed(before) });
+    project.env.GIVEN = given;
+    const { said, exitCode } = await project.check();
+    expect(exitCode).toBe(1);
+    expect(said).toContain('.type(');
+    const [steps] = said.split('The terminal then');
+    if (isShown) expect(steps).toContain(given);
+    else expect(said).not.toContain(given);
   });
 }

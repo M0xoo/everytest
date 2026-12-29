@@ -7,6 +7,7 @@ import { type Terminal, test as base, expect } from 'everytest';
 
 const EXAMPLES = join(__dirname, '../../examples/desktop');
 const SUITES = join(__dirname, 'suites');
+const GIVEN = ['kept', 'quiet', '4711'].join('-');
 
 const mayUseApps = () => {
   const script = "ObjC.import('ApplicationServices'); $.AXIsProcessTrusted()";
@@ -25,7 +26,7 @@ const test = base.extend<{ check: (folder: string, ...given: string[]) => Promis
     if (!existsSync(join(EXAMPLES, 'app/build/Notes.app'))) throw new Error('first run examples/desktop/app/build.sh');
     await use(async (folder, ...given) => {
       const command = [everytest, 'check', '--no-session', '--output', info.outputPath('run'), ...given];
-      const { stdout, stderr, exitCode } = await terminal.exec(command, { cwd: folder, env: { NO_COLOR: '1' } });
+      const { stdout, stderr, exitCode } = await terminal.exec(command, { cwd: folder, env: { NO_COLOR: '1', GIVEN } });
       return { exitCode, said: stdout + stderr };
     });
   },
@@ -121,6 +122,22 @@ test('an app that crashes is told as such, and the next test gets another', asyn
   expect(said).toContain('The app crashed with signal 5');
   expect(said).toMatch(/✗.*goes on with an app that is gone/);
   expect(said).toMatch(/✓.*gets an app of its own after that/);
+});
+
+test('a step that fails shows what it was to type, unless that is for a password', async ({ check }) => {
+  const run = (which: string) => check(SUITES, 'fields.spec.ts', '--grep', which);
+  const { exitCode, said } = await run('a field that is not ready');
+  expect(exitCode).toBe(1);
+  expect(said).toContain(`getByPlaceholder('Customer').fill('${GIVEN}')`);
+
+  const password = await run('a password field');
+  expect(password.exitCode).toBe(1);
+  expect(password.said).toContain("getByPlaceholder('Password').fill('•••')");
+  expect(password.said).not.toContain(GIVEN);
+
+  const { said: missing } = await run('is not there');
+  expect(missing).toContain("getByPlaceholder('Street').fill('•••') (hidden: the field was not found)");
+  expect(missing).not.toContain(GIVEN);
 });
 
 test('an app that is not there is told as such', async ({ check }) => {

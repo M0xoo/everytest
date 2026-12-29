@@ -35,6 +35,8 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
         working-directory: compat/playwright/conformance
       - run: cargo test --locked -p everytest-chromium --no-fail-fast ${{ matrix.test }}
+      - if: matrix.name == 'with the fix'
+        run: for round in $(seq 20); do cargo test -q --locked -p everytest-chromium --test drives_a_page a_click_ || exit 1; done
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -48,7 +50,7 @@ jobs:
           cargo build --release --locked && keep looks
           git checkout $WITHOUT -- plugins
           cargo build --release --locked && keep built
-          ! cmp looks/everytest-chromium built/everytest-chromium
+          if cmp looks/everytest-chromium built/everytest-chromium; then exit 1; fi
           tar -cf built.tar built looks trial compat/real/projects compat/time
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

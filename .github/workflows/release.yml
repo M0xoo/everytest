@@ -88,7 +88,8 @@ jobs:
     if: needs.plan.outputs.macs == 'true'
     runs-on: macos-15
     timeout-minutes: 60
-    environment: release
+    # It lets in main and tags only. A rehearsal of another branch goes without it, so without its secrets, and signs nothing.
+    environment: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'release' || '' }}
     permissions:
       contents: read
     outputs:

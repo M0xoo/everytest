@@ -90,7 +90,7 @@ jobs:
           ANDROID_AVD_HOME: /home/runner/.android/avd
       - run: |
           tools=${SUITE#*@}; [ "$tools" = "$SUITE" ] && tools=
-          node bench/trial/distance.mjs target/release/everytest
+          (cd examples/android && env -u CI "$GITHUB_WORKSPACE/target/release/everytest" check --no-session)
         env:
           SUITE: ${{ matrix.suite }}
           ROUNDS: ${{ (matrix.suite == 'android-long' || matrix.suite == 'ios-long') && '5' || inputs.rounds || '7' }}
@@ -102,3 +102,4 @@ jobs:
 # Trial: three ways to scroll, 40 rounds.
 # Trial: how far a swipe goes.
 # Trial: how far, on the list itself.
+# Trial: a swipe over the screen.

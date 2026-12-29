@@ -137,6 +137,6 @@ test.describe('the checks find a plugin that', () => {
     await office.run(['plugin', 'new', 'connection', 'tools/tunnel.mjs']);
     office.write({ 'tools/tunnel.mjs': office.read('tools/tunnel.mjs').replace('protocol: 1', 'protocol: 9') });
     const { stderr } = await office.run(['plugin', 'check', './tools/tunnel.mjs']);
-    expect(stderr).toContain('speaks version 9 of the messages, and this EveryTest version 1');
+    expect(stderr).toContain('speaks version 9 of the protocol, and this EveryTest speaks 1. Update EveryTest');
   });
 });

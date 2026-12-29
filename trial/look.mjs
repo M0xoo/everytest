@@ -17,10 +17,10 @@ for (const command of [`git init -q . && git fetch -q --depth=1 https://github.c
 for (const command of [...recipe.install, 'npx playwright install chromium']) if (run(command, folder)) process.exit(1);
 cpSync('trial/probe', join(folder, 'probe'), { recursive: true });
 const args = '--retries=0 --workers=1 --reporter=list';
-for (const what of ['--config probe/playwright.config.ts', ...wanted]) {
+for (const what of wanted) {
   console.log(`\n##### Playwright: ${what}`);
   run(`playwright test ${what} ${args}`, folder);
-  for (const runtime of ['', 'native', 'node']) {
+  for (const runtime of ['']) {
     console.log(`\n##### EveryTest ${runtime || 'as it chooses'}: ${what}`);
     run(`${resolve(binary)} check --no-session ${what} ${args}`, folder, runtime && { EVERYTEST_RUNTIME: runtime });
   }

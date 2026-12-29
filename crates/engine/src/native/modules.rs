@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 
 use everytest_language::{Export, Imported, Module, Name, Position};
@@ -174,6 +174,11 @@ impl File {
             })
     }
 }
+
+/// Names that every file can use.
+static KNOWN: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
+    builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect()
+});
 
 /// What Node knows besides what is known here. Any other name is not defined there either.
 const OF_NODE: &[&str] = &[
@@ -524,11 +529,6 @@ async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<Exports>>
         _ => Err(Stop::error(format!("{from} exports nothing"))),
     }
 }
-
-/// Names that every file can use.
-static KNOWN: LazyLock<HashSet<&str>> = LazyLock::new(|| {
-    builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect()
-});
 
 fn read(path: &Path, is_script: bool) -> Flow<File> {
     let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;

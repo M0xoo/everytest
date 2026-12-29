@@ -1,6 +1,7 @@
 //! Starting an app so that it does not bother whoever sits there, and noticing how it ends.
 
 use std::{
+    collections::{HashMap, HashSet},
     ffi::CString,
     fs::File,
     io,
@@ -238,17 +239,80 @@ fn ending(queue: &OwnedFd) -> Option<ExitStatus> {
     (count > 0).then(|| ExitStatus::from_raw(i32::try_from(event.data).unwrap_or_default()))
 }
 
-/// The process that runs a program, if there is one.
-pub fn running(program: &str) -> Option<i32> {
+/// Looks again and again for the process that runs a program, and only once at each that has been there for a while.
+pub struct Finder {
+    program: &'static str,
+    found: Option<i32>,
+    /// Since when each process is known.
+    others: HashMap<i32, Instant>,
+}
+
+impl Finder {
+    /// A process can begin as another program.
+    const SETTLES_WITHIN: Duration = Duration::from_secs(1);
+
+    pub fn new(program: &'static str) -> Self {
+        Self { program, found: None, others: HashMap::new() }
+    }
+
+    pub fn find(&mut self) -> Option<i32> {
+        if self.found.is_some_and(|pid| self.is_it(pid)) {
+            return self.found;
+        }
+        let pids = all_processes();
+        self.others.retain(|pid, _| pids.contains(pid));
+        let now = Instant::now();
+        self.found = pids.into_iter().find(|pid| {
+            let since = *self.others.entry(*pid).or_insert(now);
+            now - since < Self::SETTLES_WITHIN && self.is_it(*pid)
+        });
+        self.found
+    }
+
+    fn is_it(&self, pid: i32) -> bool {
+        let mut path = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: it writes no more than the size it is given, and answers how many letters there are.
+        let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), libc::PROC_PIDPATHINFO_MAXSIZE as u32) };
+        usize::try_from(length).is_ok_and(|length| &path[..length] == self.program.as_bytes())
+    }
+}
+
+fn all_processes() -> HashSet<i32> {
     let mut pids = vec![0_i32; 8192];
-    let size = libc::c_int::try_from(size_of_val(&*pids)).ok()?;
+    let size = libc::c_int::try_from(size_of_val(&*pids)).unwrap_or_default();
     // SAFETY: it writes no more than the size it is given, and answers how many there are.
     let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
-    pids.truncate(usize::try_from(count).ok()?);
-    let mut path = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    pids.into_iter().find(|pid| {
-        // SAFETY: as above, for the letters of a path.
-        let length = unsafe { libc::proc_pidpath(*pid, path.as_mut_ptr().cast(), libc::PROC_PIDPATHINFO_MAXSIZE as u32) };
-        usize::try_from(length).is_ok_and(|length| &path[..length] == program.as_bytes())
-    })
+    pids.truncate(usize::try_from(count).unwrap_or_default());
+    pids.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Finder;
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::Duration,
+    };
+
+    #[test]
+    fn finds_a_program_that_starts_ends_and_starts_again() {
+        // Nearly nobody else runs it, and it waits as nobody reads what it writes.
+        const YES: &str = "/usr/bin/yes";
+        let mut finder = Finder::new(YES);
+        finder.find();
+        thread::sleep(Finder::SETTLES_WITHIN);
+        for _ in 0..2 {
+            let mut child = Command::new(YES).stdout(Stdio::piped()).spawn().unwrap();
+            let pid = i32::try_from(child.id()).unwrap();
+            let is_found = (0..200).any(|_| {
+                thread::sleep(Duration::from_millis(1));
+                finder.find() == Some(pid)
+            });
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(is_found);
+            assert_ne!(finder.find(), Some(pid));
+        }
+    }
 }

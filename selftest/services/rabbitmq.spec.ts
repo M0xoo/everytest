@@ -36,7 +36,7 @@ test('waits', async ({ rabbitmq, terminal }) => {
   const env = { URL: await rabbitmq.address() };
   let waited = 0;
   for (let i = 0; i < 8; i++) {
-    const write = terminal.exec(['sh', '-c', \`sleep 0.1; amqp-publish -u "$URL" -r jobs -b '{"n":\${i}}'; date +%s%3N\`], { env });
+    const write = terminal.exec(['sh', '-c', \`sleep 0.1; amqp-publish -u "$URL" -r jobs -b '{"n":\${i}}'; perl -MTime::HiRes=time -e 'print int(time * 1000)'\`], { env });
     await expect(rabbitmq.published('jobs')).toContainMessage({ n: i });
     const seen = Date.now();
     waited += seen - Number((await write).stdout.trim());

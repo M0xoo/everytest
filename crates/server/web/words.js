@@ -124,7 +124,7 @@ function finder(title) {
 export function failure({ step, title = '', error, similar = [] }) {
   const lines = error.split('\n').map(line => line.trim());
   const place = step ? `Step ${step}` : 'The test';
-  const value = label => lines.find(line => line.startsWith(label))?.slice(label.length).trim().replace(/^"(.*)"$/, '$1');
+  const value = label => lines.find(line => line.startsWith(label))?.slice(label.length).trim().replace(/^(not )?(["'])(.*)\2$/, '$1$3');
   const call = lines.some(line => line.endsWith('no element matches')) && finder(title);
   if (call) {
     const role = call.name === 'getByRole' ? literal(call.given) : undefined;
@@ -134,8 +134,18 @@ export function failure({ step, title = '', error, similar = [] }) {
     if (!closest) return `${looks} It is not there.`;
     return `${looks} ${closest.role === role ? `The closest is ${quoted(closest.name)}` : `The closest is the ${closest.role} ${quoted(closest.name)}`}.`;
   }
+  const calls = chain(title);
   const [expected, received] = [value('Expected:'), value('Received:')];
-  if (expected !== undefined && received !== undefined) return `${place} expects ${expected.startsWith('not ') ? 'not ' : ''}${quoted(expected.replace(/^not "?|"$/g, ''))}. It got ${quoted(received)}.`;
+  const state = calls[0]?.name === 'expect' && /^toBe([A-Z][a-z]\w*)$/.exec(calls.at(-1).name)?.[1];
+  // What these expect is in their name.
+  if (state && received !== undefined && !calls.at(-1).given) {
+    const what = thing(chain(calls[0].given));
+    const not = calls.some(call => call.name === 'not');
+    if (state === 'Visible') return `${place} ${not ? 'still sees' : 'does not see'} ${what}.`;
+    return `${place} finds that ${what} is ${not ? '' : 'not '}${spaced(state)}.`;
+  }
+  if (expected !== undefined && received !== undefined) return `${place} expects ${expected.startsWith('not ') ? 'not ' : ''}${quoted(expected.replace(/^not /, ''))}. It got ${quoted(received)}.`;
   const first = lines[0].replace(/^\w*Error: /, '');
-  return upper((title && first.startsWith(title) ? first.slice(title.length).replace(/^:\s*/, '') : first) || lines[0]);
+  const said = (title && first.startsWith(title) ? first.slice(title.length).replace(/^:\s*/, '') : first) || lines[0];
+  return said.startsWith('expect(') ? said : upper(said);
 }

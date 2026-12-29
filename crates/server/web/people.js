@@ -44,7 +44,6 @@ export async function people(server, me, account) {
         await ask(`${path}/members/${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (isMe) return location.assign('/');
         await redraw();
-        $('h1').focus();
         say(`${name} is removed`);
       }, keys);
     return h('li', {},

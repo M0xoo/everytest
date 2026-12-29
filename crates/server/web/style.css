@@ -89,8 +89,9 @@ nav b { font-weight: 600; margin-left: 6px; }
 .switch small { color: var(--soft); font-size: 14px; }
 .switch [aria-current] { box-shadow: inset 3px 0 0 var(--yellow); }
 
-.who { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.who small { font-size: .8em; color: var(--soft); }
+.who { white-space: nowrap; }
+.who .icon { margin-right: 6px; }
+.who small { font-size: .8em; color: var(--soft); margin-left: 6px; }
 
 .lead { padding: 72px 0 56px; }
 .lead p { font-size: 22px; color: var(--soft); margin-top: 22px; max-width: 46ch; text-wrap: pretty; }
@@ -108,10 +109,10 @@ nav b { font-weight: 600; margin-left: 6px; }
 .item h2 a { text-decoration: none; }
 .item h2 a:hover { text-decoration: underline; text-decoration-thickness: 2px; }
 .shown { display: block; border: 1px solid var(--line); aspect-ratio: 900 / 560; overflow: hidden; text-decoration: none; }
-.shown img { width: 100%; }
+.shown img { width: 100%; height: 100%; object-fit: cover; object-position: top left; }
 .shown pre { font-size: 12.5px; line-height: 1.55; padding: 14px; background: var(--lift); height: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .facts { color: var(--soft); margin-top: 14px; overflow-wrap: anywhere; }
-.facts > * + *::before { content: "·"; margin: 0 7px 0 3px; }
+.facts > * + *::before { content: "·"; margin: 0 7px; }
 .facts code { font-size: .92em; }
 .again { margin-top: 10px; }
 .again a { font-weight: 600; }
@@ -251,7 +252,7 @@ kbd { font-size: 12px; border: 1px solid var(--line); border-radius: 4px; paddin
   .steps li:has([aria-current]) { box-shadow: -8px 0 0 var(--bg), -12px 0 0 var(--yellow); }
 }
 /* a team */
-input:not([type=range]), select { background: var(--bg); border: 0; border-bottom: 2px solid var(--ink); padding: 2px 8px; font-weight: 600; max-width: 100%; border-radius: 0; }
+input:not([type=range]), select { font: inherit; letter-spacing: inherit; background: var(--bg); border: 0; border-bottom: 2px solid var(--ink); padding: 2px 8px; font-weight: 600; max-width: 100%; border-radius: 0; }
 .chapter { border-top: 2px solid var(--ink); padding: 44px 0 64px; }
 .chapter > h2 { font-size: clamp(28px, 3.3vw, 46px); margin-bottom: 24px; }
 .chapter .bad { color: var(--bad); font-weight: 600; margin-top: 12px; }
@@ -277,6 +278,7 @@ input:not([type=range]), select { background: var(--bg); border: 0; border-botto
 dialog .row { justify-content: flex-end; }
 @media (max-width: 900px) {
   .fill { display: grid; padding: 22px; gap: 20px; }
+  .fill .button { justify-content: center; }
   .fill p, .lead .fill p { font-size: 21px; }
   .sentences li { grid-template-columns: minmax(0, 1fr); }
   .sentences button { grid-row: auto; grid-column: 1; justify-self: start; }

@@ -57,7 +57,7 @@ test('pictures of a team that has something to fix', async ({ visit, server, fol
 
   const send = async (project: Project, id: string, person: string, passes: boolean) => {
     const env = { EVERYTEST_SERVER: server.address, EVERYTEST_KEY: keys[id], USER: person, PORT: String(await freePort()) };
-    const { exitCode, stderr, said } = await project.run([everytest, 'check', '--continue', 'never'], env);
+    const { exitCode, stderr, said } = await project.run([everytest, 'check', '--no-session', '--continue', 'never'], env);
     expect(exitCode, said).toBe(passes ? 0 : 1);
     const run = /This run: (\S+)/.exec(stderr)?.[1];
     expect(run, said).toBeTruthy();
@@ -73,7 +73,7 @@ test('pictures of a team that has something to fix', async ({ visit, server, fol
 
   const command = folder();
   command.write({
-    'tinmug.sh': 'echo "Enamel mug, green   4 x $14"\necho "Delivery            $4.00"\necho "Total               $60.00"\n',
+    'tinmug.sh': `echo 'Enamel mug, green   4 x $14'\necho 'Delivery            $4.00'\necho 'Total               $60.00'\n`,
     'order.spec.ts': `import { expect, test } from 'everytest';
 test('has free delivery from $50', async ({ terminal }) => {
   await terminal.run('sh tinmug.sh order --mugs 4');

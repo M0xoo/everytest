@@ -11,7 +11,7 @@ const SAID = { passed: 'passed', failed: 'failed', timedOut: 'took too long', sk
 /** Two tests with the same reason are one thing to fix. */
 function cause(test) {
   const { title, error, similar } = reason(test.tries.at(-1));
-  return JSON.stringify([title, error.replace(/\d+(\.\d+)?\s?m?s\b/g, ''), similar[0]]);
+  return JSON.stringify([title, (title === undefined ? error : error.split('\n')[0]).replace(/\d+(\.\d+)?\s?m?s\b/g, ''), similar[0]]);
 }
 
 export async function run(server, me, id) {

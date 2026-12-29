@@ -50,6 +50,7 @@ test('the command of the first page sends a run, and every test that failed has 
   expect(first).toMatch(/^Step \d looks for the button “Place order”\. The closest is “Pay now”\.$/);
   await expect(item).toContainText('2 tests stop here');
   await expect.poll(() => item.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(page.locator('.item').filter({ hasText: 'counts' }).locator('h2')).toHaveText('Step 2 expects “5”. It got “4”.');
   await looksGood(page, 'sent-fixes');
 
   await page.goto(address!);

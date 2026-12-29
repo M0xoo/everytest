@@ -51,8 +51,8 @@ export async function newTeam(server, me, account) {
       const team = await ask('/accounts', { method: 'POST', body: { id: $('input', form).value } });
       const now = await ask('/me');
       show(`${team.name} is made`, header(now, team), h('main', { id: 'main', class: 'wide lead' }, h('h1', { tabindex: -1 }, `${team.name} is made`),
-        h('p', {}, 'Invite people, or run your tests. The first run asks whose project it is: pick the team there.'),
-        h('div', { class: 'row next' }, h('a', { class: 'button', href: `/${team.id}/people` }, 'Invite people'), h('a', { class: 'button quiet', href: `/${team.id}` }, 'Run your tests'))));
+        h('p', {}, 'Invite people, or make its first project and send a run.'),
+        h('div', { class: 'row next' }, h('a', { class: 'button', href: `/${team.id}/people` }, 'Invite people'), h('a', { class: 'button quiet', href: `/${team.id}` }, 'Send a run'))));
       $('h1').focus();
     } catch (error) {
       wrong.textContent = error.message;

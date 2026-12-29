@@ -81,12 +81,13 @@ test('members make keys, viewers see projects, and keys stop with whoever made t
 
   await owner.goto(`${server.address}/keys-mill/people`);
   await expect(owner.getByText('made the key of-vera')).toBeVisible();
-  await owner.getByLabel('What keys-vera is').selectOption('viewer');
+  // With the keyboard: selectOption() says twice that something changed.
+  await owner.getByLabel('What keys-vera is').press('v');
   await expect(owner.getByRole('dialog')).toContainText('of-vera, for shop-web');
   await owner.getByRole('dialog').getByRole('button', { name: 'No' }).click();
   await expect(owner.getByLabel('What keys-vera is')).toHaveValue('member');
   expect(await status(request, server.address, key)).toBe(200);
-  await owner.getByLabel('What keys-vera is').selectOption('viewer');
+  await owner.getByLabel('What keys-vera is').press('v');
   await owner.getByRole('dialog').getByRole('button', { name: 'Make a viewer' }).click();
   await expect(owner.getByText('keys-vera is now a viewer')).toBeVisible();
   expect(await status(request, server.address, key)).toBe(401);

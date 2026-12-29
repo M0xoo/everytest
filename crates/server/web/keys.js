@@ -21,16 +21,14 @@ export async function keys(server, me, account) {
 
   const load = () => Promise.all([ask(`${path}/projects`), isMember ? ask(`${path}/keys`) : []]);
   const redraw = async () => draw(...await load());
-  /** After something is gone, so is the button that had the focus. */
   async function gone(said) {
     made.hidden = true;
     await redraw();
-    title.focus();
     say(said);
   }
 
   const project = ({ id }, keys) => h('li', {}, h('p', {}, h('b', {}, id)),
-    h('small', {}, h('code', {}, `cloud: ${account.id}/${id}`)),
+    h('small', {}, h('code', {}, `${account.id}/${id}`)),
     isOwner && h('button', { class: 'link', 'aria-label': `Delete ${id}`, onclick: () => sure(`Delete ${id}?`, 'This cannot be taken back.', 'Delete', async () => {
       await ask(`${path}/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await gone(`${id} is deleted`);

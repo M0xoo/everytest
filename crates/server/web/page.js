@@ -105,6 +105,8 @@ export function sure(title, text, yes, work, stops = []) {
           await work();
         } finally {
           dialog.close();
+          // What had the focus before may be gone by now.
+          if (dialog.contains(document.activeElement) || document.activeElement === document.body) $('h1').focus();
         }
       }) }, yes)));
   document.body.append(dialog);

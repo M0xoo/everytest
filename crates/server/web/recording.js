@@ -59,10 +59,12 @@ export function reason(one) {
   // The test may have caught the error of a step, and failed for another reason.
   const isReason = step => step.blamed && (!one.errors.length || one.errors.some(error => error.message.includes(step.blamed.error)));
   const step = steps(one).findLast(isReason);
+  // A step has the first line of its error only.
+  const whole = step && one.errors.find(error => error.message.includes(step.blamed.error));
   return {
     step: step?.number,
     title: step?.blamed.title,
-    error: step?.blamed.error ?? one.errors[0]?.message ?? 'The test failed, and nothing says why.',
+    error: whole?.message ?? step?.blamed.error ?? one.errors[0]?.message ?? 'The test failed, and nothing says why.',
     similar: one.seen?.similar ?? [],
   };
 }

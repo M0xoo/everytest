@@ -12,7 +12,7 @@ const LONGEST = 10_000;
 export function ticks(length) {
   const step = [1, 2, 5].flatMap((_, at, all) => [0, 1, 2, 3, 4, 5, 6].map(power => all[at] * 10 ** power)).sort((a, b) => a - b).find(step => length / step <= 8) ?? length;
   const marks = Array.from({ length: Math.ceil(length / step) }, (_, at) => at * step);
-  return h('div', { class: 'ticks', 'aria-hidden': 'true' }, marks.map(mark => h('span', { style: { left: `${(mark / length) * 100}%` } }, step < 1000 ? `${mark} ms` : `${mark / 1000} s`)));
+  return h('div', { class: 'ticks', 'aria-hidden': 'true' }, marks.filter(mark => mark / length < .97).map(mark => h('span', { style: { left: `${(mark / length) * 100}%` } }, step < 1000 ? `${mark} ms` : `${mark / 1000} s`)));
 }
 
 const source = (run, frame) => (frame.file ? picture(run, frame.file) : `data:image/png;base64,${frame.picture}`);

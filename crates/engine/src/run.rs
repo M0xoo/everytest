@@ -103,7 +103,19 @@ struct Kept {
 }
 
 /// Variables that differ from one command to the next without meaning anything to a test.
-const PASSING_VARIABLES: &[&str] = &["_", "COLUMNS", "LINES", "OLDPWD", "SHLVL"];
+const PASSING_VARIABLES: &[&str] = &[
+    "_",
+    "COLUMNS",
+    "LINES",
+    "OLDPWD",
+    "SHLVL",
+    // Every login over SSH has others.
+    "SSH_AUTH_SOCK",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "XDG_SESSION_ID",
+];
 
 impl Kept {
     /// Whether `options` ask for the same run again.

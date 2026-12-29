@@ -4421,6 +4421,48 @@
         }
       },
       "app": null
+    },
+    {
+      "id": "android-android-settings-long-appium-first-1",
+      "platform": "android",
+      "suite": "Android settings, long",
+      "tool": "Appium",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "UiAutomator2 driver 10.13.0, no waiting for idle, Mocha, one session for all tests, its server kept running for later runs",
+      "count": 200,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "c1268fe",
+      "machine": "android-34",
+      "date": "2026-12-29",
+      "run": 52541167882,
+      "same": [
+        200,
+        200
+      ],
+      "effect": true,
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 617.7593,
+          "low": 598.8008,
+          "high": 635.2263
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 441.5451,
+          "low": 418.2783,
+          "high": 451.4528
+        }
+      },
+      "app": null
     }
   ],
   "noRival": [

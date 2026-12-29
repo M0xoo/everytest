@@ -6,7 +6,7 @@ for (const name of ['places an order', 'pays with a saved card', 'keeps a note f
     await page.getByRole('link', { name: 'Enamel mug, green' }).click();
     await page.getByRole('button', { name: 'Add to cart' }).click();
     await page.getByRole('button', { name: 'Check out' }).click();
-    await page.getByLabel('Email').fill('sample@tinmug.example');
+    await page.getByLabel('Email').fill('ada@example.com');
     await page.getByRole('button', { name: 'Place order' }).click({ timeout: 2500 });
     await expect(page.getByRole('heading', { name: 'Thank you' })).toBeVisible();
   });

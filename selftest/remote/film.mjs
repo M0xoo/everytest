@@ -5,19 +5,23 @@ const CLUSTER = 0x1f43b675;
 const GROUP = 0xa0;
 const BLOCKS = [0xa1, 0xa3];
 
+/** The number that begins at `at`, whose first byte tells how long it is. A size is without the bit that tells. */
+function number(content, at, isSize) {
+  const length = [1, 2, 3, 4, 5, 6, 7, 8].find((length) => content[at] >= 0x100 >> length);
+  if (!length || at + length > content.length) throw new RangeError('it is cut off');
+  const bytes = [...content.subarray(at, at + length)];
+  if (isSize) bytes[0] -= 0x100 >> length;
+  return { value: bytes.reduce((value, byte) => value * 256 + byte, 0), end: at + length };
+}
+
 /** The elements of a part of a WebM file, each with its id and what is in it. Fails if one is cut off. */
 function* elements(content) {
   for (let at = 0; at < content.length; ) {
-    const idLength = Math.clz32(content[at]) - 23;
-    const id = content.readUIntBE(at, idLength);
-    at += idLength;
-    const sizeLength = Math.clz32(content[at]) - 23;
-    let size = content[at] & (0xff >> sizeLength);
-    for (const byte of content.subarray(at + 1, at + sizeLength)) size = size * 256 + byte;
-    at += sizeLength;
-    if (at + size > content.length) throw new RangeError('it is cut off');
-    yield { id, inside: content.subarray(at, at + size) };
-    at += size;
+    const id = number(content, at, false);
+    const size = number(content, id.end, true);
+    at = size.end + size.value;
+    if (at > content.length) throw new RangeError('it is cut off');
+    yield { id: id.value, inside: content.subarray(size.end, at) };
   }
 }
 
@@ -39,8 +43,8 @@ export function filmed(content) {
     const all = pictures(content);
     // the first one builds on no other
     if (all.length && all.every((picture) => picture.length) && !(all[0][0] & 1)) return 'a video';
-  } catch {
-    // no such file, or not all of it
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
   }
   return `a broken video of ${content.length} bytes`;
 }

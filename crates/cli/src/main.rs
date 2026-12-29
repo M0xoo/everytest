@@ -342,11 +342,19 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    async fn check(self, directory: &Path, options: Options, show: &(dyn Fn(Output) + Sync)) -> Result<remote::Ending> {
+    /// Runs the tests there, or on the machine `afar` if there is one.
+    async fn check(
+        self,
+        directory: &Path,
+        options: Options,
+        afar: Option<remote::Afar>,
+        show: &(dyn Fn(Output) + Sync),
+    ) -> Result<remote::Ending> {
         let Some(sandbox::Machine { plugin, options: sandbox }) = self.machine else {
             return remote::check_here(directory, options, self.given, show).await;
         };
-        remote::check_in(plugin, sandbox, &self.file, directory, options, self.given, show).await
+        let asked = remote::Asked { plugin, options: sandbox, file: &self.file };
+        remote::check_in(asked, directory, options, self.given, afar, show).await
     }
 }
 
@@ -368,19 +376,18 @@ async fn check(args: CheckArgs) -> Result<bool> {
     let mut options = options(args, &directory);
     let sandbox = prepare(&directory, &mut options)?;
     if let Some(on) = on {
-        if let Some(Sandbox { machine: Some(machine), .. }) = &sandbox {
-            return Err(Error::Setup(format!(
-                "{} asks for the sandbox `{}`, which EveryTest cannot start on another machine yet. Without `machine` there, the \
-                 tests run on {on} itself",
-                sandbox::FILE,
-                machine.plugin
-            )));
-        }
-        // In CI nobody comes back for a failed test.
-        options.keep_after = options.keep_after.filter(|_| use_session);
         if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
+        let sandbox = match sandbox {
+            Some(sandbox) if sandbox.machine.is_some() => {
+                let afar = remote::Afar::find(&on, &directory)?;
+                return shown_afar(sandbox.check(&directory, options, Some(afar), &|output| output.print()).await);
+            }
+            sandbox => sandbox,
+        };
+        // In CI nobody comes back for a failed test.
+        options.keep_after = options.keep_after.filter(|_| use_session);
         let given = sandbox.map(|sandbox| sandbox.given).unwrap_or_default();
         return shown_afar(remote::check(&on, &on, &directory, options, given, &|output| output.print()).await);
     }
@@ -389,7 +396,7 @@ async fn check(args: CheckArgs) -> Result<bool> {
             eprintln!("  ! a run with {} is not sent to the server yet", sandbox::FILE);
         }
         options.keep_after = options.keep_after.filter(|_| use_session);
-        return shown_afar(sandbox.check(&directory, options, &|output| output.print()).await);
+        return shown_afar(sandbox.check(&directory, options, None, &|output| output.print()).await);
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();

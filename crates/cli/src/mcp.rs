@@ -209,7 +209,7 @@ impl Server {
         answer(context, async |show| {
             let directory = folder(asked.directory)?;
             if let Some(sandbox) = prepare(&directory, &mut options)? {
-                let ending = sandbox.check(&directory, options, &show).await?;
+                let ending = sandbox.check(&directory, options, None, &show).await?;
                 return Ok(ending == remote::Ending::Passed);
             }
             if env::var_os("CI").is_none() {

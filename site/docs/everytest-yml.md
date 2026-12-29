@@ -99,7 +99,9 @@ A run that reaches a limit says which one. When `minutes` are over, the run ends
 
 What the setup writes to its disk stays on your computer with it, a key too if a command saves one there. That can be 4 GB for one project with a browser: the disk, and the memory of the machine that is ready to go on. What no run has used for 7 days is removed, and no more than 10 or 20 GB are kept.
 
-`plugin` can also be the path of a plugin of your own, which starts machines in another way. It is [a connection](write-a-connection.md) that also has `sandbox` among its `kinds`.
+With `everytest check --on box`, the machine starts on [that computer](/docs/remote/) instead of yours, and what is kept of the setup stays there. That computer needs `/dev/kvm`, and nothing else.
+
+`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. It is [a connection](write-a-connection.md) that also has `sandbox` among its `kinds`.
 
 ## With a Playwright config
 

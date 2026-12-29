@@ -1,4 +1,5 @@
 // A shop with a server and a browser, whose tests run in a machine for each run.
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -76,4 +77,41 @@ test('`everytest sandbox` says that it can start one', async ({ project }) => {
   const { stdout, exitCode } = await project.run([everytest, 'sandbox']);
   expect(stdout).toContain('machine  vm');
   expect(exitCode).toBe(0);
+});
+
+test.describe('on another computer', () => {
+  /** This one with another home, which is all that the command of the connection gives it. */
+  const env = (project: { at(path: string): string }) => ({ CI: null, XDG_CACHE_HOME: project.at('here'), XDG_CONFIG_HOME: project.at('config') });
+
+  test.beforeEach(({ project, machines }) => {
+    const command = `env -i HOME=${project.at('far')} PATH=${process.env.PATH} XDG_CACHE_HOME=${machines.cache} sh -c`;
+    project.write({
+      'far/.keep': '',
+      'machines.yml': `box:\n  connection: { command: "${command}" }\n`,
+      'config/everytest/agreed.json': JSON.stringify({ checksums: [createHash('sha256').update(command).digest('hex')] }),
+    });
+  });
+
+  test('sets up once there, and brings back what the browser left', async ({ project }) => {
+    const run = () => project.run([everytest, 'check', '--on', 'box', 'shop.spec'], env(project));
+    const first = await run();
+    expect(first.said).toContain('started for this run alone on box');
+    expect(first.said).toContain('1 passed');
+    expect(first.said).toContain('Set up in');
+    expect(JSON.parse(project.read('report.json')).stats.expected).toBe(1);
+    const second = await run();
+    expect(second.said).toContain('1 passed');
+    expect(second.said).not.toContain('Setting up');
+    // Here is nothing of it, and there nothing outside of its machine.
+    expect(project.has('here/everytest/machines')).toBe(false);
+    expect(project.has('far/everytest')).toBe(false);
+  });
+
+  test('nothing stays there when the command gets SIGKILL', async ({ project }) => {
+    const all = Object.entries({ ...process.env, ...project.env, ...env(project) }).filter(([, value]) => value != null);
+    const run = spawn(everytest, ['check', '--on', 'box', 'slow.spec'], { cwd: project.directory, env: Object.fromEntries(all) as any, stdio: 'inherit' });
+    await expect.poll(() => running('firecracker').length, { timeout: 300_000 }).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    run.kill('SIGKILL');
+  });
 });

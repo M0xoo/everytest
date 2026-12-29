@@ -175,7 +175,7 @@ fn refused(error: PluginError) -> Trouble {
 /// How `machine` is reached; `directory` is where its file is.
 pub fn target(machine: &Machine, directory: &Path) -> Target {
     let options = match &machine.connection {
-        Connection::Plugin { options, .. } => options.clone(),
+        Connection::Plugin { options, .. } | Connection::Afar { options, .. } => options.clone(),
         Connection::Command(_) | Connection::Here(_) => serde_json::Map::new(),
     };
     Target { directory: directory.to_owned(), options }

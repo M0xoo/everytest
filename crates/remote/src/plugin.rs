@@ -20,8 +20,8 @@ use everytest_protocol::{
 use serde::Serialize;
 use serde_json::json;
 use tokio::{
-    io::BufReader,
-    process::{Child, ChildStdout, Command},
+    io::{AsyncRead, AsyncWrite, BufReader},
+    process::Command,
     sync::{mpsc, oneshot},
     time::timeout,
 };
@@ -46,8 +46,8 @@ pub struct Plugin {
     requests: mpsc::UnboundedSender<Request>,
     waiting: Arc<Mutex<Waiting>>,
     next: AtomicU64,
-    /// Ends with this.
-    process: Mutex<Child>,
+    /// The process, or the connection to where it is. It ends with this.
+    held: Mutex<Option<Box<dyn Send>>>,
 }
 
 /// Where the plugin `name` is: a path as seen from `directory`, or a program called `everytest-<name>`. A folder has a program
@@ -107,9 +107,20 @@ impl Plugin {
         command.args(is_script.then_some(program)).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
         apart(&mut command);
         let mut process = command.spawn().map_err(|error| failed(format!("does not start: {error}")))?;
-        let (Some(mut input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
+        let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("has no stdin or stdout".into()));
         };
+        Self::over(output, input, Box::new(process), name).await
+    }
+
+    /// The plugin at the other end of `output` and `input`, which last as long as `held`.
+    pub async fn over(
+        output: impl AsyncRead + Send + Unpin + 'static,
+        mut input: impl AsyncWrite + Send + Unpin + 'static,
+        held: Box<dyn Send>,
+        name: &str,
+    ) -> Result<Self> {
+        let failed = |problem: String| Error::Setup(format!("the plugin {name} {problem}"));
         let (requests, mut outgoing) = mpsc::unbounded_channel::<Request>();
         tokio::spawn(async move {
             while let Some(request) = outgoing.recv().await {
@@ -131,7 +142,7 @@ impl Plugin {
             requests,
             waiting,
             next: AtomicU64::new(1),
-            process: Mutex::new(process),
+            held: Mutex::new(Some(held)),
         };
         let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION });
         let answer = timeout(GREETING, hello).await.map_err(|_| failed("does not answer `hello`".into()))?;
@@ -181,11 +192,11 @@ impl Plugin {
 
     /// Kills it, as a crash would.
     pub fn kill(&self) {
-        let _ = self.process.lock().unwrap().start_kill();
+        drop(self.held.lock().unwrap().take());
     }
 }
 
-async fn read(output: ChildStdout, waiting: Arc<Mutex<Waiting>>, name: String) {
+async fn read(output: impl AsyncRead + Unpin, waiting: Arc<Mutex<Waiting>>, name: String) {
     let mut reader = BufReader::with_capacity(64 * 1024, output);
     let mut buffer = String::new();
     loop {

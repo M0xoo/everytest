@@ -101,6 +101,7 @@ unsafe extern "C" {
     fn TISCopyCurrentKeyboardLayoutInputSource() -> CFTypeRef;
     fn TISGetInputSourceProperty(source: CFTypeRef, name: CFStringRef) -> CFDataRef;
     fn LMGetKbdType() -> u8;
+    fn GetProcessForPID(pid: i32, process: *mut [u32; 2]) -> i32;
     fn UCKeyTranslate(
         layout: *const u8,
         key: u16,
@@ -507,19 +508,46 @@ impl Mouse {
         }
     }
 
-    /// The first click on a window in the background only wakes it, so that one goes beside everything in it.
-    fn wake(&self) {
+    /// The first click on a window in the background only wakes it, so that one goes beside everything in it. Tables and
+    /// others only take a double click in an app that takes itself for the one in front, which it is told here: the one
+    /// in front stays there and keeps the keyboard. Answers whether it could be told.
+    fn wake(&self) -> bool {
+        let is_told = self.tell_active();
         let beside = Point { x: self.corner.x - 1.0, y: self.corner.y - 1.0 };
         self.send(LEFT_DOWN, beside, 1);
         self.send(LEFT_UP, beside, 1);
+        // It has taken in what was sent before the first answer by the time of the second.
+        let app = Node::app(self.pid);
+        let _ = app.windows().is_some() && app.windows().is_some();
+        is_told
     }
 
-    pub fn click(&self, point: Point, times: i64) {
-        self.wake();
+    /// Sends the app what it gets from the system when it comes to the front.
+    fn tell_active(&self) -> bool {
+        const LENGTH: u8 = 0xf8;
+        const ACTIVATION: u8 = 0x0d;
+        type Post = unsafe extern "C" fn(*const [u32; 2], *const u8) -> i32;
+        let mut record = [0; LENGTH as usize];
+        (record[4], record[8], record[0x8a]) = (LENGTH, ACTIVATION, 1);
+        record[0x3c..0x40].copy_from_slice(&self.window.to_ne_bytes());
+        let mut process = [0; 2];
+        // SAFETY: looks for a function that is of this type if it is there. It reads a record of the length that it says.
+        unsafe {
+            let post = libc::dlsym(libc::RTLD_DEFAULT, c"SLPSPostEventRecordTo".as_ptr());
+            !post.is_null()
+                && GetProcessForPID(self.pid, &raw mut process) == 0
+                && std::mem::transmute::<*mut c_void, Post>(post)(&raw const process, record.as_ptr()) == 0
+        }
+    }
+
+    /// Answers whether the app takes clicks as when it is in front.
+    pub fn click(&self, point: Point, times: i64) -> bool {
+        let is_awake = self.wake();
         for clicks in 1..=times {
             self.send(LEFT_DOWN, point, clicks);
             self.send(LEFT_UP, point, clicks);
         }
+        is_awake
     }
 
     pub fn right_click(&self, point: Point) {

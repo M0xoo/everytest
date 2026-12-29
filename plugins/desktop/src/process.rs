@@ -49,7 +49,7 @@ pub struct Start<'a> {
     pub env: &'a HashMap<String, String>,
     pub directory: &'a Path,
     pub log: &'a Path,
-    /// Whether its windows can be seen, behind that of the app in front.
+    /// Whether its windows can be seen. The app in front stays there.
     pub shown: bool,
 }
 

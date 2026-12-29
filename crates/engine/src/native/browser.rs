@@ -12,7 +12,10 @@ use everytest_protocol::{ErrorCode, Json, Method, PluginError, SessionId, Typed,
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::{sync::Notify, time::sleep};
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep},
+};
 use url::Url;
 
 use super::{
@@ -131,6 +134,9 @@ impl Context {
         let about = config.clone();
         if world.modules.uses_clipboard.get() && !browser.is_alone() {
             config["owner"] = world.line.worker.to_string().into();
+        }
+        if world.modules.awaits_quiet.get() {
+            config["settings"]["followsRequests"] = true.into();
         }
         let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
@@ -1193,6 +1199,23 @@ impl Page {
         self.context.ask(world, action, &asked).await.map_err(|error| failed(action, &error))
     }
 
+    /// Does nothing for a while. The plugin says since when the page has not changed.
+    async fn rest(&self, world: &World, pause: Duration) {
+        const LONG: Duration = Duration::from_millis(100);
+        const WAY_BACK: Duration = Duration::from_millis(20);
+        let pause = sleep(pause);
+        tokio::pin!(pause);
+        let left = pause.deadline().saturating_duration_since(Instant::now());
+        if left >= LONG {
+            let asked = json!({ "page": self.id, "timeout": (left - WAY_BACK).as_millis() });
+            tokio::select! {
+                () = &mut pause => return,
+                _ = self.context.ask(world, "rest", &asked) => {}
+            }
+        }
+        pause.await;
+    }
+
     /// Asks for something that has to be in place before the next step.
     fn prepare(self: &Rc<Self>, world: &Rc<World>, action: &'static str, asked: serde_json::Value) {
         self.preparing.set(self.preparing.get() + 1);
@@ -1610,7 +1633,7 @@ impl Host for Page {
                     let pause = milliseconds(first.to_number());
                     record(&world, || format!("page.waitForTimeout({shown})"), "call", async {
                         let work = async {
-                            spend(&world, phase::SLEEP, None, sleep(pause)).await;
+                            spend(&world, phase::SLEEP, None, self.rest(&world, pause)).await;
                             Flow::Ok(())
                         };
                         perform(&world, || format!("wait {shown}"), false, None, work)

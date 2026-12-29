@@ -8,6 +8,7 @@ mod launch;
 mod machines;
 mod paths;
 pub mod plugin;
+mod programs;
 mod stream;
 mod trust;
 mod wire;
@@ -18,6 +19,7 @@ pub use agent::act;
 pub use client::{Ending, attach, check};
 pub use kit::{create, examine};
 pub use machines::{names, read_yaml};
+pub use plugin::{describe, installed};
 use sha2::{Digest, Sha256};
 pub use trust::settings;
 

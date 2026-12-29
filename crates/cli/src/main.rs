@@ -3,14 +3,18 @@ mod mcp;
 
 use std::{
     collections::HashMap,
-    env,
+    env, fs,
     io::IsTerminal,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use clap::{Args, Parser, Subcommand};
-use everytest_engine::{Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node, session};
+use everytest_engine::{
+    Engine, Error, Filter, KEEP_AFTER, Options, Output, Result, Shard, for_node,
+    profile::{Profile, Run, compare, trace},
+    session,
+};
 use everytest_remote as remote;
 use everytest_server as server;
 use flows::FlowArgs;
@@ -60,6 +64,9 @@ enum Command {
         #[command(flatten)]
         server: ServerArgs,
     },
+    /// Change what the server that your team shares allows
+    #[command(subcommand)]
+    Cloud(CloudCommand),
     /// Run a server for a team
     Server {
         /// What it uses and where it listens
@@ -69,6 +76,8 @@ enum Command {
     /// Write plugins, and see whether they do what they have to
     #[command(subcommand)]
     Plugin(PluginCommand),
+    /// Say what the time of the last run went on, without running anything again
+    Profile(ProfileArgs),
     #[command(hide = true)]
     Session {
         /// It runs tests for another computer
@@ -90,6 +99,23 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum CloudCommand {
+    /// Let the CI jobs of a repository send runs, without a key
+    Allow {
+        /// Such as `acme/shop`
+        repository: String,
+        /// The account that gets the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        /// Where the repository is, if the server knows several services
+        #[arg(long, value_name = "SERVICE")]
+        at: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+}
+
+#[derive(Subcommand)]
 enum PluginCommand {
     /// Write an example that works, to change from there
     New {
@@ -106,6 +132,21 @@ enum PluginCommand {
         #[arg(value_name = "NAME=VALUE", value_parser = flows::variable)]
         options: Vec<(String, String)>,
     },
+}
+
+#[derive(Args)]
+struct ProfileArgs {
+    /// The file of a run, a copy of `.everytest/last-run.json`; the last run in this folder if nothing is said
+    run: Option<PathBuf>,
+    /// Everything that is known, for programs and agents
+    #[arg(long)]
+    json: bool,
+    /// What became slower or faster since the run in this file
+    #[arg(long, value_name = "FILE")]
+    compare: Option<PathBuf>,
+    /// Write the run as a trace that Perfetto and Chrome open
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["compare", "json"])]
+    trace: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -208,7 +249,7 @@ struct CheckArgs {
     watch: bool,
     /// Whether to keep the run in `.everytest/runs`, for EveryTest Studio to open later. `pictures` keeps the screen after
     /// every step too, and not only of a failure, which takes longer. The default is `false` when `CI` is set, and
-    /// `EVERYTEST_KEY` is not
+    /// neither `EVERYTEST_KEY` nor `EVERYTEST_PROJECT` is
     #[arg(long, value_name = "WHICH", value_parser = ["true", "false", "pictures"])]
     record: Option<String>,
     #[command(flatten)]
@@ -239,9 +280,13 @@ async fn main() -> ExitCode {
         Command::Check(args) => check(*args).await,
         Command::Mcp => mcp::serve().await.map(|()| true),
         Command::Stop { all } => stop(all).await.map(|()| true),
+        Command::Profile(args) => profile(&args).map(|()| true),
         Command::Attach => shown_afar(remote::attach(&directory, &|output| output.print()).await),
         Command::Login { server, with } => server::login(server.server.as_deref(), with.as_deref()).await.map(|()| true),
         Command::Logout { server } => server::logout(server.server.as_deref()).await.map(|()| true),
+        Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
+            server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
+        }
         Command::Server { config } => server::serve(&config).await.map(|()| true),
         Command::Plugin(PluginCommand::New { kind, file }) => remote::create(&kind, &file).map(|()| true),
         Command::Plugin(PluginCommand::Check { plugin, options }) => remote::examine(&plugin, &options).await,
@@ -289,24 +334,40 @@ async fn stop(all: bool) -> Result<()> {
     Ok(())
 }
 
+fn profile(args: &ProfileArgs) -> Result<()> {
+    let directory = env::current_dir().unwrap_or_default();
+    let run = Run::read(&directory, args.run.as_deref())?;
+    if let Some(file) = &args.trace {
+        let context = format!("cannot write {}", file.display());
+        fs::write(file, trace(&run).to_string()).map_err(|source| Error::Io { context, source })?;
+        println!("  {} is for ui.perfetto.dev or chrome://tracing", file.display());
+        return Ok(());
+    }
+    if let Some(before) = &args.compare {
+        let comparison = compare(&Run::read(&directory, Some(before))?, &run);
+        print!("{}", if args.json { json!(comparison).to_string() + "\n" } else { comparison.to_string() });
+        return Ok(());
+    }
+    let profile = Profile::of(&run);
+    print!("{}", if args.json { json!(profile).to_string() + "\n" } else { profile.to_string() });
+    Ok(())
+}
+
 async fn check(args: CheckArgs) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let on = args.on.clone();
-    let key = env::var("EVERYTEST_KEY").ok().filter(|key| !key.is_empty());
+    let proof = server::Proof::from_env();
     let mut options = options(args, &directory);
     if let Some(on) = on {
         // In CI nobody comes back for a failed test.
         options.keep_after = options.keep_after.filter(|_| use_session);
-        if key.is_some() {
+        if proof.is_some() {
             eprintln!("  ! a run on another machine is not sent to the server yet");
         }
         return shown_afar(remote::check(&on, &on, &directory, options, &|output| output.print()).await);
     }
-    let sender = key.filter(|_| options.record && !options.list).map(|key| {
-        let server = env::var("EVERYTEST_SERVER").ok().filter(|server| !server.is_empty());
-        server::Sender::new(server, key)
-    });
+    let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();
     let take = sender.as_ref().map(server::Sender::folder);
     let show = move |output| match (output, &take) {
@@ -403,6 +464,7 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         last_failed: args.last_failed,
         only_changed: args.only_changed,
         changed: None,
+        kept_back: Vec::new(),
         pass_with_no_tests: args.pass_with_no_tests,
         list: args.list,
         keep_after: args.carry_on.keep_after(),
@@ -411,10 +473,10 @@ fn options(args: CheckArgs, directory: &Path) -> Options {
         color: std::io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none(),
         interactive: std::io::stdin().is_terminal(),
         watch: args.watch,
-        record: args.record.as_ref().map_or_else(
-            || env::var_os("CI").is_none() || env::var_os("EVERYTEST_KEY").is_some_and(|key| !key.is_empty()),
-            |record| record != "false",
-        ),
+        record: args
+            .record
+            .as_ref()
+            .map_or_else(|| env::var_os("CI").is_none() || server::Proof::from_env().is_some(), |record| record != "false"),
         pictures: args.record.as_deref() == Some("pictures"),
         tells_where: false,
     };

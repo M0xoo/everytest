@@ -10,14 +10,14 @@ A server is one program and one file. Write `server.yml`:
 ```yaml server.yml
 listen: 127.0.0.1:4300
 address: https://tests.acme.com
-store: { plugin: store, file: everytest.db }
+storage: { plugin: storage, file: everytest.db }
 sign-in:
   github:
     plugin: oauth
     title: GitHub
     service: github
     client-id: Iv1.0123456789
-    client-secret-env: GITHUB_SECRET
+    client-secret: { secret: GITHUB_SECRET }
 ```
 
 Then start it next to that file:
@@ -32,7 +32,10 @@ everytest server
 | `address` | How others reach it. It has to begin with `https://`, unless it is this computer |
 | `on` | What `--on` calls this server; `everytest` if you say nothing |
 | `keep-runs` | For how many days runs are kept; 30 if you say nothing |
-| `store` | The plugin that keeps what the server knows. `store` keeps it in one SQLite file |
+| `storage` | The plugin that keeps what the server knows. `storage` keeps it in one SQLite file |
+| `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
+| `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
+| `limits` | How much may run on them |
 | `sign-in` | The ways to sign in, each with a name of your choice and a plugin. `title` is what people read |
 
 ## Signing in
@@ -74,7 +77,77 @@ At the end it prints the address of the run. The server gets what is in `.everyt
 
 If the server cannot be reached or refuses the key, the command says so, and your tests pass or fail as they would without it. `--record false` keeps and sends nothing. Runs with `--on` are not sent yet.
 
+### From CI without a key
+
+GitHub Actions and GitLab can prove which repository a job belongs to, so you have no secret to keep. Name them in `server.yml`:
+
+```yaml
+ci:
+  github: { plugin: oidc, service: github }
+```
+
+An owner allows the repository once, and says which account gets the runs:
+
+```sh
+everytest cloud allow acme/shop-web --to acme
+```
+
+In GitHub Actions, the job asks for the right to prove itself, and says which project it is:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+env:
+  EVERYTEST_SERVER: https://tests.acme.com
+  EVERYTEST_PROJECT: acme/shop
+```
+
+In GitLab, name `gitlab` in `server.yml` the same way, and put a token for your server into `EVERYTEST_ID_TOKEN`:
+
+```yaml
+test:
+  variables:
+    EVERYTEST_SERVER: https://tests.acme.com
+    EVERYTEST_PROJECT: acme/shop
+  id_tokens:
+    EVERYTEST_ID_TOKEN: { aud: https://tests.acme.com }
+```
+
+Any job of that repository gets in, on every branch. GitHub gives pull requests from forks no such right, so their tests run and nothing is sent. If the repository is deleted and somebody else takes its name, that one is refused. When a repository is not allowed any more, its jobs stop sending at once.
+
+For a service of your own that speaks OpenID Connect, leave `service` out and give its `issuer`, and as `repository` and `id` the fields of its tokens with the name and the unchanging number.
+
+### Limits
+
 A run can take up to 256 MB. Deleting a run, its project or its team removes its events and pictures from the server for good.
+
+## Machines and limits
+
+The server can give a run a machine, take it back afterwards, and count the minutes. The command cannot ask for one yet, and there is no plugin for a real cloud yet.
+
+```yaml server.yml
+machines: { plugin: ./our-machines.mjs }
+limits: { minutes: 200, start-minutes: 50, runs: 2, longest: 10, budget: 100, tell: "https://chat.acme.com/hook" }
+```
+
+| | |
+|---|---|
+| `minutes` | How many an account has in a calendar month, by the clock of UTC. A minute that has begun counts |
+| `start-minutes` | The same for somebody whose account at the sign-in service is less than 30 days old |
+| `runs` | How many machines the runs of an account have at once. Others wait, in the order in which they came |
+| `machines` | How many machines are on at once, for all accounts |
+| `longest` | How many minutes one run may take; 60 if you say nothing |
+| `budget` | What all accounts together may cost in a month, in dollars |
+| `tell` | An address that gets `{ "text": "…" }` when 80 % of the budget are used, and when no run gets a machine any more |
+
+Whatever you leave out has no limit, except `longest`. A project and a key can have fewer minutes than their account.
+
+What a run can use at most is set aside before it begins, so runs that come at the same moment cannot pass a limit together. A run that gets no machine did not start, and says why; its tests did not fail. When a limit falls while a run goes on, that run finishes.
+
+A run can have several machines. Each counts for itself, with its own minutes. If a limit never allows as many as the run wants, it gets fewer and says why.
+
+Several servers can use the same store, and one of them can stop at any moment: the next one goes on from there. Where a server only goes on while it answers, as in a cloud function, add `clock: outside` and have something call `POST /v1/clock` once a minute.
 
 ## Services to sign in with
 
@@ -84,7 +157,7 @@ The `oauth` plugin knows `github`, `gitlab`, `google` and `microsoft`. Register 
 https://tests.acme.com/v1/signed-in/github
 ```
 
-The secret stays out of the file: `client-secret-env` names the variable that has it.
+The secret stays out of the file: `{ secret: NAME }` stands for the variable `NAME`, wherever a plugin gets something.
 
 For another service, leave `service` out and say where it is:
 
@@ -93,15 +166,15 @@ sign-in:
   acme:
     plugin: oauth
     client-id: everytest
-    client-secret-env: ACME_SECRET
+    client-secret: { secret: ACME_SECRET }
     authorize-url: https://id.acme.com/authorize
     token-url: https://id.acme.com/token
     person-url: https://id.acme.com/userinfo
     scope: openid profile
 ```
 
-`id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing.
+`id` and `name` say which fields of the answer from `person-url` have the person's unchanging number and their name. They are `sub` and `name` if you say nothing. `since` names the field with the day on which they came to the service, for `start-minutes`.
 
 ## Plugins of your own
 
-`store` and `sign-in` take any plugin, by its name or its path. The messages are in [`store.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/store.rs) and [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs); ours use nothing else.
+`storage`, `files`, `sign-in`, `ci` and `machines` take any plugin, by its name or its path. Pictures and other large things are with the storage, unless `files` names another plugin for them. The messages are in [`storage.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/storage.rs), [`files.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/files.rs), [`sign_in.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/sign_in.rs), [`ci.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/ci.rs) and [`machines.rs`](https://github.com/M0xoo/everytest/blob/main/crates/protocol/src/machines.rs); ours use nothing else.

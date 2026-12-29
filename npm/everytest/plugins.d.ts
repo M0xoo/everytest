@@ -278,13 +278,18 @@ export type Desktop = DesktopPart & {
   menu(...path: string[]): Promise<void>;
   /** What the app wrote to its output since it began. */
   logs(): Promise<string>;
+  /** The text on the clipboard that this app has for itself. */
+  clipboard(): Promise<string>;
+  setClipboard(text: string): Promise<void>;
 };
 
 export type DesktopOptions = {
-  /** A program, or a directory that ends in `.app`. */
+  /** A program, or on a Mac a directory that ends in `.app`. */
   app?: string;
   args?: string[];
   env?: Record<string, string>;
+  /** On a Mac, have its windows on the screen, behind the one in front: double clicks and dragging need it. */
+  shown?: boolean;
 };
 
 export interface AppChecks {

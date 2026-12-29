@@ -4,11 +4,14 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+pub mod ci;
 pub mod connection;
 pub mod event;
+pub mod files;
+pub mod machines;
 pub mod mask;
 pub mod sign_in;
-pub mod store;
+pub mod storage;
 
 use std::io::ErrorKind;
 
@@ -141,6 +144,8 @@ pub mod phase {
     // The test's.
     /// A pause of a fixed length.
     pub const SLEEP: &str = "sleep";
+    /// The detail of the end of such a pause in which the app did not change any more.
+    pub const UNCHANGED: &str = "nothing changed any more";
     /// Its own code.
     pub const CODE: &str = "code";
 

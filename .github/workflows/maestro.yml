@@ -50,6 +50,7 @@ jobs:
                   print(path, "is broken:", error); continue
               events = events["traceEvents"] if isinstance(events, dict) else events
               print("\n==", path, len(events))
+              print("last event", max(e.get("ts", 0) for e in events), "browser ended", open(path[:-5] + ".done").read().strip())
               print(collections.Counter(e["name"] for e in events).most_common(70))
               print(collections.Counter(str(e.get("args", {}).get("data", {}).get("type")) for e in events if e["name"] == "EventDispatch"))
           P

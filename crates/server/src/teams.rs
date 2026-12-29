@@ -3,14 +3,14 @@
 //! Everybody has an account of their own, and teams have one with several people. Whatever changes who is in an account also writes
 //! the entry of the account. So of two such changes at the same moment one has to look again, and a team is never without an owner.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     accounts::{Accounts, Somebody, now},
     api::{Invitation, Invite, Invited, Me, Member, Mine, NewTeam, People, Role},
     http::Refused,
+    limits::is_old,
+    runs::clock,
     secret::{hash, random},
     store::{Found, changed, new, removed},
 };
@@ -101,16 +101,24 @@ fn close_to(name: &str) -> String {
     if id.is_empty() { "somebody".into() } else { id.into() }
 }
 
-fn in_milliseconds() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    u64::try_from(since.as_millis()).unwrap_or_default()
-}
-
 pub fn milliseconds(seconds: u64) -> u64 {
     seconds * 1000
 }
 
+/// Who pays for an account with their minutes. A team that is made again under another name goes on with those of the first.
+fn purse(account: &Account) -> String {
+    format!("{}/{}", account.by, if account.is_team { "team" } else { "own" })
+}
+
 impl Accounts {
+    /// Where the minutes of an account are counted, and whether whoever made it has been at a service for long enough.
+    pub async fn purse(&self, account: &str) -> Result<Option<(String, bool)>, PluginError> {
+        let Some(found) = self.store.read::<Account>(account_key(account)).await? else { return Ok(None) };
+        let maker = self.store.read::<Somebody>(format!("person/{}", found.value.by)).await?;
+        let is_proven = maker.is_some_and(|maker| maker.value.ways.iter().any(|way| is_old(way.since, now())));
+        Ok(Some((purse(&found.value), is_proven)))
+    }
+
     /// The account that a new person gets, and them in it.
     pub async fn own_account(&self, person: &str, name: &str) -> Result<Vec<Change>, PluginError> {
         let close = close_to(name);
@@ -137,7 +145,8 @@ impl Accounts {
             let Some(account) = self.store.read::<Account>(account_key(&id)).await? else { continue };
             let Some(member) = self.store.read::<Membership>(member_key(&id, &me)).await? else { continue };
             let Account { name, is_team, people, .. } = account.value;
-            accounts.push(Mine { id, name, own: !is_team, role: member.value.role, people });
+            let (used, of) = self.minutes(&id).await?;
+            accounts.push(Mine { id, name, own: !is_team, role: member.value.role, people, used, of });
         }
         accounts.sort_by_key(|account| !account.own);
         Ok(Me { id: me, name: somebody.name, accounts, can_make_team: somebody.made.is_none() })
@@ -185,7 +194,8 @@ impl Accounts {
             let mut changes = begun(&id, &account);
             changes.push(changed(format!("person/{me}"), version, &somebody));
             if self.store.write(changes).await? {
-                return Ok(Mine { id, name, own: false, role: Role::Owner, people: 1 });
+                let (used, of) = self.minutes(&id).await?;
+                return Ok(Mine { id, name, own: false, role: Role::Owner, people: 1, used, of });
             }
         }
     }
@@ -205,9 +215,11 @@ impl Accounts {
                 changes.push(removed(invitation_key(account, &id), invitation.version));
             }
             changes.extend(self.without_projects(account).await?);
+            changes.extend(self.without_repositories(account).await?);
             // Before the team, as another one may get its name. A run that begins now makes the write fail.
             self.forget_runs(account, None).await?;
             changes.extend(self.without_count(account).await?);
+            changes.extend(self.without_names(&purse(&found.value)).await?);
             // Whoever made it can make another one.
             let maker = format!("person/{}", found.value.by);
             if let Some(Found { value: mut somebody, version }) = self.store.read::<Somebody>(maker.clone()).await? {
@@ -341,12 +353,14 @@ impl Accounts {
             entry.owners += usize::from(role == Role::Owner);
             let changes = vec![
                 removed(key.clone(), invitation.version),
-                new(member_key(account, me), &Membership { role, since: in_milliseconds() }, None),
+                new(member_key(account, me), &Membership { role, since: clock() }, None),
                 new(in_key(me, account), &In {}, None),
                 changed(account_key(account), version, &entry),
             ];
             if self.store.write(changes).await? {
-                return Ok(Mine { id: account.to_owned(), name: entry.name, own: false, role, people: entry.people });
+                let (used, of) = self.minutes(account).await?;
+                let (id, name, people) = (account.to_owned(), entry.name, entry.people);
+                return Ok(Mine { id, name, own: false, role, people, used, of });
             }
         }
     }
@@ -356,7 +370,7 @@ impl Accounts {
 fn begun(id: &str, account: &Account) -> Vec<Change> {
     vec![
         new(account_key(id), account, None),
-        new(member_key(id, &account.by), &Membership { role: Role::Owner, since: in_milliseconds() }, None),
+        new(member_key(id, &account.by), &Membership { role: Role::Owner, since: clock() }, None),
         new(in_key(&account.by, id), &In {}, None),
     ]
 }

@@ -715,6 +715,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-oidc"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-playwright"
 version = "0.0.1"
 dependencies = [

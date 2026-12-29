@@ -26,7 +26,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest.yml` says what a run needs: setup, the app, variables and the names of secrets. Runs at the same time get folders and
   ports of their own. `everytest sandbox` checks the file and shows what would run.
 - `everytest server` runs a server for a team, and `everytest login` signs in to it with GitHub, GitLab, Google, Microsoft or a
-  service of your own. With a key, `everytest check` sends its run there while it goes on.
+  service of your own. With a key, `everytest check` sends its run there while it goes on;
+  jobs of GitHub Actions and GitLab need none.
 - Plugins, in any language, for everything else. One written for an older or a newer EveryTest works too, as far as both know the same.
 - `screenshot` and `video` for terminals and for apps on Android and iOS, with the same modes as for pages.
 - `.everytest/last-run.json` says what the time of every step went on, and plugins can say it about their actions.

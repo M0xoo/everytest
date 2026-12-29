@@ -67,6 +67,11 @@ test.describe('asked for permissions', () => {
     await ios.getByRole('button', { name: 'Allow Once' }).tap();
     await expect(ios.getByRole('heading', { name: 'Shopping' })).toBeVisible();
   });
+
+  test('has none of what an earlier test was given', async ({ ios }) => {
+    await ios.getByRole('button', { name: 'Keep a receipt' }).tap();
+    await expect(ios.getByRole('dialog')).toContainText('To take a picture of a receipt.');
+  });
 });
 
 test.describe('evidence', () => {

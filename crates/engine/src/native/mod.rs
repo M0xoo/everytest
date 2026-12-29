@@ -1,5 +1,6 @@
 //! A worker that runs translated tests by itself, on a thread of its own.
 
+mod aliases;
 mod artifacts;
 mod bigint;
 mod bridge;
@@ -14,8 +15,10 @@ mod declare;
 mod events;
 mod expect;
 mod exposed;
+mod files;
 mod fixtures;
 mod frames;
+mod glance;
 mod handles;
 mod har;
 mod history;
@@ -271,8 +274,8 @@ async fn work(
                     journal.loaded();
                 }
             }
+            Some(ToWorker::Abort {}) | None => return,
             Some(message) => drop(jobs.send(message)),
-            None => return,
         }
     }
 }

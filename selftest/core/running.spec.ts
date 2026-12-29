@@ -276,7 +276,7 @@ test('many files are read ahead by several workers, and each stays itself', asyn
   expect(passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout)).toEqual(all);
   project.edit('30.spec.ts', 'is 30.spec.ts', 'is changed');
   const changed = passed((await project.checkAgain('-j', '4', '--reporter', 'list')).stdout);
-  expect(changed).toEqual(all.with(20, '30.spec.ts changed'));
+  expect(changed).toEqual(all.map((line) => (line === '30.spec.ts 30.spec.ts' ? '30.spec.ts changed' : line)));
 });
 
 test('a session sees where a name of the tsconfig leads now', async ({ project }) => {

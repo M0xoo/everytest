@@ -1019,7 +1019,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             let Answer { accept, text } = from_json(params)?;
             to_json(&page.answer_dialog(accept, text.as_deref()).await?)
         }
-        "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await?),
+        "set_viewport" => to_json(&page.set_viewport(&from_json(params)?, None).await.map(drop)?),
         "pdf" => {
             #[derive(Deserialize)]
             struct Print<'a> {

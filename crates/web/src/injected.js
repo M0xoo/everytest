@@ -768,6 +768,10 @@
     });
   }).observe(document, { childList: true, subtree: true });
 
+  /** Once in a document: frameworks take over what the server drew right after the page has loaded, and miss what happens before. */
+  let takenOver;
+  const whenTakenOver = () => (takenOver ??= new Promise((resolve) => requestIdleCallback(resolve, { timeout: 200 })));
+
   /** Does `attempt` once the element is there and was drawn: pages often give it its value and its listeners only then. */
   async function onceDrawn(target, attempt, timeout, needsVisible = false) {
     const end = performance.now() + timeout;
@@ -1612,6 +1616,8 @@
       const end = performance.now() + timeout;
       let attempts = 0;
       let isFirstLook = true;
+      const began = performance.now();
+      await whenTakenOver();
       const attempt = () => {
         attempts++;
         const aimed = aimAt(wanted, isFirstLook);
@@ -1619,10 +1625,10 @@
         press = wanted.press ? { element: aimed.element, landed: undefined } : null;
         return { value: aimed.point };
       };
-      const found = await until(attempt, timeout);
+      const found = await until(attempt, Math.max(end - performance.now(), 0));
       if (!('ok' in found)) return found;
       // Many apps only listen to what they show once it is drawn.
-      const waits = [...(found.waits ?? [])];
+      const waits = [['notice', 'idle', began], ...(found.waits ?? [])];
       if (attempts > 1 || isTreeFresh) {
         waits.push(['notice', 'drawing', performance.now()]);
         await new Promise(whenDrawn);
@@ -1765,8 +1771,8 @@
       return { ok: landed };
     },
 
-    prepare_fill: ({ target, text }, timeout) =>
-      onceDrawn(target, () => {
+    prepare_fill: async ({ target, text }, timeout) =>
+      (await whenTakenOver(), onceDrawn)(target, () => {
         const found = one(target);
         if (!found) return 'no element matches';
         const element = controlOf(found);

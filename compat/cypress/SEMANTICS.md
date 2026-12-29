@@ -84,6 +84,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   is `Errored` in 16, and stays `Received` before. `cy.wait` passes over all of these in 16; before, it gives those that are `Errored`.
 - Cypress asks for a page itself before it leaves the one before it, so a short request on its way mostly still arrives. EveryTest is
   quicker, and lets what a test intercepts arrive before `cy.visit` leaves the page, for 100 ms at most.
+- Under `cy.clock(now)` the time begins at `now` again on every page that is opened, whatever was ticked on the one before.
 - `cy.clock()` replaces all of `performance` too: its `now` ticks, `getEntries` and the like give an empty list, and the rest does
   nothing. `timeOrigin` is a number since 15. With names given, `performance` stays as it is. `queueMicrotask` is never stopped.
 - An assertion or an error in a function given to `intercept` fails the test.

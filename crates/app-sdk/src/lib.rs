@@ -336,10 +336,7 @@ async fn scroll_to<D: Driver>(
         }
         let is_scroller = |index: &usize| screen.elements[*index].is_scrollable && screen.elements[*index].is_visible;
         let around = found.first().and_then(|element| screen.around(*element).find(is_scroller));
-        let size = |index: &usize| {
-            let area = screen.elements[*index].area;
-            (area.right - area.left) * (area.bottom - area.top)
-        };
+        let size = |index: &usize| screen.elements[*index].area.size();
         let largest = || (0..screen.elements.len()).filter(is_scroller).max_by(|a, b| size(a).total_cmp(&size(b)));
         let Some(scroller) = around.or_else(largest) else {
             // An app that just opened a screen may not have drawn it yet.
@@ -389,7 +386,7 @@ pub async fn view(driver: &impl Driver, title: &str) -> Result<View> {
 }
 
 /// Answers an action that [`actions`] lists.
-pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
+pub async fn answer<D: Driver>(driver: &D, action: &str, usage: &Usage, directory: &std::path::Path) -> Result<Value> {
     let first = usage.args.first().unwrap_or(&Value::Null);
     // What was there in the meantime counts as well.
     let since_touch = usage.args.last().is_some_and(|options| options["sinceTouch"] == true);
@@ -495,6 +492,9 @@ pub async fn answer(driver: &impl Driver, action: &str, usage: &Usage, directory
             let area = |screen: &Screen| -> Result<Outcome<Area>> {
                 if has_target {
                     return Ok(only_one(screen, usage)?.map(|element| screen.elements[element].area));
+                }
+                if D::TOUCHES_PLACES {
+                    return Ok(screen.largest().map(|area| screen.above_keyboard(area)).ok_or_else(nothing));
                 }
                 Ok(screen
                     .elements

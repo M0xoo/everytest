@@ -35,6 +35,10 @@ impl Area {
     pub fn is_empty(&self) -> bool {
         self.left >= self.right || self.top >= self.bottom
     }
+
+    pub fn size(&self) -> f64 {
+        (self.right - self.left) * (self.bottom - self.top)
+    }
 }
 
 /// One element. What it does not say is empty.
@@ -85,6 +89,12 @@ impl Screen {
         let areas = || self.elements.iter().filter(|element| !element.area.is_empty()).map(|element| element.area);
         let far = |side: fn(&Area) -> f64| areas().map(|area| side(&area)).max_by(f64::total_cmp);
         Some(Area { left: 0.0, top: 0.0, right: far(|area| area.right)?, bottom: far(|area| area.bottom)? })
+    }
+
+    /// What the largest window shows. The bars of the system are windows too, and in front of the app.
+    pub fn largest(&self) -> Option<Area> {
+        let outermost = self.elements.iter().filter(|element| element.parent.is_none());
+        outermost.map(|element| element.area).max_by(|a, b| a.size().total_cmp(&b.size()))
     }
 
     fn is_within(&self, mut element: usize, outer: usize) -> bool {
@@ -331,6 +341,18 @@ mod tests {
             args: args.as_array().cloned().unwrap_or_default(),
         };
         find(&screen(), &target.iter().map(selected).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn the_app_is_larger_than_the_bars_of_the_system() {
+        let window =
+            |window, top, bottom| Element { window, area: Area { left: 0.0, top, right: 540.0, bottom }, ..Element::default() };
+        let app = window(2, 0.0, 1200.0);
+        // A list can be longer than its window.
+        let list = Element { parent: Some(2), ..window(2, 0.0, 3000.0) };
+        let elements = vec![window(0, 1137.0, 1200.0), window(1, 0.0, 128.0), app.clone(), list];
+        assert_eq!(Screen { elements, ..Screen::default() }.largest(), Some(app.area));
+        assert_eq!(Screen::default().largest(), None);
     }
 
     #[test]

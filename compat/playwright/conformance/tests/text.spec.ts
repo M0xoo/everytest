@@ -19,6 +19,16 @@ test('a regular expression sees the text as it is', async ({ page }) => {
   await expect(items.first()).toHaveText('one two');
 });
 
+test('scripts, styles and the title are no text', async ({ page }) => {
+  await page.setContent(`<title>sold</title><style>.sold {}</style><div id="shop"><p>Soon</p><script>'sold'</script></div>`);
+  await expect(page.getByText('sold')).toHaveCount(0);
+  await expect(page.locator('div', { hasText: 'sold' })).toHaveCount(0);
+  await expect(page.locator('div:has-text("sold")')).toHaveCount(0);
+  await expect(page.locator('#shop')).toHaveText('Soon');
+  await expect(page.locator('#shop')).not.toContainText('sold');
+  expect(await page.locator('#shop').textContent()).toBe("Soon'sold'");
+});
+
 test('selectors that begin at the element they are asked from', async ({ page }) => {
   await page.setContent('<div id="a"><p>1</p><section><p>2</p></section></div><div id="host"></div>');
   await page.evaluate(() => {

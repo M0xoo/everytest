@@ -232,6 +232,7 @@ impl Look {
             is_selected: node.is(state::SELECTED),
             is_focused: node.is(state::FOCUSED),
             is_editable,
+            is_secret: node.role == role::PASSWORD,
             is_scrollable: is_scrollable || (node.toolkit == Toolkit::Qt && matches!(role, "listbox" | "table" | "tree")),
         };
         let narrows = matches!(role, "window" | "dialog" | "menu" | "listbox" | "tree" | "table") || is_scrollable;

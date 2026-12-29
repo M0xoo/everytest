@@ -14,6 +14,12 @@ export default defineConfig({
     { name: 'wayland', use: { desktopOptions: { app, display: 'wayland' } } },
     { name: 'effects on x11', use: { actionTimeout: 10_000, desktopOptions: { ...recorder, display: 'x11' } } },
     { name: 'effects on wayland', use: { actionTimeout: 10_000, desktopOptions: { ...recorder, display: 'wayland' } } },
+    ...['gtk3', 'gtk4', 'qt'].flatMap((toolkit) =>
+      ['x11', 'wayland'].map((display) => ({
+        name: `secrets in ${toolkit} on ${display}`,
+        use: { actionTimeout: 10_000, desktopOptions: { app: '../secrets.py', args: [toolkit], display } },
+      })),
+    ),
     { name: 'silent', use: { desktopOptions: { app, env: { GTK_A11Y: 'none' } } } },
     { name: 'missing', use: { desktopOptions: { app: './nowhere' } } },
   ],

@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     os::unix::process::ExitStatusExt,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -19,7 +19,9 @@ use tokio::{
 use crate::{
     ax::{self, Known, Mouse, Node},
     keys::Key,
-    process::{Process, Start},
+    process::Process,
+    seen::{Seen, meet},
+    start::Start,
 };
 
 /// How long an app may take until it shows a window.
@@ -27,6 +29,8 @@ const STARTS_WITHIN: Duration = Duration::from_secs(30);
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
 /// An app that shows a dialog only answers once that is closed.
 const ACTS_WITHIN: Duration = Duration::from_millis(200);
+/// How often to look whether an app is still there while no test asks.
+const LOOKS_AFTER: Duration = Duration::from_millis(100);
 /// How long to wait before looking again.
 const PAUSE: Duration = Duration::from_millis(15);
 /// Deeper than any app goes that has no mistake in what it tells.
@@ -36,38 +40,14 @@ pub struct App {
     pid: i32,
     root: Node,
     log: PathBuf,
-    process: Process,
+    process: Arc<Process>,
     is_shown: bool,
     /// What was copied. That of the computer belongs to whoever sits there.
     pub clipboard: Mutex<String>,
     /// What the last look found, and what stands for each of its elements.
-    seen: Mutex<Seen>,
+    seen: Mutex<Seen<Node>>,
     /// What was used last, if it is something that takes a value but never the focus.
     used: Mutex<Option<Node>>,
-}
-
-#[derive(Clone, Default)]
-struct Seen {
-    screen: Arc<Screen>,
-    nodes: Arc<Vec<Node>>,
-}
-
-impl Seen {
-    /// What is at a point, from the inside out; only what belongs to `on`, if that is given.
-    fn at(&self, point: Point, on: Option<usize>) -> Vec<Node> {
-        let Self { screen, nodes } = self;
-        let is_there = |element: &usize| {
-            let has_point = screen.elements[*element].is_visible && screen.elements[*element].area.has(point);
-            has_point && on.is_none_or(|on| *element == on || screen.around(*element).any(|outer| outer == on))
-        };
-        let is_in_menu = |element: &usize| screen.around(*element).any(|outer| screen.elements[outer].role == "menu");
-        // An open menu is in front of what comes after it, and so is a window.
-        let front = |element: &usize| std::cmp::Reverse(screen.around(*element).last().unwrap_or(*element));
-        let found = || (0..screen.elements.len()).filter(is_there);
-        let inner = found().rfind(is_in_menu).or_else(|| found().max_by_key(front));
-        let Some(inner) = inner.or(on) else { return Vec::new() };
-        std::iter::once(inner).chain(screen.around(inner)).filter_map(|element| nodes.get(element).cloned()).collect()
-    }
 }
 
 /// Has an app do something, without waiting for what it does then.
@@ -78,9 +58,17 @@ async fn act<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> Res
     }
 }
 
+/// What follows from the end of an app has to happen even if no test asks for it.
+async fn notice_its_end(process: Weak<Process>) {
+    while process.upgrade().is_some_and(|process| process.ended().is_none()) {
+        sleep(LOOKS_AFTER).await;
+    }
+}
+
 impl App {
     pub async fn start(start: Start<'_>) -> Result<Self> {
-        let process = Process::start(&start).await?;
+        let process = Arc::new(Process::start(&start).await?);
+        tokio::spawn(notice_its_end(Arc::downgrade(&process)));
         let pid = process.pid;
         let app = Self {
             pid,
@@ -95,6 +83,9 @@ impl App {
         let end = Instant::now() + STARTS_WITHIN;
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
+        }
+        if let Some(name) = app.root.know().map(|known| known.title).filter(|name| !name.is_empty()) {
+            *app.process.name.lock().unwrap() = name;
         }
         // Apps that draw with Chromium only describe their pages to those who ask.
         app.root.turn_on("AXManualAccessibility");
@@ -180,7 +171,7 @@ impl App {
         spawn_blocking(find).await.map_err(PluginError::internal)?
     }
 
-    fn last_seen(&self) -> Seen {
+    fn last_seen(&self) -> Seen<Node> {
         self.seen.lock().unwrap().clone()
     }
 
@@ -326,15 +317,6 @@ fn role(known: &Known) -> &'static str {
         ("AXWindow", _) => "window",
         ("AXWebArea", _) => "document",
         _ => "",
-    }
-}
-
-fn meet(one: &Area, other: &Area) -> Area {
-    Area {
-        left: one.left.max(other.left),
-        top: one.top.max(other.top),
-        right: one.right.min(other.right),
-        bottom: one.bottom.min(other.bottom),
     }
 }
 

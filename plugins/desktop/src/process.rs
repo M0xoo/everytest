@@ -1,7 +1,6 @@
 //! Starting an app so that it does not bother whoever sits there, and noticing how it ends.
 
 use std::{
-    collections::HashMap,
     ffi::CString,
     fs::File,
     io,
@@ -12,7 +11,10 @@ use std::{
     path::Path,
     process::{ExitStatus, Stdio},
     ptr,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -21,6 +23,8 @@ use tokio::{
     process::{Child, Command},
     time::{Instant, sleep},
 };
+
+use crate::{dialog, start::Start};
 
 /// How long the system may take until the program of an app runs.
 const RUNS_WITHIN: Duration = Duration::from_secs(30);
@@ -42,20 +46,15 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-pub struct Start<'a> {
-    /// A program, or a directory that ends in `.app`.
-    pub app: &'a Path,
-    pub args: &'a [String],
-    pub env: &'a HashMap<String, String>,
-    pub directory: &'a Path,
-    pub log: &'a Path,
-    /// Whether its windows can be seen. The app in front stays there.
-    pub shown: bool,
-}
+/// The signals of an app that made a mistake, unlike those that others send it to end it.
+const CRASHES: &[i32] = &[libc::SIGILL, libc::SIGTRAP, libc::SIGABRT, libc::SIGFPE, libc::SIGBUS, libc::SIGSEGV, libc::SIGSYS];
 
 pub struct Process {
     pub pid: i32,
+    /// As macOS calls it.
+    pub name: Mutex<String>,
     kind: Kind,
+    has_crashed: AtomicBool,
 }
 
 enum Kind {
@@ -70,6 +69,11 @@ enum Kind {
 impl Process {
     pub async fn start(start: &Start<'_>) -> Result<Self> {
         if start.app.is_dir() { Self::open(start).await } else { Self::spawn(start) }
+    }
+
+    fn new(start: &Start<'_>, pid: i32, kind: Kind) -> Self {
+        let name = start.app.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        Self { pid, name: Mutex::new(name), kind, has_crashed: AtomicBool::new(false) }
     }
 
     fn spawn(start: &Start<'_>) -> Result<Self> {
@@ -87,15 +91,15 @@ impl Process {
             .map_err(told)?;
         let pid = child.id().and_then(|pid| i32::try_from(pid).ok());
         let pid = pid.ok_or_else(|| PluginError::closed("the app ended at once"))?;
-        Ok(Self { pid, kind: Kind::Child(Mutex::new(child)) })
+        Ok(Self::new(start, pid, Kind::Child(Mutex::new(child))))
     }
 
     /// Another instance of an app, never in front: one that somebody uses stays as it is.
     async fn open(start: &Start<'_>) -> Result<Self> {
         if !start.shown && start.app.join("Contents/Frameworks/Electron Framework.framework").exists() {
             return Err(PluginError::invalid(
-                "an Electron app shows its windows by itself; desktopOptions: { shown: true } lets it onto the screen, \
-                 where it may take the focus",
+                "an Electron app shows its windows by itself; `_electron.launch()` tests it out of sight, and \
+                 desktopOptions: { shown: true } lets it onto the screen, where it may take the focus",
             ));
         }
         // The system answers with the real path of a file.
@@ -128,7 +132,7 @@ impl Process {
             // Nobody else has that file open.
             if let Some(pid) = writer_of(&log).map_err(told)? {
                 let queue = watch(pid).map_err(|_| PluginError::closed("the app ended at once"))?;
-                return Ok(Self { pid, kind: Kind::Watched { queue, ended: Mutex::default() } });
+                return Ok(Self::new(start, pid, Kind::Watched { queue, ended: Mutex::default() }));
             }
             if Instant::now() >= end {
                 return Err(PluginError::timeout(format!("{} did not start", start.app.display())));
@@ -138,6 +142,14 @@ impl Process {
     }
 
     pub fn ended(&self) -> Option<ExitStatus> {
+        let status = self.status()?;
+        if status.signal().is_some_and(|signal| CRASHES.contains(&signal)) && !self.has_crashed.swap(true, Ordering::Relaxed) {
+            dialog::ignore(&self.name.lock().unwrap());
+        }
+        Some(status)
+    }
+
+    fn status(&self) -> Option<ExitStatus> {
         match &self.kind {
             Kind::Child(child) => child.lock().unwrap().try_wait().ok().flatten(),
             Kind::Watched { queue, ended } => {
@@ -224,4 +236,19 @@ fn ending(queue: &OwnedFd) -> Option<ExitStatus> {
         (libc::kevent(queue.as_raw_fd(), ptr::null(), 0, &raw mut event, 1, &raw const at_once), event)
     };
     (count > 0).then(|| ExitStatus::from_raw(i32::try_from(event.data).unwrap_or_default()))
+}
+
+/// The process that runs a program, if there is one.
+pub fn running(program: &str) -> Option<i32> {
+    let mut pids = vec![0_i32; 8192];
+    let size = libc::c_int::try_from(size_of_val(&*pids)).ok()?;
+    // SAFETY: it writes no more than the size it is given, and answers how many there are.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(usize::try_from(count).ok()?);
+    let mut path = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    pids.into_iter().find(|pid| {
+        // SAFETY: as above, for the letters of a path.
+        let length = unsafe { libc::proc_pidpath(*pid, path.as_mut_ptr().cast(), libc::PROC_PIDPATHINFO_MAXSIZE as u32) };
+        usize::try_from(length).is_ok_and(|length| &path[..length] == program.as_bytes())
+    })
 }

@@ -19,7 +19,7 @@ use core_foundation::{
 
 use crate::{
     ax::{Known, Node},
-    process::running,
+    process::Finder,
 };
 
 /// The program that shows it.
@@ -31,9 +31,6 @@ const HEADERS: [&str; 2] = ["unexpectedly_quit_header", "unexpectedly_quit_missi
 /// The first one after a Mac was started took 25 seconds.
 const COMES_WITHIN: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(3);
-/// How long to go on with a program before looking whether it is still the one.
-const STAYS_FOR: Duration = Duration::from_secs(1);
-const STARTS_WITHIN: Duration = Duration::from_millis(50);
 
 const ASKED: &str = "--ignore-crash-of";
 
@@ -57,23 +54,18 @@ pub fn wait_for(app: &str) {
     let ignore = words(&[IGNORE]);
     let headers: Vec<_> = words(&HEADERS).iter().filter_map(|header| about(app, header)).collect();
     let mut answered = None;
+    // It is started for a dialog and ends some time after, and is in front as soon as the dialog is there.
+    let mut center = Finder::new(SHOWN_BY);
     let end = Instant::now() + COMES_WITHIN;
     while Instant::now() < end {
-        let Some(pid) = running(SHOWN_BY) else {
-            thread::sleep(STARTS_WITHIN);
-            continue;
-        };
-        let program = Node::app(pid);
-        let again = Instant::now() + STAYS_FOR;
-        while Instant::now() < again {
-            for dialog in program.windows().unwrap_or_default() {
-                let number = dialog.window_number();
-                if answered != number && answer(&dialog, &headers, &ignore) {
-                    answered = number;
-                }
+        let dialogs = center.find().and_then(|pid| Node::app(pid).windows());
+        for dialog in dialogs.unwrap_or_default() {
+            let number = dialog.window_number();
+            if answered != number && answer(&dialog, &headers, &ignore) {
+                answered = number;
             }
-            thread::sleep(PAUSE);
         }
+        thread::sleep(PAUSE);
     }
 }
 

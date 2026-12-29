@@ -31,10 +31,10 @@ MaxStartups 100
 SetEnv "HOME=$folder/my home" "XDG_CACHE_HOME=$folder/my home/.cache" "XDG_CONFIG_HOME=$folder/my home/.config" "ZDOTDIR=$folder/my home" "PATH=$PATH"
 END
     "$(command -v sshd || echo /usr/sbin/sshd)" -f "$folder/sshd_config" -E "$folder/log" || continue
-    # It returns before it listens, and even if the port is taken. The file is there once it listens.
-    for _ in $(seq 100); do
-      [ ! -s "$folder/pid" ] || break 2
-      sleep 0.02
+    # It takes the port only after it went to the background, and writes this file when it has it.
+    for _ in $(seq 20); do
+      [ -s "$folder/pid" ] && break 2
+      sleep 0.1
     done
   done
   [ -s "$folder/pid" ] || { cat "$folder/log" >&2; exit 1; }

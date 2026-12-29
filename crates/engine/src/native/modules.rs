@@ -124,6 +124,8 @@ pub struct Gap {
 #[derive(Default)]
 struct File {
     source: String,
+    /// What a plugin made of it.
+    code: Option<String>,
     module: Module,
     /// All there is, when it holds no code.
     json: Option<serde_json::Value>,
@@ -566,9 +568,9 @@ impl Modules {
         files.iter().filter(is_changed).map(|(path, _)| path.clone()).collect()
     }
 
-    /// The text of a file that was read.
+    /// The code of a file that was read, where the places in it lead.
     pub fn source(&self, path: &Path) -> String {
-        self.files.borrow().get(path).map(|file| file.source.clone()).unwrap_or_default()
+        self.files.borrow().get(path).map(|file| file.code.as_ref().unwrap_or(&file.source).clone()).unwrap_or_default()
     }
 
     /// Has a file read and run anew the next time.
@@ -784,7 +786,8 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
             imports.insert(Arc::clone(from), Found::Remote);
         }
     }
-    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
+    let code = written.map(|written| written.code.clone());
+    Ok(File { source, code, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
 /// What `@playwright/test` exports.

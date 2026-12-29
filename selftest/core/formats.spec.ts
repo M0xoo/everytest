@@ -72,3 +72,23 @@ test('its code imports modules of the plugin and other files of the format', asy
   expect(said).toContain('from a module');
   expect(said).toContain('2 passed');
 });
+
+test('a test of it carries on where it stopped', async ({ project }) => {
+  await set(project, '1 + 1 = 3\n', [
+    ['test(${JSON.stringify(text.trim())}, () => {', "test('a sum', async ({ page }) => {"],
+    ['  expect((${first}) ${sign} (${second})).toBe(${result});', "  await page.setContent('<p>1'); expect(await page.evaluate(() => (${first}) ${sign} (${second}))).toBe(${result});"],
+  ]);
+  project.agree(CASES);
+  try {
+    const { said } = await project.checkAgain('sums.cases', '--continue', 'always');
+    expect(said).toContain('tests/sums.cases:1 › a sum');
+    expect(said).toContain('Received: 2');
+    project.edit('tests/sums.cases', '= 3', '= 2');
+    const again = await project.checkAgain('sums.cases', '--continue', 'always');
+    expect(again.said).toContain('Carried on from where the test stopped');
+    expect(again.said).toContain('It passes from there on.');
+    expect(again.exitCode).toBe(0);
+  } finally {
+    await project.stop();
+  }
+});

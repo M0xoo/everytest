@@ -333,8 +333,9 @@ impl Server {
             text += &line.await.unwrap_or_default();
         }
         if text.is_empty() {
-            text += "no plugin is installed";
+            text += "no plugin is installed\n";
         }
+        text += "\nThe config of a project can name more, under `plugins`, `formats`, `secrets` and `reporter`.";
         CallToolResult::success(vec![ContentBlock::text(text)])
     }
 }

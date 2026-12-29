@@ -89,6 +89,18 @@ A plugin can tell the test something between answers, such as why a step took lo
 
 EveryTest knows a session once `open` is answered, so send the note after that.
 
+## How long it may take
+
+| What | Time |
+|---|---|
+| `hello` | 10 seconds, for all but things to test |
+| `open` and `call` of something to test | As long as the test has left |
+| Any answer of a format or of a plugin for secrets | 60 seconds |
+| `run` of a format | For each test its timeout and 5 seconds more |
+| What a report still has to do after the last test | 60 seconds |
+
+The message names the plugin that took longer.
+
 ## Versions
 
 `protocol` is 1. It stays 1 when something is added: a field, an action, a kind, a method, an event or a code. So a plugin you write today works with later versions of EveryTest, and one that uses something new works with older ones, without the new part. This needs one thing from you: **do without what you do not know**.

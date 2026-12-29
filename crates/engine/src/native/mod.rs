@@ -41,6 +41,7 @@ mod promises;
 mod proxies;
 mod request;
 mod run;
+pub use run::snippet;
 mod scripts;
 mod selector;
 mod settings;

@@ -3,6 +3,7 @@
 mod door;
 mod event;
 pub mod for_node;
+mod format_worker;
 mod formats;
 mod native;
 mod node;

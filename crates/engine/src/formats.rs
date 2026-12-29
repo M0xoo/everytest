@@ -2,7 +2,7 @@
 //! they are like any other.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -13,10 +13,17 @@ use everytest_language::Position;
 use everytest_protocol::{
     ErrorCode, Method, SessionId,
     connection::Target,
-    format::{CLAIMS, Claimed, KIND, MODULES, Modules, Offered, Original, TRANSLATE, Written},
+    format::{
+        CLAIMS, COLLECT, Claimed, Collected, Declared, KIND, MODULES, Modules, Offered, Original, Preparing, RUN, SETUP,
+        Surroundings, TEARDOWN, TRANSLATE, Written,
+    },
     from_json,
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
+use serde_json::{Map, Value, json};
 use tokio::{sync::Mutex, time::timeout};
 
 use crate::{
@@ -38,6 +45,10 @@ pub struct Translated {
     /// Where each line of `code` came from.
     pub origins: Vec<Position>,
     pub tests: usize,
+    /// The plugin that runs them, by its place among the formats. `code` only declares them then.
+    pub run_by: Option<usize>,
+    /// Whether a failure does not end its worker, which tries again itself.
+    pub goes_on: bool,
     /// Whether it is only there for others.
     pub imported: bool,
     imports: Vec<PathBuf>,
@@ -48,6 +59,16 @@ struct Found {
     files: HashMap<PathBuf, Arc<Translated>>,
     /// By the path they have for those that import them.
     modules: HashMap<PathBuf, String>,
+    runners: Vec<Arc<Runner>>,
+}
+
+/// What starts a plugin that runs tests itself.
+pub struct Runner {
+    pub name: String,
+    pub program: PathBuf,
+    pub directory: PathBuf,
+    /// With its secrets filled in.
+    pub options: Map<String, Value>,
 }
 
 /// Files are read where nobody knows of a run, and there is one run at a time.
@@ -60,6 +81,7 @@ struct Running {
     checksum: String,
     plugin: Plugin,
     session: SessionId,
+    runner: Arc<Runner>,
     known: HashMap<PathBuf, Kept>,
 }
 
@@ -74,6 +96,24 @@ static RUNNING: Mutex<Vec<Running>> = Mutex::const_new(Vec::new());
 /// What `path` became, if it is in the format of a plugin.
 pub fn translated(path: &Path) -> Option<Arc<Translated>> {
     FOUND.read().unwrap().as_ref()?.files.get(path).cloned()
+}
+
+/// Which format runs the tests of this file itself.
+pub fn run_by(path: &Path) -> Option<usize> {
+    FOUND.read().unwrap().as_ref()?.files.get(path)?.run_by
+}
+
+pub fn goes_on(path: &Path) -> bool {
+    translated(path).is_some_and(|translated| translated.goes_on)
+}
+
+pub fn runner(at: usize) -> Option<Arc<Runner>> {
+    FOUND.read().unwrap().as_ref()?.runners.get(at).cloned()
+}
+
+/// How many formats there are.
+pub fn count() -> usize {
+    FOUND.read().unwrap().as_ref().map_or(0, |found| found.runners.len())
 }
 
 /// The code of something that translated files import.
@@ -165,10 +205,57 @@ pub async fn read(chosen: Vec<Chosen>, place: &Place<'_>, hide: impl Fn(&str)) -
             Some(at) => before.swap_remove(at),
             None => start(&program, chosen, checksum, root, env, &hide).await?,
         };
+        found.runners.push(Arc::clone(&plugin.runner));
         plugin.pick(&files, &mut found).await.map_err(|problem| Error::Setup(format!("{name}: {problem}")))?;
         running.push(plugin);
     }
     *FOUND.write().unwrap() = Some(found);
+    Ok(())
+}
+
+/// Has files that changed written anew, for a test that goes on. One that cannot be is no longer known.
+pub async fn read_again() {
+    for plugin in &mut *RUNNING.lock().await {
+        let is_same = |kept: &Kept| kept.from.iter().all(|(file, known)| checksum(file).as_ref() == Some(known));
+        let changed = plugin.known.iter().filter(|(_, kept)| !is_same(kept));
+        let changed: Vec<_> =
+            changed.map(|(file, kept)| (file.clone(), kept.translated.imported, kept.translated.run_by)).collect();
+        for (file, imported, run_by) in changed {
+            let translated = plugin.translate(&file, imported, run_by).await;
+            let mut found = FOUND.write().unwrap();
+            let Some(files) = found.as_mut().map(|found| &mut found.files) else { return };
+            match translated {
+                Ok(translated) => drop(files.insert(file, translated)),
+                Err(_) => drop(files.remove(&file)),
+            }
+        }
+    }
+}
+
+/// Lets these formats prepare what their tests share, and answers which variables they set.
+pub async fn set_up(
+    formats: &BTreeMap<usize, BTreeSet<PathBuf>>,
+    env: &HashMap<String, String>,
+) -> Result<HashMap<String, String>> {
+    let mut changed = HashMap::new();
+    for (at, plugin) in RUNNING.lock().await.iter().enumerate() {
+        if let Some(files) = formats.get(&at).filter(|_| plugin.can(SETUP)) {
+            let env = env.iter().chain(&changed).map(|(name, value)| (name.clone(), value.clone())).collect();
+            let answer = plugin.ask::<Option<Surroundings>>(SETUP, &Preparing { env, files: files.clone() }).await;
+            changed.extend(answer.map_err(|problem| plugin.failed(&problem))?.unwrap_or_default().env);
+        }
+    }
+    Ok(changed)
+}
+
+/// Lets them clean up.
+pub async fn tear_down(formats: &BTreeMap<usize, BTreeSet<PathBuf>>) -> Result<()> {
+    for (at, plugin) in RUNNING.lock().await.iter().enumerate() {
+        if formats.contains_key(&at) && plugin.can(TEARDOWN) {
+            let answer = plugin.ask::<IgnoredAny>(TEARDOWN, &json!({})).await;
+            answer.map_err(|problem| plugin.failed(&problem))?;
+        }
+    }
     Ok(())
 }
 
@@ -189,10 +276,11 @@ async fn start(
     plugin.manifest.accepts(chosen.options.keys()).map_err(|error| failed(error.message))?;
     let mut options = chosen.options.clone();
     secrets::fill(&mut options, env, hide).await.map_err(failed)?;
+    let runner = Runner { name: name.clone(), program: program.to_owned(), directory: root.to_owned(), options: options.clone() };
     let opened = timeout(PATIENCE, plugin.open(&Target { directory: root.to_owned(), options })).await;
     let opened = opened.map_err(|_| failed(format!("`open` was not answered in {} s", PATIENCE.as_secs())))?;
     let (session, _) = opened.map_err(|error| failed(error.message))?;
-    Ok(Running { chosen, checksum, plugin, session, known: HashMap::new() })
+    Ok(Running { chosen, checksum, plugin, session, runner: Arc::new(runner), known: HashMap::new() })
 }
 
 impl Running {
@@ -206,13 +294,22 @@ impl Running {
         })
     }
 
+    fn failed(&self, problem: &str) -> Error {
+        Error::Setup(format!("{}: {problem}", self.runner.name))
+    }
+
+    fn can(&self, action: &str) -> bool {
+        self.plugin.manifest.actions.iter().any(|known| known.name == action)
+    }
+
     async fn pick(&mut self, files: &[PathBuf], found: &mut Found) -> std::result::Result<(), String> {
         let Claimed { files: claimed } = self.ask(CLAIMS, &Offered { files: files.to_vec() }).await?;
-        if self.plugin.manifest.actions.iter().any(|action| action.name == MODULES) {
+        if self.can(MODULES) {
             let modules: Modules = self.ask(MODULES, &BTreeMap::<(), ()>::new()).await?;
             let modules = modules.into_iter().map(|(name, code)| (module_file(&self.chosen.name, &name), code));
             found.modules.extend(modules);
         }
+        let run_by = self.can(RUN).then(|| found.runners.len() - 1);
         for file in claimed.iter().cloned() {
             if files.binary_search(&file).is_err() {
                 return Err(format!("it claims {}, which nobody offered", file.display()));
@@ -220,12 +317,12 @@ impl Running {
             if let Some(other) = found.files.get(&file) {
                 return Err(format!("{} is claimed by {} as well", file.display(), other.plugin));
             }
-            let translated = self.translate(&file, false).await?;
+            let translated = self.translate(&file, false, run_by).await?;
             let mut pending = translated.imports.clone();
             found.files.insert(file, translated);
             while let Some(file) = pending.pop() {
                 if !found.files.contains_key(&file) && !claimed.contains(&file) {
-                    let translated = self.translate(&file, true).await?;
+                    let translated = self.translate(&file, true, None).await?;
                     pending.extend(translated.imports.iter().cloned());
                     found.files.insert(file, translated);
                 }
@@ -234,14 +331,28 @@ impl Running {
         Ok(())
     }
 
-    async fn translate(&mut self, file: &Path, imported: bool) -> std::result::Result<Arc<Translated>, String> {
+    async fn translate(
+        &mut self,
+        file: &Path,
+        imported: bool,
+        run_by: Option<usize>,
+    ) -> std::result::Result<Arc<Translated>, String> {
         let is_same = |kept: &&Kept| kept.from.iter().all(|(file, known)| checksum(file).as_ref() == Some(known));
-        if let Some(kept) = self.known.get(file).filter(|kept| kept.translated.imported == imported).filter(is_same) {
+        let is_as_before = |kept: &&Kept| kept.translated.imported == imported && kept.translated.run_by == run_by;
+        if let Some(kept) = self.known.get(file).filter(is_as_before).filter(is_same) {
             return Ok(Arc::clone(&kept.translated));
         }
         let source = fs::read_to_string(file).map_err(|error| format!("cannot read {}: {error}", file.display()))?;
         let mut from = vec![(file.to_owned(), hash(source.as_bytes()))];
-        let written: Written = self.ask(TRANSLATE, &Original { file: file.to_owned(), source, imported }).await?;
+        let original = Original { file: file.to_owned(), source, imported };
+        let (written, goes_on) = match run_by {
+            Some(_) => {
+                let collected: Collected = self.ask(COLLECT, &original).await?;
+                let goes_on = collected.goes_on;
+                (declared(collected), goes_on)
+            }
+            None => (self.ask::<Written>(TRANSLATE, &original).await?, false),
+        };
         if !written.errors.is_empty() {
             let place = |line: u32, column: u32| match (line, column) {
                 (0, _) => String::new(),
@@ -262,10 +373,71 @@ impl Running {
             code: written.code,
             origins: written.lines.into_iter().map(|line| Position { line: line.max(1), column: 1 }).collect(),
             tests: written.tests,
+            run_by,
+            goes_on,
             imported,
             imports: written.imports,
         });
         self.known.insert(file.to_owned(), Kept { from, translated: Arc::clone(&translated) });
         Ok(translated)
+    }
+}
+
+/// Tests that a plugin runs itself, written as tests that do nothing: titles, tags, `--grep`, projects and retries are read
+/// from them as from any other.
+fn declared(Collected { tests, read, errors, .. }: Collected) -> Written {
+    let mut code = vec!["import { test } from 'everytest';".to_owned()];
+    let mut lines = vec![1];
+    let mut around: Vec<String> = Vec::new();
+    let count = tests.len();
+    for Declared { title, suites, tags, line, retries, timeout, is_only } in tests {
+        let same = around.iter().zip(&suites).take_while(|(a, b)| a == b).count();
+        let mut text = "});".repeat(around.len() - same);
+        for suite in &suites[same..] {
+            text += &format!("test.describe({}, () => {{", json!(suite));
+        }
+        around = suites;
+        let mut own = Map::new();
+        own.extend(retries.map(|retries| ("retries".to_owned(), json!(retries))));
+        own.extend(timeout.map(|timeout| ("timeout".to_owned(), json!(timeout))));
+        let declare = if is_only { "test.only" } else { "test" };
+        let tags: Vec<_> = tags.iter().map(|tag| if tag.starts_with('@') { tag.clone() } else { format!("@{tag}") }).collect();
+        let test = format!("{declare}({}, {{ tag: {} }}, () => {{}});", json!(title), json!(tags));
+        text += &match own.is_empty() {
+            true => test,
+            false => format!("test.describe(() => {{ test.describe.configure({}); {test} }});", Value::Object(own)),
+        };
+        code.push(text);
+        lines.push(line.max(1));
+    }
+    code.push("});".repeat(around.len()));
+    lines.push(1);
+    Written { code: code.join("\n"), lines, tests: count, read, errors, ..Written::default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declares_tests_in_their_suites() {
+        let test = |title: &str, suites: &[&str]| Declared {
+            title: title.into(),
+            suites: suites.iter().map(|suite| (*suite).into()).collect(),
+            line: 7,
+            ..Declared::default()
+        };
+        let mut slow = test("c", &["x"]);
+        (slow.retries, slow.is_only) = (Some(2), true);
+        slow.tags = vec!["slow".into()];
+        let tests = vec![test("a", &["x", "y"]), test("b", &["x", "y"]), slow];
+        let written = declared(Collected { tests, ..Collected::default() });
+        let expected = r#"import { test } from 'everytest';
+test.describe("x", () => {test.describe("y", () => {test("a", { tag: [] }, () => {});
+test("b", { tag: [] }, () => {});
+});test.describe(() => { test.describe.configure({"retries":2}); test.only("c", { tag: ["@slow"] }, () => {}); });
+});"#;
+        assert_eq!(written.code, expected);
+        assert_eq!((written.tests, written.lines), (3, vec![1, 7, 7, 7, 1]));
     }
 }

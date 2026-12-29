@@ -71,7 +71,7 @@ pub async fn work(
                 .await
                 .map(|collected| send(FromWorker::Collected(collected))),
             ToWorker::Global { stage } => worker.global(stage).await.map(|env| send(FromWorker::GlobalDone { env })),
-            ToWorker::Run { project, file, tests, keep } => {
+            ToWorker::Run { project, file, tests, keep, .. } => {
                 if worker.run(project, &file, &tests, keep, &send, &mut jobs).await.is_break() {
                     break;
                 }
@@ -142,7 +142,7 @@ fn failure(stop: &Stop) -> Failure {
     Failure { message: name + &stop.message(), snippet: location.as_ref().and_then(snippet), location }
 }
 
-fn snippet(location: &Location) -> Option<String> {
+pub fn snippet(location: &Location) -> Option<String> {
     let source = fs::read_to_string(&location.file).ok()?;
     let mut shown = Vec::new();
     let from = location.line.saturating_sub(2).max(1);

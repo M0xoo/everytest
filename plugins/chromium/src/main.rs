@@ -713,6 +713,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("response_body", "The body of the answer to the request `id`"),
     ("answer_dialog", "Accept or dismiss the open dialog"),
     ("title", "The document title"),
+    ("rest", "Wait until `timeout` is over, and say since when the document has not changed"),
     ("content", "The document's HTML"),
     (
         "evaluate",
@@ -843,6 +844,7 @@ fn whole(action: &str) -> &'static str {
         | "set_files" | "tap" | "tap_at" => phases::INPUT,
         "evaluate" => phases::HANDLE,
         "wait_for_function" => phases::CONDITION,
+        "rest" => phases::SLEEP,
         "screenshot" | "pdf" | "trace" | "film" | "save_film" => phases::EVIDENCE,
         "new_page" | "begin_page" => phases::START,
         "close_page" => phases::CLOSE,
@@ -1001,7 +1003,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "focus" => to_json(&page.focus(target()?, deadline).await?),
         "select_text" => to_json(&page.select_text(target()?, deadline).await?),
         "blur" | "scroll_into_view" => Ok(page.inject_at(target()?, action, RawValue::to_owned, deadline).await?.0),
-        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" => {
+        "select" | "dispatch_event" | "wait_for" | "expect" | "read" | "look" | "title" | "content" | "rest" => {
             if matches!(action, "read" | "select" | "dispatch_event") {
                 page.let_draw().await;
             }

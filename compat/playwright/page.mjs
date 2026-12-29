@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
 import { Emitter } from './emitter.mjs';
 import { isRead } from './journal.mjs';
-import { Finders, Locator, parseSelector, pattern } from './locator.mjs';
+import { Finders, isCharacter, Locator, parseSelector, pattern } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
 import { inPage, pack, unpack, untilInPage } from './values.mjs';
@@ -49,8 +49,15 @@ class Keyboard {
   constructor(page) {
     this.#page = page;
   }
+  /** Tells the engine what is typed next, and has it find out whether that is a password. */
+  #types(method, title, text, goes_on = false) {
+    const typing = { title: `keyboard.${method}('${title}')`, hidden: `keyboard.${method}('•••')`, text, goes_on };
+    // What this cannot say stays out of what is kept of the run.
+    return this.#page._call('types_secret', { typing }).catch(() => {});
+  }
   press(key, { delay = 0 } = {}) {
     return apiCall(`keyboard.press('${key}')`, async () => {
+      if (isCharacter(key)) await this.#types('press', key, key);
       if (!delay) return this.#page._call('press', { key });
       const keys = key.split(/(?<=[^+])\+/);
       for (const name of keys) await this.#page._call('key_down', { key: name });
@@ -59,21 +66,34 @@ class Keyboard {
     });
   }
   down(key) {
-    return apiCall(`keyboard.down('${key}')`, () => this.#page._call('key_down', { key }));
+    return apiCall(`keyboard.down('${key}')`, async () => {
+      if (isCharacter(key)) await this.#types('down', key, key);
+      return this.#page._call('key_down', { key });
+    });
   }
   up(key) {
-    return apiCall(`keyboard.up('${key}')`, () => this.#page._call('key_up', { key }));
+    // By now the focus may be somewhere else, so nobody can say what this was typed into.
+    const typing = isCharacter(key) ? { title: `keyboard.up('${key}')`, hidden: "keyboard.up('•••')", text: key } : undefined;
+    return apiCall(`keyboard.up('${key}')`, () => this.#page._call('key_up', { key, typing }));
   }
   insertText(text) {
-    return apiCall('keyboard.insertText()', () => this.#page._call('insert_text', { text }));
+    return apiCall('keyboard.insertText()', async () => {
+      await this.#types('insertText', text, text);
+      return this.#page._call('insert_text', { text });
+    });
   }
   type(text, { delay = 0 } = {}) {
     return apiCall(`keyboard.type('${text}')`, async () => {
-      for (const character of text) {
-        if (character === '\n') await this.#page._call('press', { key: 'Enter' });
-        else if (character === '\t') await this.#page._call('press', { key: 'Tab' });
-        else await this.#page._call('press', { key: character });
-        if (delay) await sleep(delay);
+      // A tab or a new line may go on to another field.
+      const parts = String(text).split(/(?<=[\t\n])/);
+      for (const [index, part] of parts.entries()) {
+        await this.#types('type', text, part, index + 1 < parts.length);
+        for (const character of part) {
+          if (character === '\n') await this.#page._call('press', { key: 'Enter' });
+          else if (character === '\t') await this.#page._call('press', { key: 'Tab' });
+          else await this.#page._call('press', { key: character });
+          if (delay) await sleep(delay);
+        }
       }
     });
   }
@@ -291,12 +311,12 @@ export class Page extends Emitter(Finders(Object)) {
       const decide = (id, decision) => this.#ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
-    if (['crash', 'dialog_closed', 'page_gone'].includes(event)) return;
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
     if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
-    if (event !== 'dialog') return this.#traffic.hear(event, data);
+    if (['request', 'response', 'headers', 'request_ended'].includes(event)) return this.#traffic.hear(event, data);
+    if (event !== 'dialog') return;
     const dialog = new Dialog(this._api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
     return this._tell('dialog', dialog) || dialog.dismiss();
   }
@@ -538,6 +558,9 @@ export class Page extends Emitter(Finders(Object)) {
     refuse('page.close()', { runBeforeUnload });
     if (this.#closed) return;
     await this._call('close_page', {});
+    this._end();
+  }
+  _end() {
     this.#closed = true;
     this._tell('close', this._api);
   }
@@ -644,6 +667,7 @@ export class BrowserContext extends Emitter(Object) {
   #session;
   #first = true;
   #pages = [];
+  #closed = false;
   #request;
   #initScripts = [];
   /** Settings changed since it was opened. */
@@ -869,8 +893,12 @@ export class BrowserContext extends Emitter(Object) {
     current.connection.unlisten(PLUGIN, this.#session);
     BrowserContext.#urls.delete(this.#session);
     BrowserContext.#origins.delete(this.#session);
+    if (this.#closed) return;
+    this.#closed = true;
+    const pages = this.pages();
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
+    for (const page of pages) page._end();
   }
 }
 

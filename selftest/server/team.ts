@@ -66,6 +66,7 @@ store: { plugin: store, file: everytest.db }
 sign-in:
   stand-in:
     plugin: oauth
+    title: The stand-in
     client-id: everytest
     client-secret-env: STAND_IN_SECRET
     authorize-url: ${service.address}/authorize
@@ -124,4 +125,30 @@ export async function next(request: any, url: string, person?: string): Promise<
   const answer = await request.get(url, { maxRedirects: 0, headers: person ? { 'x-person': person } : {} });
   expect(answer.status(), await answer.text()).toBe(302);
   return answer.headers().location;
+}
+
+export interface Somebody {
+  id: string;
+  /** Asks the server as this person, and answers the status and what it said. */
+  ask(method: string, path: string, data?: object): Promise<{ status: number; body: any }>;
+}
+
+/** Signs somebody in with the command, and goes on with their token. */
+export async function enter(server: Server, person: (name: string) => Person, request: any, name: string): Promise<Somebody> {
+  const somebody = person(name);
+  const { exitCode, stderr } = await somebody.run(['login']);
+  expect(exitCode, stderr).toBe(0);
+  const authorization = `Bearer ${somebody.token()}`;
+  const ask = async (method: string, path: string, data?: object) => {
+    const answer = await request.fetch(`${server.address}/v1${path}`, { method, headers: { authorization }, ...(data ? { data } : {}) });
+    return { status: answer.status(), body: await answer.json() };
+  };
+  return { id: (await ask('GET', '/me')).body.id, ask };
+}
+
+/** Brings somebody into a team, as its owner and they would. */
+export async function bring(owner: Somebody, team: string, somebody: Somebody, name: string, role: string) {
+  const invited = await owner.ask('POST', `/accounts/${team}/invitations`, { who: name, how: 'stand-in', role });
+  expect(invited.status).toBe(200);
+  expect(await somebody.ask('POST', new URL(invited.body.link).pathname.replace('/join/', '/invitations/'))).toMatchObject({ status: 200 });
 }

@@ -291,3 +291,30 @@ test('a session sees where a name of the tsconfig leads now', async ({ project }
   project.write({ 'tsconfig.json': paths('two') });
   expect((await project.checkAgain('--reporter', 'list')).stdout).toContain('› is two');
 });
+
+for (const runtime of [null, 'node']) {
+  test(`a session has the variables of each run, and those of the config${runtime ? ' in Node' : ''}`, async ({ project }) => {
+    project.env.EVERYTEST_RUNTIME = runtime;
+    project.write({
+      'everytest.config.ts': `process.env.FROM_CONFIG = \`config \${process.env.NAME}\`;
+export default { globalSetup: './setup.ts', webServer: { command: 'node server.mjs', port: Number(process.env.PORT), timeout: 5000, env: { ADDED: 'yes' } } };`,
+      'setup.ts': 'export default () => { process.env.FROM_SETUP = `setup ${process.env.NAME}`; };',
+      'server.mjs': `import { createServer } from 'node:http';
+const { NAME, FROM_CONFIG, ADDED, PORT } = process.env;
+createServer((_, response) => response.end(\`server \${NAME}, \${FROM_CONFIG}, \${ADDED}\`)).listen(PORT);`,
+      // Node has no terminal.
+      'a.spec.ts': `import { test } from 'everytest';
+test('says', async ({ request${runtime ? '' : ', terminal'} }) => {
+  const served = await (await request.get(\`http://localhost:\${process.env.PORT}/\`)).text();
+  const seen = ${runtime ? "''" : `(await terminal.exec(['sh', '-c', 'echo "terminal \${NAME-undefined}; "'])).stdout.trimEnd() + ' '`};
+  console.log(\`test \${process.env.NAME}; \${process.env.FROM_SETUP}; \${seen}\${served}\`);
+});`,
+    });
+    for (const NAME of ['first', 'second', null]) {
+      const { said } = await project.run([everytest, 'check'], { NAME, PORT: String(await freePort()) });
+      const name = NAME ?? 'undefined';
+      const terminal = runtime ? '' : `terminal ${name}; `;
+      expect(said).toContain(`test ${name}; setup ${name}; ${terminal}server ${name}, config ${name}, yes\n`);
+    }
+  });
+}

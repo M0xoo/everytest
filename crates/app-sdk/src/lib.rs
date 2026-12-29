@@ -336,7 +336,10 @@ async fn scroll_to<D: Driver>(
         }
         let is_scroller = |index: &usize| screen.elements[*index].is_scrollable && screen.elements[*index].is_visible;
         let around = found.first().and_then(|element| screen.around(*element).find(is_scroller));
-        let size = |index: &usize| screen.elements[*index].area.size();
+        let size = |index: &usize| {
+            let area = screen.elements[*index].area;
+            (area.right - area.left) * (area.bottom - area.top)
+        };
         let largest = || (0..screen.elements.len()).filter(is_scroller).max_by(|a, b| size(a).total_cmp(&size(b)));
         let Some(scroller) = around.or_else(largest) else {
             // An app that just opened a screen may not have drawn it yet.
@@ -494,7 +497,7 @@ pub async fn answer<D: Driver>(driver: &D, action: &str, usage: &Usage, director
                     return Ok(only_one(screen, usage)?.map(|element| screen.elements[element].area));
                 }
                 if D::TOUCHES_PLACES {
-                    return Ok(screen.largest().map(|area| screen.above_keyboard(area)).ok_or_else(nothing));
+                    return Ok(screen.whole().map(|area| screen.above_keyboard(area)).ok_or_else(nothing));
                 }
                 Ok(screen
                     .elements

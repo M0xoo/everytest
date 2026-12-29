@@ -35,10 +35,6 @@ impl Area {
     pub fn is_empty(&self) -> bool {
         self.left >= self.right || self.top >= self.bottom
     }
-
-    pub fn size(&self) -> f64 {
-        (self.right - self.left) * (self.bottom - self.top)
-    }
 }
 
 /// One element. What it does not say is empty.
@@ -84,17 +80,12 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// From one end to the other.
+    /// From one end to the other. A list goes on where nobody sees it, but the screen does not.
     pub fn whole(&self) -> Option<Area> {
-        let areas = || self.elements.iter().filter(|element| !element.area.is_empty()).map(|element| element.area);
+        let seen = |element: &&Element| element.is_visible && !element.area.is_empty();
+        let areas = || self.elements.iter().filter(seen).map(|element| element.area);
         let far = |side: fn(&Area) -> f64| areas().map(|area| side(&area)).max_by(f64::total_cmp);
         Some(Area { left: 0.0, top: 0.0, right: far(|area| area.right)?, bottom: far(|area| area.bottom)? })
-    }
-
-    /// What the largest window shows. The bars of the system are windows too, and in front of the app.
-    pub fn largest(&self) -> Option<Area> {
-        let outermost = self.elements.iter().filter(|element| element.parent.is_none());
-        outermost.map(|element| element.area).max_by(|a, b| a.size().total_cmp(&b.size()))
     }
 
     fn is_within(&self, mut element: usize, outer: usize) -> bool {
@@ -344,15 +335,23 @@ mod tests {
     }
 
     #[test]
-    fn the_app_is_larger_than_the_bars_of_the_system() {
-        let window =
-            |window, top, bottom| Element { window, area: Area { left: 0.0, top, right: 540.0, bottom }, ..Element::default() };
-        let app = window(2, 0.0, 1200.0);
-        // A list can be longer than its window.
-        let list = Element { parent: Some(2), ..window(2, 0.0, 3000.0) };
-        let elements = vec![window(0, 1137.0, 1200.0), window(1, 0.0, 128.0), app.clone(), list];
-        assert_eq!(Screen { elements, ..Screen::default() }.largest(), Some(app.area));
-        assert_eq!(Screen::default().largest(), None);
+    fn a_screen_ends_where_nothing_can_be_seen_any_more() {
+        let element = |window, top, bottom, is_visible| Element {
+            window,
+            area: Area { left: 0.0, top, right: 540.0, bottom },
+            is_visible,
+            ..Element::default()
+        };
+        // The bars of the system are in front of the app, and rows of its list are further down.
+        let elements = vec![
+            element(0, 1137.0, 1200.0, true),
+            element(1, 0.0, 128.0, true),
+            element(2, 0.0, 1200.0, true),
+            element(2, 2900.0, 3000.0, false),
+        ];
+        let whole = Area { left: 0.0, top: 0.0, right: 540.0, bottom: 1200.0 };
+        assert_eq!(Screen { elements, ..Screen::default() }.whole(), Some(whole));
+        assert_eq!(Screen::default().whole(), None);
     }
 
     #[test]

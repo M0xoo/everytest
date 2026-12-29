@@ -1,0 +1,55 @@
+name: App time
+# How much of the long web suite is the app's own time, with the method of the branch app-time.
+on:
+  push:
+    branches: [speed-board-trial]
+    paths: [.github/workflows/speed-app-time.yml]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 45036c29035d56b04e235dbe5749262c3ffd14fb
+          path: method
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - run: cargo build --release --locked -p everytest -p everytest-chromium
+      - name: Record both tools in turns
+        run: |
+          cp -r bench/suites/web/playwright project
+          for file in project/tests/*.spec.ts; do for i in $(seq 2 17); do cp "$file" "${file%.spec.ts}-$i.spec.ts"; done; done
+          (cd project && npm install --no-audit --no-fund && npx playwright install --with-deps --only-shell chromium)
+          shell=$(find ~/.cache/ms-playwright/chromium_headless_shell-* -name chrome-headless-shell -type f)
+          node method/compat/time/relay.mjs install
+          everytest=$PWD/target/release/everytest; results=$PWD/times; mkdir -p times fx
+          EFFECTS=$PWD/fx node bench/suites/web/server.mjs & sleep 1
+          unset CI GITHUB_ACTIONS
+          record() {
+            folder=$results/$1-$2; tool=$1; shift 2; mkdir "$folder"
+            (cd project && TIME_FOLDER=$folder EVERYTEST_CHROMIUM=$shell "$@" --reporter=json > "$folder/report.json")
+            for said in "$folder"/*.said; do for _ in $(seq 100); do [ -e "${said%.said}.done" ] && break; sleep 0.1; done; [ -e "${said%.said}.done" ]; done
+          }
+          # the first round of each is only to warm up
+          for round in 0 1 2 3 4 5; do
+            if [ $((round % 2)) = 0 ]; then order="playwright everytest"; else order="everytest playwright"; fi
+            for tool in $order; do
+              if [ $tool = playwright ]; then record playwright $round npx playwright test --workers 1; else record everytest $round "$everytest" check --no-session -j 1; fi
+            done
+          done
+          rm -r times/*-0
+          node method/compat/time/split.mjs times | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - if: always()
+        run: for file in times/*/report.json; do echo "$file $(wc -c < "$file") $(ls "$(dirname "$file")" | wc -l)"; done; du -sh times

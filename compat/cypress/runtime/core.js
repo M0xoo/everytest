@@ -303,6 +303,7 @@ const runAction = async (command, list, at) => {
   }
   command.subject = subject;
   command.assertions = assertionsBehind(list, at);
+  if (definition.passesOn) command.nested.behind = () => assertionsBehind(list, at);
   state.running.push(command);
   let gives;
   let inner = [];
@@ -317,14 +318,15 @@ const runAction = async (command, list, at) => {
     }
     if (hasCommands && isDefined(result) && !(result instanceof Chainer) && result !== cy && !isAsync) stop(MIXED(name, result));
     inner = command.nested;
-    if (definition.passesOn) inner.behind = () => assertionsBehind(list, at);
     gives = result;
   } finally {
     state.running.pop();
   }
   if (inner.length) {
     const last = await runList(inner, command);
-    const from = gives instanceof Chainer ? gives.chainerId : last;
+    // Assertions that the last one inside has taken decide what it is about from there on.
+    const isTaken = definition.passesOn && assertionsBehind(list, at).some(({ isDone }) => isDone);
+    const from = gives instanceof Chainer && !isTaken ? gives.chainerId : last;
     // What is behind it goes on from there, and may ask again what was asked inside.
     if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
   } else if (!command.keepsChain) {

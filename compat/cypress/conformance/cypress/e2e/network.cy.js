@@ -312,17 +312,17 @@ describe('a request of a page that is left', () => {
     it(name, () => {
       const url = `/api/slow?key=left-${index}&ms=${ms}`;
       show('<p>old</p>');
-      cy.intercept('/api/slow*', ...(handler ? [handler] : [])).as('slow');
+      cy.intercept('/api/slow*', ...(handler ? [handler] : [])).as('answer');
       start(`${url}&from=old`);
       cy.wait(100);
       show('<p>new</p>');
       start(`${url}&from=new`);
       const about = ({ request, response, state, error }) => [request.url.split('from=')[1], state, response?.statusCode, response?.body, Boolean(error)];
       cy.wait(1500);
-      cy.get('@slow.all').then((all) => { note('all', all.map(about)); });
+      cy.get('@answer.all').then((all) => { note('all', all.map(about)); });
       cy.request(`/api/counted?key=left-${index}`).its('body.count').then((count) => { note('reached the server', count); });
-      cy.wait('@slow', { timeout: 1000 }).then((found) => { note('waited for', about(found)); });
-      cy.wait('@slow', { timeout: 1000 }).then((found) => { note('then for', about(found)); });
+      cy.wait('@answer', { timeout: 1000 }).then((found) => { note('waited for', about(found)); });
+      cy.wait('@answer', { timeout: 1000 }).then((found) => { note('then for', about(found)); });
     });
   }
 });

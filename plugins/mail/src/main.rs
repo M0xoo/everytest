@@ -107,7 +107,7 @@ impl Plugin for Mails {
                 let mails = session.inbox.mails.lock().unwrap();
                 let lines =
                     mails.iter().map(|mail| format!("mail to {}: {}", mail.to.join(", "), mail.body["subject"])).collect();
-                to_json(&View { title: "Mails".into(), lines })
+                to_json(&View { title: "Mails".into(), lines, ..View::default() })
             }
             matcher => {
                 expect(session, matcher, &usage).await?;

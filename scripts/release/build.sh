@@ -21,6 +21,8 @@ esac
 here=$(native "$PWD") cargo=$(native "${CARGO_HOME:-$HOME/.cargo}") home=$(native "$HOME")
 export RUSTFLAGS="${RUSTFLAGS:-} $flags --remap-path-prefix=$here=everytest --remap-path-prefix=$cargo=cargo --remap-path-prefix=$home=home"
 [ -n "$exe" ] || export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$cargo=cargo -ffile-prefix-map=$here=everytest"
+# Such a build can get those for other systems from its release.
+export EVERYTEST_RELEASE=1
 # shellcheck disable=SC2046,SC2086 # one option per program
 cargo "$build" --release --locked --target "$triple" $(printf -- '-p %s ' $programs)
 

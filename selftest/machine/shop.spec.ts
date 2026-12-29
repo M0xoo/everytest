@@ -1,6 +1,6 @@
 // A shop with a server and a browser, whose tests run in a machine for each run.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, chmodSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { everytest } from '../project';
 import { expect, running, test as base } from './computer';

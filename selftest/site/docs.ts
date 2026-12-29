@@ -45,7 +45,8 @@ export const test = base.extend<{ shop: Shop }>({
     project.copy(join(__dirname, 'shop'));
     const port = String(await freePort());
     const run = async (command: string[], { env = {}, input = '' } = {}) => {
-      const settings = { cwd: project.directory, env: { ...project.env, PORT: port, ...env }, input };
+      // Nothing here is a terminal, so there are no colors anyway, and Node would warn that its server has FORCE_COLOR, too.
+      const settings = { cwd: project.directory, env: { ...project.env, NO_COLOR: null, PORT: port, ...env }, input };
       const { stdout, stderr, exitCode } = await terminal.exec(command, settings);
       return { exitCode, stdout, said: stdout + stderr };
     };

@@ -102,6 +102,11 @@ fn trace(message: &Value, began: std::time::SystemTime, answer: Option<&Value>) 
     if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("/tmp/asked.txt") {
         let _ = writeln!(file, "{at} {took} {what} {length} {changes} {more}");
     }
+    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("/tmp/windows.txt") {
+        let windows = answer.and_then(|answer| answer["ok"]["windows"].as_array()).into_iter().flatten();
+        let windows: Vec<_> = windows.map(|window| format!("{} {}", window["title"], window["box"])).collect();
+        let _ = writeln!(file, "{what} {} {}", windows.join("; "), message["path"]);
+    }
     if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("/tmp/places.txt") {
         let mut seen = serde_json::Map::new();
         for window in answer.and_then(|answer| answer["ok"]["windows"].as_array()).into_iter().flatten() {

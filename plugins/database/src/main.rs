@@ -1,6 +1,7 @@
 //! What is in a database: filling it, changing it, and waiting until an app has written to it.
 
 mod sqlite;
+mod watch;
 
 use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
 
@@ -9,9 +10,9 @@ use everytest_plugin_sdk::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tokio::time::{Instant, sleep};
+use tokio::time::Instant;
 
-use crate::sqlite::Database;
+use crate::{sqlite::Database, watch::Watch};
 
 type Row = Map<String, Value>;
 
@@ -32,9 +33,6 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Expect, "toContainRow", "One of the rows is like this; columns that are left out do not matter"),
     (ActionKind::Expect, "toHaveValue", "The only value is this, or fits a regular expression"),
 ];
-
-/// How long to wait before looking again.
-const PAUSE: Duration = Duration::from_millis(15);
 
 /// The option `databaseOptions`.
 #[derive(Default, Deserialize)]
@@ -94,7 +92,7 @@ impl Plugin for Databases {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
         if action == VIEW {
             let lines = session.database.lock().unwrap().summary()?;
-            return to_json(&View { title: "The database".into(), lines });
+            return to_json(&View { title: "The database".into(), lines, ..View::default() });
         }
         to_json(&session.answer(action, &usage).await?)
     }
@@ -152,7 +150,9 @@ impl Session {
 
     async fn expect(&self, matcher: &str, usage: &Usage) -> Result<()> {
         let end = Instant::now() + Duration::from_millis(usage.timeout);
+        let mut watch = Watch::new(self.database.lock().unwrap().files()?);
         loop {
+            watch.until_due(end).await;
             let rows = self.rows(usage)?;
             let Seen { pass, expected, received } = check(matcher, usage, &rows)?;
             if pass != usage.not {
@@ -162,7 +162,6 @@ impl Session {
                 let not = if usage.not { "not " } else { "" };
                 return Err(PluginError::timeout(format!("Expected: {not}{expected}\nReceived: {received}")));
             }
-            sleep(PAUSE).await;
         }
     }
 }

@@ -110,3 +110,10 @@ test('fails for what is no frame', async ({ page }) => {
   test.fail();
   await page.frameLocator('#outside').locator('li').first().click({ timeout: 500 });
 });
+
+test('answers with the response a frame came with', async ({ page }) => {
+  const frame = page.frames()[1];
+  const response = await frame.goto('/form');
+  expect(response!.status()).toBe(200);
+  expect(response!.frame() === frame).toBe(true);
+});

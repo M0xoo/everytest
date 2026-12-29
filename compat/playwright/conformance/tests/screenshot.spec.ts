@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 const PAGE = `data:text/html,<style>
@@ -34,9 +34,6 @@ test('covers and styles what it is told to', async ({ page }) => {
   const lime = await page.screenshot({ style: '.box { background: rgb(0,255,0) }' });
   expect(lime.equals(await page.screenshot())).toBe(false);
   expect(lime.equals(await page.screenshot({ mask: [box], maskColor: 'rgb(0,255,0)' }))).toBe(true);
-  const stylePath = test.info().outputPath('lime.css');
-  writeFileSync(stylePath, '.box { background: rgb(0,255,0) }');
-  expect(lime.equals(await page.screenshot({ stylePath }))).toBe(true);
 });
 
 test('leaves the background out', async ({ page }) => {

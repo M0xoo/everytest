@@ -7,13 +7,13 @@ permissions:
 concurrency:
   group: windows-pages-trial
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 jobs:
-  pages:
+  suites:
     runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,46 +23,52 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: windows-pages-release
           cache-on-failure: true
-          save-if: true
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
         working-directory: compat/playwright/conformance
-      - run: npx playwright install --only-shell chromium
+      - run: cargo build --release --locked -p everytest -p everytest-chromium
+      - name: The suite with EveryTest alone
+        timeout-minutes: 4
         working-directory: compat/playwright/conformance
-      - run: cargo clippy --locked --all-targets -p everytest-chromium -- -D warnings
-      - id: build
-        if: ${{ !cancelled() }}
-        run: cargo build --release --locked -p everytest -p everytest-chromium
-        env:
-          CARGO_PROFILE_RELEASE_STRIP: 'false'
-          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-      - name: What hangs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 25
-        run: bash .github/bisect.sh
-      - name: Tests of the plugin
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: cargo test --locked -p everytest-chromium --no-fail-fast
-      - name: Without the turn, without the job
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: |
-          file=plugins/chromium/src/process.rs
-          sed -i 's/let _turn = STARTING.lock().unwrap();/drop(STARTING.lock());/' $file && ! git diff --quiet
-          for round in 1 2 3; do cargo test -p everytest-chromium notices_the_end || true; done
-          git checkout $file
-          sed -i 's/unsafe { AssignProcessToJobObject(handle(&job), HANDLE(process))? };/let _ = (process, AssignProcessToJobObject);/' $file && ! git diff --quiet
-          timeout 120 cargo test -p everytest-chromium ends_what || true
-          git checkout $file
-      - name: Edge, where the reset spends its time
+        run: bash "$GITHUB_WORKSPACE/.github/watched.sh" 200 "$GITHUB_WORKSPACE/target/release/everytest.exe" check || true
+      - name: Verdicts
         if: ${{ !cancelled() }}
         timeout-minutes: 6
-        run: |
-          file=plugins/chromium/src/page.rs
-          sed -i -e 's/^\( *\)self.inject::<()>("leave", &(), deadline).await?;/let began = Instant::now(); let left = self.inject::<()>("leave", \&(), deadline).await; eprintln!("RESET leave {:?} {:?}", began.elapsed(), left.as_ref().err()); left?;/' \
-            -e 's/^\( *\)self.goto(&self.root(), "about:blank", LoadState::Load, deadline).await?;/let gone = self.goto(\&self.root(), "about:blank", LoadState::Load, deadline).await; eprintln!("RESET goto {:?} {:?}", began.elapsed(), gone.as_ref().err()); gone?;/' $file
-          git diff --stat; test "$(grep -c RESET $file)" = 2
-          for round in 1 2 3; do cargo test -p everytest-chromium a_page_cannot_refuse -- --nocapture || true; done
+        working-directory: compat/playwright/conformance
+        run: node compare.mjs "$GITHUB_WORKSPACE/target/release/everytest.exe"
+      - name: Features
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        working-directory: compat/playwright/conformance
+        run: node features.mjs "$GITHUB_WORKSPACE/target/release/everytest.exe"
+  plugin:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-pages-debug
+          cache-on-failure: true
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: cargo clippy --locked --all-targets -p everytest-chromium -p everytest-engine -- -D warnings
+      - name: Headless shell, and the engine
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p everytest-chromium -p everytest-engine --no-fail-fast
+      - name: Chrome
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p everytest-chromium --no-fail-fast
+        env:
+          EVERYTEST_CHROMIUM: C:\Program Files\Google\Chrome\Application\chrome.exe
+      - name: Edge
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p everytest-chromium --no-fail-fast
         env:
           EVERYTEST_CHROMIUM: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe

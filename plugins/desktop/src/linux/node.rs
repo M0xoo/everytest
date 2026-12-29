@@ -142,7 +142,6 @@ pub struct Told {
     pub nodes: Vec<Node>,
     /// The windows of the app among them.
     pub windows: Vec<usize>,
-    pub has_lost_an_app: bool,
 }
 
 fn ask<'a>(to: &'a Object, interface: &'a str, member: &'a str, values: &'a [Value<'a>]) -> Call<'a> {
@@ -258,7 +257,6 @@ impl Apps {
             level.extend(windows.into_iter().map(|window| (None, window, *toolkit)));
         }
         let mut told = Told::default();
-        let mut is_whole = true;
         let mut more: Vec<(usize, More)> = Vec::new();
         for _ in 0..DEEPEST {
             if level.is_empty() && more.is_empty() {
@@ -281,10 +279,7 @@ impl Apps {
             let mut next = Vec::new();
             for (parent, object, toolkit) in std::mem::take(&mut level) {
                 let answers: Vec<_> = answers.by_ref().take(QUESTIONS).collect();
-                let Some((node, mut children)) = understand(object, toolkit, answers) else {
-                    is_whole = false;
-                    continue;
-                };
+                let Some((node, mut children)) = understand(object, toolkit, answers) else { continue };
                 let index = told.nodes.len();
                 match parent {
                     Some(parent) => told.nodes[parent].children.push(index),
@@ -308,12 +303,11 @@ impl Apps {
             level = next;
         }
         self.name(bus, &mut told).await?;
-        told.has_lost_an_app = !(is_whole && self.known.lock().await.len() == apps.len()) && self.forget_lost(bus).await?;
         Ok(told)
     }
 
-    /// Whether one of the apps does not answer any more.
-    async fn forget_lost(&self, bus: &Bus) -> Result<bool> {
+    /// Whether one of the apps does not answer any more. What was read before may lack anything then.
+    pub async fn forget_lost(&self, bus: &Bus) -> Result<bool> {
         let mut known = self.known.lock().await;
         let apps: Vec<_> = known.keys().cloned().collect();
         let calls: Vec<_> = apps.iter().map(|app| ask(app, ACCESSIBLE, "GetChildren", &[])).collect();

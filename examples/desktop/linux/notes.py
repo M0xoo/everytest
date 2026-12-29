@@ -71,6 +71,7 @@ class Notes(Gtk.ApplicationWindow):
         popover.set_parent(self.notes)
 
         def show(_, __, x, y):
+            self.notes.select_row(self.notes.get_row_at_y(int(y)))
             place = Gdk.Rectangle()
             place.x, place.y = int(x), int(y)
             popover.set_pointing_to(place)

@@ -275,8 +275,8 @@ impl Driver for App {
         }
         let told = self.apps.read(&self.home.bus).await?;
         let windows: Vec<Window> = self.on_display(Display::windows).await?;
-        // One that ends told only a part, and leaves the bus before the system says that it ended.
-        if told.has_lost_an_app {
+        // One that ends leaves the bus before the system says that it ended.
+        if self.apps.forget_lost(&self.home.bus).await? {
             self.wait_for_end().await;
         }
         if let Some(farewell) = self.farewell() {

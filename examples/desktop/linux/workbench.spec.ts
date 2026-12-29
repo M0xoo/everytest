@@ -26,10 +26,24 @@ test('chooses from a table', async ({ desktop }) => {
 
 test('chooses from a context menu', async ({ desktop }) => {
   await desktop.getByRole('tab', { name: 'Tools' }).click();
-  await desktop.getByText('Tool 3', { exact: true }).click();
+  await desktop.getByText('Tool 2', { exact: true }).click();
   await desktop.getByText('Tool 3', { exact: true }).openMenu();
   await desktop.getByRole('menuitem', { name: 'Lend out' }).click();
   await expect(desktop.getByTestId('status')).toHaveText('Lent out Tool 3');
+});
+
+test('ticks and changes one row among many', async ({ desktop }) => {
+  await desktop.getByRole('tab', { name: 'Tools' }).click();
+  const table = desktop.getByTestId('tools');
+  for (const tool of [3, 7]) {
+    await table.getByRole('row').filter({ hasText: `Tool ${tool} ${tool} g` }).getByRole('cell').last().click();
+  }
+  await expect(desktop.getByTestId('packed')).toHaveText('Packed Tool 3, Tool 7');
+  await table.getByText('5 g', { exact: true }).click();
+  await table.getByText('5 g', { exact: true }).click();
+  await desktop.type('9 kg');
+  await desktop.press('Enter');
+  await expect(desktop.getByTestId('status')).toHaveText('Tool 5 weighs 9 kg');
 });
 
 test('uses all kinds of inputs', async ({ desktop }) => {

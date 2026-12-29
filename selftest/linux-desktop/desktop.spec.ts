@@ -104,16 +104,19 @@ for (const display of ['x11', 'wayland']) {
     expect(exitCode).toBe(0);
   });
 
-  test(`a run on ${display} that is killed leaves no program behind`, async ({ env, temporary }) => {
-    test.skip(process.platform !== 'linux', 'these apps are for Linux');
-    const given = ['check', '--no-session', `--project=${display}`, 'waits.spec.ts'];
-    const run = spawn(process.env.EVERYTEST_UNDER_TEST!, given, { cwd: SUITES, env: { ...process.env, ...env }, stdio: 'ignore' });
-    const runs = () => left(temporary).filter((line) => line.includes('notes.py')).length;
-    await expect.poll(runs, { timeout: 30_000 }).toBeGreaterThan(0);
-    run.kill('SIGKILL');
-    await expect.poll(runs, { timeout: 10_000 }).toBe(0);
-    await expect.poll(() => left(temporary).filter((line) => /Xvfb|sway|dbus-daemon|at-spi/.test(line)), { timeout: 10_000 }).toEqual([]);
-  });
+  for (const killed of ['run', 'plugin']) {
+    test(`a ${killed} on ${display} that is killed leaves no program behind`, async ({ env, temporary }) => {
+      test.skip(process.platform !== 'linux', 'these apps are for Linux');
+      const given = ['check', '--no-session', `--project=${display}`, 'waits.spec.ts'];
+      const run = spawn(process.env.EVERYTEST_UNDER_TEST!, given, { cwd: SUITES, env: { ...process.env, ...env }, stdio: 'ignore' });
+      const runs = () => left(temporary).filter((line) => line.includes('notes.py')).length;
+      await expect.poll(runs, { timeout: 30_000 }).toBeGreaterThan(0);
+      if (killed === 'run') run.kill('SIGKILL');
+      else execFileSync('pkill', ['-KILL', '-P', `${run.pid}`, 'everytest-deskt']);
+      await expect.poll(runs, { timeout: 10_000 }).toBe(0);
+      await expect.poll(() => left(temporary).filter((line) => /Xvfb|sway|dbus-daemon|at-spi/.test(line)), { timeout: 10_000 }).toEqual([]);
+    });
+  }
 }
 
 test('an app that tells nothing to assistive technology is told as such', async ({ check }) => {

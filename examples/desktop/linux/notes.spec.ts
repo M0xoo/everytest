@@ -95,7 +95,6 @@ test('has a clipboard of its own', async ({ desktop }) => {
 test('double clicks and opens a context menu', async ({ desktop }) => {
   await desktop.getByText('Idea 3', { exact: true }).doubleTap();
   await expect(desktop.getByText('Opened Idea 3')).toBeVisible();
-  await desktop.getByText('Idea 5', { exact: true }).click();
   await desktop.getByText('Idea 5', { exact: true }).openMenu();
   await desktop.getByRole('menuitem', { name: 'Copy note' }).click();
   await expect(desktop.getByText('Copied Idea 5')).toBeVisible();

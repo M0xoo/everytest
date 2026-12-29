@@ -34,6 +34,8 @@ class Workbench(Gtk.Window):
         super().__init__(title="Workbench", default_width=520, default_height=420)
         self.status = Gtk.Label(label="Ready")
         self.status.get_accessible().set_accessible_id("status")
+        self.packed = Gtk.Label(label="Nothing packed")
+        self.packed.get_accessible().set_accessible_id("packed")
         tabs = Gtk.Notebook()
         for name, inside in (("Folders", self.folders()), ("Tools", self.tools()), ("Inputs", self.inputs()), ("Tray", self.tray())):
             tabs.append_page(inside, Gtk.Label(label=name))
@@ -41,6 +43,7 @@ class Workbench(Gtk.Window):
         inside.add(self.menu())
         inside.add(tabs)
         inside.add(self.status)
+        inside.add(self.packed)
         self.add(inside)
         self.connect("destroy", Gtk.main_quit)
         self.show_all()
@@ -71,15 +74,21 @@ class Workbench(Gtk.Window):
         return scrolled(tree)
 
     def tools(self):
-        model = Gtk.ListStore(str, str)
+        model = Gtk.ListStore(str, str, bool)
         for tool in range(1, 201):
-            model.append([f"Tool {tool}", f"{tool} g"])
+            model.append([f"Tool {tool}", f"{tool} g", False])
         tools = marked(Gtk.TreeView(model=model), "Tools", "tools")
         for at, title in enumerate(("Name", "Weight")):
             shown = column(title, at)
             shown.set_clickable(True)
             shown.connect("clicked", lambda _, title=title: self.say(f"Sorted by {title}"))
             tools.append_column(shown)
+        weight = shown.get_cells()[0]
+        weight.set_property("editable", True)
+        weight.connect("edited", lambda _, path, text: self.weigh(model[path], text))
+        packed = Gtk.CellRendererToggle()
+        packed.connect("toggled", lambda _, path: self.pack(model, model[path]))
+        tools.append_column(Gtk.TreeViewColumn("Packed", packed, active=2))
         tools.get_selection().connect("changed", lambda chosen: self.say_chosen("Chose", chosen))
         tools.connect("row-activated", lambda _, path, __: self.say(f"Opened {model[path][0]}"))
         lend = Gtk.MenuItem(label="Lend out")
@@ -91,6 +100,14 @@ class Workbench(Gtk.Window):
         tools.connect("button-press-event", lambda _, event: event.button == 3 and menu.popup_at_pointer(event) and False)
         self.shelf = scrolled(tools)
         return self.shelf
+
+    def weigh(self, tool, weight):
+        tool[1] = weight
+        self.say(f"{tool[0]} weighs {weight}")
+
+    def pack(self, tools, tool):
+        tool[2] = not tool[2]
+        self.packed.set_label("Packed " + ", ".join(name for name, _, is_packed in tools if is_packed))
 
     def inputs(self):
         inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)

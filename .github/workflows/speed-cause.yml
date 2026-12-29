@@ -12,9 +12,9 @@ jobs:
       matrix:
         include:
           - { name: main, commit: dbd8679050a70fa0635acd2f44a7dd5a656cab51 }
-          - { name: without47, commit: 6de95a0397da7a7178068397d95ba35c5e30212b }
+          - { name: shares-without47, commit: a0b4ebe7f49187d6f8a1d7ea8a36ba02ae66760b }
           - { name: train, commit: a1b26f82beb490d0c78d359748d834c9d40e6781 }
-          - { name: shares, commit: e1223030b57dc2b3fb21e23ddb82431d5ffeb5f8 }
+          - { name: shares, commit: f392627d564ea2ae0fa7f97745b835f85e697c95 }
           - { name: speed, commit: f023f1be2547ba417408c964364ad499f6d3c922 }
     name: build ${{ matrix.name }}
     steps:
@@ -63,7 +63,7 @@ jobs:
           npx prisma generate --sql
           npm run build
           npx playwright install chromium
-      - run: node repeat.mjs project . 3 1 playwright=playwright main=built/main/everytest without47=built/without47/everytest train=built/train/everytest shares=built/shares/everytest speed=built/speed/everytest | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: node repeat.mjs project . 3 1 playwright=playwright main=built/main/everytest train=built/train/everytest shares=built/shares/everytest shares-without47=built/shares-without47/everytest speed=built/speed/everytest | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

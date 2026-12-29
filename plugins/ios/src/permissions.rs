@@ -1,0 +1,66 @@
+//! What an app may do without asking.
+
+use std::{env, path::PathBuf, process::Stdio, time::Duration};
+
+use everytest_plugin_sdk::{PluginError, Result};
+use tokio::{process::Command, time::timeout};
+
+use crate::simctl;
+
+const WRITTEN_WITHIN: Duration = Duration::from_secs(30);
+
+/// All that an app can ask for, but for the place, by the names of the system.
+const SERVICES: &[&str] = &[
+    "AddressBook",
+    "Calendar",
+    "Camera",
+    "FaceID",
+    "MediaLibrary",
+    "Microphone",
+    "Motion",
+    "Photos",
+    "Reminders",
+    "Siri",
+    "SpeechRecognition",
+    "UserTracking",
+    "Willow",
+];
+
+/// Lets an app do everything.
+pub async fn grant_all(udid: &str, bundle: &str) -> Result<()> {
+    // On newer versions of iOS it gives nothing but the place.
+    simctl::run(&["privacy", udid, "grant", "all", bundle]).await?;
+    let home = env::var_os("HOME").map(PathBuf::from).ok_or_else(|| PluginError::internal("HOME is not set"))?;
+    let known = home.join("Library/Developer/CoreSimulator/Devices").join(udid).join("data/Library/TCC/TCC.db");
+    let mut command = Command::new("/usr/bin/sqlite3");
+    command.args(["-bail", "-cmd", ".timeout 10000"]).arg(known).arg(granting(bundle));
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    let output = timeout(WRITTEN_WITHIN, command.output()).await;
+    let output = output.map_err(|_| PluginError::timeout("the permissions were not written"))?.map_err(PluginError::internal)?;
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        return Err(PluginError::internal(format!("the permissions cannot be written: {}", reason.trim())));
+    }
+    Ok(())
+}
+
+fn granting(bundle: &str) -> String {
+    let bundle = bundle.replace('\'', "''");
+    // 2 is yes, and photos are only given by the second version of a permission.
+    let row = |service: &&str| format!("('kTCCService{service}', '{bundle}', 0, 2, 2, 2)");
+    let rows: Vec<_> = SERVICES.iter().map(row).collect();
+    let columns = "service, client, client_type, auth_value, auth_reason, auth_version";
+    format!("INSERT OR REPLACE INTO access ({columns}) VALUES {}", rows.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_a_row_for_every_service() {
+        let written = granting("org.it's");
+        assert!(written.contains("('kTCCServicePhotos', 'org.it''s', 0, 2, 2, 2)"));
+        assert_eq!(written.matches("kTCCService").count(), SERVICES.len());
+    }
+}

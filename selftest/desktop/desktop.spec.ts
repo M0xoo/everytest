@@ -30,7 +30,7 @@ const test = base.extend<{ check: (folder: string, ...given: string[]) => Promis
   },
 });
 
-type Seen = { at: number; shown: { owner: string; title?: string; level: number }[] };
+type Seen = { at: number; front: string; mouse: number[]; running: number; shown: { owner: string; title?: string; level: number }[] };
 
 /** Starts to watch the screen, and answers what tells everything that was on it. */
 const watch = async (terminal: Terminal): Promise<() => Promise<Seen[]>> => {
@@ -45,16 +45,40 @@ const watch = async (terminal: Terminal): Promise<() => Promise<Seen[]>> => {
 const ofNotes = (seen: Seen[]) =>
   seen.flatMap(({ at, shown }) => shown.filter(({ owner }) => owner === 'Notes').map(({ title, level }) => ({ at, title, level })));
 
-test('the tests of the example pass, and nothing of the app is on the screen', async ({ check, terminal }) => {
+/** Whoever sits at this Mac may move the mouse and change apps; at GitHub nobody does. */
+const staysAsItWas = (seen: Seen[]) => {
+  if (!process.env.CI) return;
+  console.log(`in front: ${[...new Set(seen.map(({ front }) => front))].join(', ')}; the mouse: ${[...new Set(seen.map(({ mouse }) => mouse.join(' ')))].join(', ')}`);
+  for (const { front, mouse, shown } of seen) {
+    expect(front).toBe('TextEdit');
+    expect(shown.find(({ level }) => level === 0)?.owner).toBe('TextEdit');
+    expect(mouse).toEqual(seen[0].mouse);
+  }
+};
+
+test('the tests of the example pass, two apps at once, and nothing of them is on the screen', async ({ check, terminal }) => {
   const seen = await watch(terminal);
   // This one opens the menu of a button, which the next test is about.
-  const { exitCode, said } = await check(EXAMPLES, 'notes.spec.ts', '--grep-invert=checks, chooses and slides');
+  const { exitCode, said } = await check(EXAMPLES, 'notes.spec.ts', '--grep-invert=checks, chooses and slides', '--workers=2');
   expect(said).toContain('6 passed');
   expect(exitCode).toBe(0);
 
   const all = await seen();
   expect(all[0].shown.length).toBeGreaterThan(0);
   expect(ofNotes(all)).toEqual([]);
+  expect(Math.max(...all.map(({ running }) => running))).toBeGreaterThanOrEqual(2);
+  staysAsItWas(all);
+});
+
+test('apps that are shown open behind the window in front', async ({ check, terminal }) => {
+  const seen = await watch(terminal);
+  const { exitCode, said } = await check(EXAMPLES, 'shown.spec.ts');
+  expect(said).toContain('3 passed');
+  expect(exitCode).toBe(0);
+
+  const all = await seen();
+  expect(all.some(({ shown }) => shown.some(({ owner }) => owner === 'Workbench'))).toBe(true);
+  staysAsItWas(all);
 });
 
 test('only the menu of a button is on the screen, while it is open', async ({ check, terminal }) => {
@@ -72,6 +96,7 @@ test('only the menu of a button is on the screen, while it is open', async ({ ch
   expect(windows.length).toBeGreaterThan(0);
   const isMenu = ({ at, level }: { at: number; level: number }) => level === POPUP_MENU && at >= opens && at <= closed + FADES_WITHIN;
   expect(windows.filter((window) => !isMenu(window))).toEqual([]);
+  staysAsItWas(await seen());
   // It has gone again before the test is over.
   expect(ofNotes((await seen()).slice(-1))).toEqual([]);
 });

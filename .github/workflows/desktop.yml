@@ -31,6 +31,9 @@ jobs:
         run: |
           git worktree add --detach "$RUNNER_TEMP/main" origin/main
           cargo build --release --locked --manifest-path "$RUNNER_TEMP/main/Cargo.toml" --target-dir target/main
+      # the window that has to stay in front, with the keyboard
+      - run: echo mine > "$RUNNER_TEMP/mine.txt" && open -a TextEdit "$RUNNER_TEMP/mine.txt" && sleep 3
+        if: ${{ !cancelled() }}
       - name: Self-tests, none of them skipped
         if: ${{ !cancelled() }}
         working-directory: selftest/desktop

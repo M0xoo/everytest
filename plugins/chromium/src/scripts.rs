@@ -408,16 +408,7 @@ impl Page {
     async fn evaluate_with(&self, frame: &str, call: &Call<'_>, objects: Vec<String>, deadline: Instant) -> Result<Json> {
         let objects = objects.iter().chain(&call.handles).map(|object| json!({ "objectId": object }));
         let arguments = std::iter::once(json!({ "value": call.argument })).chain(objects).collect();
-        // Node interrupts an Electron app in the middle of its own code, where a window that it opens is not one yet.
-        let function = if self.tab.session == NODE {
-            format!(
-                "async function (...given) {{ await new Promise(setImmediate); return ({}).apply(this, given); }}",
-                call.function
-            )
-        } else {
-            call.function.clone()
-        };
-        self.run_kept(frame, &function, call.keep, arguments, deadline).await?.ok_or_else(navigated_away)
+        self.run_kept(frame, call, arguments, deadline).await?.ok_or_else(navigated_away)
     }
 
     /// Like [`Self::evaluate`], and passes the elements of `scope` after the argument.
@@ -561,13 +552,19 @@ impl Page {
     async fn run_kept(
         &self,
         frame: &str,
-        function: &str,
-        keep: bool,
+        call: &Call<'_>,
         arguments: Vec<serde_json::Value>,
         deadline: Instant,
     ) -> Result<Option<Json>> {
         let arguments = arguments.into();
-        if !keep {
+        // Node interrupts an Electron app in the middle of its own code, where a window that it opens is not one yet.
+        let function = if self.tab.session == NODE {
+            let function = &call.function;
+            &format!("async function (...given) {{ await new Promise(setImmediate); return ({function}).apply(this, given); }}")
+        } else {
+            &call.function
+        };
+        if !call.keep {
             return self.run(World::Page, frame, function, arguments, deadline).await;
         }
         let Some(kept) = self.start(World::Page, frame, function, &arguments, false, deadline).await? else {

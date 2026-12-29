@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     os::unix::process::ExitStatusExt,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -29,6 +29,8 @@ const STARTS_WITHIN: Duration = Duration::from_secs(30);
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
 /// An app that shows a dialog only answers once that is closed.
 const ACTS_WITHIN: Duration = Duration::from_millis(200);
+/// How often to look whether an app is still there while no test asks.
+const LOOKS_AFTER: Duration = Duration::from_millis(100);
 /// How long to wait before looking again.
 const PAUSE: Duration = Duration::from_millis(15);
 /// Deeper than any app goes that has no mistake in what it tells.
@@ -38,7 +40,7 @@ pub struct App {
     pid: i32,
     root: Node,
     log: PathBuf,
-    process: Process,
+    process: Arc<Process>,
     is_shown: bool,
     /// What was copied. That of the computer belongs to whoever sits there.
     pub clipboard: Mutex<String>,
@@ -56,9 +58,17 @@ async fn act<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> Res
     }
 }
 
+/// What follows from the end of an app has to happen even if no test asks for it.
+async fn notice_its_end(process: Weak<Process>) {
+    while process.upgrade().is_some_and(|process| process.ended().is_none()) {
+        sleep(LOOKS_AFTER).await;
+    }
+}
+
 impl App {
     pub async fn start(start: Start<'_>) -> Result<Self> {
-        let process = Process::start(&start).await?;
+        let process = Arc::new(Process::start(&start).await?);
+        tokio::spawn(notice_its_end(Arc::downgrade(&process)));
         let pid = process.pid;
         let app = Self {
             pid,
@@ -73,6 +83,9 @@ impl App {
         let end = Instant::now() + STARTS_WITHIN;
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
+        }
+        if let Some(name) = app.root.know().map(|known| known.title).filter(|name| !name.is_empty()) {
+            *app.process.name.lock().unwrap() = name;
         }
         // Apps that draw with Chromium only describe their pages to those who ask.
         app.root.turn_on("AXManualAccessibility");

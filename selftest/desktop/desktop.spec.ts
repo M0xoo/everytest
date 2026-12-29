@@ -1,6 +1,7 @@
 // Tests apps of this Mac with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { type Terminal, test as base, expect } from 'everytest';
 
@@ -120,6 +121,22 @@ test('an app that crashes is told as such, and the next test gets another', asyn
   expect(said).toContain('The app crashed with signal 5');
   expect(said).toMatch(/✗.*goes on with an app that is gone/);
   expect(said).toMatch(/✓.*gets an app of its own after that/);
+});
+
+test('what macOS says about an app that crashed does not come to the front', async ({ check, terminal }) => {
+  test.skip(!process.env.CI, 'it may be switched off on this Mac, and somebody else may change apps');
+  test.setTimeout(120_000);
+  const reports = () => readdirSync(join(homedir(), 'Library/Logs/DiagnosticReports')).filter((name) => /^Notes.*\.ips$/.test(name)).length;
+  const before = reports();
+  const seen = await watch(terminal);
+  expect((await check(SUITES, 'crashes.spec.ts')).said).toContain('The app crashed with signal 5');
+
+  // macOS writes its report first, and shows the dialog after that.
+  await expect.poll(reports, { timeout: 60_000 }).toBeGreaterThan(before);
+  await new Promise((done) => setTimeout(done, 3000));
+  const all = await seen();
+  staysAsItWas(all);
+  expect(all.at(-1)!.shown.map(({ owner }) => owner)).not.toContain('UserNotificationCenter');
 });
 
 test('an app that is not there is told as such', async ({ check }) => {

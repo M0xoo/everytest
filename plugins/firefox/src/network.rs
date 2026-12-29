@@ -44,7 +44,7 @@ impl Tab {
             "network.beforeRequestSent" => {
                 // A stream of events has no end, and nobody waits for the icon of a tab.
                 let url = request["url"].as_str().unwrap_or_default();
-                let is_stream = Self::headers(&request["headers"])["accept"] == "text/event-stream";
+                let is_stream = Self::headers(&request["headers"]).get("accept").is_some_and(|kind| kind == "text/event-stream");
                 if !is_stream && !url.ends_with("/favicon.ico") && !url.starts_with("data:") {
                     self.state.send_modify(|state| {
                         state.requests.insert(id.to_owned());

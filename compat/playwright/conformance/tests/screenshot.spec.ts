@@ -29,7 +29,7 @@ test('comes in the format it is asked for', async ({ page }) => {
   expect(isJpeg(readFileSync(path))).toBe(true);
 });
 
-test('covers, clears and styles what it is told to', async ({ page }) => {
+test('covers and styles what it is told to', async ({ page }) => {
   const box = page.locator('.box');
   const lime = await page.screenshot({ style: '.box { background: rgb(0,255,0) }' });
   expect(lime.equals(await page.screenshot())).toBe(false);
@@ -37,7 +37,12 @@ test('covers, clears and styles what it is told to', async ({ page }) => {
   const stylePath = test.info().outputPath('lime.css');
   writeFileSync(stylePath, '.box { background: rgb(0,255,0) }');
   expect(lime.equals(await page.screenshot({ stylePath }))).toBe(true);
-  expect(lime.equals(await page.screenshot({ stylePath, omitBackground: true }))).toBe(false);
+});
+
+test('leaves the background out', async ({ page }) => {
+  const white = await page.screenshot();
+  expect(white.equals(await page.screenshot({ omitBackground: true }))).toBe(false);
+  expect(white.equals(await page.screenshot())).toBe(true);
 });
 
 test('holds what moves', async ({ page }) => {

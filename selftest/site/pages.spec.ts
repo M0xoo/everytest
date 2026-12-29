@@ -53,6 +53,7 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
     expect((await build(none, 'studio,teams')).exitCode).toBe(0);
     expect(home().match(/<button aria-pressed="\w+" data-way="(studio|profiler|teams)">/g)).toHaveLength(2);
     expect(home()).not.toMatch(/profiler|an older one|carry on from that step/i);
+    expect(home()).toContain('carries on from that step');
 
     expect((await build(none, 'teams')).exitCode).toBe(0);
     expect(home()).toContain('teams-fix, light');

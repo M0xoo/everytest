@@ -1,0 +1,255 @@
+//! Signs people in with OAuth 2: GitHub, GitLab, Google, Microsoft, or a service that a company runs itself.
+
+use std::{env, time::Duration};
+
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use everytest_plugin_sdk::{
+    Action, Events, Json, Plugin, PluginError, Result,
+    connection::Target,
+    from_json, serve,
+    sign_in::{BEGIN, Begin, FINISH, Finish, KIND, Page, Person},
+    to_json,
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json, value::RawValue};
+use sha2::{Digest, Sha256};
+use url::Url;
+
+/// How long a service may take to answer.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+struct OAuth {
+    http: reqwest::Client,
+}
+
+/// What `server.yml` says, on top of what is known about the `service`.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Service {
+    #[serde(rename = "service")]
+    _service: Option<String>,
+    client_id: String,
+    /// The variable that has the secret, as the file is no place for it.
+    client_secret_env: String,
+    authorize_url: Url,
+    token_url: Url,
+    /// Tells about the person who has the token.
+    person_url: Url,
+    scope: String,
+    /// Which field of that has what never changes.
+    #[serde(default = "sub")]
+    id: String,
+    #[serde(default = "name")]
+    name: String,
+}
+
+fn sub() -> String {
+    "sub".into()
+}
+
+fn name() -> String {
+    "name".into()
+}
+
+struct Way {
+    service: Service,
+    secret: String,
+}
+
+fn known(service: &str) -> Option<Value> {
+    Some(match service {
+        "github" => json!({
+            "authorize-url": "https://github.com/login/oauth/authorize",
+            "token-url": "https://github.com/login/oauth/access_token",
+            "person-url": "https://api.github.com/user",
+            // Without one, GitHub shows only what is public anyway.
+            "scope": "",
+            "id": "id",
+            "name": "login",
+        }),
+        "gitlab" => json!({
+            "authorize-url": "https://gitlab.com/oauth/authorize",
+            "token-url": "https://gitlab.com/oauth/token",
+            "person-url": "https://gitlab.com/oauth/userinfo",
+            "scope": "openid profile",
+            "name": "nickname",
+        }),
+        "google" => json!({
+            "authorize-url": "https://accounts.google.com/o/oauth2/v2/auth",
+            "token-url": "https://oauth2.googleapis.com/token",
+            "person-url": "https://openidconnect.googleapis.com/v1/userinfo",
+            "scope": "openid profile",
+        }),
+        "microsoft" => json!({
+            "authorize-url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            "token-url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "person-url": "https://graph.microsoft.com/oidc/userinfo",
+            "scope": "openid profile",
+        }),
+        _ => return None,
+    })
+}
+
+fn read(options: Map<String, Value>) -> Result<Service> {
+    let mut all = match options.get("service").and_then(Value::as_str) {
+        None => Map::new(),
+        Some(service) => match known(service) {
+            Some(Value::Object(known)) => known,
+            _ => {
+                let problem = format!("oauth does not know the service {service}, only github, gitlab, google and microsoft");
+                return Err(PluginError::invalid(problem + ". For another one, leave `service` out and give its addresses"));
+            }
+        },
+    };
+    all.extend(options);
+    let service: Service = serde_json::from_value(all.into()).map_err(|error| PluginError::invalid(format!("oauth: {error}")))?;
+    for url in [&service.authorize_url, &service.token_url, &service.person_url] {
+        let is_here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if url.scheme() != "https" && !is_here {
+            return Err(PluginError::invalid(format!("oauth: {url} has to begin with https://")));
+        }
+    }
+    Ok(service)
+}
+
+fn random() -> Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(PluginError::internal)?;
+    Ok(BASE64_URL_SAFE_NO_PAD.encode(bytes))
+}
+
+impl Way {
+    fn begin(&self, begin: &Begin) -> Result<Page> {
+        let kept = random()?;
+        let mut url = self.service.authorize_url.clone();
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &self.service.client_id)
+            .append_pair("redirect_uri", &begin.back)
+            .append_pair("scope", &self.service.scope)
+            .append_pair("state", &begin.state)
+            .append_pair("code_challenge", &BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&kept)))
+            .append_pair("code_challenge_method", "S256");
+        Ok(Page { url: url.into(), kept })
+    }
+
+    async fn finish(&self, http: &reqwest::Client, finish: &Finish) -> Result<Person> {
+        let Some(code) = finish.query.get("code") else {
+            let reason = finish.query.get("error_description").or_else(|| finish.query.get("error"));
+            return Err(PluginError::invalid(reason.map_or("nobody signed in", String::as_str)));
+        };
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code", code)
+            .append_pair("redirect_uri", &finish.back)
+            .append_pair("client_id", &self.service.client_id)
+            .append_pair("client_secret", &self.secret)
+            .append_pair("code_verifier", &finish.kept)
+            .finish();
+        let asked =
+            http.post(self.service.token_url.clone()).header("content-type", "application/x-www-form-urlencoded").body(form);
+        let answer = self.answer(asked).await?;
+        // GitHub answers 200 when it refuses a code.
+        let Some(token) = answer.get("access_token").and_then(Value::as_str) else {
+            let reason = answer.get("error_description").or_else(|| answer.get("error")).and_then(Value::as_str);
+            return Err(PluginError::invalid(reason.unwrap_or("the service gave no token")));
+        };
+        let person = self.answer(http.get(self.service.person_url.clone()).bearer_auth(token)).await?;
+        let field = |name: &str| match person.get(name) {
+            Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+            Some(Value::Number(number)) => Some(number.to_string()),
+            _ => None,
+        };
+        let id = field(&self.service.id);
+        let id = id.ok_or_else(|| PluginError::internal(format!("{} has no `{}`", self.service.person_url, self.service.id)))?;
+        Ok(Person { name: field(&self.service.name).unwrap_or_else(|| id.clone()), id })
+    }
+
+    /// What the service says. An error never has what was sent, as that has secrets.
+    async fn answer(&self, asked: reqwest::RequestBuilder) -> Result<Value> {
+        let asked = asked.header("accept", "application/json").header("user-agent", "everytest");
+        let failed = |error: reqwest::Error| PluginError::internal(format!("the sign-in service: {}", error.without_url()));
+        let answer = asked.send().await.map_err(failed)?;
+        let status = answer.status();
+        let body = answer.bytes().await.map_err(failed)?;
+        let value = serde_json::from_slice::<Value>(&body).ok();
+        // A refused code comes with a reason and the status 400.
+        match value {
+            Some(value) if status.is_success() || value.get("error").is_some_and(Value::is_string) => Ok(value),
+            _ => Err(PluginError::internal(format!("the sign-in service answered {status}"))),
+        }
+    }
+}
+
+impl Plugin for OAuth {
+    type Session = Way;
+
+    fn name(&self) -> &str {
+        "oauth"
+    }
+
+    fn version(&self) -> &str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn actions(&self) -> Vec<Action> {
+        Vec::new()
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        vec![KIND.to_owned()]
+    }
+
+    async fn open(&self, config: Option<&RawValue>, _events: Events) -> Result<Way> {
+        let service = read(from_json::<Target>(config)?.options)?;
+        let secret = env::var(&service.client_secret_env).ok().filter(|secret| !secret.is_empty());
+        let missing = || PluginError::invalid(format!("oauth: the variable {} is not set", service.client_secret_env));
+        Ok(Way { secret: secret.ok_or_else(missing)?, service })
+    }
+
+    async fn call(&self, way: &Way, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        match action {
+            BEGIN => to_json(&way.begin(&from_json(params)?)?),
+            FINISH => to_json(&way.finish(&self.http, &from_json(params)?).await?),
+            _ => Err(PluginError::unsupported(action)),
+        }
+    }
+
+    async fn close(&self, _way: &Way) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::io::Result<()> {
+    let http = reqwest::Client::builder().timeout(PATIENCE).redirect(reqwest::redirect::Policy::none());
+    serve(OAuth { http: http.build().map_err(std::io::Error::other)? }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn knows_the_services_and_lets_the_file_change_them() {
+        for name in ["github", "gitlab", "google", "microsoft"] {
+            read(options(json!({ "service": name, "client-id": "a", "client-secret-env": "B" }))).unwrap();
+        }
+        let own =
+            json!({ "service": "gitlab", "client-id": "a", "client-secret-env": "B", "token-url": "https://git.acme.com/t" });
+        assert_eq!(read(options(own)).unwrap().token_url.as_str(), "https://git.acme.com/t");
+    }
+
+    #[test]
+    fn refuses_what_would_send_a_secret_in_the_open() {
+        let own =
+            json!({ "service": "gitlab", "client-id": "a", "client-secret-env": "B", "token-url": "http://git.acme.com/t" });
+        assert!(read(options(own)).err().unwrap().message.contains("https://"));
+        let odd = read(options(json!({ "service": "gitea", "client-id": "a", "client-secret-env": "B" })));
+        assert!(odd.err().unwrap().message.contains("gitea"));
+    }
+}

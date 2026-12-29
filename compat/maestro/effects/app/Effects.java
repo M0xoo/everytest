@@ -1,8 +1,11 @@
 package dev.everytest.effects;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -17,7 +20,9 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.List;
 import java.util.TreeSet;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -40,6 +45,16 @@ public class Effects extends Activity {
     tell(name, state.optInt(name) + 1);
   }
 
+  private void hearPlaces() {
+    if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
+    getSystemService(LocationManager.class).requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, place -> {
+      // Where the phone is before every flow, and again once a tool lets go of it.
+      if (Math.round(place.getLatitude()) == 1) return;
+      List<Double> sides = List.of(place.getLatitude(), place.getLongitude());
+      tell("place", new JSONArray(sides.stream().map(side -> Math.round(side * 10_000) / 10_000.0).toList()));
+    });
+  }
+
   private Button button(LinearLayout list, String text) {
     Button button = new Button(this);
     button.setText(text);
@@ -58,6 +73,7 @@ public class Effects extends Activity {
     tell("side", "");
     tell("starts", kept.getInt("starts", 0));
     opened(getIntent());
+    hearPlaces();
 
     LinearLayout list = new LinearLayout(this);
     list.setOrientation(LinearLayout.VERTICAL);

@@ -90,6 +90,8 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
             Told.tell("held", UIDevice.current.orientation.rawValue)
         }
         places.delegate = self
+        Told.tell("may be found", places.authorizationStatus.rawValue)
+        places.startUpdatingLocation()
 
         window = Watched(frame: UIScreen.main.bounds)
         window?.rootViewController = Page()
@@ -108,7 +110,6 @@ final class Effects: UIResponder, UIApplicationDelegate, CLLocationManagerDelega
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Told.tell("may be found", manager.authorizationStatus.rawValue)
-        if [.authorizedAlways, .authorizedWhenInUse].contains(manager.authorizationStatus) { manager.startUpdatingLocation() }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

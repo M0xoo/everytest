@@ -70,24 +70,25 @@ for (const files of [[], ['tasks.spec.ts']]) {
 const tools = {
   playwright(files) {
     const { stdout, stderr, seconds } = run('node_modules/.bin/playwright', ['test', '--reporter=json', ...files]);
-    const [verdicts, errors] = [new Map(), new Map()];
+    const [verdicts, errors, each] = [new Map(), new Map(), []];
     const visit = (suite) => {
       for (const { title, ok, tests } of suite.specs ?? []) {
         verdicts.set(title, ok ? 'passed' : 'failed');
+        each.push([title, tests[0].results[0]?.duration ?? 0]);
         errors.set(title, tests[0].results[0]?.error?.message);
       }
       suite.suites?.forEach(visit);
     };
     if (!stdout.startsWith('{')) throw new Error(stdout + stderr);
     JSON.parse(stdout).suites.forEach(visit);
-    return { verdicts, errors, seconds, effects: done() };
+    return { verdicts, errors, seconds, each, effects: done() };
   },
   everytest(files, binary = everytest, env) {
     const last = `${directory}/.everytest/last-run.json`;
     rmSync(last, { force: true });
     const { stdout, seconds } = run(binary, ['check', '--no-session', ...files], env);
     const { tests } = JSON.parse(readFileSync(last, 'utf8'));
-    return { verdicts: new Map(tests.map(({ title, verdict }) => [title.split(' › ').at(-1), verdict])), seconds, stdout, effects: done() };
+    return { verdicts: new Map(tests.map(({ title, verdict }) => [title.split(' › ').at(-1), verdict])), seconds, stdout, each: [...stdout.matchAll(/✓ .* › (.*) ([\d.]+)(ms|s)$/gm)].map(([, name, time, unit]) => [name, time * (unit === 's' ? 1000 : 1)]), effects: done() };
   },
 };
 
@@ -132,11 +133,13 @@ const alone = () => {
 const times = { playwright: [], everytest: [], 'the app alone': [] };
 let passed = !different.length && got.is && isCaught;
 let reference;
+const parts = {};
 for (let round = 0; round < Number(rounds); round++) {
   times['the app alone'].push(alone());
   const order = round % 2 ? ['everytest', 'playwright'] : ['playwright', 'everytest'];
   for (const tool of order) {
-    const { verdicts, seconds, effects } = tools[tool](['tasks.spec.ts']);
+    const { verdicts, seconds, effects, each } = tools[tool](['tasks.spec.ts']);
+    for (const [name, ms] of each) ((parts[name] ??= {})[tool] ??= []).push(ms);
     reference ??= effects;
     const { is, said } = same(reference, effects);
     const failed = [...verdicts].filter(([, verdict]) => verdict !== 'passed').map(([name]) => name);
@@ -159,3 +162,4 @@ for (const [tool, seconds] of Object.entries(times)) {
   if (seconds.length) console.log(`${tool}: median ${median(seconds).toFixed(2)} s${own}, of ${seconds.map((s) => s.toFixed(2)).join(', ')}`);
 }
 process.exitCode = passed ? 0 : 1;
+for (const [name, { playwright, everytest: ours }] of Object.entries(parts)) console.log(`EACH ${name}: playwright ${playwright && median(playwright)} ms, everytest ${ours && median(ours)} ms`);

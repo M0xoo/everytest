@@ -719,20 +719,38 @@
     return hit?.closest('label')?.control === element || isDrawnBy(hit, element);
   }
 
+  const boxesOf = (drawn) => [...drawn.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
+
+  /** With `display: contents` an element has no box of its own: the first thing inside that has one, an element or the range of a text. */
+  function drawnOf(element) {
+    if (element.getClientRects().length || getComputedStyle(element).display !== 'contents') return element;
+    const assigned = element.nodeName === 'SLOT' ? element.assignedNodes() : [];
+    for (const node of assigned.length ? assigned : (element.shadowRoot ?? element).childNodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) continue;
+      let drawn = node;
+      if (node.nodeType === Node.TEXT_NODE) (drawn = document.createRange()).selectNodeContents(node);
+      else drawn = drawnOf(node);
+      if (boxesOf(drawn).length) return drawn;
+    }
+    return element;
+  }
+
   function reachablePoint(element, position) {
+    const drawn = drawnOf(element);
     const center = () => {
       if (position) {
-        const box = element.getBoundingClientRect();
-        return { x: box.left + element.clientLeft + position.x, y: box.top + element.clientTop + position.y };
+        const box = drawn.getBoundingClientRect();
+        return { x: box.left + (drawn.clientLeft ?? 0) + position.x, y: box.top + (drawn.clientTop ?? 0) + position.y };
       }
-      const boxes = [...element.getClientRects()].filter((box) => box.width > 0 && box.height > 0);
-      const box = boxes[0] ?? element.getBoundingClientRect();
+      const box = boxesOf(drawn)[0] ?? drawn.getBoundingClientRect();
       return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     };
     let point = center();
     const outside = point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight;
     if (outside || !accepts(element, hitTest(point))) {
-      element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      let holder = drawn instanceof Range ? parentOf(element) : drawn;
+      while (!holder.getClientRects().length && parentOf(holder)) holder = parentOf(holder);
+      holder.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       point = center();
     }
     return point;

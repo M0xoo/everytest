@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, test as base, type Office } from './office';
 
 const SYSTEM = 'linux-riscv64';
@@ -31,7 +31,8 @@ const test = base.extend<{ release: Release }>({
     const files = join(folder, 'download', `v${version}`);
     const programs = join(office.folder, `everytest-${SYSTEM}`);
     for (const path of [files, programs, join(office.folder, 'system')]) mkdirSync(path, { recursive: true });
-    cpSync(office.everytest, join(programs, 'everytest'));
+    // A release has the plugins too; one will do.
+    for (const name of ['everytest', 'everytest-ssh']) cpSync(join(dirname(office.everytest), name), join(programs, name));
     await office.here(`tar -czf '${files}/${ARCHIVE}' -C '${office.folder}' everytest-${SYSTEM}`);
     const archive = readFileSync(join(files, ARCHIVE));
     const sum = createHash('sha256').update(archive).digest('hex');

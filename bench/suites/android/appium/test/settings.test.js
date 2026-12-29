@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { aSwitch, className, driver, scrolledTo, text, textStarting } from './phone.js';
+import { aSwitch, driver, scrolledTo, searchField, text, textStarting } from './phone.js';
 
 describe('settings', () => {
   it('shows the settings', async () => {
@@ -8,13 +8,13 @@ describe('settings', () => {
   });
 
   it('scrolls to what is further down', async () => {
-    await scrolledTo('System').click();
+    await (await scrolledTo('System')).click();
     await text('Date & time').waitForDisplayed();
   });
 
   it('searches', async () => {
     await textStarting('Search settings').click();
-    const field = className('android.widget.EditText');
+    const field = searchField();
     await field.setValue('dark theme');
     assert.equal(await field.getText(), 'dark theme');
   });

@@ -43,6 +43,11 @@ after(async () => {
 const ui = (selector) => driver.$(`android=${selector}`);
 export const text = (shown) => ui(`new UiSelector().text("${shown}")`);
 export const textStarting = (shown) => ui(`new UiSelector().textStartsWith("${shown}")`);
-export const className = (name) => ui(`new UiSelector().className("${name}")`);
-export const scrolledTo = (shown) => ui(`new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text("${shown}"))`);
+export const searchField = () => ui('new UiSelector().classNameMatches("android.widget.(EditText|AutoCompleteTextView)")');
+/** What its docs name instead of UiScrollable, which pulls the notifications over the app when it first goes back to the top. */
+export async function scrolledTo(shown) {
+  await ui('new UiSelector().scrollable(true)').waitForExist();
+  await driver.execute('mobile: scroll', { strategy: '-android predicate string', selector: `text == "${shown}"` });
+  return text(shown);
+}
 export const aSwitch = () => ui('new UiSelector().checkable(true)');

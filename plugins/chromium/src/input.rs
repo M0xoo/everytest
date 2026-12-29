@@ -427,12 +427,21 @@ impl Page {
         modifier_bits(&modifiers)?;
         keys::lookup(last, false).ok_or_else(|| unknown_key(last))?;
         self.catch_up().await;
+        let trial = std::env::var("EVERYTEST_KEYS").unwrap_or_default();
+        if trial == "drawn" && last.chars().count() > 1 {
+            let _: Result<()> = self.inject("drawn", &(), Instant::now() + FRAME_TIMEOUT).await;
+        }
 
         let mut sent = Vec::new();
         for modifier in &modifiers {
             sent.push(self.key_down(modifier)?);
         }
-        sent.push(self.key_down(last)?);
+        let down = self.key_down(last)?;
+        if trial == "taken" {
+            down.await?;
+        } else {
+            sent.push(down);
+        }
         sent.push(self.key_up(last)?);
         for modifier in modifiers.iter().rev() {
             sent.push(self.key_up(modifier)?);

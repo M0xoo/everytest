@@ -38,7 +38,7 @@ test('waits', async ({ mail, terminal }) => {
   const env = { MAIL: await mail.address() };
   let waited = 0;
   for (let i = 0; i < 8; i++) {
-    const write = terminal.exec(['sh', '-c', \`sleep 0.1; printf 'Subject: \${i}\\\\n\\\\nx\\\\n' | curl -sS "$MAIL" --mail-from a@example.com --mail-rcpt b@example.com --upload-file -; date +%s%3N\`], { env });
+    const write = terminal.exec(['sh', '-c', \`sleep 0.1; printf 'Subject: \${i}\\\\n\\\\nx\\\\n' | curl -sS "$MAIL" --mail-from a@example.com --mail-rcpt b@example.com --upload-file -; perl -MTime::HiRes=time -e 'print int(time * 1000)'\`], { env });
     await expect(mail.to()).toContainMessage({ subject: String(i) });
     const seen = Date.now();
     waited += seen - Number((await write).stdout.trim());

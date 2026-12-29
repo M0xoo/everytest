@@ -21,7 +21,7 @@ use crate::{
     report::{LAST_RUN, Report, Reporters, Run as Tried, describe, live, load_errors},
     runtime,
     schedule::{Group, Schedule},
-    selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named},
+    selection::{changed_since, divide, failed_last, keep_changed, keep_failed, keep_shard, needed, projects_named, waited_last},
     web_server::{Running, WebServer},
     worker::{
         BROWSER, CarriedOn, Collected, Config, FromWorker, Launcher, Notice, Project, Runtime, Stage, Start, Status, Test,
@@ -186,6 +186,15 @@ impl Kept {
     }
 }
 
+/// What is known about the test that waited when a run begins.
+enum Waited {
+    Unknown,
+    /// Whoever asked for this run knows what became of it.
+    Told,
+    /// Why it has to start over.
+    Over(String),
+}
+
 enum Outcome {
     Finished(bool),
     Kept(Box<Kept>),
@@ -242,6 +251,7 @@ impl Engine {
         console.connect(Some(reader));
         console.mask().begin(self.kept.is_some(), &options.env);
         let goes_on = self.kept.as_ref().is_some_and(|kept| kept.is_for(&options));
+        let waited = if self.kept.is_some() { Waited::Told } else { Waited::Unknown };
         if !goes_on && let Some(kept) = self.kept.take() {
             console.leave(&options);
             if kept.options.live.is_none() && options.keep_after.is_some() {
@@ -259,13 +269,13 @@ impl Engine {
         let config = options.config.as_ref().map(|config| directory.join(config));
         let root = config.as_deref().and_then(Path::parent).unwrap_or(directory);
         console.begin(root, &options, goes_on).await;
-        let outcome = self.run_or_carry_on(options).await.map_err(|error| error.cleaned(&console.mask()));
+        let outcome = self.run_or_carry_on(options, waited).await.map_err(|error| error.cleaned(&console.mask()));
         console.finish(&outcome, self.kept.is_some()).await;
         console.connect(None);
         outcome
     }
 
-    async fn run_or_carry_on(&mut self, options: Options) -> Result<bool> {
+    async fn run_or_carry_on(&mut self, options: Options, mut waited: Waited) -> Result<bool> {
         self.crew.launcher.plugins.drop_outdated();
         let mut has_passed_from_there = false;
         self.crew.launcher.node = node::program(options.env.get(node::NAMED).map(String::as_str));
@@ -276,7 +286,7 @@ impl Engine {
                     return Ok(false);
                 }
                 Went::ToTheEnd => has_passed_from_there = true,
-                Went::Nowhere => {}
+                Went::Nowhere(problem) => waited = Waited::Over(problem),
             }
             self.crew.let_go(kept).await;
         }
@@ -295,7 +305,7 @@ impl Engine {
             settled: None,
             leaves: Vec::new(),
         });
-        let passed = match run(&mut self.crew, options).await {
+        let passed = match run(&mut self.crew, options, waited).await {
             Ok(Outcome::Kept(kept)) => {
                 self.kept = Some(*kept);
                 Ok(false)
@@ -339,8 +349,8 @@ impl Engine {
 
 /// How far a kept test got when it was carried on.
 enum Went {
-    /// It has to start over.
-    Nowhere,
+    /// It has to start over, and why.
+    Nowhere(String),
     /// It stopped again, and waits there.
     Further,
     ToTheEnd,
@@ -397,19 +407,19 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
             if result.status == Status::Failed && repeated.map_or(has_changed, |steps| steps > 0) =>
         {
             let problem = match repeated {
-                None => "it fails further on, and the app has changed too".to_owned(),
-                Some(1) => "it fails further on, after 1 step was done again".to_owned(),
-                Some(steps) => format!("it fails further on, after {steps} steps were done again"),
+                None => "it failed further on, and the app has changed too".to_owned(),
+                Some(1) => "it failed further on, but after 1 step was done again, which can be the reason".to_owned(),
+                Some(steps) => format!("it failed further on, but after {steps} steps were done again, which can be the reason"),
             };
             if has_restarted { format!("the server was restarted, and {problem}") } else { problem }
         }
-        Ok(CarriedOn { result: Some(result), saved, repeated, .. }) => {
+        Ok(CarriedOn { result: Some(result), repeated, .. }) => {
             let how = match repeated {
                 None => "from where the test stopped".to_owned(),
                 Some(1) => "with the app as it is now, and 1 step done again".to_owned(),
                 Some(steps) => format!("with the app as it is now, and {steps} steps done again"),
             };
-            console.line(format_args!("  Carried on {how}, which saved {:.1}s:", saved / 1000.0));
+            console.line(format_args!("  Carried on {how}:"));
             let (goes_on, passed) = (result.kept, result.status == Status::Passed);
             let tests = std::slice::from_ref(&kept.test);
             let reporters = Reporters::read(
@@ -453,15 +463,13 @@ async fn carry_on(crew: &mut Crew, kept: &Kept, options: &Options) -> Result<Wen
                 problem if stuck && is_same => format!("{problem}, and no file has changed since"),
                 // Why it could not be tried another way matters less.
                 _ if has_test_changed => "it stopped at the same step again".to_owned(),
-                _ if is_further && !stuck => "it fails further on, and the app has changed too".to_owned(),
+                _ if is_further && !stuck => "it failed further on, and the app has changed too".to_owned(),
                 problem => problem,
             }
         }
         Err(error) => error.to_string(),
     };
-    let end = if problem.ends_with('?') { "" } else { "." };
-    console.line(format_args!("  Starting over: {problem}{end}"));
-    Ok(Went::Nowhere)
+    Ok(Went::Nowhere(problem))
 }
 
 /// A run that knows its config and its tests.
@@ -767,7 +775,7 @@ fn explain(title: &str, reasons: &[String], directory: &Path, console: &Console)
     }
 }
 
-async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
+async fn run(crew: &mut Crew, options: Options, waited: Waited) -> Result<Outcome> {
     let began = SystemTime::now();
     let started = Instant::now();
     let console = crew.launcher.console.clone();
@@ -786,6 +794,24 @@ async fn run(crew: &mut Crew, options: Options) -> Result<Outcome> {
     if tests.is_empty() {
         console.line("  Nothing to run");
         return Ok(Outcome::Finished(true));
+    }
+    match waited {
+        Waited::Over(problem) => {
+            let end = if problem.ends_with('?') { "" } else { "." };
+            console.line(format_args!("  Starting over: {problem}{end}"));
+        }
+        Waited::Unknown if options.keep_after.is_some() && options.live.is_none() => {
+            let goal = only_goal(&tests, &config.projects);
+            if let Some(test) = goal.filter(|test| waited_last(test, &config.projects, &config.root)) {
+                let file = test.file.strip_prefix(&config.root).unwrap_or(&test.file);
+                console.error_line(format_args!(
+                    "  This run is from the start, and {}:{} no longer waits: its time is over, or its session has ended.",
+                    file.display(),
+                    test.line
+                ));
+            }
+        }
+        _ => {}
     }
 
     let (started_servers, failed): (Vec<_>, Vec<_>) = servers.join_all().await.into_iter().partition(Result::is_ok);

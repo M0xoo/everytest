@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_protocol::{Json, Method, PluginError, SessionId, View, read_frame, write_frame};
+use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, View, mask::Mask, read_frame, write_frame};
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader, BufWriter},
@@ -91,6 +91,8 @@ pub enum ToWorker {
         result: Option<Json>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<PluginError>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        phases: Vec<Phase>,
     },
     Event {
         plugin: String,
@@ -105,6 +107,8 @@ pub enum ToWorker {
         filters: Vec<Filter>,
         grep: Option<String>,
         grep_invert: Option<String>,
+        /// Scripts that are not here, but on the computer that started the run.
+        kept_back: Vec<PathBuf>,
     },
     Run {
         project: usize,
@@ -313,6 +317,9 @@ pub struct LoadError {
     pub failure: Failure,
 }
 
+/// Why a test file that was not sent makes the run fail.
+pub const KEPT_BACK: &str = "Git ignores this file, so it stayed on your computer and its tests cannot run here.\nSend it with `git add -f`, or copy it to the machine once";
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Failure {
     pub message: String,
@@ -362,6 +369,9 @@ pub struct TestResult {
     pub duration: f64,
     pub errors: Vec<Failure>,
     pub steps: Vec<Step>,
+    /// What the time between its steps went on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub page_errors: Vec<String>,
     /// The page the test used last, as it was when the test failed.
     #[serde(default)]
@@ -373,6 +383,9 @@ pub struct TestResult {
     pub annotations: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", serialize_with = "without_bodies")]
     pub attachments: Vec<serde_json::Value>,
+    /// When the videos among them begin, in milliseconds since the test did.
+    #[serde(skip)]
+    pub video_starts: Vec<(PathBuf, f64)>,
     /// What it printed.
     #[serde(skip)]
     pub said: Vec<Output>,
@@ -388,6 +401,32 @@ pub struct TestResult {
     /// The test waits where it stopped.
     #[serde(default)]
     pub kept: bool,
+}
+
+impl TestResult {
+    fn clean(&mut self, mask: &Mask) {
+        fn clean_phases(phases: &mut [Phase], mask: &Mask) {
+            phases.iter_mut().filter_map(|phase| phase.detail.as_mut()).for_each(|said| mask.clean(said));
+        }
+        fn clean_step(step: &mut Step, mask: &Mask) {
+            [&mut step.title].into_iter().chain(&mut step.error).for_each(|said| mask.clean(said));
+            clean_phases(&mut step.phases, mask);
+            step.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        }
+        self.steps.iter_mut().for_each(|step| clean_step(step, mask));
+        clean_phases(&mut self.phases, mask);
+        for Failure { message, snippet, .. } in &mut self.errors {
+            [message].into_iter().chain(snippet).for_each(|said| mask.clean(said));
+        }
+        self.page_errors.iter_mut().for_each(|said| mask.clean(said));
+        if let Some(PageView { url, title, similar, outline, .. }) = self.page.as_deref_mut() {
+            [url, title].into_iter().chain(similar).chain(outline).for_each(|said| mask.clean(said));
+        }
+        for SubjectView { view: View { title, lines, .. }, .. } in &mut self.views {
+            [title].into_iter().chain(lines).for_each(|said| mask.clean(said));
+        }
+        self.annotations.iter_mut().for_each(|said| mask.clean_json(said));
+    }
 }
 
 /// Attachments for a file that people and agents read, where a screenshot in base64 would drown the rest.
@@ -437,6 +476,9 @@ pub struct PageView {
 pub struct Step {
     pub title: String,
     pub kind: String,
+    /// The line of the test that did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
     pub start: f64,
     pub duration: f64,
     pub error: Option<String>,
@@ -446,11 +488,14 @@ pub struct Step {
     /// Still going when the test was given up on.
     #[serde(default)]
     pub unfinished: bool,
+    /// What its time went on, as far as no step inside of it says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
     pub steps: Vec<Step>,
 }
 
 impl FromWorker {
-    /// Hands what a test printed to its result. This has to happen where the worker's messages come
+    /// Hands what a test printed to its result, and hides secrets in it. This has to happen where the worker's messages come
     /// from: once they reach the run, the worker may have printed more.
     pub fn with_output(mut self, console: &Console) -> Self {
         let result = match &mut self {
@@ -464,6 +509,7 @@ impl FromWorker {
         };
         if let Some(result) = result {
             result.said = console.take();
+            result.clean(&console.mask());
         }
         self
     }
@@ -481,6 +527,7 @@ pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
 pub struct Launcher {
     pub directory: PathBuf,
     pub plugins: Arc<Plugins>,
+    pub translated: Arc<native::Translated>,
     pub inbox: Inbox,
     pub console: Console,
     /// The Node to start.
@@ -517,9 +564,15 @@ impl Launcher {
         if runtime == Runtime::Node {
             return self.launch_node(id, script);
         }
-        let (outbox, done) =
-            native::launch(id, self.directory.clone(), Arc::clone(&self.plugins), self.inbox.clone(), self.console.of(id))
-                .map_err(Error::io("cannot start a worker"))?;
+        let (outbox, done) = native::launch(
+            id,
+            self.directory.clone(),
+            Arc::clone(&self.plugins),
+            Arc::clone(&self.translated),
+            self.inbox.clone(),
+            self.console.of(id),
+        )
+        .map_err(Error::io("cannot start a worker"))?;
         Ok(Worker { outbox, body: Body::Thread(done) })
     }
 
@@ -627,9 +680,32 @@ async fn receive(
     while let Some(message) = read_frame::<FromWorker, _>(&mut reader, &mut buffer).await? {
         match message {
             // Calls go straight to the plugin; the run never sees them.
-            FromWorker::Call(call) => plugins.call(id, outbox, call),
+            FromWorker::Call(call) => plugins.call(id, outbox, call, Some(console)),
             message => drop(inbox.send((id, Notice::Message(Box::new(message.with_output(console)))))),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_the_time_went_on_shows_no_secret() {
+        let phases = json!([{ "kind": "request", "at": 0, "ms": 5, "detail": "/reset/hunter22" }]);
+        let step =
+            json!({ "title": "a", "kind": "expect", "start": 0, "duration": 5, "error": null, "phases": phases, "steps": [] });
+        let result = json!({
+            "index": 0, "status": "passed", "duration": 5, "errors": [], "steps": [step], "phases": phases, "page_errors": []
+        });
+        let mut result: TestResult = serde_json::from_value(result).unwrap();
+        let mut mask = Mask::default();
+        mask.add("hunter22");
+        result.clean(&mask);
+        let shown = serde_json::to_string(&result).unwrap();
+        assert_eq!(shown.matches("/reset/•••").count(), 2, "{shown}");
+    }
 }

@@ -38,6 +38,14 @@ export async function fails(): Promise<never> {
   throw new RangeError('out of users');
 }
 
+const rows: string[] = [];
+/** What database clients hand out: methods and data that a proxy answers for. */
+export const client = {
+  users: new Proxy({ add: (name: string) => rows.push(name), size: 0 }, {
+    get: (target, name) => (name === 'size' ? rows.length : Reflect.get(target, name)),
+  }),
+};
+
 const letters = new EventEmitter();
 export const sendLetter = (text: string) => void letters.emit('letter', text);
 export const nextLetter = () => new Promise<string>((resolve) => letters.once('letter', resolve));

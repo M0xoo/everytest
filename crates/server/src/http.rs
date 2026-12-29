@@ -1,14 +1,18 @@
 //! Answers the requests.
 
-use std::{collections::BTreeMap, convert::Infallible, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, convert::Infallible, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use everytest_engine::{Error, Result};
 use everytest_protocol::{PluginError, sign_in};
-use http_body_util::{BodyExt, Full, Limited};
+use futures_util::StreamExt;
+use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
-    body::{Bytes, Incoming},
-    header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, REFERRER_POLICY},
+    body::{Bytes, Frame, Incoming},
+    header::{
+        AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE,
+        X_CONTENT_TYPE_OPTIONS,
+    },
     server::conn::http1,
     service::service_fn,
 };
@@ -18,16 +22,20 @@ use tokio::net::TcpListener;
 use url::{Url, form_urlencoded};
 
 use crate::{
-    accounts::Accounts,
-    api::{ABOUT, About, Leaving, ME, Refusal, SIGN_IN, SIGNED_IN, TOKENS},
+    accounts::{Accounts, Going, LEFT, SESSION},
+    api::{ABOUT, About, Leaving, NewRole, ProjectLimit, Refusal, SIGN_IN, SIGNED_IN, TOKENS, Way},
     config,
+    projects::KEY,
     store::{Opened, Store},
 };
 
 /// How large a request may be.
 const LARGEST: usize = 64 * 1024;
+/// The same for events of a run and for a picture.
+const LARGEST_PART: usize = 10 << 20;
 /// How long somebody may take to say what they want.
 const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
 
 /// Why a request gets no for an answer.
 pub struct Refused {
@@ -42,6 +50,14 @@ impl Refused {
 
     pub fn unauthorized(message: impl Into<String>) -> Self {
         Self { status: StatusCode::UNAUTHORIZED, message: message.into() }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::FORBIDDEN, message: message.into() }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::CONFLICT, message: message.into() }
     }
 
     pub fn not_found(message: impl Into<String>) -> Self {
@@ -67,7 +83,7 @@ impl From<Error> for Refused {
     }
 }
 
-type Answer = Response<Full<Bytes>>;
+type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 /// Runs the server that the file `config` describes, until it is interrupted.
 pub async fn serve(config: &Path) -> Result<()> {
@@ -85,9 +101,10 @@ pub async fn serve(config: &Path) -> Result<()> {
     let store = Store::open(config.store, &config.directory).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
-        ways.insert(name, Opened::open(chosen, sign_in::KIND, &config.directory).await?);
+        let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
+        ways.insert(name, (way, Opened::open(chosen, sign_in::KIND, &config.directory).await?));
     }
-    let accounts = Arc::new(Accounts { store, ways, address });
+    let accounts = Arc::new(Accounts { store, ways, address, on: config.on, keep_runs: config.keep_runs });
     println!("  listening on {here}");
     tokio::select! {
         () = accept(listener, accounts) => Ok(()),
@@ -132,7 +149,7 @@ async fn accept(listener: TcpListener, accounts: Arc<Accounts>) {
     }
 }
 
-async fn answer(accounts: &Accounts, request: Request<Incoming>) -> Answer {
+async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer {
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
@@ -141,51 +158,163 @@ async fn answer(accounts: &Accounts, request: Request<Incoming>) -> Answer {
     answer
 }
 
-async fn route(accounts: &Accounts, request: Request<Incoming>) -> std::result::Result<Answer, Refused> {
+async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::result::Result<Answer, Refused> {
     let path = request.uri().path().to_owned();
     if request.method() == Method::GET {
         if let Some(way) = path.strip_prefix(SIGN_IN) {
-            return sent_to(&accounts.leave(way, leaving(&request)?).await?);
+            let query = query(&request);
+            let is_for_command = query.contains_key("port") || query.contains_key("challenge");
+            return sent_to(&if is_for_command {
+                accounts.leave_for_command(way, leaving(query)?).await?
+            } else {
+                accounts.leave_for_page(way, query.get("page").map_or("/", String::as_str)).await?
+            });
         }
         if let Some(way) = path.strip_prefix(SIGNED_IN) {
-            return sent_to(&accounts.come_back(way, query(&request)).await?);
+            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
         }
     }
     match (request.method().as_str(), path.as_str()) {
         ("GET", ABOUT) => {
-            let sign_in = accounts.ways.keys().cloned().collect();
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), sign_in }))
+            let sign_in = accounts.ways.values().map(|(way, _)| way.clone()).collect();
+            let on = accounts.on.clone();
+            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in }))
         }
-        ("GET", ME) => Ok(json(StatusCode::OK, &accounts.who(token(&request)?).await?)),
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("DELETE", TOKENS) => {
-            accounts.end(token(&request)?).await?;
-            Ok(json(StatusCode::OK, &()))
+            accounts.end(token(accounts, &request)?).await?;
+            let mut answer = json(StatusCode::OK, &());
+            if cookie(&request, SESSION).is_some() {
+                take(&mut answer, &accounts.cookie(SESSION, "", "/", 0))?;
+            }
+            Ok(answer)
         }
-        (method, path) => Err(Refused::not_found(format!("there is no {method} {path}"))),
+        _ => for_somebody(accounts, request, &path).await,
     }
 }
 
+/// What only somebody gets who is signed in.
+async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path: &str) -> std::result::Result<Answer, Refused> {
+    let method = request.method().clone();
+    let parts: Vec<_> = path.strip_prefix("/v1/").unwrap_or_default().split('/').collect();
+    if !matches!(parts[0], "me" | "key" | "accounts" | "invitations" | "runs") {
+        return Err(Refused::not_found(format!("there is no {method} {path}")));
+    }
+    let token = token(accounts, &request)?;
+    if token.starts_with(KEY) {
+        let key = accounts.key(token).await?;
+        return match (method.as_str(), parts.as_slice()) {
+            ("GET", ["key"]) => Ok(ok(&key)),
+            ("POST", ["runs"]) => Ok(ok(&accounts.begin_run(&key, body(request).await?).await?)),
+            ("POST", ["runs", id, "events"]) => {
+                let from = number(&query(&request), "from")?.unwrap_or_default();
+                let text = part(request).await?;
+                let text = str::from_utf8(&text).map_err(|_| Refused::invalid("events are lines of JSON"))?;
+                Ok(ok(&accounts.hear(&key, id, from, text).await?))
+            }
+            ("PUT", ["runs", id, "pictures", name]) => {
+                Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
+            }
+            _ => Err(Refused::forbidden("a key is only for the runs of its project")),
+        };
+    }
+    let me = accounts.who(token).await?;
+    match (method.as_str(), parts.as_slice()) {
+        ("GET", ["me"]) => Ok(ok(&accounts.me(me).await?)),
+        ("POST", ["accounts"]) => Ok(ok(&accounts.make_team(&me, body(request).await?).await?)),
+        ("DELETE", ["accounts", account]) => Ok(ok(&accounts.end_team(&me, account).await?)),
+        ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
+        ("GET", ["accounts", account, "runs"]) => {
+            let query = query(&request);
+            let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
+            let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
+            Ok(ok(&accounts.runs(&me, account, number(&query, "before")?, limit, project).await?))
+        }
+        ("GET", ["runs", id]) => Ok(ok(&accounts.run(&me, id).await?)),
+        ("DELETE", ["runs", id]) => Ok(ok(&accounts.end_run(&me, id).await?)),
+        ("GET", ["runs", id, "events"]) => {
+            let from = number(&query(&request), "from")?.unwrap_or_default();
+            let lines = Arc::clone(accounts).follow(me, (*id).to_owned(), from).await?;
+            let frames = lines.map(|lines| Ok(Frame::data(Bytes::from(lines))));
+            Ok(typed("application/x-ndjson", StreamBody::new(frames).boxed_unsync()))
+        }
+        ("GET", ["runs", id, "pictures", name]) => {
+            let bytes = accounts.picture(&me, id, name).await?;
+            let kind = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
+            Ok(typed(kind, whole(bytes)))
+        }
+        ("GET", ["accounts", account, "members"]) => Ok(ok(&accounts.people(&me, account).await?)),
+        ("PATCH", ["accounts", account, "members", person]) => {
+            Ok(ok(&accounts.set_role(&me, account, person, body::<NewRole>(request).await?.role).await?))
+        }
+        ("DELETE", ["accounts", account, "members", person]) => Ok(ok(&accounts.remove(&me, account, person).await?)),
+        ("POST", ["accounts", account, "invitations"]) => Ok(ok(&accounts.invite(&me, account, body(request).await?).await?)),
+        ("DELETE", ["accounts", account, "invitations", id]) => Ok(ok(&accounts.uninvite(&me, account, id).await?)),
+        ("GET", ["accounts", account, "projects"]) => Ok(ok(&accounts.projects(&me, account).await?)),
+        ("POST", ["accounts", account, "projects"]) => Ok(ok(&accounts.make_project(&me, account, body(request).await?).await?)),
+        ("PATCH", ["accounts", account, "projects", project]) => {
+            let ProjectLimit { minutes } = body(request).await?;
+            Ok(ok(&accounts.limit_project(&me, account, project, minutes).await?))
+        }
+        ("DELETE", ["accounts", account, "projects", project]) => Ok(ok(&accounts.end_project(&me, account, project).await?)),
+        ("GET", ["accounts", account, "keys"]) => Ok(ok(&accounts.keys(&me, account).await?)),
+        ("POST", ["accounts", account, "keys"]) => Ok(ok(&accounts.make_key(&me, account, body(request).await?).await?)),
+        ("DELETE", ["accounts", account, "keys", id]) => Ok(ok(&accounts.withdraw(&me, account, id).await?)),
+        ("GET", ["invitations", account, secret]) => Ok(ok(&accounts.invited(account, secret).await?)),
+        ("POST", ["invitations", account, secret]) => Ok(ok(&accounts.join(&me, account, secret).await?)),
+        (method, _) => Err(Refused::not_found(format!("there is no {method} {path}"))),
+    }
+}
+
+fn ok(value: &impl Serialize) -> Answer {
+    json(StatusCode::OK, value)
+}
+
 fn json(status: StatusCode, value: &impl Serialize) -> Answer {
-    let mut answer = Response::new(Full::from(serde_json::to_vec(value).unwrap_or_default()));
+    let mut answer = typed("application/json", whole(serde_json::to_vec(value).unwrap_or_default()));
     *answer.status_mut() = status;
-    answer.headers_mut().insert(CONTENT_TYPE, "application/json".parse().expect("is a header"));
     answer
 }
 
-fn sent_to(url: &str) -> std::result::Result<Answer, Refused> {
-    let mut answer = Response::new(Full::default());
+fn typed(kind: &'static str, body: UnsyncBoxBody<Bytes, Infallible>) -> Answer {
+    let mut answer = Response::new(body);
+    answer.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+    // What it is was said by whoever sent it, and no browser is to guess.
+    answer.headers_mut().insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    answer
+}
+
+/// A body that is there already.
+fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+    Full::new(bytes.into()).boxed_unsync()
+}
+
+fn sent_to(going: &Going) -> std::result::Result<Answer, Refused> {
+    let mut answer = Response::new(whole(Bytes::new()));
     *answer.status_mut() = StatusCode::FOUND;
-    answer.headers_mut().insert(LOCATION, url.parse().map_err(|error| Refused::broken(&error))?);
+    answer.headers_mut().insert(LOCATION, going.url.parse().map_err(|error| Refused::broken(&error))?);
+    if let Some(cookie) = &going.cookie {
+        take(&mut answer, cookie)?;
+    }
     Ok(answer)
+}
+
+/// Has the browser keep a cookie.
+fn take(answer: &mut Answer, cookie: &str) -> std::result::Result<(), Refused> {
+    answer.headers_mut().insert(SET_COOKIE, cookie.parse().map_err(|error| Refused::broken(&error))?);
+    Ok(())
 }
 
 fn query(request: &Request<Incoming>) -> BTreeMap<String, String> {
     form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes()).into_owned().collect()
 }
 
-fn leaving(request: &Request<Incoming>) -> std::result::Result<Leaving, Refused> {
-    let mut query = query(request);
+fn number<T: FromStr>(query: &BTreeMap<String, String>, name: &str) -> std::result::Result<Option<T>, Refused> {
+    let given = query.get(name).map(|given| given.parse());
+    given.transpose().map_err(|_| Refused::invalid(format!("`{name}` has to be a number")))
+}
+
+fn leaving(mut query: BTreeMap<String, String>) -> std::result::Result<Leaving, Refused> {
     let port = query.get("port").and_then(|port| port.parse().ok()).filter(|port| *port != 0);
     let challenge = query.remove("challenge").filter(|challenge| challenge.len() == 43);
     match (port, challenge) {
@@ -194,15 +323,39 @@ fn leaving(request: &Request<Incoming>) -> std::result::Result<Leaving, Refused>
     }
 }
 
-fn token(request: &Request<Incoming>) -> std::result::Result<&str, Refused> {
-    let header = request.headers().get(AUTHORIZATION).and_then(|header| header.to_str().ok());
-    let token = header.and_then(|header| header.strip_prefix("Bearer "));
-    token.ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))
+fn cookie<'a>(request: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
+    let headers = request.headers().get_all(COOKIE).iter().filter_map(|header| header.to_str().ok());
+    let mut cookies = headers.flat_map(|header| header.split(';')).filter_map(|cookie| cookie.trim().split_once('='));
+    cookies.find(|(known, _)| *known == name).map(|(_, value)| value)
+}
+
+/// What somebody proves with who they are. A browser adds its cookie to whatever a page of somebody else has it ask for, so from
+/// there it counts only for reading.
+fn token<'a>(accounts: &Accounts, request: &'a Request<Incoming>) -> std::result::Result<&'a str, Refused> {
+    let header = |name| request.headers().get(name).and_then(|header| header.to_str().ok());
+    if let Some(token) = header(AUTHORIZATION).and_then(|header| header.strip_prefix("Bearer ")) {
+        return Ok(token);
+    }
+    let session =
+        cookie(request, SESSION).ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
+    if request.method() != Method::GET && header(ORIGIN) != Some(&*accounts.address.origin().ascii_serialization()) {
+        return Err(Refused::forbidden("this came from a page of somebody else"));
+    }
+    Ok(session)
 }
 
 async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> std::result::Result<T, Refused> {
-    let read = tokio::time::timeout(PATIENCE, Limited::new(request.into_body(), LARGEST).collect()).await;
-    let body =
-        read.ok().and_then(std::result::Result::ok).ok_or_else(|| Refused::invalid("the request is too large or too slow"))?;
-    serde_json::from_slice(&body.to_bytes()).map_err(|error| Refused::invalid(format!("the request is wrong: {error}")))
+    let body = read(request, LARGEST, PATIENCE).await?;
+    serde_json::from_slice(&body).map_err(|error| Refused::invalid(format!("the request is wrong: {error}")))
+}
+
+/// Events or a picture of a run.
+async fn part(request: Request<Incoming>) -> std::result::Result<Bytes, Refused> {
+    read(request, LARGEST_PART, PATIENCE_FOR_PART).await
+}
+
+async fn read(request: Request<Incoming>, largest: usize, patience: Duration) -> std::result::Result<Bytes, Refused> {
+    let read = tokio::time::timeout(patience, Limited::new(request.into_body(), largest).collect()).await;
+    let body = read.ok().and_then(std::result::Result::ok);
+    Ok(body.ok_or_else(|| Refused::invalid("the request is too large or too slow"))?.to_bytes())
 }

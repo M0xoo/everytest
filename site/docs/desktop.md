@@ -1,5 +1,5 @@
 ---
-title: Mac and Windows apps
+title: Mac, Windows and Linux apps
 description: Test a desktop app by the names of its buttons, fields and menus.
 short: Desktop
 ---
@@ -41,7 +41,11 @@ test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 The app you work in stays in front and keeps the keyboard and the mouse. For double clicks, EveryTest uses a function of macOS
 that Apple does not document. If a later macOS lacks it, the double click fails and says so.
 
+When an app that you test crashes, EveryTest tells the signal and where in the app it was. macOS does not hear of that crash, so it shows no dialog and writes no report. Apps that you start yourself crash as always.
+
 An Electron app is only started with `shown: true`, because it shows its windows by itself and may take the focus.
+
+Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#electron-apps): they reach the page and the main process, and on a Mac the windows stay invisible.
 
 ## On Windows
 
@@ -61,10 +65,38 @@ cargo build --release -p everytest -p everytest-desktop
 
 It is tested on Windows Server 2025, with Windows Forms, WPF and Notepad. Other kinds of apps are not tested yet.
 
+## On Linux
+
+Name the program, and nothing else changes:
+
+```ts
+test.use({ desktopOptions: { app: 'build/notes' } });
+```
+
+Every app gets a display that nobody sees, with a mouse, a keyboard, a clipboard and a D-Bus session of its own. So there is no `shown`, it works on a server without a screen, and double clicks, dragging, context menus and file dialogs work.
+
+The display speaks X11. For Wayland:
+
+```ts
+test.use({ desktopOptions: { app: 'build/notes', display: 'wayland' } });
+```
+
+It needs a few packages, of which Sway is only for Wayland. On Ubuntu:
+
+```sh
+sudo apt install xvfb dbus-daemon at-spi2-core sway
+```
+
+It is tested on Ubuntu 24.04, on both kinds of display, with GTK 3, GTK 4, Qt 6 and Tauri. What to know about them:
+
+- An app has to tell assistive technology what it shows, as these toolkits do. If it does not, the test says so.
+- `getByTestId` finds the accessible id of GTK 3. GTK 4 passes none on, and neither does the Qt 6.4 of Ubuntu 24.04.
+- On Wayland, GTK does not say where its context menus and lists are. Their entries are chosen the way a screen reader does it, not with the mouse.
+
 ## Allow it once on a Mac
 
 macOS asks once whether your terminal may use other apps. Allow it in Privacy & Security › Accessibility.
 
-It does not work on Linux yet. There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
+There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
 
 > Everything the plugin can do is on the [plugin page](/plugins/desktop/).

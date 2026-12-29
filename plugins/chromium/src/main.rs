@@ -537,7 +537,7 @@ impl Plugin for Chromium {
         let config: Config = forecast.config.as_ref().and_then(|config| from_json(Some(config)).ok()).unwrap_or_default();
         let desk = self.shared(&config.launch);
         let cdp = desk.connection().await?;
-        {
+        if forecast.sessions > 0 {
             let mut spares = desk.spares.lock().unwrap();
             spares.forecast = forecast;
             spares.stock(&cdp);

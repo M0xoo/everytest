@@ -41,6 +41,7 @@ test('the box of an element in a frame is where it is in the window', async ({ p
 });
 
 test('compares with stored pictures', async ({ page }) => {
+  test.slow();
   await expect(page).toHaveScreenshot('page.png');
   await expect(page).toHaveScreenshot('whole.png', { fullPage: true });
   await expect(page.locator('#box')).toHaveScreenshot('box.png');

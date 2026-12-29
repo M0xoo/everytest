@@ -171,11 +171,13 @@ enum State {
     Loaded(Rc<Exports>),
 }
 
+/// The path of a file, whether it is a script, and the tsconfig for all files.
+type Reading = (PathBuf, bool, Option<PathBuf>);
+
 /// The files of a run, translated once for all its workers.
 #[derive(Default)]
 pub struct Translated {
-    /// By their path, whether they are scripts, and the tsconfig for all files.
-    files: Mutex<HashMap<(PathBuf, bool, Option<PathBuf>), Arc<File>>>,
+    files: Mutex<HashMap<Reading, Arc<File>>>,
     /// Those that were just read because a worker is about to ask for them.
     ahead: Mutex<HashMap<PathBuf, Arc<File>>>,
 }

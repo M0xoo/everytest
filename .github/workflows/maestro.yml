@@ -24,12 +24,23 @@ jobs:
           google-chrome --version
           (cd compat/maestro && python3 -c 'import compare, server; from http.server import ThreadingHTTPServer as S; S(("127.0.0.1", compare.PORT), server.Echo).serve_forever()' 2> /dev/null) &
           sleep 1
-          for flow in typing touching; do
+          cat > compat/maestro/web/twice.yaml <<'END'
+          url: http://127.0.0.1:8791/main.html
+          ---
+          - launchApp
+          - repeat:
+              times: 10
+              commands:
+                - doubleTapOn:
+                    id: counter
+          - assertVisible: "Clicked 20"
+          END
+          for flow in $(seq -f twice-%g 10); do
             for tool in maestro everytest; do
               export TIME_FOLDER="$GITHUB_WORKSPACE/results/$flow-$tool" TIME_CATEGORIES="devtools.timeline,disabled-by-default-devtools.timeline,loading,blink.user_timing,input,latencyInfo,benchmark"
               mkdir -p "$TIME_FOLDER"
-              if [ $tool = maestro ]; then "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --platform web test --headless compat/maestro/web/$flow.yaml || true
-              else target/release/everytest check --no-session compat/maestro/web/$flow.yaml || true; fi
+              if [ $tool = maestro ]; then "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --platform web test --headless compat/maestro/web/twice.yaml || true
+              else target/release/everytest check --no-session compat/maestro/web/twice.yaml || true; fi
               for i in $(seq 100); do [ "$(ls "$TIME_FOLDER"/*.clock | wc -l)" = "$(ls "$TIME_FOLDER"/*.done 2> /dev/null | wc -l)" ] && break; sleep 0.2; done
               ps -eo pid,ppid,args | grep -c '[c]hrome.real' || true
               ls -la "$TIME_FOLDER"
@@ -42,25 +53,28 @@ jobs:
           curl -fsSLo "$RUNNER_TEMP/traceconv" https://get.perfetto.dev/traceconv
           for trace in results/*/*.pftrace; do ls -l "$trace"; python3 "$RUNNER_TEMP/traceconv" json "$trace" "${trace%.pftrace}.json" || true; done
           python3 -I - <<'P'
-          import collections, glob, json
-          cut = []
+          import collections, glob, json, statistics
+          cut, apart, between = [], collections.defaultdict(list), collections.defaultdict(list)
           for path in sorted(glob.glob("results/*/*.json")):
-              try:
-                  events = json.load(open(path))
-              except ValueError as error:
-                  print(path, "is broken:", error); continue
+              events = json.load(open(path))
               events = events["traceEvents"] if isinstance(events, dict) else events
-              print("\n==", path, len(events))
-              print("last event", max((e.get("ts", 0) for e in events), default=0), "browser ended", open(path[:-5] + ".done").read().strip())
-              kinds = collections.Counter(e["args"]["data"]["type"] for e in events if e["name"] == "EventDispatch")
+              tool = path.split("/")[1].rsplit("-", 1)[1]
               pressed = sum(e["name"] == "InputLatency::MouseDown" and e["ph"] == "b" for e in events)
               named = open(path[:-5] + ".named").read().strip()
-              whole = "COMPLETE" if named == "browser" and 0 < pressed == kinds["mousedown"] else "INCOMPLETE"
-              cut += [path] * (whole != "COMPLETE")
-              print(whole, named, pressed, "presses,", kinds["mousedown"], "mousedown,", kinds["keydown"], "keydown")
-              print(collections.Counter(e["name"] for e in events).most_common(70))
-              print(collections.Counter(str(e.get("args", {}).get("data", {}).get("type")) for e in events if e["name"] == "EventDispatch"))
-          if cut: raise SystemExit(f"cut off: {cut}")
+              downs = sorted(e["ts"] / 1000 for e in events if e["name"] == "EventDispatch" and e["args"]["data"]["type"] == "mousedown")
+              is_whole = named == "browser" and pressed == len(downs) == 20
+              print(path, named, pressed, "presses,", len(downs), "mousedown,", "whole" if is_whole else "NOT WHOLE")
+              if not is_whole:
+                  cut.append(path); continue
+              gaps = [b - a for a, b in zip(downs, downs[1:])]
+              apart[tool] += gaps[::2]
+              between[tool] += gaps[1::2]
+          print("\n| from press to press, ms | how many | median | lowest | highest | nine of ten within |\n| --- | --- | --- | --- | --- | --- |")
+          for what, known in (("the two of a double tap", apart), ("one double tap to the next", between)):
+              for tool, gaps in known.items():
+                  tenths = statistics.quantiles(gaps, n=20)
+                  print(f"| {tool}, {what} | {len(gaps)} | {statistics.median(gaps):.0f} | {min(gaps):.0f} | {max(gaps):.0f} | {tenths[0]:.0f} to {tenths[-1]:.0f} |")
+          if cut: raise SystemExit(f"not whole: {cut}")
           P
           gzip results/*/*.json results/*/*.pftrace
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

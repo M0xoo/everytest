@@ -108,7 +108,7 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
         let server = Arc::clone(&server);
         calls.spawn(async move {
             let id = request.id;
-            let (outcome, phases) = phases::of(whole(request.method), server.handle(request)).await;
+            let (outcome, phases) = phases::of(request.method.phase(), server.handle(request)).await;
             let (result, error) = match outcome {
                 Ok(result) => (Some(result), None),
                 Err(error) => (None, Some(error)),
@@ -122,15 +122,6 @@ pub async fn serve<P: Plugin>(plugin: P) -> io::Result<()> {
     drop(server);
     writer.abort();
     Ok(())
-}
-
-/// What the time of a request goes on if nothing more exact is known.
-fn whole(method: Method) -> &'static str {
-    match method {
-        Method::Hello | Method::Prepare | Method::Open => phases::START,
-        Method::Close | Method::Shutdown => phases::CLOSE,
-        Method::Call | Method::Unknown => phases::UNEXPLAINED,
-    }
 }
 
 impl<P: Plugin> Server<P> {

@@ -181,7 +181,7 @@ test.describe('a plugin of somebody else', () => {
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method } = JSON.parse(line);
   const answer = (more, after = 0) => setTimeout(() => console.log(JSON.stringify({ id, ...more })), after);
-  if (method === 'hello') answer({ result: { name: 'odd', version: '1', protocol: 1, actions: [{ name: 'work', kind: 'act', description: '' }] } });
+  if (method === 'hello') answer({ result: { name: 'odd', version: '1', protocol: 1, actions: [{ name: 'work', kind: 'act', description: '' }] } }, 200);
   else if (method === 'call') answer({ result: null, ${phases} }, 500);
   else answer({ result: 1 }, method === 'open' ? 300 : 0);
 });
@@ -203,7 +203,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     install(project, `phases: [{ kind: 'request', at: 0, ms: 500, detail: 'orders' }]`);
     const ran = await run(project, body);
     check(ran, 'request', 500);
-    expect(spent(ran).start).toBeGreaterThan(300 - LESS);
+    expect(spent(ran).start).toBeGreaterThan(500 - LESS);
     expect(phasesOf(ran).find(({ kind }) => kind === 'request')!.detail).toBe('orders');
   });
 });

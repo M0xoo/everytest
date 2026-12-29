@@ -243,7 +243,9 @@ pub fn write(root: &Path, path: &str, kind: Kind, content: &[u8]) -> io::Result<
         return link(&String::from_utf8_lossy(content), &full);
     }
     let mut draft = full.clone().into_os_string();
-    draft.push(".everytest-draft");
+    // Two runs may write the same file at once.
+    let writer = hash(format!("{} {:?}", std::process::id(), std::thread::current().id()).as_bytes());
+    draft.push(format!(".{}.everytest-draft", &writer[..8]));
     fs::write(&draft, content)?;
     set_program(Path::new(&draft), kind == Kind::Program)?;
     fs::rename(&draft, &full)
@@ -415,6 +417,18 @@ mod tests {
         }
         write(&root, "in/a", Kind::File, b"x").unwrap();
         assert_eq!(fs::read(root.join("in/a")).unwrap(), b"x");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn two_can_write_a_file_at_once() {
+        let root = std::env::temp_dir().join(format!("everytest-at-once-{}", std::process::id()));
+        let write_often = || (0..500).try_for_each(|_| write(&root, "a", Kind::File, b"x"));
+        std::thread::scope(|scope| {
+            let writers = [scope.spawn(write_often), scope.spawn(write_often)];
+            writers.into_iter().for_each(|writer| writer.join().unwrap().unwrap());
+        });
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

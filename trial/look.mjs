@@ -12,7 +12,7 @@ const env = { ...process.env, CI: '1', NO_COLOR: '1', FORCE_COLOR: '0', COREPACK
 const programs = [];
 for (let at = folder; at.startsWith(checkout); at = dirname(at)) programs.push(join(at, 'node_modules/.bin'));
 env.PATH = [...programs, env.PATH].join(':');
-const run = (command, cwd, more = {}) => spawnSync('bash', ['-c', command], { cwd, env: { ...env, ...more }, stdio: ['ignore', 'inherit', 'inherit'], timeout: 10 * 60_000 }).status;
+const run = (command, cwd, more = {}) => spawnSync('bash', ['-c', command], { cwd, env: { ...env, ...more }, stdio: ['ignore', 'inherit', 'inherit'], timeout: 15 * 60_000 }).status;
 for (const command of [`git init -q . && git fetch -q --depth=1 https://github.com/${recipe.repo} ${recipe.commit} && git checkout -q FETCH_HEAD`]) if (run(command, checkout)) process.exit(1);
 for (const command of [...recipe.install, 'npx playwright install chromium']) if (run(command, folder)) process.exit(1);
 cpSync('trial/probe', join(folder, 'probe'), { recursive: true });
@@ -23,6 +23,7 @@ for (const what of wanted) {
   if (process.env.EVERYTEST_TRIAL_PAUSE !== '1') run(`playwright test ${what} ${args}`, folder);
   for (const runtime of ['']) {
     console.log(`\n##### EveryTest ${runtime || 'as it chooses'}: ${what}`);
+    run('fuser -k 3001/tcp; sleep 1', folder);
     run(`${resolve(binary)} check --no-session ${what} ${args}`, folder, runtime && { EVERYTEST_RUNTIME: runtime });
   }
 }

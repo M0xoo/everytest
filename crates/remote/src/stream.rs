@@ -61,7 +61,7 @@ pub struct Stream {
 
 /// Ends the program when it is dropped.
 pub enum Ends {
-    Process { _process: Child },
+    Process { process: Child },
     Session { plugin: Arc<Plugin>, session: SessionId },
 }
 
@@ -76,8 +76,9 @@ impl Ends {
 
 impl Drop for Ends {
     fn drop(&mut self) {
-        if let Self::Session { plugin, session } = self {
-            plugin.tell(Method::Close, *session);
+        match self {
+            Self::Process { process } => end(process),
+            Self::Session { plugin, session } => plugin.tell(Method::Close, *session),
         }
     }
 }
@@ -135,7 +136,7 @@ fn through_command(way: &str, command: &str) -> Result<Stream> {
             listener.add(&line);
         }
     });
-    Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { _process: process } })
+    Ok(Stream { reader: Box::new(output), writer: Box::new(input), told, ends: Ends::Process { process } })
 }
 
 /// Keeps Ctrl-C from a program that connects: the terminal would tell it as well, and the machine has yet to hear of it.
@@ -144,6 +145,16 @@ pub fn apart(command: &mut Command) {
     command.process_group(0);
     #[cfg(windows)]
     command.creation_flags(0x200); // CREATE_NEW_PROCESS_GROUP
+}
+
+/// Ends a program that was started [`apart`], and what it started itself, such as the `ssh` to a jump host.
+pub fn end(process: &mut Child) {
+    #[cfg(unix)]
+    if let Some(id) = process.id().and_then(|id| i32::try_from(id).ok()) {
+        // SAFETY: only sends a signal. Nobody waited for the process yet, so the number is still its own.
+        unsafe { libc::kill(-id, libc::SIGKILL) };
+    }
+    let _ = process.start_kill();
 }
 
 #[cfg(unix)]

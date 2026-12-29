@@ -26,7 +26,10 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{hash, stream::apart};
+use crate::{
+    hash,
+    stream::{apart, end},
+};
 
 /// How long a plugin may take to say what it is.
 const GREETING: Duration = Duration::from_secs(10);
@@ -185,7 +188,13 @@ impl Plugin {
 
     /// Kills it, as a crash would.
     pub fn kill(&self) {
-        let _ = self.process.lock().unwrap().start_kill();
+        end(&mut self.process.lock().unwrap());
+    }
+}
+
+impl Drop for Plugin {
+    fn drop(&mut self) {
+        self.kill();
     }
 }
 

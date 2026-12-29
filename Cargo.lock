@@ -643,6 +643,7 @@ dependencies = [
  "everytest-maestro",
  "everytest-protocol",
  "flate2",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

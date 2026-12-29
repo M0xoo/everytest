@@ -16,5 +16,8 @@ sha2.workspace = true
 tar.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true

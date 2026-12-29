@@ -5,9 +5,22 @@ usage: cost.py <folder made by prepare.sh> <binary before> <binary after> [round
 Each round runs both builds one after the other, and the next round the other way round. What counts is the difference within a
 round: a machine that gets slower slows both. The range is where the median lies in 95 of 100 samples drawn from the rounds.
 """
-import os, random, re, statistics, subprocess, sys, time
+import http.server, os, pathlib, random, re, statistics, subprocess, sys, threading, time
 
 root, before, after, rounds = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 20
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *arguments):
+        super().__init__(*arguments, directory=pathlib.Path(__file__).parent / "todomvc" / "app")
+
+    def log_message(self, *arguments):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 4199), Quiet)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
 environment = {name: value for name, value in os.environ.items() if name not in ("CI", "GITHUB_ACTIONS")}
 
 

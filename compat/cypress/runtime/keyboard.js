@@ -194,6 +194,8 @@ class Typist {
   constructor(doc) {
     this.doc = doc;
     this.changed = false;
+    /** The keys that this command holds down. */
+    this.holds = new Set();
   }
   get target() {
     return activeOf(this.doc);
@@ -211,6 +213,7 @@ class Typist {
     const [key, code, keyCode] = MODIFIER_KEYS[name];
     if (keyboard.held[name]) return;
     keyboard.held[name] = true;
+    this.holds.add(name);
     this.event('keydown', { key, code, keyCode });
   }
   release(name) {
@@ -267,11 +270,14 @@ const pending = new WeakMap();
 const rememberField = (element) => {
   if (!isTextField(element) || pending.has(element)) return;
   pending.set(element, element.value);
-  element.addEventListener('blur', () => {
-    const before = pending.get(element);
-    pending.delete(element);
-    if (before !== undefined && before !== element.value) send(element, 'Event', 'change', { cancelable: false, composed: false });
-  }, { once: true, capture: true });
+  element.addEventListener('blur', () => leave(element), { once: true, capture: true });
+};
+/** Says that a field was changed, before it loses the focus. */
+const leave = (element) => {
+  if (!element || !pending.has(element)) return;
+  const before = pending.get(element);
+  pending.delete(element);
+  if (before !== element.value) send(element, 'Event', 'change', { cancelable: false, composed: false });
 };
 
 const typeInto = async (command, text, options) => {
@@ -294,7 +300,7 @@ const typeInto = async (command, text, options) => {
       for (const { hold } of held.toReversed()) typist.release(hold);
     }
   }
-  if (options.release !== false) for (const name of Object.keys(keyboard.held)) typist.release(name);
+  if (options.release !== false) for (const name of typist.holds) typist.release(name);
 };
 
 const typed = async (command, subject, text, options) => {
@@ -319,6 +325,7 @@ const typed = async (command, subject, text, options) => {
     press(options.force ? element : target, point);
     if (options.force || !isInside(activeOf(doc), element)) focusOn(element);
     if (isTextField(element) && !carets.has(element)) setCaret(element, element.value.length);
+    if (isVersion(16)) await new Promise((resolve) => requestAnimationFrame(resolve));
     await breathe();
   } else if (!isWhole) await ready(command, options, undefined, { mayBeReadonly: false });
   const now = isWhole ? null : command.ask()[0];
@@ -339,12 +346,14 @@ action('type', async function (subject, text, options = {}) {
 
 action('clear', async function (subject, options = {}) {
   this.limit = Infinity;
-  for (const element of subject.toArray()) {
-    if (!isTextField(element) && !element.isContentEditable) {
-      stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${element.outerHTML.slice(0, 100)}\`\n\n${CLEARABLE()}`);
-    }
-  }
   const { ask } = this;
+  await retry(() => {
+    for (const element of ask().toArray()) {
+      if (!isTextField(element) && !element.isContentEditable) {
+        stop(`\`cy.clear()\` failed because it requires a valid clearable element.\n\nThe element cleared was:\n\n  > \`${element.outerHTML.slice(0, 100)}\`\n\n${CLEARABLE()}`);
+      }
+    }
+  }, options.timeout ?? setting('defaultCommandTimeout'));
   for (const element of subject.toArray()) {
     if (subject.length > 1) this.ask = () => $(element);
     if (DATES[element.type]) {

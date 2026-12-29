@@ -108,6 +108,30 @@ describe('the mouse', () => {
     cy.get('#b').click().then(($b) => note('left', $b.css('left')));
   });
 
+  const moving = (duration, more = '') => `<style>@keyframes move { from { left: 0 } to { left: 300px } } #b { position: absolute; animation: move ${duration} linear ${more} }</style><button id="b">x</button>`;
+  const whereClicked = (name) => cy.window().then((win) => note(name, win.left));
+  const pressed = '<script>b.onclick = () => { window.left = getComputedStyle(b).left }</script>';
+  it('waits for what moves slowly', () => {
+    show(moving('4s', 'forwards') + pressed);
+    cy.get('#b').click({ timeout: 6000 });
+    whereClicked('slow');
+  });
+  it('waits for what moves fast', () => {
+    show(moving('.15s', 'forwards') + pressed);
+    cy.get('#b').click();
+    whereClicked('fast');
+  });
+  it('does not wait for what never rests', () => {
+    failsWith('animating');
+    show(moving('.4s', 'infinite'));
+    cy.get('#b').click({ timeout: 300 });
+  });
+  it('waits for what a script moves', () => {
+    show(`<button id="b" style="position:absolute">x</button><script>let at = 0; const step = () => { b.style.left = (at += 20) + 'px'; if (at < 400) requestAnimationFrame(step); }; step()</script>${pressed}`);
+    cy.get('#b').click();
+    whereClicked('script');
+  });
+
   it('scrolls to it', () => {
     show('<div style="height:3000px">x</div><button id="b">x</button><div style="height:3000px">x</div>');
     cy.get('#b').click();

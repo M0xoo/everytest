@@ -59,6 +59,10 @@ export class Tab {
   /** Headers of requests that wait, when they are not as the browser wrote them. */
   #headers = new Map();
   #isAway = false;
+  /** The address of our own page. */
+  #own = null;
+  /** Is told why our own page is gone. */
+  lost = null;
   /** Where the application was, by origin. */
   #origins = new Set();
 
@@ -71,7 +75,7 @@ export class Tab {
     const settings = { viewport: { width: config.viewportWidth, height: config.viewportHeight } };
     // Without it a page may read frames and answers of other origins.
     const args = [...ONE_PROCESS, ...(config.chromeWebSecurity === false ? ['--disable-web-security'] : [])];
-    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args } } });
+    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args, ...(config.showsScrollbars && { ignored: ['--hide-scrollbars'] }) } } });
     connection.listen(PLUGIN, tab.#session, (event, data) => {
       if (event === 'cdp') tab.#event(data.data ?? data);
     });
@@ -123,7 +127,8 @@ export class Tab {
     this.#assets.set('storage', STORAGE);
     this.#cookies.begin(origin);
     const loaded = this.#loaded;
-    const { errorText } = await this.send('Page.navigate', { url: `${origin}${OWN}run` });
+    this.#own = `${origin}${OWN}run`;
+    const { errorText } = await this.send('Page.navigate', { url: this.#own });
     if (errorText) throw new Error(`cannot open a page at ${origin}: ${errorText}`);
     await loaded;
   }
@@ -147,6 +152,8 @@ export class Tab {
 
   #event({ method, params }) {
     this.#cookies.event(method, params);
+    if (method === 'Page.frameNavigated' && !params.frame.parentId && /^https?:/.test(this.#own ?? '') && params.frame.url !== this.#own) this.lost?.('the application has left it');
+    else if (method === 'Inspector.targetCrashed') this.lost?.('it has crashed');
     if (method === 'Runtime.bindingCalled' && params.name === '__everytest_send') this.#heard(JSON.parse(params.payload), params.executionContextId);
     else if (method === 'Page.frameNavigated' && params.frame.name === 'everytest-page' && /^https?:/.test(params.frame.url)) {
       const { origin } = new URL(params.frame.url);
@@ -299,7 +306,8 @@ export class Tab {
     begin: async ({ keeps }) => {
       if (keeps) return;
       this.#origins.clear();
-      await this.send('Network.clearBrowserCookies');
+      // `cy.go` only finds the pages of its own test.
+      await Promise.all([this.send('Page.resetNavigationHistory'), this.send('Network.clearBrowserCookies')]);
     },
     hover: ({ x, y }) => this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
     press: async ({ key }) => {

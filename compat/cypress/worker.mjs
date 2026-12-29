@@ -20,6 +20,8 @@ let tab = null;
 const bundled = new Map();
 const scripts = new Map();
 const sharedSessions = new Map();
+/** By file: how many `describe` there are. */
+const suites = new Map();
 const totals = { totalTests: 0, totalPassed: 0, totalFailed: 0, totalPending: 0, totalSkipped: 0, runs: [], startedTestsAt: new Date().toISOString() };
 
 // --- scripts ---
@@ -88,7 +90,7 @@ const givenFor = (file, resumed = null) => {
 };
 
 const openTab = async (heard) => {
-  tab = await Tab.open(connection, project.config, heard);
+  tab = await Tab.open(connection, { ...project.config, showsScrollbars: Number.parseInt(project.version, 10) >= 16 }, heard);
   if (!project.config.baseUrl) {
     tab.files = { origin: originOf(), folder: project.config.fileServerFolder };
     await tab.asked.routes({ clear: true });
@@ -137,6 +139,7 @@ const collectAll = async ({ filters, grep, grepInvert, grep_invert: invert = gre
       const list = JSON.parse(await tab.evaluate(`(async () => { __everytest_forget(${JSON.stringify(specOf(path))}); for (const src of ${JSON.stringify(parts.map(({ name }) => `/__everytest/${name}`))}) await new Promise((next) => document.body.append(Object.assign(document.createElement('script'), { src, onload: next, onerror: next }))); return __everytest_list(); })()`));
       // The other files run all the same, and this one fails as a whole.
       if (list.errors.length) Object.assign(list, { only: false, tests: [{ titles: ['An uncaught error was detected outside of a test'], written: null }] });
+      suites.set(path, new Set(list.tests.flatMap(({ titles }) => titles.slice(0, -1).map((_, index) => JSON.stringify(titles.slice(0, index + 1))))).size);
       const local = relative(project.root, path);
       for (const [index, { titles, written }] of list.tests.entries()) {
         const { line, column } = placeOf(written, scripts) ?? { line: 1, column: 1 };
@@ -250,6 +253,7 @@ const runFile = async ({ file, tests }) => {
   const startedAt = new Date();
   await told('before:spec', spec);
   await openTab(heard);
+  tab.lost = (why) => says.broken({ errors: [{ message: `EveryTest lost the page that runs the tests: ${why}.` }] });
   try {
     await load(originOf(), null);
     await over;
@@ -259,7 +263,7 @@ const runFile = async ({ file, tests }) => {
   }
   const count = (state) => seen.filter((one) => one.state === state).length;
   const endedAt = new Date();
-  const stats = { suites: 0, tests: seen.length, passes: count('passed'), pending: count('skipped'), skipped: 0, failures: count('failed'), startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), duration: endedAt - startedAt };
+  const stats = { duration: endedAt - startedAt, endedAt: endedAt.toISOString(), failures: count('failed'), passes: count('passed'), pending: count('skipped'), skipped: 0, startedAt: startedAt.toISOString(), suites: suites.get(file) ?? 0, tests: seen.length };
   const results = { stats, spec, tests: seen.map(({ state }) => ({ state, attempts: [{ state }] })), error: null, video: null, screenshots: [], reporter: 'spec', reporterStats: null };
   await told('after:spec', spec, results);
   totals.runs.push(results);

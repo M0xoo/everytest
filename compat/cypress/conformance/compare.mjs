@@ -3,7 +3,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { serve } from './server.mjs';
 import { begin, seenIn } from './witness.mjs';
 
@@ -33,7 +33,29 @@ function cypress() {
   return { version, tests: new Map(ends), seen, effects };
 }
 
-async function everytest(name = 'everytest', files = []) {
+const FILES = globSync('cypress/e2e/*.cy.*', { cwd: directory }).sort();
+/** Runs all files at once. When that does not come to an end, each file on its own, so that one does not hide the others. */
+async function everytest() {
+  const all = await check('everytest', [], 300);
+  if (all) return all;
+  console.log('EveryTest did not finish: now each file on its own');
+  unfinished.push('all files at once');
+  const whole = { tests: new Map(), seen: [], effects: {} };
+  for (const file of FILES) {
+    const one = await check(basename(file).split('.')[0], [file], 90);
+    if (!one) {
+      unfinished.push(file);
+      continue;
+    }
+    for (const [name, end] of one.tests) whole.tests.set(name, end);
+    whole.seen.push(...one.seen);
+    Object.assign(whole.effects, one.effects);
+  }
+  return whole;
+}
+const unfinished = [];
+
+async function check(name, files, seconds) {
   const facts = join(output, `${name}.facts`);
   const report = join(output, `${name}.json`);
   process.env.EFFECTS = join(output, `${name}.effects`);
@@ -42,11 +64,23 @@ async function everytest(name = 'everytest', files = []) {
   const close = await serve([4600, 4601]);
   const env = { ...process.env, FACTS: facts, CYPRESS_FROM_SHELL: 'shell', PLAYWRIGHT_JSON_OUTPUT_FILE: report, XDG_CACHE_HOME: cache };
   let text = '';
-  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: directory, env });
+  const child = spawn(binary, ['check', ...files, '--reporter', 'json'], { cwd: directory, env, detached: true });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (more) => (text += more));
-  await new Promise((resolve) => child.on('close', resolve));
+  let isLate = false;
+  const timer = setTimeout(() => {
+    isLate = true;
+    // With the browsers that it began.
+    process.kill(-child.pid, 'SIGKILL');
+  }, seconds * 1000);
+  await new Promise((resolve) => child.on('exit', resolve));
+  clearTimeout(timer);
   close();
   writeFileSync(join(output, `${name}.txt`), text);
+  if (isLate) {
+    const last = existsSync(facts) ? readFileSync(facts, 'utf8').trim().split('\n').at(-1) : '';
+    console.log(`${name}: no end after ${seconds} s. The last test that ended: ${last ? JSON.parse(last).title : 'none'}`);
+    return null;
+  }
   if (!existsSync(report)) throw new Error(`EveryTest wrote no report:\n${text}`);
   const { suites, errors } = read(report);
   for (const { message } of errors) console.log(`EveryTest: ${message}`);
@@ -94,12 +128,13 @@ const isIdle = (name) => {
 const theirs = cypress();
 const mine = await everytest();
 plant();
-const idle = await everytest('planted', ['cypress/e2e/effects.cy.js']);
+const idle = (await check('planted', ['cypress/e2e/effects.cy.js'], 180)) ?? { tests: new Map(), seen: [], effects: {} };
 
-/** What differs from run to run in Cypress itself. */
+/** What differs from run to run in Cypress itself, and its links to its own pages, which EveryTest leaves out. */
 const settled = (value) =>
   JSON.stringify(value)
     .replace(/after \d+ms/g, 'after …ms')
+    .replace(/(\\n\\n)?https:\/\/on\.cypress\.io\/[\w-]+/g, '')
     .replaceAll(directory, '')
     .replace(/"(expiry|duration|timeStamp|startedAt|endedAt)":[\d.]+/g, '"$1":0');
 const bySight = (seen) => new Map(seen.map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, facts.map(settled)]));
@@ -178,4 +213,5 @@ for (const [file, names] of Object.entries(watched)) console.log(`${WATCHED[file
 console.log(`same verdict only: ${verdictOnly} tests`);
 console.log(`not proven: ${[...proven].filter(([, isProven]) => !isProven).map(([command]) => command).join(', ') || 'none'}`);
 writeFileSync(join(output, 'differences.json'), JSON.stringify(Object.fromEntries(differs), null, 1));
-process.exitCode = unexpected || gone.length || !total ? 1 : 0;
+if (unfinished.length) console.log(`did not finish: ${unfinished.join(', ')}`);
+process.exitCode = unexpected || gone.length || unfinished.length || !total ? 1 : 0;

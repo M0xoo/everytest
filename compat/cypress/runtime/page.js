@@ -104,6 +104,8 @@ const page = {
     if (win.location.href === 'about:blank') return;
     win.Cypress = Cypress;
     this.come();
+    // Before the page listens, as its window has the focus all along.
+    win.focus();
     watchErrors(win);
     win.alert = (text) => void tell('window:alert', text);
     win.confirm = (text) => !tell('window:confirm', text).includes(false);

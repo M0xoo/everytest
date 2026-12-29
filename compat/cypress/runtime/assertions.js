@@ -7,6 +7,58 @@ const shownInMessages = (value) => {
   if (isJQuery(value) || isElement(value) || isDocument(value) || isWindow(value)) return `'${describeElements(value)}'`;
   return null;
 };
+
+/** Writes a value as Cypress does. */
+const shownAs = (value, depth = 2, around = []) => {
+  if (value === null || ['undefined', 'boolean', 'symbol', 'bigint'].includes(typeof value)) return String(value);
+  if (typeof value === 'number') return Object.is(value, -0) ? '-0' : String(value);
+  if (typeof value === 'string') return `'${JSON.stringify(value).slice(1, -1).replaceAll("'", String.raw`\'`).replaceAll(String.raw`\"`, '"')}'`;
+  const known = shownInMessages(value);
+  if (known) return known.slice(1, -1);
+  if (around.includes(value)) return '[Circular]';
+  const kind = Object.prototype.toString.call(value).slice(8, -1);
+  const keys = Object.keys(value);
+  const names = typeof value === 'function' ? `[Function${value.name ? `: ${value.name}` : ''}]` : { RegExp: () => String(value), Date: () => value.toUTCString(), Error: () => `[${Error.prototype.toString.call(value)}]` }[kind]?.();
+  if (names && !keys.length) return names;
+  const isList = Array.isArray(value);
+  if (depth < 0) return isList ? '[Array]' : '[Object]';
+  const within = [...around, value];
+  const parts = isList ? Array.from(value, (one, index) => (index in value ? shownAs(one, depth - 1, within) : '')) : [];
+  for (const key of keys) {
+    if (isList && /^\d+$/.test(key)) continue;
+    const { get, set } = Object.getOwnPropertyDescriptor(value, key) ?? {};
+    const shown = get ? (set ? '[Getter/Setter]' : '[Getter]') : set ? '[Setter]' : shownAs(value[key], depth - 1, within);
+    parts.push(`${/^[a-z_]\w*$/i.test(key) ? key : shownAs(key)}: ${shown}`);
+  }
+  const [open, close] = isList ? ['[', ']'] : ['{', '}'];
+  if (!parts.length) return `${open}${close}`;
+  if (names) parts.unshift(names);
+  return parts.reduce((sum, part) => sum + part.length + 1, 0) > 60 ? `${open} ${parts.join(',\n  ')} ${close}` : `${open} ${parts.join(', ')} ${close}`;
+};
+/** The same, or only what kind of thing it is when that is long. */
+const shownShort = (value) => {
+  const text = shownAs(value);
+  if (text.length < chai.config.truncateThreshold || !chai.config.truncateThreshold) return text;
+  if (typeof value === 'function') return value.name ? `[Function: ${value.name}]` : '[Function]';
+  if (Array.isArray(value)) return `[ Array(${value.length}) ]`;
+  if (Object.prototype.toString.call(value) !== '[object Object]') return text;
+  const keys = Object.keys(value);
+  return `{ Object (${keys.length > 2 ? `${keys.slice(0, 2).join(', ')}, ...` : keys.join(', ')}) }`;
+};
+Object.assign(chai.util, {
+  inspect: (value) => shownAs(value),
+  objDisplay: shownShort,
+  getMessage(assertion, given) {
+    const [, message, negated, expected] = given;
+    const words = flagOf(assertion, 'negate') ? negated : message;
+    const text = String((typeof words === 'function' ? words() : words) ?? '')
+      .replaceAll('#{this}', () => shownShort(flagOf(assertion, 'object')))
+      .replaceAll('#{act}', () => shownShort(given.length > 4 ? given[4] : assertion._obj))
+      .replaceAll('#{exp}', () => shownShort(expected));
+    const about = flagOf(assertion, 'message');
+    return about ? `${about}: ${text}` : text;
+  },
+});
 // Elements are written as they are elsewhere, not with all they hold.
 const plainAssert = Assertion.prototype.assert;
 Assertion.prototype.assert = function (holds, message, negated, expected, actual, showsDiff) {
@@ -15,6 +67,8 @@ Assertion.prototype.assert = function (holds, message, negated, expected, actual
   const object = flagOf(this, 'object');
   const put = (text) => {
     if (typeof text === 'function') text = text();
+    // What was thrown comes as text, and is not written as such.
+    if (typeof actual === 'string') text = text?.replace('an error but #{act} was thrown', () => `an error but [${actual}] was thrown`);
     for (const [place, value] of [['this', object], ['exp', expected], ['act', actual ?? object]]) {
       const shown = shownInMessages(value);
       if (shown) text = text?.replaceAll(`#{${place}}`, () => shown);

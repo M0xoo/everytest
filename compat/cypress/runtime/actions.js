@@ -35,8 +35,8 @@ const shortHtml = (element) => {
   return inside.length > 50 || element.children.length ? html.replace(inside, '...') : html;
 };
 
-/** Whether an element, or a disabled fieldset around it, refuses events. */
-const isDisabled = (element) => element.matches(':disabled');
+/** A fieldset around it that is disabled does not count. */
+const isDisabled = (element) => element.matches(':disabled') && element.disabled === true;
 
 const scrollInto = (element, behavior) => {
   if (behavior === false) return;
@@ -195,6 +195,7 @@ const focusOn = (element) => {
   const doc = element.ownerDocument;
   const { activeElement } = doc;
   if (activeElement === element) return;
+  leave(activeElement);
   element.focus({ preventScroll: true });
 };
 const focusableFrom = (element) => {
@@ -215,10 +216,13 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, onFocus } = 
     const { isPrevented } = send(target, 'MouseEvent', 'mousedown', { ...init, buttons });
     if (!isPrevented) {
       const focusable = focusableFrom(target);
-      if (['body', 'html'].includes(nameOf(focusable))) focusable.ownerDocument.activeElement?.blur?.();
-      else focusOn(focusable);
+      const { activeElement } = focusable.ownerDocument;
+      if (['body', 'html'].includes(nameOf(focusable))) {
+        leave(activeElement);
+        activeElement?.blur?.();
+      } else focusOn(focusable);
       hasFocus = true;
-      placeCaret(target);
+      placeCaret(target, activeElement);
     }
   }
   onFocus?.(hasFocus);
@@ -228,14 +232,14 @@ const press = (element, point, { button = 0, detail = 1, keys = {}, onFocus } = 
   send(release, 'PointerEvent', 'pointerup', { ...init, ...POINTER, buttons: still, detail: 0 });
   if (!pointerDown.isPrevented && !isDisabled(release)) send(release, 'MouseEvent', 'mouseup', { ...init, buttons: still });
   if (!isAttached(release) || button === 2) return;
-  if (!disabled) send(release, 'PointerEvent', 'click', { ...init, ...POINTER, buttons: 0 });
+  send(release, 'PointerEvent', 'click', { ...init, buttons: 0 });
 };
 /** A press puts the caret at the end, as nothing says between which letters it was. */
-const placeCaret = (element) => {
+const placeCaret = (element, before) => {
   const host = editableHost(element);
   if (host) {
     const selection = element.ownerDocument.getSelection();
-    if (!selection.rangeCount || !host.contains(selection.anchorNode)) {
+    if (before !== host || !selection.rangeCount || !host.contains(selection.anchorNode)) {
       selection.selectAllChildren(host);
       selection.collapseToEnd();
     }
@@ -411,8 +415,10 @@ action('blur', async function (subject, options = {}) {
       ? `\`cy.blur()\` can only be called on the focused element. Currently the focused element is a: \`${shortHtml(activeElement)}\``
       : '`cy.blur()` can only be called when there is a currently focused element.');
   }
-  if (activeElement === element) element.blur();
-  else {
+  if (activeElement === element) {
+    leave(element);
+    element.blur();
+  } else {
     send(element, 'FocusEvent', 'blur', { bubbles: false, cancelable: false });
     send(element, 'FocusEvent', 'focusout', { cancelable: false });
   }
@@ -513,7 +519,7 @@ action('scrollTo', async function (subject, first, second, third) {
   if (options.ensureScrollable !== false && !options.force) {
     await retry(() => {
       const { wide, high, across: seenAcross, down: seenDown } = sizes();
-      if (isWhole ? wide <= seenAcross && high <= seenDown : !isScrollable(target)) stop(failure(this, `this element is not scrollable:\n\n\`${isWhole ? '<window>' : describeElement(target)}\`\n\nMake sure you're targeting the correct element or use \`{ensureScrollable: false}\` to disable the scrollable check.`).replace(/\n\nFix this problem.*$/, ''));
+      if (isWhole ? wide <= seenAcross && high <= seenDown : !isScrollable(target)) stop(failure(this, `this element is not scrollable:\n\n\`${isWhole ? '<window>' : shortHtml(target)}\`\n\nMake sure you're targeting the correct element or use \`{ensureScrollable: false}\` to disable the scrollable check.`).replace(/\n\nFix this problem.*$/, ''));
     }, options.timeout ?? setting('defaultCommandTimeout'));
   }
   const now = sizes();

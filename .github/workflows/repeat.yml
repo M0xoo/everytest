@@ -11,9 +11,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: main, commit: 3b5a602924ce571aa69b9002d6d1763d2adc12ce }
-          - { name: fixes, commit: 27f457e7ff00af9f7d26862f1b45794189dc07b2 }
-          - { name: idle, commit: caaad6f39b1150d132a903937dbb17f18a84ebf0 }
+          - { name: main, commit: 94218b644fcef918a6d912e33df76b13edb7c31c }
+          - { name: ours, commit: 82770d06e10acaba65a8983c3db6f2f695917929 }
+          - { name: rest, commit: 2dd855e78c8012af629e3776082e9f0d4213f6b1 }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,7 +36,15 @@ jobs:
   dev:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: suite.mjs, project: epic-stack, rounds: 5, half: 1 }
+          - { what: suite.mjs, project: epic-stack, rounds: 5, half: 2 }
+          - { what: rounds.mjs, project: epic-stack, rounds: 10 }
+          - { what: rounds.mjs, project: quill, rounds: 10 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,4 +60,4 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
-      - run: node trial/dev.mjs trial/projects/epic-stack.json 6 playwright=playwright main=built/main/everytest fixes=built/fixes/everytest idle=built/idle/everytest
+      - run: node trial/${{ matrix.what }} trial/projects/${{ matrix.project }}.json ${{ matrix.rounds }} playwright=playwright main=built/main/everytest ours=built/ours/everytest rest=built/rest/everytest

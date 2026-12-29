@@ -47,6 +47,7 @@ everytest check --list                # what there is, without running it
 Most options of `playwright test` are there, with the same names; `everytest check --help` lists them. It exits with 1 when a test fails or none is found.
 
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
+- If the project needs an install, an app and variables before tests can run, describe them in `everytest.yml`: https://github.com/M0xoo/everytest/blob/main/site/docs/everytest-yml.md has the steps for a project you do not know. `everytest sandbox` checks the file and starts nothing.
 - It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
 - There is no `html` or `blob` report yet. For a program, use `--reporter=json` or `junit`.

@@ -101,6 +101,27 @@ What the setup writes to its disk stays on your computer with it, a key too if a
 
 `plugin` can also be the path of a plugin of your own, which starts machines in another way. It is [a connection](write-a-connection.md) that also has `sandbox` among its `kinds`.
 
+## Write it for a project you do not know
+
+This works for a person and for a coding agent. Take every value from a file of the project, not from memory.
+
+1. **Read what CI does**: `.github/workflows`, `.gitlab-ci.yml`, or the like. It has the commands that work on an empty computer, in the right order. Then the README, the scripts in `package.json`, and `webServer` in a Playwright config.
+2. **`setup`** is all that comes before the start: install, build, fill the database. Give each command the files that it reads as `when`: the lock file for the install, the schema for the database. A build reads the sources, so it has `when: always`.
+3. **`app`** is the start command, which must stay in the foreground: no `&`, no `docker compose up -d`. Find out how the app takes its port: a flag, the variable `PORT`, or another variable. Put `{port}` there.
+4. **`ready`** is an address that only answers when the app can work. Any status from 200 to 403 counts, so a page that asks for a login is fine.
+5. **`services`** are programs that the app talks to and that the project starts itself, such as a queue or a second server. Pass their addresses on under `env`, like `QUEUE_URL: "{queue.url}"`.
+6. **`env`** has what the app needs to start. `.env.example` often lists it. A file `.env` that Git ignores is not copied, so what the app needs from it goes here.
+7. **`secrets`** has the names of those that are keys or passwords. Never copy a value into the file, not even one that you found in `.env`.
+
+Then see whether it is right, in this order:
+
+```sh
+everytest sandbox
+everytest check one.spec.ts
+```
+
+The first starts nothing. It names each line that is wrong and what to write instead, and each secret that is not set. The second does the setup and starts the app. If one of them fails, you see its last output: fix that line, and leave the others as they are. When one test passes, run them all.
+
 ## With a Playwright config
 
 `webServer` works as before, with this file or without it.

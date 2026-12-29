@@ -55,7 +55,7 @@ impl Line {
         let params = Some(to_json(params)?);
         let call = Call { id, plugin: plugin.to_owned(), method, session, action: action.map(Into::into), params };
         let began = Instant::now();
-        self.plugins.call(self.worker, &self.outbox, call);
+        self.plugins.call(self.worker, &self.outbox, call, None);
         let Ok((answer, phases)) = answer.await else { return Err(PluginError::closed("the run is over")) };
         steps::note_answer(world, began, phases);
         answer

@@ -466,6 +466,7 @@ impl Look {
             is_selected: known.is_selected && !is_radio,
             is_focused: self.used.as_ref().is_some_and(|used| used.is(&node)),
             is_editable,
+            is_secret: known.is_password,
             is_scrollable: known.is_scrollable || (known.window.exists() && known.window.has_scroll_bars()),
         });
         self.about.push((known.window, known.is_focused));

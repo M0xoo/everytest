@@ -353,6 +353,7 @@ impl<'a> Report<'a> {
             .stdin(Stdio::null())
             .output()
             .map_err(Error::io("cannot start Node, which reporters of Playwright need"))?;
+        let has_finished = folder.join("finished").exists();
         let _ = fs::remove_dir_all(&folder);
         for (text, is_error) in [(done.stdout, false), (done.stderr, true)] {
             let text = String::from_utf8_lossy(&text);
@@ -362,7 +363,11 @@ impl<'a> Report<'a> {
                 text => self.console.line(text),
             }
         }
-        Ok(done.status.success())
+        if !has_finished && done.status.success() {
+            let names: Vec<_> = self.reporters.elsewhere.iter().map(|(name, _)| name.as_str()).collect();
+            self.console.error_line(format_args!("  ! no {} report: Playwright ended before it was written", names.join(", ")));
+        }
+        Ok(has_finished && done.status.success())
     }
 
     /// Messages for GitHub to show next to the code.

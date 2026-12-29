@@ -1,0 +1,41 @@
+name: The last answer in an archive
+on: { push: { branches: [har-last-answer-trial] } }
+permissions: { contents: read }
+concurrency: { group: har-last-answer-trial, cancel-in-progress: true }
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: cargo clippy --all-targets --locked -p everytest -- -D warnings
+  often:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: { node-version: 24 }
+      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx playwright install --with-deps --only-shell chromium
+        working-directory: compat/playwright/conformance
+      - run: |
+          for build in before fixed; do
+            [ $build = before ] && git checkout -q HEAD~2 -- crates plugins || git checkout -q HEAD -- crates plugins
+            cargo build --release --locked
+            mkdir "$RUNNER_TEMP/$build"
+            find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$RUNNER_TEMP/$build/" \;
+          done
+      - working-directory: compat/playwright/conformance
+        run: |
+          count() { grep -aoE '[0-9]+ (passed|failed|flaky)' "$1" | tr '\n' ' '; }
+          npx playwright test features/har-more.spec.ts > "$RUNNER_TEMP/pw.txt" 2>&1; echo "RESULT Playwright: $(count "$RUNNER_TEMP/pw.txt")"
+          for round in 1 2; do for build in before fixed; do
+            log=$RUNNER_TEMP/$build$round.txt
+            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts -g 'ends while' --repeat-each=50 > "$log" 2>&1
+            echo "RESULT $build, ends while the context closes: $(count "$log")"
+            "$RUNNER_TEMP/$build/everytest" check --no-session features/har-more.spec.ts -g 'plays back a' --workers=8 --repeat-each=300 > "$log" 2>&1
+            echo "RESULT $build, records and plays back: $(count "$log")"; grep -a 'Received:' "$log" | sort | uniq -c | head -5
+          done; done
+          log=$RUNNER_TEMP/all.txt; "$RUNNER_TEMP/fixed/everytest" check --no-session features > "$log" 2>&1; echo "RESULT fixed, all features: $(count "$log")"; grep -a '✘' "$log" | head

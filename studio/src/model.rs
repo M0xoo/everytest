@@ -124,8 +124,7 @@ impl Test {
 
     /// The place in the list of the last picture from before `at`.
     pub fn frame_at(&self, at: f64) -> Option<usize> {
-        let after = self.frames.partition_point(|frame| frame.at <= at);
-        (!self.frames.is_empty()).then(|| after.saturating_sub(1))
+        self.frames.partition_point(|frame| frame.at <= at).checked_sub(1)
     }
 
     /// The line of `problem`, if it is in the file of the test.
@@ -202,6 +201,8 @@ impl Test {
             Event::Screen { at, shows, .. } => {
                 let look = match shows {
                     Shown::Text(text) => Look::Text(text),
+                    // Whoever tells of it puts the picture itself there.
+                    Shown::File(_) => return,
                     Shown::Picture(picture) => {
                         let Ok(bytes) = BASE64_STANDARD.decode(picture) else { return };
                         let Some(size) = size_of(&bytes) else { return };
@@ -231,7 +232,7 @@ impl Test {
                 self.duration = self.duration.max(duration + self.lead);
                 (self.is_kept, self.errors, self.page_errors) = (kept, errors, page_errors);
             }
-            Event::Run(_) | Event::Found { .. } | Event::Printed { .. } => {}
+            Event::Run(_) | Event::Found { .. } | Event::Printed { .. } | Event::Finished { .. } => {}
         }
     }
 }
@@ -246,7 +247,7 @@ pub fn about(event: &Event) -> Option<&str> {
         | Event::Request { test, .. }
         | Event::Seen { test, .. }
         | Event::Ended { test, .. } => Some(test),
-        Event::Run(_) | Event::Found { .. } | Event::Printed { .. } => None,
+        Event::Run(_) | Event::Found { .. } | Event::Printed { .. } | Event::Finished { .. } => None,
     }
 }
 

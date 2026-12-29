@@ -383,6 +383,8 @@ struct Pages {
     films: HashMap<PageId, Arc<Film>>,
     /// The files on their way here.
     downloads: HashSet<String>,
+    /// Which requests of its service workers are held, also of those that are yet to come.
+    held: Vec<String>,
 }
 
 impl Pages {
@@ -514,6 +516,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("endpoint", "Where others can join the browser of a session that has a whole public one"),
     ("meet", "Begin with a session that has a whole browser; answers the pages it shows already"),
     ("begin_main", "Let an app made with Electron begin; answers the page id of its main process, which runs scripts"),
+    ("hold_worker_requests", "Like `hold_requests`, for every service worker of the session"),
     ("new_page", "Open another tab; answers its page id"),
     ("close_page", "Close a tab"),
     ("begin_page", "Let the tab of a `window` event load, once the `calls` that set it up are made; answers whether it is there"),
@@ -659,6 +662,22 @@ impl Plugin for Chromium {
         if action == "new_page" {
             let page = Page::open(&session.cdp, &session.context).await?;
             return to_json(&session.add(page).await?);
+        }
+        if action == "hold_worker_requests" {
+            #[derive(Deserialize)]
+            struct Hold {
+                patterns: Vec<String>,
+            }
+            let Hold { patterns } = from_json(params)?;
+            let workers: Vec<_> = {
+                let mut pages = session.pages.lock().unwrap();
+                pages.held.clone_from(&patterns);
+                pages.open.values().filter(|page| page.tab.state.borrow().is_service).cloned().collect()
+            };
+            for worker in workers {
+                worker.hold_requests(&patterns).await?;
+            }
+            return to_json(&());
         }
         if action == "cancel_download" {
             #[derive(Deserialize)]

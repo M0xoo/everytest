@@ -284,6 +284,14 @@ describe('the keyboard', () => {
     cy.window().then((win) => note('events', win.log.filter((line) => /^(change|blur|focus)/.test(line)).map((line) => line.split(' ').slice(0, 2).join(' '))));
   });
 
+  it('says change of a field that came while it typed', () => {
+    record('<button id="b">b</button><input id="j"><script>b.onclick = () => { b.outerHTML = "<input id=i>"; i.focus(); }</script>');
+    cy.get('#b').focus().type('{enter}ab');
+    cy.get('#j').click();
+    cy.get('#i').should('have.value', 'ab');
+    cy.window().then((win) => note('events', win.log.filter((line) => /^(change|blur)/.test(line)).map((line) => line.split(' ').slice(0, 2).join(' '))));
+  });
+
   it('clears', () => {
     record('<input id="i" value="abc"><textarea id="t">x</textarea>');
     cy.get('#i').clear().should('have.value', '');
@@ -475,5 +483,24 @@ describe('other things done to elements', () => {
     failsWith('selectFile');
     show('<input type="file">');
     cy.get('input').selectFile('cypress/fixtures/none.txt', { timeout: 200 });
+  });
+});
+
+describe('what is in the way', () => {
+  for (const position of ['sticky', 'fixed']) {
+    it(`is scrolled past in a box, when it is ${position}`, () => {
+      show(`<style>body { margin: 0 } #box { height: 300px; overflow: auto } #bar { position: ${position}; top: 0; height: 80px; width: 100%; background: #ccc } .far { height: 900px }</style>
+        <div id="box"><div id="bar">bar</div><div class="far"></div><button id="b" onclick="this.textContent = 'pressed'">press</button><div class="far"></div></div>`);
+      cy.get('#b').click().should('have.text', 'pressed');
+      cy.get('#box').then(([box]) => note('scrolled', Math.round(box.scrollTop)));
+    });
+  }
+
+  it('is a field that is disabled, and the focus still moves', () => {
+    record('<main tabindex="-1" id="m"><input id="i"><button id="off" disabled>off</button></main>');
+    cy.get('#i').focus();
+    cy.get('#off').click({ force: true });
+    events();
+    cy.focused().should('have.id', 'm');
   });
 });

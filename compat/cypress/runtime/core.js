@@ -334,7 +334,7 @@ const runAction = async (command, list, at) => {
     if (!command.keepsChain) state.subjects.set(command.chain, command.keeps === undefined ? [...chainOf(from)] : [command.keeps]);
   } else if (!command.keepsChain) {
     if (gives instanceof Chainer) state.subjects.set(command.chain, [...chainOf(gives.chainerId)]);
-    else state.subjects.set(command.chain, [handedOn(command.keeps ?? (gives === undefined ? subject : gives))]);
+    else state.subjects.set(command.chain, [handedOn(command.keeps !== undefined ? command.keeps : gives === undefined ? subject : gives)]);
   }
   const open = assertionsBehind(list, at).filter(({ isDone }) => !isDone);
   if (open.length) await runAssertions(command, open);

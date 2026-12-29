@@ -1,7 +1,7 @@
 //! What is on the screen of a simulator and how to touch it, through a helper that runs there.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -16,7 +16,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use crate::{keys, screen, simctl};
@@ -41,6 +41,8 @@ const SETTINGS: &[(&str, &str, bool)] = &[
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// So that nobody agrees to what they did not read.
 const PROMPT_IS_DEAF_FOR: Duration = Duration::from_millis(800);
+/// What every app says in the log when the system hands it a link.
+const TAKES_A_LINK: &str = "UIOpenURLAction";
 const BOOTS_WITHIN: Duration = Duration::from_secs(200);
 const STARTS_WITHIN: Duration = Duration::from_secs(20);
 const FILMS_WITHIN: Duration = Duration::from_secs(30);
@@ -55,6 +57,8 @@ pub struct Device {
     installed: Mutex<HashMap<PathBuf, App>>,
     /// Since when the system asks something.
     asked_since: Mutex<Option<Instant>>,
+    /// Which apps may open which links, as far as the system was told.
+    approved: Mutex<HashSet<(String, String)>>,
     film: Mutex<Option<Film>>,
     /// When something was last done to it.
     touched: std::sync::Mutex<Option<Instant>>,
@@ -67,6 +71,51 @@ struct Film {
     /// It would fail to say how it goes if nobody listened.
     said: Lines<BufReader<ChildStderr>>,
     path: PathBuf,
+}
+
+/// How far a link came.
+#[derive(Debug, Default, PartialEq)]
+pub enum Way {
+    #[default]
+    Unknown,
+    /// The system opens it with this app.
+    Given(String),
+    Arrived,
+}
+
+impl Way {
+    /// Goes on with a line that the system logged.
+    fn follow(&mut self, line: &str, url: &str) {
+        let Ok(line) = serde_json::from_str::<Value>(line) else { return };
+        let said = line["eventMessage"].as_str().unwrap_or_default();
+        if let Some(app) = said.strip_prefix(&format!("Opening URL ({url}) with ")) {
+            *self = Self::Given(app.to_owned());
+        } else if said.contains(TAKES_A_LINK) && matches!(self, Self::Given(_)) {
+            *self = Self::Arrived;
+        }
+    }
+}
+
+/// Listens to what the system logs about a link.
+pub struct Link<'a> {
+    url: &'a str,
+    pub way: Way,
+    _process: Child,
+    said: Lines<BufReader<ChildStdout>>,
+}
+
+impl Link<'_> {
+    /// Listens for a moment, or until it arrived.
+    pub async fn follow(&mut self) -> Result<()> {
+        let end = Instant::now() + Duration::from_millis(100);
+        while self.way != Way::Arrived {
+            let Ok(line) = timeout_at(end, self.said.next_line()).await else { break };
+            let line = line.map_err(PluginError::internal)?;
+            let line = line.ok_or_else(|| PluginError::internal("the log of the simulator ended"))?;
+            self.way.follow(&line, self.url);
+        }
+        Ok(())
+    }
 }
 
 /// How a question of the system is answered.
@@ -200,6 +249,7 @@ impl Device {
             helper: Mutex::default(),
             installed: Mutex::default(),
             asked_since: Mutex::default(),
+            approved: Mutex::default(),
             film: Mutex::default(),
             touched: std::sync::Mutex::default(),
             _lock: lock,
@@ -270,25 +320,44 @@ impl Device {
         Ok(bundle)
     }
 
-    /// Answers a question of the system with two buttons, if it asks one within `limit`.
-    pub async fn answer_prompt(&self, answer: Answer, limit: Duration) -> Result<()> {
-        let end = Instant::now() + limit;
-        loop {
-            let seen = self.see().await?;
-            let buttons = screen::buttons_of_alert(&seen["root"]);
-            let button = match answer {
-                Answer::Yes => buttons.last(),
-                Answer::No => buttons.first(),
-            };
-            if let Some(button) = button {
-                self.touch(&Finger::tap(*button)).await?;
-                return Ok(());
-            }
-            if Instant::now() >= end {
-                return Ok(());
-            }
-            sleep(Duration::from_millis(20)).await;
+    /// Answers a question of the system with two buttons. Says whether there was one.
+    pub async fn answer_prompt(&self, answer: Answer) -> Result<bool> {
+        let seen = self.see().await?;
+        let buttons = screen::buttons_of_alert(&seen["root"]);
+        let button = match answer {
+            Answer::Yes => buttons.last(),
+            Answer::No => buttons.first(),
+        };
+        let Some(button) = button else { return Ok(false) };
+        self.touch(&Finger::tap(*button)).await?;
+        Ok(true)
+    }
+
+    /// Lets an app open links like `url` without a question. If that fails, the system asks.
+    pub async fn approve(&self, url: &str, bundle: &str) {
+        let Some((scheme, _)) = url.split_once(':').filter(|(scheme, _)| !scheme.starts_with("http")) else { return };
+        if self.approved.lock().await.insert((scheme.to_owned(), bundle.to_owned())) {
+            let who = format!("com.apple.CoreSimulator.CoreSimulatorBridge-->{scheme}");
+            let domain = "com.apple.launchservices.schemeapproval";
+            let _ = simctl::run(&["spawn", &self.udid, "defaults", "write", domain, &who, bundle]).await;
         }
+    }
+
+    /// Listens to what becomes of a link that is opened next, for at most `limit`.
+    pub async fn follow<'a>(&self, url: &'a str, limit: Duration) -> Result<Link<'a>> {
+        let wanted = format!("eventMessage BEGINSWITH \"Opening URL (\" OR eventMessage CONTAINS \"{TAKES_A_LINK}\"");
+        // It ends by itself, too, as nothing else would end it if this process was killed.
+        let longest = format!("{}s", limit.as_secs() + 5);
+        let stream = ["log", "stream", "--style", "ndjson", "--timeout", &longest, "--predicate", &wanted];
+        let mut command = simctl::command(&["spawn", &self.udid]).await?;
+        let mut process = command.args(stream).stderr(Stdio::null()).spawn().map_err(PluginError::internal)?;
+        let said = process.stdout.take().ok_or_else(|| PluginError::internal("the log of the simulator has no output"))?;
+        let mut said = BufReader::new(said).lines();
+        // It says what it looks for once it listens.
+        let first = timeout(limit, said.next_line()).await;
+        let first = first.map_err(|_| PluginError::timeout("the log of the simulator did not open"))?;
+        first.map_err(PluginError::internal)?.ok_or_else(|| PluginError::internal("the log of the simulator did not open"))?;
+        Ok(Link { url, way: Way::Unknown, _process: process, said })
     }
 
     /// Deletes all that an app stored, by installing it anew.
@@ -461,5 +530,24 @@ mod tests {
         let step = |y: f64, at: u64| (Point { x: 5.0, y }, Duration::from_millis(at));
         let path = [step(400.0, 0), step(300.0, 10), step(200.0, 20), step(100.0, 30), step(100.0, 90)];
         assert_eq!(corners(&path).copied().collect::<Vec<_>>(), [path[0], path[3], path[4]]);
+    }
+
+    #[test]
+    fn follows_a_link_to_the_app() {
+        let line = |said: &str| json!({ "eventMessage": said }).to_string();
+        let given = line("Opening URL (shopping://list) with org.everytest.shopping");
+        let taken = line("Received action(s) in scene-update: UIOpenURLAction");
+        let way = |url: &str, log: &[&str]| {
+            let mut way = Way::Unknown;
+            log.iter().for_each(|line| way.follow(line, url));
+            way
+        };
+        let list = "shopping://list";
+        assert_eq!(way(list, &["", "Filtering the log data"]), Way::Unknown);
+        assert_eq!(way(list, &[&given]), Way::Given("org.everytest.shopping".to_owned()));
+        assert_eq!(way(list, &[&given, &taken]), Way::Arrived);
+        // Those of another link.
+        assert_eq!(way(list, &[&taken]), Way::Unknown);
+        assert_eq!(way("shopping://other", &[&given, &taken]), Way::Unknown);
     }
 }

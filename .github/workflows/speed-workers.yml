@@ -19,15 +19,25 @@ jobs:
           node-version: 24
       - run: |
           git config --global user.name bench; git config --global user.email bench@users.noreply.github.com
-          git fetch -q --unshallow origin devices-once http-without-certificates own-files read-once known-names config-once
+          git fetch -q --unshallow origin devices-once http-without-certificates own-files read-once known-names config-once read-ahead
           head() { git ls-remote origin "refs/heads/$1" | cut -f1; }
           git worktree add -q --detach ../all "$(head devices-once)"
           for step in http-without-certificates own-files read-once known-names config-once; do git -C ../all merge -q --no-edit "$(head $step)"; done
-          (cd ../all && cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
+          git worktree add -q --detach ../ahead "$(git -C ../all rev-parse HEAD)"
+          git -C ../ahead merge -q --no-edit "$(head read-ahead)"
+          for which in all ahead; do
+            git -C "../$which" ls-files -z | (cd "../$which" && xargs -0 touch)
+            (cd "../$which" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database)
+            mkdir "$which" && find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$which" \;
+          done
+          if cmp -s all/everytest ahead/everytest; then echo "the same build"; exit 1; fi
+          rustc --edition 2024 -O -o ceiling bench/trial/ceiling.rs
           rustc --edition 2024 -O -o quick-server bench/trial/server.rs
           version=8.1.0; name=hurl-$version-x86_64-unknown-linux-gnu
           curl -fsSL -o hurl.tar.gz "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
           echo "b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca  hurl.tar.gz" | sha256sum -c
           tar -xzf hurl.tar.gz; mv "$name/bin/hurl" hurl-program
-      - run: node bench/trial/workers.mjs ../all/target/release/everytest hurl-program quick-server | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: lscpu | grep -E 'Model name|Thread|Core|^CPU\(s\)'; ./ceiling | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - run: node bench/trial/workers.mjs all/everytest ahead/everytest hurl-program quick-server | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

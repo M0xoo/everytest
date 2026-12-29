@@ -1,9 +1,9 @@
-// How much more workers bring, with a server on one thread and with one on many. usage: node workers.mjs <everytest> <hurl> <server>
+// How much more workers bring, with a server on one thread and with one on many. usage: node workers.mjs <everytest> <the same, reading ahead> <hurl> <server>
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const [everytest, hurl, quick] = process.argv.slice(2).map((path) => resolve(path));
+const [everytest, ahead, hurl, quick] = process.argv.slice(2).map((path) => resolve(path));
 const suites = resolve('bench/suites/api'), effects = resolve('fx'), log = join(effects, 'log'), ROUNDS = 20, COPIES = 125;
 mkdirSync(effects, { recursive: true });
 const env = { ...process.env, EFFECTS: effects, NO_COLOR: '1' };
@@ -17,6 +17,7 @@ for (const [folder, end] of [['playwright', '.spec.ts'], ['hurl', '.hurl']]) {
 const middle = (values) => { const sorted = values.toSorted((a, b) => a - b); return (sorted[(sorted.length - 1) >> 1] + sorted[sorted.length >> 1]) / 2; };
 const cases = [1, 2, 4].flatMap((j) => [
   ['everytest', j, 'playwright', everytest, ['check', '--no-session', '-j', String(j)]],
+  ['ahead', j, 'playwright', ahead, ['check', '--no-session', '-j', String(j)]],
   ['hurl', j, 'hurl', 'sh', ['-c', `exec ${hurl} --test --jobs ${j} *.hurl`]],
 ]);
 let isBad = false;

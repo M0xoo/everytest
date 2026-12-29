@@ -1,7 +1,7 @@
 //! A Chrome DevTools Protocol connection over the browser's debugging pipe.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -261,6 +261,8 @@ pub struct Cdp {
     writer: mpsc::UnboundedSender<Vec<u8>>,
     routes: Mutex<Routes>,
     next_id: AtomicU64,
+    said: Mutex<VecDeque<String>>,
+    since: std::time::Instant,
 }
 
 impl Cdp {
@@ -268,7 +270,16 @@ impl Cdp {
     /// [`Self::hear`].
     pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (writer, outgoing) = mpsc::unbounded_channel();
-        (Arc::new(Self { writer, routes: Mutex::default(), next_id: AtomicU64::new(1) }), outgoing)
+        (
+            Arc::new(Self {
+                writer,
+                routes: Mutex::default(),
+                next_id: AtomicU64::new(1),
+                said: Mutex::default(),
+                since: std::time::Instant::now(),
+            }),
+            outgoing,
+        )
     }
 
     pub fn connect(sender: pipe::Sender, receiver: pipe::Receiver) -> Arc<Self> {
@@ -304,8 +315,31 @@ impl Cdp {
 
     /// Takes in what the browser says.
     pub fn hear(&self, message: &[u8]) {
+        self.note('<', message);
+        if message.windows(13).any(|part| part == b"targetCrashed") {
+            self.dump("page crashed");
+        }
         if let Ok(incoming) = serde_json::from_slice::<Incoming>(message) {
             self.route(incoming);
+        }
+    }
+
+    fn note(&self, way: char, message: &[u8]) {
+        let mut said = self.said.lock().unwrap();
+        let text: String = String::from_utf8_lossy(message).chars().take(260).collect();
+        said.push_back(format!("{:9.1} {way} {text}", self.since.elapsed().as_secs_f64() * 1000.0));
+        if said.len() > 120 {
+            said.pop_front();
+        }
+    }
+
+    pub fn dump(&self, why: &str) {
+        use std::io::Write;
+        let Some(path) = std::env::var_os("CDP_LOG") else { return };
+        let said = self.said.lock().unwrap();
+        let all: String = said.iter().map(|line| format!("{line}\n")).collect();
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(format!("=== {why} at {:.1}\n{all}", self.since.elapsed().as_secs_f64() * 1000.0).as_bytes());
         }
     }
 
@@ -461,6 +495,7 @@ impl Cdp {
                 Ok(bytes) => bytes,
                 Err(error) => return Pending::Failed(PluginError::internal(error)),
             };
+        self.note('>', &bytes);
         let (sender, receiver) = oneshot::channel();
         let mut routes = self.routes.lock().unwrap();
         if routes.closed || self.writer.send(bytes).is_err() {

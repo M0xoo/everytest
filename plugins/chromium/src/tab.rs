@@ -325,6 +325,9 @@ impl Tab {
         let events = cdp.subscribe(&tab.session);
         tokio::spawn(Arc::clone(&tab).track(events));
         let mut replies = tab.set_up(&tab.session);
+        if std::env::var("SKIP").is_ok_and(|skip| skip.contains("setFocusEmulationEnabled")) {
+            return (tab, replies);
+        }
         replies.push(tab.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })));
         (tab, replies)
     }
@@ -347,7 +350,9 @@ impl Tab {
             ("Target.setAutoAttach", others),
             ("Page.setFontFamilies", FONTS.clone()),
         ];
-        commands.into_iter().map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
+        let skip = std::env::var("SKIP").unwrap_or_default();
+        let kept = commands.into_iter().filter(|(method, _)| !skip.split(',').any(|skipped| skipped == *method));
+        kept.map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
     }
 
     pub fn send(&self, method: &str, params: impl Serialize) -> Pending {

@@ -172,8 +172,12 @@ const PLATFORM_FLAGS: &[&str] = &[];
 /// Has the browser keep what its processes share with its temporary files. Some pages are much slower in /dev/shm.
 const NO_DEV_SHM: &str = "--disable-dev-shm-usage";
 
-/// How many bytes have to be free for that. Several browsers may share them, and one that finds no more room ends.
-const ENOUGH_ROOM: u64 = 1 << 30;
+/// How many bytes have to be free for that, as a browser that finds no more room ends. 280 tests of a large project took
+/// 840 MB, with four at once.
+const ENOUGH_ROOM: u64 = 2 << 30;
+
+/// With fewer bytes than this left, no more sessions begin in a browser that needs them.
+const LITTLE_ROOM: u64 = ENOUGH_ROOM / 4;
 
 /// How many bytes are free in `folder`, where the browser has a choice.
 #[cfg(target_os = "linux")]
@@ -204,6 +208,13 @@ pub struct Browser {
     process: Option<Process>,
     /// Where its processes keep what they share, and why, for a trace.
     pub shared_memory: Option<Value>,
+    /// The folder that has to have room for what they share.
+    pub fills: Option<PathBuf>,
+}
+
+/// Whether what a browser shares may soon not fit in `folder`.
+pub fn is_filling(folder: &Path) -> bool {
+    room_in(folder).is_some_and(|room| room < LITTLE_ROOM)
 }
 
 struct Process {
@@ -222,7 +233,7 @@ const ANNOUNCEMENT: Duration = Duration::from_secs(30);
 impl Browser {
     pub async fn launch(launch: &Launch) -> Result<Self> {
         if let Some(remote) = &launch.remote {
-            return Ok(Self { cdp: remote.connect().await?, process: None, shared_memory: None });
+            return Ok(Self { cdp: remote.connect().await?, process: None, shared_memory: None, fills: None });
         }
         static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
         let executable = launch.executable()?;
@@ -233,14 +244,15 @@ impl Browser {
         let folder = launch.temporary();
         let room = room_in(&folder);
         let flags = launch.flags(room);
+        let fills = room.filter(|_| flags.iter().any(|flag| flag == NO_DEV_SHM)).map(|_| folder.clone());
         let shared_memory = room.map(|room| {
-            let place = if flags.iter().any(|flag| flag == NO_DEV_SHM) { folder.as_path() } else { Path::new("/dev/shm") };
+            let place = fills.as_deref().unwrap_or(Path::new("/dev/shm"));
             json!({ "sharedMemory": place, "temporaryFolder": folder, "freeMegabytes": room >> 20 })
         });
         let (cdp, child) = spawn(&executable, launch, flags, &profile)
             .map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
         let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
-        Ok(Self { cdp, process: Some(process), shared_memory })
+        Ok(Self { cdp, process: Some(process), shared_memory, fills })
     }
 
     /// Where others can join it, and the number of its process.

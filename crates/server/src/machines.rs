@@ -15,7 +15,7 @@ use everytest_engine::{Error, Result as Opening};
 use everytest_protocol::{
     ErrorCode, PluginError,
     machines::{KIND, LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
-    store::Change,
+    storage::Change,
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -33,8 +33,8 @@ use crate::{
     teams::milliseconds,
 };
 
-/// What the names of all entries of runs begin with that wait.
-const WAITING: &str = "waiting/";
+/// The group of the entries of the runs that wait.
+const WAITING: &str = "waiting";
 /// What the store has the name under that this server has where the machines are.
 const OWNER: &str = "owner";
 /// How often a server that is its own clock does the step.
@@ -109,7 +109,7 @@ enum Answer {
 type Begun = (Month, Vec<(String, Going)>);
 
 fn waiting_key(started: u64, id: &str) -> String {
-    format!("{WAITING}{started:015}/{id}")
+    format!("{WAITING}/{started:015}:{id}")
 }
 
 fn spent_key(month: Month) -> String {
@@ -364,10 +364,10 @@ impl Accounts {
         let mut blocked = HashMap::new();
         let mut full = None;
         for (place, waiting) in self.store.list::<Waiting>(WAITING).await? {
-            let id = place.split_once('/').map_or(place.as_str(), |(_, id)| id);
+            let id = place.split_once(':').map_or(place.as_str(), |(_, id)| id);
             let known = self.known(id).await?.filter(|known| known.run.value.state() == State::Waiting);
             let Some(Known { account, key, run: Found { value: mut run, version }, .. }) = known else {
-                self.store.write(vec![removed(format!("{WAITING}{place}"), waiting.version)]).await?;
+                self.store.write(vec![removed(format!("{WAITING}/{place}"), waiting.version)]).await?;
                 continue;
             };
             let ahead = blocked.get(&account).cloned();
@@ -411,7 +411,7 @@ impl Accounts {
             }
             changes.push(Change { expires: Some(run.expires(self.keep_runs)), ..changed(key, version, &run) });
             if run.state != State::Waiting {
-                changes.push(removed(format!("{WAITING}{place}"), waiting.version));
+                changes.push(removed(format!("{WAITING}/{place}"), waiting.version));
             }
             if !self.store.write(changes).await? {
                 // All is looked at again, so that nobody who came later goes first.

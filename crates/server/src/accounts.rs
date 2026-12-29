@@ -15,7 +15,7 @@ use std::{
 use everytest_protocol::{
     ErrorCode, PluginError,
     sign_in::{BEGIN, Begin, FINISH, Finish, Page, Person},
-    store::Change,
+    storage::Change,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;

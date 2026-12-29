@@ -2,6 +2,7 @@ name: Speed
 # Whether a change makes EveryTest slower: main and the change take turns on one machine.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [crates/**, plugins/chromium/**, plugins/terminal/**, plugins/database/**, compat/playwright/*, Cargo.lock, bench/**, .github/workflows/speed-gate.yml]
   workflow_dispatch:
     inputs:
@@ -11,10 +12,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: speed-gate-${{ github.ref }}
+  group: speed-gate-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
   build:
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       matrix:
         which: [before, after]
@@ -33,6 +35,9 @@ jobs:
         env:
           BEFORE: ${{ inputs.before }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build # check.yml builds the same on main
+          save-if: false
       - run: cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database
       - run: |
           mkdir "$WHICH"
@@ -48,6 +53,7 @@ jobs:
           retention-days: 1
   compare:
     needs: build
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

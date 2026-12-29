@@ -29,6 +29,8 @@ jobs:
         env:
           SUITES: ${{ inputs.suites || 'web web-long@playwright web-long@puppeteer,selenium web-long@webdriverio web-chrome web-chrome-long terminal terminal-long commands commands-long api api-long database database-long android ios' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked
       - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -61,6 +63,8 @@ jobs:
         run: tar -xzf programs.tar.gz
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.os == 'macOS'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: runner.os == 'macOS'
         run: cargo build --release --locked
       - name: Start a virtual phone

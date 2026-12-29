@@ -34,6 +34,14 @@ test('keeps things that are more than data', async () => {
   expect(account).toBe(account);
 });
 
+test('asks a proxy with methods instead of copying it', async () => {
+  const { users } = store.client;
+  expect(users.size).toBe(0);
+  users.add('Ada');
+  expect(users.size).toBe(1);
+  expect(store.client.users.size).toBe(1);
+});
+
 test('lets work go on while something else happens', async () => {
   const letter = store.nextLetter();
   store.sendLetter('hello');

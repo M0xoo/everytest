@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use everytest_language::{Export, Imported, Module, Name, Position};
@@ -525,6 +525,11 @@ async fn remote(world: &Rc<World>, path: &Path, from: &str) -> Flow<Rc<Exports>>
     }
 }
 
+/// Names that every file can use.
+static KNOWN: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+    builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect()
+});
+
 fn read(path: &Path, is_script: bool) -> Flow<File> {
     let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
     if path.extension().is_some_and(|extension| extension == "json") {
@@ -532,9 +537,7 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
             serde_json::from_str(&source).map_err(|error| Stop::named("SyntaxError", format!("{}: {error}", path.display())))?;
         return Ok(File { json: Some(json), source, ..File::default() });
     }
-    let known: HashSet<_> =
-        builtins::globals().into_iter().map(|(name, _)| name).chain(["process", "__dirname", "__filename"]).collect();
-    let is_known = |name: &str| known.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
+    let is_known = |name: &str| KNOWN.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
     let translated = match () {
         () if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
         () if is_script => everytest_maestro::script(&source, path, is_known),
@@ -545,7 +548,7 @@ fn read(path: &Path, is_script: bool) -> Flow<File> {
     let Translation { module, mut obstacles, globals, methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
     let mut borrowed = HashSet::new();
-    for (name, at) in globals.iter().filter(|(name, _)| !known.contains(&**name)) {
+    for (name, at) in globals.iter().filter(|(name, _)| !KNOWN.contains(&**name)) {
         if bridge::GLOBALS.contains(&&**name) {
             borrowed.insert(Arc::clone(name));
         } else if OF_NODE.contains(&&**name) {

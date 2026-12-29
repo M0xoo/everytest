@@ -160,6 +160,13 @@ jobs:
       - run: scripts/release/checksums.sh
       - if: needs.plan.outputs.macs == 'true'
         run: node scripts/release/formula.mjs
+      - name: What the release will say
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          notes() { node scripts/release/workspace.mjs notes "$1" >target/dist/notes.md; }
+          notes "$VERSION" || { [ "$GITHUB_REF_TYPE" != tag ] && notes Unreleased; }
+          cat target/dist/notes.md
       - run: npm ci --ignore-scripts
         working-directory: npm
       - run: node npm/build.mjs
@@ -172,6 +179,7 @@ jobs:
             target/dist/*.tar.gz
             target/dist/SHA256SUMS
             target/dist/everytest.rb
+            target/dist/notes.md
             target/dist/npm
           if-no-files-found: error
 
@@ -203,6 +211,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes zsh fish
       - run: tar -xzf "target/dist/everytest-$SYSTEM.tar.gz" -C "$RUNNER_TEMP"
+      - run: node scripts/release/start-programs.mjs "$RUNNER_TEMP/everytest-$SYSTEM"
       - run: '"$RUNNER_TEMP/everytest-$SYSTEM/everytest" check'
         working-directory: selftest/install
       - name: On Alpine, with musl and without curl
@@ -232,17 +241,20 @@ jobs:
           path: target/dist
       - name: Draft the release
         run: |
-          node scripts/release/workspace.mjs notes "$VERSION" >notes.md
           kind=()
           case $VERSION in *-*) kind=(--prerelease) ;; esac
           draft=$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null) ||
-            gh release create "v$VERSION" --draft --verify-tag --title "EveryTest $VERSION" --notes-file notes.md "${kind[@]}"
+            gh release create "v$VERSION" --draft --verify-tag --title "EveryTest $VERSION" --notes-file target/dist/notes.md "${kind[@]}"
           [ "$draft" != false ] || { echo "::error::v$VERSION is out already"; exit 1; }
           gh release upload "v$VERSION" --clobber target/dist/*.tar.gz target/dist/SHA256SUMS target/dist/everytest.rb install.sh
 
+  # A rehearsal goes on there too, without what others would see.
   publish:
-    needs: [sign, draft]
-    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.sign.outputs.signed == 'true' }}
+    needs: [plan, sign, try, draft]
+    if: >-
+      ${{ !cancelled() && needs.try.result == 'success' && (github.ref_type == 'tag'
+      && needs.draft.result == 'success' && needs.sign.outputs.signed == 'true'
+      || github.ref_type != 'tag' && needs.plan.outputs.macs == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -250,4 +262,4 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+      - run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" --raw-field run="$GITHUB_RUN_ID"

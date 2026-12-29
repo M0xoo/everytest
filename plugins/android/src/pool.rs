@@ -60,13 +60,15 @@ impl Pool {
         loop {
             let returned = self.returned.notified();
             if let Some(device) = self.find(wanted).await? {
+                device.is_taken().await;
                 return Ok(device);
             }
             returned.await;
         }
     }
 
-    pub async fn give_back(&self, device: &Device) {
+    pub async fn give_back(&self, device: &Arc<Device>) {
+        device.let_go().await;
         self.state.lock().await.in_use.remove(&device.adb.serial);
         self.returned.notify_waiters();
     }
@@ -328,24 +330,5 @@ mod tests {
             assert!(said.contains(part), "no {part:?} in {said:?}");
         }
         assert!(!said.contains(|letter: char| letter.is_control() || letter == '\u{fffd}'), "{said:?}");
-    }
-
-    #[tokio::test]
-    #[ignore = "starts an emulator"]
-    async fn measures_what_a_new_helper_costs() {
-        let pool = Pool::default();
-        let device = pool.take(&Wanted { serial: None, avd: None, at_most: 1 }).await.unwrap();
-        for _ in 0..12 {
-            let other = Device::new(device.adb.serial.clone(), None);
-            let begin = Instant::now();
-            other.look().await.unwrap();
-            let first = begin.elapsed();
-            let begin = Instant::now();
-            other.look().await.unwrap();
-            println!("first look {first:?}, next look {:?}", begin.elapsed());
-            drop(other);
-            sleep(Duration::from_secs(1)).await;
-        }
-        pool.stop().await;
     }
 }

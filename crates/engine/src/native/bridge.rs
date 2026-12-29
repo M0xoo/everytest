@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{
     door::{self, Door},
+    node,
     output::Output,
     runtime,
     worker::forward,
@@ -158,10 +159,14 @@ impl Helper {
         };
         let name = format!("everytest-{}-{}-helper.sock", std::process::id(), world.line.worker);
         let mut door = Door::open(&name).map_err(failed("listen for the helper"))?;
-        let script = runtime::script("helper.mjs").map_err(|error| Stop::error(error.to_string()))?;
+        let ours = |name| runtime::script(name).map_err(|error| Stop::error(error.to_string()));
+        let (start, script) = (ours("start.cjs")?, ours("helper.mjs")?);
         let environment = environment_of(world);
-        let mut process = Command::new("node")
+        let named = environment.get(node::NAMED).map(Value::to_text);
+        let program = node::program(named.as_deref());
+        let mut process = Command::new(&program)
             .args(["--disable-warning=ExperimentalWarning", "--enable-source-maps"])
+            .arg(start)
             .arg(script)
             .arg(door.place())
             .current_dir(&world.directory)
@@ -173,14 +178,14 @@ impl Helper {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(failed("start Node, which this test needs for its imports"))?;
+            .map_err(|_| Stop::error(node::complaint(&program)))?;
         if let (Some(out), Some(err)) = (process.stdout.take(), process.stderr.take()) {
             tokio::task::spawn_local(forward(out, Output::Out, world.console.clone()));
             tokio::task::spawn_local(forward(err, Output::Err, world.console.clone()));
         }
         let (reader, writer) = tokio::select! {
             accepted = door.accept() => accepted.map_err(failed("reach the helper"))?,
-            _ = process.wait() => return Err(Stop::error("Node stopped before it could help; is it 22.15 or newer?")),
+            _ = process.wait() => return Err(Stop::error(node::complaint(&program))),
         };
 
         let (outgoing, messages) = mpsc::unbounded_channel();

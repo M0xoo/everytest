@@ -1,6 +1,7 @@
 // Tests apps of this Mac with the EveryTest in EVERYTEST_UNDER_TEST. Whoever runs this file has to be another one.
-import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { type Terminal, test as base, expect } from 'everytest';
 
@@ -33,8 +34,8 @@ const test = base.extend<{ check: (folder: string, ...given: string[]) => Promis
 type Seen = { at: number; front: string; mouse: number[]; running: number; shown: { owner: string; title?: string; level: number }[] };
 
 /** Starts to watch the screen, and answers what tells everything that was on it. */
-const watch = async (terminal: Terminal): Promise<() => Promise<Seen[]>> => {
-  await terminal.run(['osascript', '-l', 'JavaScript', join(__dirname, 'screen.js'), '100'], { columns: 400 });
+const watch = async (terminal: Terminal, seconds = 100): Promise<() => Promise<Seen[]>> => {
+  await terminal.run(['osascript', '-l', 'JavaScript', join(__dirname, 'screen.js'), String(seconds)], { columns: 400 });
   await expect(terminal.getByText('SEEN').first()).toBeVisible();
   return async () => {
     const lines = (await terminal.output()).split('\n').filter((line) => line.startsWith('SEEN '));
@@ -127,4 +128,31 @@ test('an app that is not there is told as such', async ({ check }) => {
   expect(exitCode).toBe(1);
   expect(said).toContain('Nowhere.app');
   expect(said).not.toContain('passed');
+});
+
+test('what macOS says about a crash comes to the front only for apps that are not tested', async ({ check, terminal }) => {
+  test.skip(!process.env.CI, 'it may be switched off on this Mac, and somebody else may change apps');
+  test.setTimeout(180_000);
+  const reports = (app: string) => readdirSync(join(homedir(), 'Library/Logs/DiagnosticReports')).filter((name) => name.startsWith(app) && name.endsWith('.ips')).length;
+  /** macOS writes its report first, and shows the dialog after that. */
+  const crash = async (app: string, crashes: () => Promise<unknown>) => {
+    const before = reports(app);
+    await crashes();
+    await expect.poll(() => reports(app), { timeout: 60_000 }).toBeGreaterThan(before);
+    await new Promise((done) => setTimeout(done, 3000));
+  };
+  const seen = await watch(terminal, 180);
+  const dialogs = async () => (await seen()).at(-1)!.shown.filter(({ owner }) => owner === 'UserNotificationCenter');
+
+  await crash('Notes', async () => expect((await check(SUITES, 'crashes.spec.ts')).said).toContain('The app crashed with signal 5'));
+  staysAsItWas(await seen());
+  expect(await dialogs()).toEqual([]);
+
+  // The next one is started by somebody else, while EveryTest still waits for a dialog about its own.
+  await crash('Workbench', async () => {
+    execFileSync('open', ['-n', '-g', '-j', join(EXAMPLES, 'app/build/Workbench.app')]);
+    await expect.poll(() => spawnSync('pkill', ['-TRAP', '-x', 'Workbench']).status, { timeout: 10_000 }).toBe(0);
+  });
+  expect(await dialogs()).toHaveLength(1);
+  execFileSync('osascript', ['-e', 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Ignore" of window 1']);
 });

@@ -143,7 +143,7 @@ jobs:
         # both kinds, old and new
         image: ['redis:6.2', 'redis:8-alpine', 'valkey/valkey:9']
     env:
-      SELFTEST_REDIS: redis://:not-to-be-seen@127.0.0.1:6399
+      SELFTEST_REDIS: redis://default:not-to-be-seen@127.0.0.1:6399
       SELFTEST_REDIS_IMAGE: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -221,7 +221,7 @@ jobs:
       - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
       - run: sudo apt-get update -q && sudo apt-get install -yq amqp-tools
       - run: docker run -d --name running -e RABBITMQ_DEFAULT_USER=owner -e RABBITMQ_DEFAULT_PASS=not-to-be-seen -p 5699:5672 -p 15699:15672 rabbitmq:4-management
-      - run: timeout 60 sh -c 'until docker exec running rabbitmq-diagnostics -q check_running; do sleep 1; done'
+      - run: timeout 60 sh -c 'until curl -so /dev/null http://127.0.0.1:15699; do sleep 1; done' || { docker logs running; exit 1; }
       - run: ../../target/release/everytest check --no-session
         working-directory: examples/rabbitmq
         env:

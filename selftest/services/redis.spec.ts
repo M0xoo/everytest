@@ -155,7 +155,7 @@ test('cannot start', async ({ redis, terminal }) => {
   test('says where it is not, without the password', async ({ project }) => {
     const { password } = new URL(address!);
     project.write({ 'a.spec.ts': ALONE });
-    project.env.SERVER = `redis://:${password}@localhost:1/`;
+    project.env.SERVER = `redis://default:${password}@localhost:1/`;
     const nowhere = (await project.check('-g', 'test 10')).said;
     expect(nowhere).toContain('no connection to localhost:1');
     expect(nowhere).not.toContain(password);

@@ -172,10 +172,15 @@ fn closes_the_browser_and_removes_its_profile() {
     let session = plugin.open();
     plugin.call(session, "goto", page("<p>here</p>")).unwrap();
     assert!(!processes_with(&own).is_empty());
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    // Chrome keeps files of its own beside the profile.
+    let profiles = || {
+        let names = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with(&own)).count()
+    };
+    assert_eq!(profiles(), 1);
     drop(plugin);
     assert!(processes_with(&own).is_empty());
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(profiles(), 0);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -286,14 +291,17 @@ fn serve(html: &'static str) -> (String, std::sync::Arc<std::sync::atomic::Atomi
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut request = String::new();
-            BufReader::new(&stream).read_line(&mut request).unwrap();
+            // Browsers also open connections that they then have no use for.
+            if BufReader::new(&stream).read_line(&mut request).unwrap_or(0) == 0 {
+                continue;
+            }
             if request.contains("/script.js") {
                 count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             let (kind, body) = if request.contains("/script.js") { ("text/javascript", "") } else { ("text/html", html) };
             let length = body.len();
             let head = "HTTP/1.1 200 OK\r\nconnection: close\r\ncache-control: max-age=3600";
-            write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\n\r\n{body}").unwrap();
+            write!(stream, "{head}\r\ncontent-type: {kind}\r\ncontent-length: {length}\r\n\r\n{body}").ok();
         }
     });
     (address, asked)
@@ -390,7 +398,8 @@ fn a_page_cannot_refuse_to_be_reset() {
     plugin.close(session);
     let started = std::time::Instant::now();
     plugin.open_shared();
-    assert!(started.elapsed().as_millis() < 1500, "the reset ran into its time limit");
+    let took = started.elapsed().as_millis();
+    assert!(took < 1500, "the reset ran into its time limit: {took} ms");
 }
 
 #[test]

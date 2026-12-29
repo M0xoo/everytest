@@ -121,9 +121,19 @@ struct Outgoing<'a, P> {
 type Reply = Result<Json>;
 
 /// What the browser says over one connection, in its order.
-enum Heard {
+pub enum Heard {
     Event(Event),
-    Reply(oneshot::Sender<Reply>, Reply),
+    Reply(Answer),
+}
+
+/// The reply to a command, for the one who sent it.
+pub struct Answer(oneshot::Sender<Reply>, Reply);
+
+impl Answer {
+    pub fn tell(self) {
+        // Nobody may wait for it any more.
+        drop(self.0.send(self.1));
+    }
 }
 
 /// Receives the events of a connection. Replies wait in the same line, so that nobody goes on before what happened
@@ -133,12 +143,16 @@ pub struct Line(mpsc::UnboundedReceiver<Heard>);
 impl Line {
     pub async fn recv(&mut self) -> Option<Event> {
         loop {
-            match self.0.recv().await? {
+            match self.next().await? {
                 Heard::Event(event) => return Some(event),
-                // Nobody may wait for it any more.
-                Heard::Reply(waiting, reply) => drop(waiting.send(reply)),
+                Heard::Reply(answer) => answer.tell(),
             }
         }
+    }
+
+    /// What is next, for those who may have to hold it back. A reply is told by them.
+    pub async fn next(&mut self) -> Option<Heard> {
+        self.0.recv().await
     }
 }
 
@@ -311,9 +325,14 @@ impl Cdp {
 
     /// Leaves a browser that goes on without us.
     pub fn hang_up(&self) {
+        self.say_goodbye();
+        self.end();
+    }
+
+    /// Says nothing more, and still hears what is on its way.
+    pub fn say_goodbye(&self) {
         // Nothing to say is how whoever writes knows that it is over.
         let _ = self.writer.send(Vec::new());
-        self.end();
     }
 
     /// The browser says nothing more.
@@ -336,10 +355,10 @@ impl Cdp {
                 };
                 let line = session.and_then(|session| routes.sessions.get(&session));
                 let unheard = match line {
-                    Some(line) => line.send(Heard::Reply(waiting, reply)).err().map(|unheard| unheard.0),
-                    None => Some(Heard::Reply(waiting, reply)),
+                    Some(line) => line.send(Heard::Reply(Answer(waiting, reply))).err().map(|unheard| unheard.0),
+                    None => Some(Heard::Reply(Answer(waiting, reply))),
                 };
-                if let Some(Heard::Reply(waiting, reply)) = unheard {
+                if let Some(Heard::Reply(Answer(waiting, reply))) = unheard {
                     let _ = waiting.send(reply);
                 }
             }

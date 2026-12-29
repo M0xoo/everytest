@@ -1,8 +1,8 @@
-// Runs tests with --watch and checks what it tells to a program that shows the run.
+// Runs tests with --watch and checks what it tells to a program that shows the run, and what is kept of a run.
 // usage: node watch.mjs <everytest binary>   (EVERYTEST_RUNTIME=node has Node run the tests)
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const binary = resolve(process.argv[2]);
@@ -57,7 +57,9 @@ try {
   // The same as Playwright calls them.
   assert.deepEqual(found.tests.map(({ id }) => id), ['4bb17c2992a2b9ccc470-e796f05a9d9c030cc0ef', '4bb17c2992a2b9ccc470-99aced6d7da4bbe1fc58']);
   assert.deepEqual(found.tests.map(({ titles, line }) => [titles.at(-1), line]), [['buys', 2], ['does nothing', 8]]);
+  assert.equal(others.pop().event, 'finished');
   assert(others.every(({ event }) => event === 'printed'));
+  assert(!existsSync(at('.everytest/runs')));
   const [buys, nothing] = found.tests.map(({ id }) => id);
 
   assert(buys && nothing && buys !== nothing);
@@ -100,12 +102,63 @@ try {
   assert(view.areas[line].every((side) => side > 0), view.areas[line]);
   assert.equal(view.size.length, 2);
 
+  const { event, passed, problem } = all.at(-1);
+  assert.deepEqual([event, passed, problem], ['finished', false, null]);
+
   // Nobody who does not ask gets any of it.
   const plain = await check();
   assert(!plain.stdout.includes('"event"'));
   const last = at('.everytest/last-run.json');
   if (existsSync(last)) assert.doesNotMatch(readFileSync(last, 'utf8'), /"(areas|similar_areas|picture)"/);
-  console.log('watch.mjs: all is told');
+
+  // The same is kept of every run, with the pictures and the code beside it.
+  const runs = at('.everytest/runs');
+  const kept = () => readdirSync(runs).filter((name) => name !== '.gitignore').sort();
+  const read = (name) => readFileSync(join(runs, name, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(kept().length, 2);
+  const [watched, unwatched] = kept();
+  const without = ({ event, ...rest }) => (event === 'screen' ? { event, test: rest.test, at: rest.at } : { event, ...rest });
+  assert.deepEqual(read(watched).map(without), all.map(without));
+  const record = read(unwatched);
+  assert.deepEqual([record[0].event, record[0].branch, record.at(-1).event], ['run', 'topic', 'finished']);
+  assert.deepEqual(record.filter(({ event }) => event === 'ended').map(({ status }) => status).sort(), ['failed', 'passed']);
+  assert.equal(readFileSync(join(runs, unwatched, 'sources/a.spec.ts.txt'), 'utf8'), FILES['a.spec.ts']);
+  const pictures = record.filter(({ event }) => event === 'screen').map(({ shows }) => shows.file);
+  // No step waits for one, unless asked to.
+  assert.equal(pictures.length, byNode ? 0 : 1);
+  if (!byNode) {
+    const failed = record.find(({ event, title }) => event === 'step_began' && title.includes("'Send'"));
+    assert(record.find(({ event }) => event === 'screen').at >= failed.start + 900);
+  }
+  for (const picture of pictures) assert.equal(readFileSync(join(runs, unwatched, 'pictures', picture)).toString('hex', 0, 2), 'ffd8');
+  await check('--record', 'pictures');
+  // Then there is one before the step that fails, and not only at the end.
+  const early = (name) => read(name).findIndex(({ event }) => event === 'screen') < read(name).findIndex(({ event, error }) => event === 'step_ended' && error);
+  if (!byNode) assert.deepEqual([early(unwatched), early(kept().at(-1))], [false, true]);
+  rmSync(join(runs, kept().at(-1)), { recursive: true });
+  // A test that is carried on with stays in the run it began in.
+  const waits = events(await check('a.spec.ts:2', '--watch', '--continue=always'));
+  const goesOn = events(await check('a.spec.ts:2', '--watch', '--continue=always'));
+  if (!byNode) {
+    assert(waits.some(({ event, kept }) => event === 'ended' && kept));
+    assert.equal(goesOn[0].id, waits[0].id);
+    assert.equal(kept().length, 3);
+    assert.equal(read(kept().at(-1)).filter(({ event }) => event === 'finished').length, 2);
+  }
+  // So does what follows a test.
+  writeFileSync(at('b.spec.ts'), `import { test } from '@playwright/test';
+    test.afterEach(() => { throw new Error('untidy'); });
+    test('leaves', async ({ page }) => { await page.goto('/'); });`);
+  assert.equal(events(await check('b.spec.ts', '--watch'))[0].event, 'run');
+  await check('b.spec.ts');
+  assert.equal(read(kept().at(-1)).filter(({ event }) => event === 'screen').length, byNode ? 0 : 1);
+  rmSync(at('b.spec.ts'));
+  for (const name of kept().slice(2)) rmSync(join(runs, name), { recursive: true });
+  await check('--record', 'false');
+  assert.equal(kept().length, 2);
+  // The code that is kept is not taken for tests.
+  assert.equal(events(await check('--list', '--watch'))[1].tests.length, 2);
+  console.log('watch.mjs: all is told and kept');
 } finally {
   await new Promise((resolve) => execFile(binary, ['stop'], { cwd: directory, env }, resolve));
   rmSync(directory, { recursive: true, maxRetries: 5 });

@@ -12,6 +12,9 @@ if (!everytest) throw new Error('EVERYTEST_UNDER_TEST has to be the path of the 
 
 export const SECRET = 'the-secret-of-the-stand-in';
 
+/** One server that goes on, or a new one for each request, as where only a function runs. */
+export type Shape = 'server' | 'calls';
+
 export interface Server {
   folder: string;
   address: string;
@@ -19,6 +22,8 @@ export interface Server {
   service: string;
   stop(): Promise<void>;
   start(): Promise<void>;
+  /** Starts another one with the same store. */
+  twin(): Promise<{ address: string; process: ChildProcess }>;
 }
 
 export interface Person {
@@ -55,7 +60,7 @@ async function ended(child: ChildProcess) {
 }
 
 /** A server with a folder and a service of its own. `more` is what its server.yml has besides. */
-export async function serve(more = ''): Promise<Server & { end(): Promise<void> }> {
+export async function serve(shape: Shape, more = ''): Promise<Server & { end(): Promise<void> }> {
   const results = join(__dirname, '.everytest/servers');
   mkdirSync(results, { recursive: true });
   const folder = mkdtempSync(join(results, 'server-'));
@@ -81,7 +86,8 @@ ci:
   stand-in: { plugin: oidc, issuer: "${service.address}", repository: repository, id: repository_id }
 ${more}`,
   );
-  const start = () => started([everytest, 'server'], folder, { STAND_IN_SECRET: SECRET });
+  const command = shape === 'calls' ? ['node', join(__dirname, 'calls.mjs'), everytest] : [everytest, 'server'];
+  const start = () => started(command, folder, { STAND_IN_SECRET: SECRET });
   let running = await start().catch(async error => {
     await ended(service.process);
     throw error;
@@ -94,6 +100,11 @@ ${more}`,
     async start() {
       running = await start();
     },
+    twin() {
+      const config = readFileSync(join(folder, 'server.yml'), 'utf8');
+      writeFileSync(join(folder, 'twin.yml'), config.replace(/listen: .*/, 'listen: 127.0.0.1:0'));
+      return started([everytest, 'server', 'twin.yml'], folder, { STAND_IN_SECRET: SECRET });
+    },
     async end() {
       await ended(running.process);
       await ended(service.process);
@@ -101,10 +112,11 @@ ${more}`,
   };
 }
 
-export const test = base.extend<{ person: (name: string) => Person }, { server: Server }>({
+export const test = base.extend<{ person: (name: string) => Person }, { shape: Shape; server: Server }>({
+  shape: ['server', { option: true, scope: 'worker' }],
   server: [
-    async ({}, use) => {
-      const server = await serve();
+    async ({ shape }, use) => {
+      const server = await serve(shape);
       await use(server);
       await server.end();
     },

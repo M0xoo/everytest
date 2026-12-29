@@ -1,10 +1,11 @@
 // Marks the waits that tests ask for themselves, `waitForTimeout` and `setTimeout`, so that they are nobody's time but the
 // test's. Each prints when it began and ended, and every tool's report has what a test printed; split.mjs reads it there.
-// usage: node waits.mjs <folder with the tests and what they import>   changes the files: only in a copy of a project
+// usage: node waits.mjs <folder with the tests and what they import> [files to leave alone, such as a server]
+// changes the files: only in a copy of a project
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
-const [folder] = process.argv.slice(2);
+const [folder, ...others] = process.argv.slice(2);
 const HELPER = 'own-waits';
 const CALL = '.waitForTimeout(';
 
@@ -49,6 +50,7 @@ export { later as setTimeout };
 for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
   const file = join(entry.parentPath, entry.name);
   if (!/\.[mc]?[jt]sx?$/.test(entry.name) || file.includes('node_modules') || entry.name === `${HELPER}.ts`) continue;
+  if (others.includes(relative(folder, file))) continue;
   const text = readFileSync(file, 'utf8');
   const names = [text.includes(CALL) && 'waited', /(?<![.\w])setTimeout\(/.test(text) && 'setTimeout'].filter(Boolean);
   if (!names.length) continue;

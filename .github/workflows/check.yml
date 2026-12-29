@@ -8,7 +8,8 @@ permissions:
   contents: read
 concurrency:
   # a push to main has a group of its own: nothing cancels it, waiting or running
-  group: check-${{ github.event.pull_request.number || github.run_id }}
+  # and so has a draft: its run may start after the one of the same commit marked ready, and must not cancel that
+  group: check-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 # A draft runs only lint, test and build. Caches come from main alone: those of every pull request
 # together are more than GitHub keeps, and push out the ones that all can use.
